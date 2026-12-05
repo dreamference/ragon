@@ -24,6 +24,8 @@ pub struct RunRequest {
     pub risk: String,
     /// Runs as a job in its own unit (a long action, or one that cuts the admin's connection).
     pub job: bool,
+    /// Digest of the authenticated caller and the run nonce.
+    pub request_key: String,
     pub admin_id: String,
     pub admin_name: String,
 }
@@ -43,6 +45,11 @@ pub enum RunAnswer {
 
 /// Carries an action to its node and runs it (the primary's runner and the member hop).
 pub trait Runner: Send + Sync {
+    /// Finds a durable primary-local receipt after a lost reply or Web restart.
+    fn local_receipt(&self, _node: &str, _key: &str) -> Boxed<Option<String>> {
+        Box::pin(async { None })
+    }
+
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer>;
 }
 

@@ -1,6 +1,5 @@
 //! Production startup for local Admin actions, local/member jobs, and the signed member hop.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -32,7 +31,6 @@ pub fn install(server: &Server, home: &Path) {
         catalogue: server.policy.admin_actions.clone(),
         members: Arc::new(Semaphore::new(4)),
         locks: server.admin.shared_state(),
-        member_jobs: Arc::new(Mutex::new(HashMap::new())),
     });
     server.admin.jobs.set_board(runtime.clone());
     server.admin.set_parts(move |parts| {
@@ -48,7 +46,6 @@ struct LocalRuntime {
     catalogue: AdminCatalogue,
     members: Arc<Semaphore>,
     locks: Arc<Mutex<super::lock::State>>,
-    member_jobs: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 impl Fleet for LocalRuntime {
@@ -90,12 +87,25 @@ impl Fleet for LocalRuntime {
 }
 
 impl Runner for LocalRuntime {
+    fn local_receipt(&self, node: &str, key: &str) -> Boxed<Option<String>> {
+        let runtime = self.clone();
+        let (node, key) = (node.to_owned(), key.to_owned());
+        Box::pin(async move {
+            if runtime.ready().ok()?.id != node {
+                return None;
+            }
+            let answer = runtime.exec_json(json!({ "op": "job.receipt", "node": node, "requestKey": key }), CONTROL_CAP).await.ok()?;
+            let job = answer["job"].as_str()?;
+            (answer["ok"] == true && answer["node"] == node && super::jobs::is_job_id(job)).then(|| job.to_owned())
+        })
+    }
+
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
         let runtime = self.clone();
         Box::pin(async move {
             let effective = runtime.catalogue.effective(&request.action, &request.inputs);
             // The ticket-issuing dispatcher must own root actions, including member jobs.
-            if effective.root != "none" {
+            if effective.root != "none" || super::lock::group_wide(&request.action, &request.inputs) {
                 return RunAnswer::Unavailable;
             }
             if request.job && !(effective.long || effective.cuts) {
@@ -136,8 +146,10 @@ impl Runner for LocalRuntime {
             }
             .run(request.clone())
             .await;
-            if let RunAnswer::Started { ref job, member: true } = answer {
-                runtime.record_member_start(&request, job).await;
+            if let RunAnswer::Started { ref job, member: true } = answer
+                && runtime.record_member_start(&request, job).await.is_err()
+            {
+                return RunAnswer::Failed { reason: "Could not record the member job on the primary.".into() };
             }
             answer
         })
@@ -161,16 +173,17 @@ impl JobBoard for LocalRuntime {
         Box::pin(async move { runtime.board_job(&id).await })
     }
 
-    fn cancel(&self, id: &str, by_id: &str, by_name: &str) -> Boxed<Result<Value, JobError>> {
+    fn cancel(&self, node: &str, id: &str, by_id: &str, by_name: &str) -> Boxed<Result<Value, JobError>> {
         let runtime = self.clone();
-        let (id, by_id, by_name) = (id.to_owned(), by_id.to_owned(), by_name.to_owned());
-        Box::pin(async move { runtime.board_cancel(&id, &by_id, &by_name).await })
+        let (node, id, by_id, by_name) = (node.to_owned(), id.to_owned(), by_id.to_owned(), by_name.to_owned());
+        Box::pin(async move { runtime.board_cancel(&node, &id, &by_id, &by_name).await })
     }
 
-    fn log(&self, id: &str, from: usize) -> Boxed<Result<LogChunk, JobError>> {
+    fn log(&self, node: &str, id: &str, from: usize) -> Boxed<Result<LogChunk, JobError>> {
         let runtime = self.clone();
         let id = id.to_owned();
-        Box::pin(async move { runtime.board_log(&id, from).await })
+        let node = node.to_owned();
+        Box::pin(async move { runtime.board_log(&node, &id, from).await })
     }
 }
 
@@ -303,38 +316,24 @@ impl LocalRuntime {
             "node": request.node,
             "action": request.action,
             "inputs": request.inputs,
+            "requestKey": request.request_key,
             "admin": { "id": request.admin_id, "username": request.admin_name },
-        })
-        .to_string();
-        let Ok(mut child) = self.command(&self.executable).arg("admin-exec").spawn() else {
-            return RunAnswer::Unavailable;
-        };
-        let collect = async {
-            let output = collect(&mut child, &payload, RESPONSE_CAP).await?;
-            let result: Value = serde_json::from_str(&output).map_err(|_| ())?;
-            result["ok"].as_bool().ok_or(())?;
-            Ok::<_, ()>(result)
-        };
-        let result = match tokio::time::timeout(ACTION_TIMEOUT, collect).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(())) => return RunAnswer::Unavailable,
-            Err(_) => {
-                return RunAnswer::Failed {
-                    reason: "The node did not confirm the job start.".into(),
-                };
-            }
-        };
-        if result["ok"] == true {
-            return match result["job"].as_str() {
-                Some(job) if super::jobs::is_job_id(job) => RunAnswer::Started {
-                    job: job.to_string(),
-                    member: false,
-                },
-                _ => RunAnswer::Failed {
-                    reason: "The node gave an answer that is not readable.".into(),
-                },
-            };
+        });
+        let result = self.exec_json(payload, RESPONSE_CAP).await;
+        if let Ok(ref reply) = result
+            && reply["ok"] == true
+            && let Some(id) = reply["job"].as_str().filter(|id| super::jobs::is_job_id(id))
+            && (valid_job_record(&reply["record"], &request.node, id) || reply["node"] == request.node)
+        {
+            return RunAnswer::Started { job: id.to_owned(), member: false };
         }
+        let result = match result {
+            Ok(reply) if reply["ok"] == false => reply,
+            _ => return match self.local_receipt(&request.node, &request.request_key).await {
+                Some(job) => RunAnswer::Started { job, member: false },
+                None => RunAnswer::Unavailable,
+            },
+        };
         if result["greyed"] == true
             && result["reason"]
                 .as_str()
@@ -390,35 +389,7 @@ impl LocalRuntime {
         }
     }
 
-    fn remember_member_job(&self, record: &Value) {
-        if let Some(id) = record.get("id").and_then(Value::as_str) {
-            self.member_jobs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(id.to_owned(), index_projection(record));
-        }
-    }
-
-    fn member_jobs_snapshot(&self) -> Vec<Value> {
-        self.member_jobs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect()
-    }
-
-    fn member_node_for(&self, id: &str, local_id: &str) -> Option<String> {
-        self.member_jobs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .and_then(|entry| entry.get("node").and_then(Value::as_str))
-            .filter(|node| *node != local_id)
-            .map(str::to_owned)
-    }
-
-    async fn record_member_start(&self, request: &RunRequest, job: &str) {
+    async fn record_member_start(&self, request: &RunRequest, job: &str) -> Result<(), JobError> {
         let entry = json!({
             "id": job,
             "node": request.node,
@@ -428,10 +399,16 @@ impl LocalRuntime {
             "ended": Value::Null,
             "state": "queued",
         });
-        self.remember_member_job(&entry);
-        let _ = self
-            .exec_json(json!({ "op": "job.index", "record": entry }), CONTROL_CAP)
-            .await;
+        self.persist_member(&entry, false).await
+    }
+
+    async fn persist_member(&self, entry: &Value, refresh: bool) -> Result<(), JobError> {
+        let answer = self.exec_json(json!({ "op": "job.index", "record": entry, "refresh": refresh }), CONTROL_CAP)
+            .await.map_err(|_| JobError::Unavailable)?;
+        if answer["ok"] != true || answer["entry"]["node"] != entry["node"] || answer["entry"]["id"] != entry["id"] {
+            return Err(JobError::Unreadable);
+        }
+        Ok(())
     }
 
     async fn call_member(
@@ -538,24 +515,18 @@ impl LocalRuntime {
 
     async fn board_list(&self, node: Option<&str>) -> Result<Vec<Value>, JobError> {
         let local = self.ready()?;
-        let mut entries = match self
-            .exec_json(json!({ "op": "job.list", "node": node }), RESPONSE_CAP)
-            .await
-        {
-            Ok(answer) if answer["ok"] == true => {
-                answer["jobs"].as_array().cloned().unwrap_or_default()
-            }
-            _ if !self.member_jobs_snapshot().is_empty() => Vec::new(),
-            _ => return Err(JobError::Unavailable),
-        };
-        for cached in self.member_jobs_snapshot() {
-            let matches_filter =
-                node.is_none_or(|wanted| cached.get("node").and_then(Value::as_str) == Some(wanted));
-            let already = entries
-                .iter()
-                .any(|item| item.get("id") == cached.get("id") && item.get("node") == cached.get("node"));
-            if matches_filter && !already {
-                entries.push(cached);
+        let answer = self.exec_json(json!({ "op": "job.list", "node": node }), RESPONSE_CAP)
+            .await.map_err(|_| JobError::Unavailable)?;
+        if answer["ok"] != true {
+            return Err(JobError::Unreadable);
+        }
+        let mut entries = answer["jobs"].as_array().cloned().ok_or(JobError::Unreadable)?;
+        let mut owners = std::collections::HashMap::new();
+        for entry in &entries {
+            let id = entry["id"].as_str().ok_or(JobError::Unreadable)?;
+            let node = entry["node"].as_str().ok_or(JobError::Unreadable)?;
+            if owners.insert(id, node).is_some_and(|owner| owner != node) {
+                return Err(JobError::Unreadable);
             }
         }
         if self.is_primary() {
@@ -584,13 +555,9 @@ impl LocalRuntime {
                     )
                     .await
                 {
-                    Ok(reply) if valid_member_record(&reply["record"], &entry_node, &entry_id) => {
+                    Ok(reply) if valid_job_record(&reply["record"], &entry_node, &entry_id) => {
                         let clean = scrub_job_record(reply["record"].clone());
-                        self.note_settled(&clean);
-                        self.remember_member_job(&clean);
-                        let _ = self
-                            .exec_json(json!({ "op": "job.index", "record": clean }), CONTROL_CAP)
-                            .await;
+                        self.persist_member(&clean, true).await?;
                         *entry = index_projection(&clean);
                     }
                     _ => {
@@ -613,27 +580,23 @@ impl LocalRuntime {
         if !super::jobs::is_job_id(id) {
             return Err(JobError::Missing);
         }
-        let mut member_node = self.member_node_for(id, &local.id);
-        match self
+        let target = match self
             .exec_json(json!({ "op": "job.status", "job": id }), RESPONSE_CAP)
             .await
         {
             Ok(answer) if answer["ok"] == true && answer["local"] == true => {
+                if !valid_job_record(&answer["record"], &local.id, id) { return Err(JobError::Unreadable); }
                 let record = scrub_job_record(answer["record"].clone());
                 self.note_settled(&record);
                 return Ok(record);
             }
             Ok(answer) if answer["ok"] == true => {
-                if let Some(found) = answer["memberNode"].as_str() {
-                    member_node = Some(found.to_owned());
-                }
+                answer["memberNode"].as_str().filter(|node| *node != local.id)
+                    .ok_or(JobError::Unreadable)?.to_owned()
             }
-            Ok(_) => {}
-            Err(()) if member_node.is_none() => return Err(JobError::Unavailable),
-            Err(()) => {}
-        }
-        let Some(target) = member_node else {
-            return Err(JobError::Missing);
+            Ok(answer) if answer["refused"] == "no_job" => return Err(JobError::Missing),
+            Ok(_) => return Err(JobError::Unreadable),
+            Err(()) => return Err(JobError::Unavailable),
         };
         let reply = match self
             .member_job_op(&target, "status", id, json!({ "job": id }), None, RESPONSE_CAP)
@@ -649,20 +612,18 @@ impl LocalRuntime {
                 return Err(error);
             }
         };
-        if !valid_member_record(&reply["record"], &target, id) {
+        if !valid_job_record(&reply["record"], &target, id) {
             return Err(JobError::Unreadable);
         }
         let clean = scrub_job_record(reply["record"].clone());
+        self.persist_member(&clean, true).await?;
         self.note_settled(&clean);
-        self.remember_member_job(&clean);
-        let _ = self
-            .exec_json(json!({ "op": "job.index", "record": clean }), CONTROL_CAP)
-            .await;
         Ok(clean)
     }
 
     async fn board_cancel(
         &self,
+        owner: &str,
         id: &str,
         by_id: &str,
         by_name: &str,
@@ -671,11 +632,11 @@ impl LocalRuntime {
         if !super::jobs::is_job_id(id) {
             return Err(JobError::Missing);
         }
-        let mut member_node = self.member_node_for(id, &local.id);
-        match self
+        let target = match self
             .exec_json(
                 json!({
                     "op": "job.cancel",
+                    "owner": owner,
                     "job": id,
                     "admin": { "id": by_id, "username": by_name },
                 }),
@@ -683,8 +644,9 @@ impl LocalRuntime {
             )
             .await
         {
-            Ok(answer) if answer["local"] == true => {
+            Ok(answer) if answer["local"] == true && owner == local.id => {
                 if answer["ok"] == true {
+                    if !valid_job_record(&answer["record"], &local.id, id) { return Err(JobError::Unreadable); }
                     let record = scrub_job_record(answer["record"].clone());
                     self.note_settled(&record);
                     return Ok(record);
@@ -700,16 +662,12 @@ impl LocalRuntime {
                 };
             }
             Ok(answer) if answer["ok"] == true => {
-                if let Some(found) = answer["memberNode"].as_str() {
-                    member_node = Some(found.to_owned());
-                }
+                answer["memberNode"].as_str().filter(|node| *node != local.id && *node == owner)
+                    .ok_or(JobError::Unreadable)?.to_owned()
             }
-            Ok(_) => {}
-            Err(()) if member_node.is_none() => return Err(JobError::Unavailable),
-            Err(()) => {}
-        }
-        let Some(target) = member_node else {
-            return Err(JobError::Missing);
+            Ok(answer) if answer["refused"] == "no_job" => return Err(JobError::Missing),
+            Ok(_) => return Err(JobError::Unreadable),
+            Err(()) => return Err(JobError::Unavailable),
         };
         let reply = self
             .member_job_op(
@@ -721,32 +679,29 @@ impl LocalRuntime {
                 RESPONSE_CAP,
             )
             .await?;
-        if !valid_member_record(&reply["record"], &target, id) {
+        if !valid_job_record(&reply["record"], &target, id) {
             return Err(JobError::Unreadable);
         }
         let clean = scrub_job_record(reply["record"].clone());
+        self.persist_member(&clean, true).await?;
         self.note_settled(&clean);
-        self.remember_member_job(&clean);
-        let _ = self
-            .exec_json(json!({ "op": "job.index", "record": clean }), CONTROL_CAP)
-            .await;
         Ok(clean)
     }
 
-    async fn board_log(&self, id: &str, from: usize) -> Result<LogChunk, JobError> {
+    async fn board_log(&self, owner: &str, id: &str, from: usize) -> Result<LogChunk, JobError> {
         let local = self.ready()?;
         if !super::jobs::is_job_id(id) {
             return Err(JobError::Missing);
         }
-        let mut member_node = self.member_node_for(id, &local.id);
-        match self
+        let target = match self
             .exec_json(
-                json!({ "op": "job.log", "job": id, "from": from }),
+                json!({ "op": "job.log", "owner": owner, "job": id, "from": from }),
                 LOG_RESPONSE_CAP,
             )
             .await
         {
-            Ok(answer) if answer["ok"] == true && answer["local"] == true => {
+            Ok(answer) if answer["ok"] == true && answer["local"] == true && owner == local.id => {
+                if answer["node"] != owner || answer["job"] != id { return Err(JobError::Unreadable); }
                 let ended = answer["ended"].as_bool().unwrap_or(false);
                 if ended {
                     self.locks
@@ -766,29 +721,22 @@ impl LocalRuntime {
                 return Ok(LogChunk { lines, ended });
             }
             Ok(answer) if answer["ok"] == true => {
-                if let Some(found) = answer["memberNode"].as_str() {
-                    member_node = Some(found.to_owned());
-                }
+                answer["memberNode"].as_str().filter(|node| *node != local.id && *node == owner)
+                    .ok_or(JobError::Unreadable)?.to_owned()
             }
-            Ok(_) => {}
-            Err(()) if member_node.is_none() => return Err(JobError::Unavailable),
-            Err(()) => {}
-        }
-        let Some(target) = member_node else {
-            return Err(JobError::Missing);
+            Ok(answer) if answer["refused"] == "no_job" => return Err(JobError::Missing),
+            Ok(_) => return Err(JobError::Unreadable),
+            Err(()) => return Err(JobError::Unavailable),
         };
         let status_reply = self
             .member_job_op(&target, "status", id, json!({ "job": id }), None, RESPONSE_CAP)
             .await?;
-        if !valid_member_record(&status_reply["record"], &target, id) {
+        if !valid_job_record(&status_reply["record"], &target, id) {
             return Err(JobError::Unreadable);
         }
         let clean = scrub_job_record(status_reply["record"].clone());
+        self.persist_member(&clean, true).await?;
         self.note_settled(&clean);
-        self.remember_member_job(&clean);
-        let _ = self
-            .exec_json(json!({ "op": "job.index", "record": clean }), CONTROL_CAP)
-            .await;
         let ended = clean
             .get("state")
             .and_then(Value::as_str)
@@ -803,6 +751,9 @@ impl LocalRuntime {
                 LOG_RESPONSE_CAP,
             )
             .await?;
+        if log_reply["node"] != target || log_reply["job"] != id {
+            return Err(JobError::Unreadable);
+        }
         let text = log_reply["text"].as_str().ok_or(JobError::Unreadable)?;
         let all: Vec<String> = text.lines().map(str::to_owned).collect();
         let start = if from <= all.len() { from } else { 0 };
@@ -813,7 +764,7 @@ impl LocalRuntime {
     }
 }
 
-fn valid_member_record(record: &Value, expected_node: &str, expected_id: &str) -> bool {
+fn valid_job_record(record: &Value, expected_node: &str, expected_id: &str) -> bool {
     record.is_object()
         && record.get("id").and_then(Value::as_str) == Some(expected_id)
         && record.get("node").and_then(Value::as_str) == Some(expected_node)
@@ -980,7 +931,7 @@ esac
             assert_eq!(parts.fleet.nodes()[0].id, id);
             let request = RunRequest {
                 node: id.into(), action: "labs.list".into(), inputs: json!({}),
-                risk: "read".into(), job: false, admin_id: "sample".into(), admin_name: "sample".into(),
+                risk: "read".into(), job: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
             };
             assert!(matches!(parts.runner.run(request.clone()).await, RunAnswer::Done { result } if result["ok"] == true));
             let remote = RunRequest { node: "22222222-2222-4222-8222-222222222222".into(), ..request.clone() };
@@ -1017,8 +968,13 @@ esac
             let admin = bin.join("ragon-admin");
             let ssh = bin.join("fixture-ssh");
             std::fs::write(&admin, format!(r#"#!/bin/sh
-[ "$*" = "node admin-hop" ] || exit 1
 request=$(cat)
+if [ "$*" = "admin-exec" ]; then
+  case "$request" in
+    *'"op":"job.index"'*) printf '%s\n' '{{"ok":true,"entry":{{"node":"{member}","id":"0123456789abcdef"}}}}'; exit 0 ;;
+  esac
+fi
+[ "$*" = "node admin-hop" ] || exit 1
 case "$request" in
   *'"node":"{member}"'*'"op":"resolve"'*) printf '%s\n' '["{}"]' ;;
   *'"iss":"ragon-primary"'*'"node":"{member}"'*'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
@@ -1034,7 +990,7 @@ esac
 case "$1:$request" in
   admin-action:*'"action":"labs.list"'*) printf '%s\n' '{"ok":true,"summary":"member replied"}' ;;
   admin-action:*'"action":"dashboard.summary"'*) printf '%s\n' '{"ok":false,"refused":"update_node","summary":"This node runs 0.9.9; update it to use this page."}' ;;
-  'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef"}' ;;
+  'admin-job start:'*'"action":"server.stop"'*) printf '%s\n' '{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"22222222-2222-4222-8222-222222222222"}}' ;;
   *) exit 3 ;;
 esac
 "#)?;
@@ -1053,7 +1009,7 @@ esac
 
             let request = RunRequest {
                 node: member.into(), action: "labs.list".into(), inputs: json!({}),
-                risk: "read".into(), job: false, admin_id: "sample".into(), admin_name: "sample".into(),
+                risk: "read".into(), job: false, request_key: String::new(), admin_id: "sample".into(), admin_name: "sample".into(),
             };
             assert!(matches!(parts.runner.run(request.clone()).await, RunAnswer::Done { result } if result["summary"] == "member replied"));
 

@@ -328,6 +328,8 @@ struct Board {
 }
 
 impl JobBoard for Board {
+    fn recovers_group_locks(&self) -> bool { true }
+
     fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, JobError>> {
         let down = *self.down.lock().unwrap();
         let node = node.map(str::to_string);
@@ -338,20 +340,23 @@ impl JobBoard for Board {
         let found = self.entries.lock().unwrap().iter().find(|e| e["id"] == id).cloned();
         Box::pin(async move { found.ok_or(JobError::Missing) })
     }
-    fn cancel(&self, id: &str, by_id: &str, by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, JobError>> {
+    fn cancel(&self, node: &str, id: &str, by_id: &str, by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, JobError>> {
         if let Some(reason) = self.refuse_cancel.lock().unwrap().clone() {
             return Box::pin(async move { Err(JobError::Refused(reason)) });
         }
         self.cancelled.lock().unwrap().push((id.to_string(), by_id.to_string(), by_name.to_string()));
         let state = self.cancel_state.lock().unwrap().clone().unwrap_or_else(|| "cancelled".into());
         let mut entries = self.entries.lock().unwrap();
-        let found = entries.iter_mut().find(|e| e["id"] == id).map(|e| {
+        let found = entries.iter_mut().find(|e| e["id"] == id && e["node"] == node).map(|e| {
             e["state"] = json!(state);
             e.clone()
         });
         Box::pin(async move { found.ok_or(JobError::Missing) })
     }
-    fn log(&self, id: &str, from: usize) -> ragon_web_server::admin::Boxed<Result<LogChunk, JobError>> {
+    fn log(&self, node: &str, id: &str, from: usize) -> ragon_web_server::admin::Boxed<Result<LogChunk, JobError>> {
+        if !self.entries.lock().unwrap().iter().any(|e| e["id"] == id && e["node"] == node) {
+            return Box::pin(async { Err(JobError::Missing) });
+        }
         let found = self.logs.lock().unwrap().get(id).cloned();
         Box::pin(async move {
             let (lines, ended) = found.ok_or(JobError::Missing)?;
@@ -635,6 +640,17 @@ fn put_log(board: &Board, job: &str, lines: &[&str], ended: bool) {
 }
 
 #[tokio::test]
+async fn a_log_ticket_cannot_follow_an_id_rebound_to_another_node() {
+    let (env, board) = with_board("log-owner").await;
+    let port = serve(&env).await;
+    let ticket = ticket_for(&env, ANA, JOB1).await;
+    board.entries.lock().unwrap().iter_mut().find(|job| job["id"] == JOB1).unwrap()["node"] = json!(N2);
+    put_log(&board, JOB1, &["another member's log"], true);
+    let mut socket = open(port, JOB1, &format!("ticket={ticket}"), Some(OWN)).await.unwrap();
+    assert!(lines(&mut socket).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_ticket_opens_the_log_once_and_a_page_resumes_from_the_last_line_it_has() {
     let (env, board) = with_board("log").await;
     put_log(&board, JOB1, &["one", "two", "three"], true);
@@ -867,7 +883,13 @@ if op == "job.start":
     save_idx(items)
     shown = dict(rec)
     shown["result"] = {{"ok": True, "summary": "running"}}
+    (store / req["requestKey"]).write_text(jid)
+    if n == 1:
+        sys.exit(1)
     print(json.dumps({{"ok": True, "job": jid, "record": shown}}))
+elif op == "job.receipt":
+    receipt = store / req["requestKey"]
+    print(json.dumps({{"ok": True, "node": req["node"], "job": receipt.read_text() if receipt.exists() else None}}))
 elif op == "job.status":
     p = store / f"{{req['job']}}.json"
     if not p.exists():
@@ -886,7 +908,7 @@ elif op == "job.log":
         lines = (store / f"{{req['job']}}.log").read_text().splitlines()
         fr = req.get("from", 0)
         ended = rec["state"] in ("done", "failed", "cancelled", "interrupted")
-        print(json.dumps({{"ok": True, "local": True, "lines": lines[fr:], "ended": ended}}))
+        print(json.dumps({{"ok": True, "local": True, "node": rec["node"], "job": rec["id"], "lines": lines[fr:], "ended": ended}}))
 elif op == "job.list":
     items = []
     for i in load_idx():
@@ -957,6 +979,12 @@ else:
     assert!(!started_raw.contains(planted_secret));
 
     // Repeated nonce returns cached answer without starting a second job.
+    let fresh = crate::env("prod-local-replay", true, &[]).await;
+    ragon_web_server::admin::runtime::install(&fresh.server, &home);
+    let restored = send(&fresh, &Spec::post("run", body.clone())).await;
+    assert_eq!(restored.0, StatusCode::OK);
+    assert_eq!(json_of(&restored.1)["job"], job_id);
+    assert_eq!(std::fs::read_to_string(store.join("seq")).unwrap(), "1");
     let replay = send(&env, &Spec::post("run", body)).await;
     assert_eq!((replay.0, json_of(&replay.1)["job"].as_str()), (StatusCode::OK, Some(job_id.as_str())));
 
@@ -1079,6 +1107,9 @@ if sys.argv[1:] == ["admin-exec"]:
     items = json.loads(idx_path.read_text()) if idx_path.exists() else []
     op = req.get("op")
     if op == "job.index":
+        if (store / "mode").read_text().strip() == "index-failure":
+            print(json.dumps({{"ok": False}}))
+            sys.exit(0)
         rec = req["record"]
         proj = {{k: rec.get(k) for k in ("id", "node", "action", "admin", "started", "ended", "state")}}
         items = [i for i in items if (i["node"], i["id"]) != (proj["node"], proj["id"])]
@@ -1135,7 +1166,14 @@ mode = (store / "mode").read_text().strip()
 
 if op == "admin-job start":
     assert claims["op"] == "admin-job.start" and claims["sub"] == "u1" and claims["name"] == "ana"
-    print(json.dumps({{"ok": True, "job": jid}}))
+    print(json.dumps({{"ok": True, "job": jid, "record": {{"node": {n2:?}, "id": jid}}}}))
+elif op == f"admin-job log {{jid}}":
+    assert claims["op"] == "admin-job.log" and env["inputs"] == {{"job": jid, "offset": 0}}
+    print(json.dumps({{"ok": True, "job": jid, "node": {n2:?}, "text": "finished", "offset": 8}}))
+elif op == f"admin-job cancel {{jid}}":
+    assert claims["op"] == "admin-job.cancel" and claims["sub"] == env["admin"]["id"] == "u1"
+    assert env["inputs"] == {{"job": jid}}
+    print(json.dumps({{"ok": True, "record": {{"id": jid, "node": {n2:?}, "action": "server.stop", "state": "running"}}}}))
 elif op == f"admin-job status {{jid}}":
     assert claims["op"] == "admin-job.status" and claims["act"] == "admin-job.status"
     assert env["inputs"] == {{"job": jid}}
@@ -1168,12 +1206,24 @@ else:
 
     ragon_web_server::admin::runtime::install(&env.server, &home);
 
+    let group = send(&env, &Spec::post("run", move_body(12))).await;
+    assert_eq!(group.0, StatusCode::NOT_IMPLEMENTED);
+    assert!(lock_of(&env, N1).await.is_null());
+    assert!(lock_of(&env, N2).await.is_null());
+
+    std::fs::write(&mode_file, "index-failure").unwrap();
+    let failed = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 8))).await;
+    assert_eq!(failed.0, StatusCode::BAD_GATEWAY);
+    assert!(json_of(&failed.1).get("job").is_none());
+    std::fs::write(&mode_file, "running").unwrap();
     let (status, started_raw) = send(&env, &Spec::post("run", run_body(N2, "server.stop", json!({}), 1))).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{started_raw}");
     let job_id = json_of(&started_raw)["job"].as_str().unwrap().to_string();
     assert_eq!(job_id, "abcdef0123456789");
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop", "member lock is held until terminal state");
 
+    // Replace the runtime to discard all process-local routing state.
+    ragon_web_server::admin::runtime::install(&env.server, &home);
     // Offline member marks job `unknown` in list and keeps lock held.
     std::fs::write(&mode_file, "offline").unwrap();
     let (_, list_raw) = send(&env, &Spec::get("jobs")).await;
@@ -1185,6 +1235,12 @@ else:
     assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::BAD_GATEWAY);
     assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
 
+    std::fs::write(&mode_file, "running").unwrap();
+    let cancel = send(&env, &Spec::post("cancel", json!({ "job": job_id, "nonce": uuid(14) }))).await;
+    assert_eq!(cancel.0, StatusCode::OK, "{}", cancel.1);
+    assert_eq!(json_of(&cancel.1)["state"], "running");
+    assert_eq!(lock_of(&env, N2).await["action"], "server.stop");
+
     // Authentic member `done` status strips `once` and releases N2's lock.
     std::fs::write(&mode_file, "done").unwrap();
     let (done_status, done_raw) = send(&env, &Spec::get(&format!("job?job={job_id}"))).await;
@@ -1193,4 +1249,12 @@ else:
     assert_eq!(done_job["state"], "done");
     assert!(done_job["result"].get("once").is_none());
     assert!(lock_of(&env, N2).await.is_null(), "member terminal state releases the lock");
+    let port = serve(&env).await;
+    let ticket = ticket_for(&env, ANA, &job_id).await;
+    let mut socket = open(port, &job_id, &format!("ticket={ticket}"), Some(OWN)).await.unwrap();
+    assert_eq!(lines(&mut socket).await, ["finished"]);
+    std::fs::write(store.join("index.json"), "[]").unwrap();
+    let (_, pruned) = send(&env, &Spec::get("jobs")).await;
+    assert_eq!(json_of(&pruned)["jobs"], json!([]));
+    assert_eq!(send(&env, &Spec::get(&format!("job?job={job_id}"))).await.0, StatusCode::NOT_FOUND);
 }

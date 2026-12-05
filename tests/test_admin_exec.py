@@ -584,6 +584,10 @@ def test_t15_invalid_labs_config_fails_closed_and_is_not_overwritten(monkeypatch
 
 
 def _exec_json(payload: dict) -> dict:
+    import secrets
+
+    if payload.get("op") == "job.start" and "requestKey" not in payload:
+        payload = {**payload, "requestKey": secrets.token_hex(32)}
     sink = io.StringIO()
     assert AdminRunner.main(io.StringIO(json.dumps(payload)), sink) == 0
     return json.loads(sink.getvalue())
@@ -646,6 +650,8 @@ def test_local_job_dispatch_runs_cli_worker_scrubs_secrets_and_releases_lock(mon
 
     def fake_download(inputs):
         print(f"downloading with {inputs.get('hfToken')} and {planted_once}")
+        # A reader while the handler is still running must see none of its raw output.
+        assert _exec_json({"op": "job.log", "job": job_id})["lines"] == []
         AdminRunner.emit_once("token", planted_once)
         return {
             "ok": True,
@@ -706,7 +712,7 @@ def test_local_job_dispatch_runs_cli_worker_scrubs_secrets_and_releases_lock(mon
 
     log = _exec_json({"op": "job.log", "job": job_id, "from": 0})
     assert log["ok"] is True and log["ended"] is True
-    assert log["lines"] == ["downloading with <secret> and <secret>"]
+    assert log["lines"] == []
     for secret in (planted_in, planted_once):
         assert secret not in json.dumps(record)
         assert secret not in "\n".join(log["lines"])
@@ -827,3 +833,108 @@ def test_local_job_cancel_holds_lock_while_stopping_then_releases(monkeypatch):
     states[unit] = "inactive"
     settled = _exec_json({"op": "job.status", "job": job_id})
     assert settled["ok"] is True and settled["record"]["state"] == "cancelled"
+
+
+def test_raising_result_handler_discards_raw_output_and_failure(monkeypatch):
+    import os
+
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, _ = _fake_job_units(monkeypatch, Path.home())
+    job = _exec_json(
+        {
+            "op": "job.start",
+            "action": "server.stop",
+            "node": node,
+            "admin": {"id": "a", "username": "admin"},
+        }
+    )["job"]
+
+    def fails(inputs):
+        os.write(2, b"private output before registration\n")
+        assert AdminJobs.read_log(job)[0] == ""
+        AdminRunner.emit_once("code", "private code")
+        raise ValueError("private failure text")
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, "server.stop", fails)
+    assert AdminRunner.execute_job(job) == 1
+    record = AdminJobs.read(job)
+    assert record["state"] == "failed"
+    assert record["result"] == {"ok": False}
+    assert "private" not in json.dumps(record)
+    assert AdminJobs.read_log(job)[0] == ""
+
+
+def test_local_start_replay_survives_lost_ack_and_history_pruning(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    request = {
+        "op": "job.start",
+        "node": node,
+        "requestKey": "a" * 64,
+        "action": "server.stop",
+        "inputs": {},
+        "admin": {"id": "u1", "username": "admin"},
+    }
+    unbound = {key: value for key, value in request.items() if key != "requestKey"}
+    assert AdminRunner.run(unbound)["refused"] == "request"
+    assert AdminJobs.records() == []
+    original = AdminJobs.systemctl
+    observed = []
+
+    def systemctl(cls, args):
+        if args[0] == "start":
+            observed.append(AdminRunner.run({**request, "op": "job.receipt"})["job"])
+        return original(args)
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(systemctl))
+    job = _exec_json(request)["job"]
+    assert observed == [job]
+    assert _exec_json(request)["job"] == job
+    AdminJobs.finish(job, "done")
+    assert _exec_json(request)["job"] == job
+    monkeypatch.setattr("dreamference.admin.jobs.KEEP_JOBS", 0)
+    assert AdminJobs.prune() == [job]
+    assert _exec_json(request)["job"] == job
+    assert sum(args[0] == "start" for args in calls) == 1
+
+
+def test_ambiguous_job_bindings_refuse_reads_and_mutations(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    node, _, calls = _fake_job_units(monkeypatch, Path.home())
+    admin = {"id": "u1", "username": "admin"}
+    job = _exec_json({"op": "job.start", "node": node, "action": "server.stop", "admin": admin})[
+        "job"
+    ]
+    record = AdminJobs.read(job)
+    with pytest.raises(ValueError, match="ambiguous"):
+        AdminJobs.index_record({**record, "node": "another-node"})
+    path = AdminJobs.index_path()
+    original = json.loads(path.read_text())
+    original["jobs"].append({**original["jobs"][0], "node": "another-node"})
+    path.write_text(json.dumps(original))
+    before = path.read_bytes()
+    for op in ("job.status", "job.log", "job.cancel", "job.list"):
+        answer = _exec_json({"op": op, "job": job, "admin": admin})
+        assert answer["ok"] is False
+    assert AdminJobs.read(job) == record
+    assert path.read_bytes() == before
+    assert all(call[0] != "stop" for call in calls)
+
+
+def test_two_member_routes_with_the_same_id_fail_closed_after_restart(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    _fake_job_units(monkeypatch, Path.home())
+    job = "1234567890abcdef"
+    path = AdminJobs.index_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = [{"id": job, "node": owner, "state": "running"} for owner in ("member-a", "member-b")]
+    path.write_text(json.dumps({"jobs": entries}))
+    before = path.read_bytes()
+    admin = {"id": "u1", "username": "admin"}
+    for op in ("job.status", "job.cancel", "job.log"):
+        assert _exec_json({"op": op, "job": job, "admin": admin})["refused"] == "ownership"
+    assert path.read_bytes() == before

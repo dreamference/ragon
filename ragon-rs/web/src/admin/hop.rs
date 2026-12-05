@@ -200,7 +200,8 @@ impl Hop {
                 RunAnswer::Done { result: value }
             }
             Some(Reply::Result(value)) if request.job => match value["job"].as_str() {
-                Some(job) if value["ok"] == true && super::jobs::is_job_id(job) => {
+                Some(job) if value["ok"] == true && super::jobs::is_job_id(job)
+                    && value["record"]["node"] == request.node && value["record"]["id"] == job => {
                     RunAnswer::Started { job: job.to_string(), member: true }
                 }
                 _ => RunAnswer::Failed { reason: text("hop.garbled", &name) },
@@ -277,6 +278,7 @@ mod tests {
             inputs: json!({"b": 1, "a": [true, "x"]}),
             risk: "read".into(),
             job,
+            request_key: String::new(),
             admin_id: "u1".into(),
             admin_name: "ann".into(),
         }
@@ -323,7 +325,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_start_answers_the_job_id_and_an_old_node_answers_update() {
-        let (hop1, _, transport) = hop(Arc::new(Here), r#"{"ok":true,"job":"0123456789abcdef"}"#);
+        let reply = r#"{"ok":true,"job":"0123456789abcdef","record":{"id":"0123456789abcdef","node":"other"}}"#;
+        let (wrong_owner, _, _) = hop(Arc::new(Here), reply);
+        assert!(matches!(wrong_owner.run(request(true)).await, RunAnswer::Failed { .. }));
+        let (hop1, _, transport) = hop(Arc::new(Here), r#"{"ok":true,"job":"0123456789abcdef","record":{"node":"member","id":"0123456789abcdef"}}"#);
         assert!(matches!(hop1.run(request(true)).await, RunAnswer::Started { ref job, member: true } if job == "0123456789abcdef"));
         assert_eq!(transport.1.lock().unwrap()[0].0, "admin-job start");
         let (hop2, _, _) = hop(

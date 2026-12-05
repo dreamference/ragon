@@ -703,7 +703,7 @@ async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -
         return bad();
     }
     let request = RunRequest {
-        node, action: list, inputs, risk: effective.risk, job: false,
+        node, action: list, inputs, risk: effective.risk, job: false, request_key: String::new(),
         admin_id: caller.user_id.clone(), admin_name: caller.username.clone(),
     };
     match parts.runner.run(request).await {
@@ -807,7 +807,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     // A move of the primary holds every node's lock until its job ends (§4.5, §5.2). Only a board
     // that reads member jobs to their end can see that end, so without one the move is not started
     // at all: nothing is sent and no lock is taken (row A30-F2 wires its caller and that board).
-    if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().tracks_member_jobs() {
+    if risk != "read" && lock::group_wide(&action, &inputs) && !admin.jobs.board().recovers_group_locks() {
         return refuse(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, "group lock needs a job board", json!({}));
     }
     // A repeated nonce does not run the action again. Its cached answer omits once-only output.
@@ -816,6 +816,12 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         lock::Claim::Answered(first) => return answer(StatusCode::OK, first),
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
+    }
+    let request_key = crate::auth::sha256_hex(&json!([caller.user_id, nonce]).to_string());
+    if effective.root == "none" && (effective.long || effective.cuts)
+        && let Some(job) = parts.runner.local_receipt(&node, &request_key).await
+    {
+        return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));
     }
     let mut stepped = false;
     if needs_step_up {
@@ -884,7 +890,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
-    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    let request = RunRequest { node: node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let outcome = if action.starts_with("admin.key.") {
         key_actions::run(server, caller, headers, &action, &inputs).await
     } else {
