@@ -158,7 +158,8 @@ fn http_error(error: reqwest::Error) -> anyhow::Error {
 /// The client cannot be built or the node's certificate changed since it was pinned.
 pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let gate = gate.trim_end_matches('/').to_string();
-    let base = || reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
+    let route = crate::destination::require_direct(&gate, codex_home)?;
+    let base = || route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
     let mut info = None;
     let mut ca_pem: Option<Vec<u8>> = None;
     let mut verified_node_id = None;
