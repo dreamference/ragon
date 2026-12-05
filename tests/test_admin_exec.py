@@ -1901,3 +1901,273 @@ def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
     )
     assert busy_job["ok"] is False
     assert busy_job["refused"] == "busy"
+
+
+def test_forge_structured_reads_scrub_secrets_and_preserve_password_and_platform_gates(monkeypatch):
+    from dreamference.forge.forge_container import ForgeContainer
+    from dreamference.forge.forge_github_mirror import ForgeGithubMirror
+    from dreamference.forge.forge_repositories import ForgeRepositories
+    from dreamference.forge.forge_service import ForgeService
+    from dreamference.forge.forge_settings import ForgeSettings
+    from dreamference.forge.forge_storage import ForgeStorage
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.node.node_settings import NodeSettings
+
+    planted = {
+        "owner-password": "forge-owner-secret-value-111",
+        "admin-password": "forge-admin-secret-value-222",
+        "admin-token": "a" * 40,
+        "mirror-token": "b" * 40,
+        "oauth-client-secret": "forge-oauth-secret-value-333",
+    }
+    for name, secret in planted.items():
+        ForgeSettings.write_secret(name, secret)
+    ForgeSettings.set_enabled(True)
+    ForgeSettings.update_state(role="record")
+    NodeSettings.save(advertise=True, web=True)
+    ForgeGithubMirror.save_settings(True, "planted-github-account-secret")
+    ForgeSettings.write_secret(
+        "github-mirror-status.json",
+        json.dumps(
+            {
+                "at": 1_764_900_000,
+                "stopped": "token forge-mirror-hook-secret",
+                "repositories": {
+                    "owner/alpha": {"ok": False, "held": {"main": "added:1:secret"}},
+                },
+            }
+        ),
+    )
+    ForgeSettings.write_secret(
+        "backup-status.json",
+        json.dumps(
+            {
+                "at": 1_764_890_000,
+                "ok": False,
+                "set": "forge-20261205-063000",
+                "sent_to": ["node-b", "bad/secret-token"],
+                "error": "stderr leaked forge-backup-secret-444",
+            }
+        ),
+    )
+    data = ForgeSettings.data_dir()
+    (data / "git" / "owner" / "alpha.git").mkdir(parents=True)
+    (data / "git" / "owner" / "alpha.git" / "objects").write_bytes(b"x" * 2048)
+    (data / "log").mkdir(parents=True)
+    (data / "log" / "forgejo.log").write_bytes(b"y" * 512)
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-primary-1"))
+    monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "gx10-1a2b"))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeStorage, "free_gb", classmethod(lambda cls: 215.4))
+    monkeypatch.setattr(
+        ForgeRepositories,
+        "all",
+        classmethod(
+            lambda cls: [
+                {
+                    "full_name": "owner/alpha",
+                    "name": "alpha",
+                    "private": False,
+                    "archived": False,
+                    "mirror": False,
+                    "clone_url": "http://owner:forge-clone-secret@gx10-1a2b.local:3200/owner/alpha.git",
+                },
+                {
+                    "full_name": "owner/archive-pre-rewrite",
+                    "name": "archive-pre-rewrite",
+                    "private": True,
+                    "archived": True,
+                    "mirror": False,
+                },
+            ]
+        ),
+    )
+
+    status_out = AdminRunner.run(
+        {"action": "forge.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert status_out["ok"] is True
+    assert status_out["once"] == {}
+    fields = status_out["fields"]
+    assert fields["nodeId"] == "node-primary-1"
+    assert fields["host"] == "gx10-1a2b"
+    assert fields["webShared"] is True
+    assert fields["enabled"] is True
+    assert fields["role"] == "record"
+    assert fields["running"] is True
+    assert fields["ownerReady"] is True
+    assert fields["repositoryCount"] == 2
+    assert fields["repositories"] == [
+        {"name": "owner/alpha", "private": False, "archived": False, "mirror": False},
+        {"name": "owner/archive-pre-rewrite", "private": True, "archived": True, "mirror": False},
+    ]
+    assert fields["backup"] == {
+        "recorded": True,
+        "ok": False,
+        "at": 1_764_890_000,
+        "set": "forge-20261205-063000",
+        "sentTo": ["node-b"],
+        "errorCode": "failed",
+        "latestHeld": None,
+    }
+    assert fields["githubMirror"] == {
+        "enabled": True,
+        "at": 1_764_900_000,
+        "ok": False,
+        "stopped": True,
+        "failedCount": 1,
+        "heldCount": 1,
+    }
+
+    storage_out = AdminRunner.run(
+        {"action": "forge.storage", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert storage_out["ok"] is True
+    assert storage_out["once"] == {}
+    assert storage_out["fields"]["usage"]["repositories"] == 2048
+    assert storage_out["fields"]["usage"]["logs_artefacts"] == 512
+    assert storage_out["fields"]["freeGb"] == 215.4
+    assert storage_out["fields"]["backup"]["set"] == "forge-20261205-063000"
+
+    combined = json.dumps([status_out, storage_out])
+    for marker in [
+        *planted.values(),
+        "planted-github-account-secret",
+        "forge-mirror-hook-secret",
+        "forge-backup-secret-444",
+        "forge-clone-secret",
+        "bad/secret-token",
+    ]:
+        assert marker not in combined
+
+
+def test_forge_mirror_projection_password_gate_and_platform_refusals(monkeypatch):
+    from dreamference.forge.forge_backup import ForgeBackup
+    from dreamference.forge.forge_container import ForgeContainer
+    from dreamference.forge.forge_repositories import ForgeRepositories
+    from dreamference.forge.forge_service import ForgeService
+    from dreamference.forge.forge_settings import ForgeSettings
+
+    ForgeSettings.set_enabled(True)
+    ForgeSettings.update_state(role="mirror", record_name="gx10-1a2b")
+    received = ForgeBackup.received_dir() / "forge-20261204-063000"
+    received.mkdir(parents=True)
+    monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-b"))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeRepositories, "all", classmethod(lambda cls: []))
+
+    mirror_status = AdminRunner.run(
+        {"action": "forge.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert mirror_status["ok"] is True
+    assert mirror_status["fields"]["role"] == "mirror"
+    assert mirror_status["fields"]["recordName"] == "gx10-1a2b"
+    assert mirror_status["fields"]["githubMirror"] is None
+    assert mirror_status["fields"]["backup"]["latestHeld"] == "forge-20261204-063000"
+
+    # forge.password stays behind the one-time secret-output gate; non-Linux platforms refuse greyed.
+    pw_out = AdminRunner.run(
+        {"action": "forge.password", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert pw_out["ok"] is False and pw_out.get("greyed") is True
+    for non_linux in ("darwin", "win32"):
+        for act in ("forge.status", "forge.storage", "forge.on", "forge.off"):
+            refused = AdminRunner.run(
+                {"action": act, "inputs": {}}, platform=non_linux, airgapped=False
+            )
+            assert refused["ok"] is False and refused.get("greyed") is True
+
+
+def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.forge.forge_container import ForgeContainer
+    from dreamference.forge.forge_service import ForgeService
+    from dreamference.forge.forge_settings import ForgeSettings
+
+    node_id, _states, _ = _fake_job_units(monkeypatch, Path.home())
+    admin = {"id": "u1", "username": "ana"}
+
+    # Platform refusal on job.start creates no job record.
+    mac_refused = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "forge.on",
+            "inputs": {},
+            "admin": admin,
+        },
+        platform="darwin",
+        airgapped=False,
+    )
+    assert mac_refused["ok"] is False and mac_refused.get("greyed") is True
+    assert _exec_json({"op": "job.list", "node": node_id})["jobs"] == []
+
+    seen_show_password: list[bool] = []
+    running = [False]
+
+    def fake_on(cls, show_password: bool = True) -> int:
+        seen_show_password.append(show_password)
+        ForgeSettings.set_enabled(True)
+        ForgeSettings.update_state(role="record")
+        ForgeSettings.write_secret("owner-password", "newly-minted-forge-secret-999")
+        print("raw output with newly-minted-forge-secret-999")
+        running[0] = True
+        return 0
+
+    def fake_off(cls) -> int:
+        ForgeSettings.set_enabled(False)
+        print("raw stop output newly-minted-forge-secret-999")
+        running[0] = False
+        return 0
+
+    monkeypatch.setattr(ForgeService, "on", classmethod(fake_on))
+    monkeypatch.setattr(ForgeService, "off", classmethod(fake_off))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: running[0]))
+
+    on_start = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "forge.on",
+            "inputs": {},
+            "admin": admin,
+            "requestKey": "b" * 64,
+        }
+    )
+    assert on_start["ok"] is True
+    on_job = on_start["job"]
+    assert AdminRunner.execute_job(on_job) == 0
+    assert seen_show_password == [False]
+    on_record = AdminJobs.read(on_job)
+    assert on_record is not None and on_record["state"] == "done"
+    assert on_record["result"] == {
+        "ok": True,
+        "summary": "Forge is on.",
+        "fields": {"state": "on", "enabled": True, "running": True, "role": "record"},
+    }
+    assert AdminJobs.read_log(on_job)[0] == ""
+    assert "newly-minted-forge-secret-999" not in json.dumps(on_record)
+
+    off_start = _exec_json(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "forge.off",
+            "inputs": {},
+            "admin": admin,
+            "requestKey": "c" * 64,
+        }
+    )
+    assert off_start["ok"] is True
+    off_job = off_start["job"]
+    assert AdminRunner.execute_job(off_job) == 0
+    off_record = AdminJobs.read(off_job)
+    assert off_record is not None and off_record["state"] == "done"
+    assert off_record["result"] == {
+        "ok": True,
+        "summary": "Forge is off.",
+        "fields": {"state": "off", "enabled": False, "running": False, "role": "record"},
+    }
+    assert AdminJobs.read_log(off_job)[0] == ""
+    assert "newly-minted-forge-secret-999" not in json.dumps(off_record)

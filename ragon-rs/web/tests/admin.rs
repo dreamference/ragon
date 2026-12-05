@@ -1448,3 +1448,117 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     }
     assert_eq!(runs(&env), 0);
 }
+
+#[tokio::test]
+async fn forge_status_projects_selected_node_link_and_refuses_unauthorized_or_unavailable() {
+    let env = env("forge-a52", true, &["studio.local"]).await;
+    env.server.admin.set_parts(|parts| {
+        parts.keys = Arc::new(KeySet(vec![("forge-reader", "forge.status")]));
+    });
+    env.users.lock().unwrap().insert(
+        "rgn-forge-key".into(),
+        json!({ "user_id": "u1", "username": "ana", "role": "admin", "admin_key": true, "key_name": "forge-reader" }),
+    );
+    let (_desk_id, desk_secret) = auth::add_device(&env.server.config.state_dir, "desk").unwrap();
+    let control_cookie: &'static str = Box::leak(format!("{}={desk_secret}", auth::DEVICE_COOKIE).into_boxed_str());
+    let (watch_id, watch_secret) = auth::add_device(&env.server.config.state_dir, "viewer").unwrap();
+    auth::set_scope(&env.server.config.state_dir, &watch_id, auth::Scope::Watch).unwrap();
+    let watch_cookie: &'static str = Box::leak(format!("{}={watch_secret}", auth::DEVICE_COOKIE).into_boxed_str());
+
+    // Primary selected in web host with control cookie: projects clean primary URL and overwrites untrusted adminUrl.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Forge on (record)",
+            "fields": {
+                "nodeId": N1,
+                "host": "studio",
+                "webPort": 3100,
+                "webShared": true,
+                "enabled": true,
+                "running": true,
+                "role": "record",
+                "ownerReady": true,
+                "adminUrl": "http://owner:planted-secret@evil.example/forge/"
+            }
+        }),
+    };
+    let mut primary_web = Spec::post("run", run_body(N1, "forge.status", json!({}), 1));
+    primary_web.headers.push(("cookie", control_cookie));
+    let (status, body) = send(&env, &primary_web).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("planted-secret") && !body.contains("evil.example"));
+    assert_eq!(json_of(&body)["result"]["fields"]["adminUrl"], json!("http://127.0.0.1:3100/forge/"));
+
+    // Watch-scoped device is refused 403 at the guard; cookie-less or overlay replay re-evaluates live authorization and refuses.
+    let mut replay_watch = Spec::post("run", run_body(N1, "forge.status", json!({}), 1));
+    replay_watch.headers.push(("cookie", watch_cookie));
+    let (watch_status, watch_body) = send(&env, &replay_watch).await;
+    assert_eq!(watch_status, StatusCode::FORBIDDEN);
+    assert!(!watch_body.contains("/forge/"));
+
+    let replay_no_cookie = Spec::post("run", run_body(N1, "forge.status", json!({}), 1));
+    let (no_cookie_status, no_cookie_body) = send(&env, &replay_no_cookie).await;
+    assert_eq!(no_cookie_status, StatusCode::OK);
+    assert!(json_of(&no_cookie_body)["result"]["fields"]["adminUrl"].is_null());
+    assert_eq!(json_of(&no_cookie_body)["result"]["fields"]["linkRefused"], json!("unauthorized"));
+
+    let mut replay_overlay = Spec::post("run", run_body(N1, "forge.status", json!({}), 1)).from("100.101.102.103");
+    replay_overlay.headers.push(("cookie", control_cookie));
+    let (_, overlay_body) = send(&env, &replay_overlay).await;
+    assert!(json_of(&overlay_body)["result"]["fields"]["adminUrl"].is_null());
+    assert_eq!(json_of(&overlay_body)["result"]["fields"]["linkRefused"], json!("unauthorized"));
+
+    // Member selected from desktop (`app://-`): projects distinct member `.local` destination.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Forge on (mirror)",
+            "fields": {
+                "nodeId": N2,
+                "host": "attic",
+                "webPort": 3100,
+                "webShared": true,
+                "enabled": true,
+                "running": true,
+                "role": "mirror",
+                "ownerReady": true
+            }
+        }),
+    };
+    let mut member_desktop = Spec::post("run", run_body(N2, "forge.status", json!({}), 2));
+    member_desktop.origin = Some("app://-");
+    let (status, member_body) = send(&env, &member_desktop).await;
+    assert_eq!(status, StatusCode::OK, "{member_body}");
+    assert_eq!(json_of(&member_body)["result"]["fields"]["adminUrl"], json!("http://attic.local:3100/forge/"));
+
+    // Scoped admin API key gets status metadata without an interactive Forge link.
+    let key_req = Spec::post("run", run_body(N2, "forge.status", json!({}), 3)).as_token("rgn-forge-key");
+    let (status, key_body) = send(&env, &key_req).await;
+    assert_eq!(status, StatusCode::OK, "{key_body}");
+    assert!(json_of(&key_body)["result"]["fields"]["adminUrl"].is_null());
+    assert_eq!(json_of(&key_body)["result"]["fields"]["linkRefused"], json!("unauthorized"));
+
+    // Member with webShared=false or Forge stopped refuses destination as unavailable.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Forge on (mirror)",
+            "fields": {
+                "nodeId": N2,
+                "host": "attic",
+                "webPort": 3100,
+                "webShared": false,
+                "enabled": true,
+                "running": true,
+                "role": "mirror",
+                "ownerReady": true
+            }
+        }),
+    };
+    let mut member_loopback_only = Spec::post("run", run_body(N2, "forge.status", json!({}), 4));
+    member_loopback_only.origin = Some("app://-");
+    let (_, unavail_body) = send(&env, &member_loopback_only).await;
+    assert!(json_of(&unavail_body)["result"]["fields"]["adminUrl"].is_null());
+    assert_eq!(json_of(&unavail_body)["result"]["fields"]["linkRefused"], json!("unavailable"));
+}

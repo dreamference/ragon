@@ -967,6 +967,63 @@ fn decorate_once(action: &str, headers: &HeaderMap, mut once: Value) -> Value {
     once
 }
 
+fn project_forge_status(
+    server: &Server,
+    caller: &Caller,
+    headers: &HeaderMap,
+    node: &str,
+    response: &mut Value,
+) {
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(fields) = response
+        .get_mut("result")
+        .and_then(|result| result.get_mut("fields"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let parts = server.admin.parts();
+    let nodes = parts.fleet.nodes();
+    let primary = authoritative_primary(parts.fleet.as_ref());
+    let selected_name = nodes
+        .iter()
+        .find(|known| known.id == node)
+        .map(|known| known.name.as_str());
+    let local_password_ready = server
+        .config
+        .user_config
+        .as_deref()
+        .map(|cfg| crate::forge::password_file(Some(cfg)).is_some_and(|file| file.is_file()));
+    let overlay = caller.reach == Reach::Overlay || server.through_proxy(headers);
+    let context = if caller.key.is_some() || caller.client == "api" {
+        crate::forge::AdminLinkContext::ApiKey
+    } else if caller.client == "desktop" {
+        let host = header_str(headers, header::HOST).map(str::trim).unwrap_or_default();
+        crate::forge::AdminLinkContext::Desktop { host }
+    } else {
+        let origin = header_str(headers, header::ORIGIN).map(str::trim).unwrap_or_default();
+        let may_sign_in = crate::forge::may_sign_in(
+            &server.config.state_dir,
+            server.owner_session(headers),
+            headers,
+        );
+        crate::forge::AdminLinkContext::Web { origin, may_sign_in }
+    };
+    crate::forge::project_admin_link(
+        fields,
+        node,
+        primary.as_deref(),
+        selected_name,
+        server.config.port,
+        server.config.forge_url.as_deref(),
+        local_password_ready,
+        overlay,
+        context,
+    );
+}
+
 /// `admin/run`.
 async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> Response {
     let admin = &server.admin;
@@ -1037,12 +1094,15 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     let now = admin.clock.now();
     let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);
     match claimed {
-        lock::Claim::Answered(first) => {
+        lock::Claim::Answered(mut first) => {
             if let Some(job) = first.get("job").and_then(Value::as_str)
                 && parts.runner.reconcile_cached_job(&request, job).await.is_err()
             {
                 admin.write(caller, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "failed".to_string(), job: None });
                 return answer(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "Could not reconcile the job receipt on the primary." }));
+            }
+            if action == "forge.status" {
+                project_forge_status(server, caller, headers, &node, &mut first);
             }
             return answer(StatusCode::OK, first);
         }
@@ -1168,9 +1228,18 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             };
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);
+            if action == "forge.status"
+                && let Some(fields) = result.get_mut("fields").and_then(Value::as_object_mut)
+            {
+                fields.remove("adminUrl");
+                fields.remove("linkRefused");
+            }
             let once = result.as_object_mut().and_then(|fields| fields.remove("once"));
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             admin.state().answer(&caller.user_id, &nonce, first.clone());
+            if ok && action == "forge.status" {
+                project_forge_status(server, caller, headers, &node, &mut first);
+            }
             if ok && let Some(once) = once {
                 first["result"]["once"] = decorate_once(&action, headers, once);
             }

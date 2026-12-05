@@ -415,6 +415,168 @@ pub fn watch_only() -> Response {
     )
 }
 
+/// How the Admin caller reached `ragon web`, for projecting a selected-node Forge link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminLinkContext<'a> {
+    Web { origin: &'a str, may_sign_in: bool },
+    Desktop { host: &'a str },
+    ApiKey,
+}
+
+fn valid_host_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = if trimmed.len() > 6 && trimmed[trimmed.len() - 6..].eq_ignore_ascii_case(".local") {
+        &trimmed[..trimmed.len() - 6]
+    } else {
+        trimmed
+    };
+    let bytes = stripped.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 {
+        return None;
+    }
+    if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    if !bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-') {
+        return None;
+    }
+    Some(stripped.to_ascii_lowercase())
+}
+
+fn clean_authority(host: &str) -> Option<String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['@', '/', '?', '#', '\\'])
+        || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let (v6, tail) = rest.split_once(']')?;
+        v6.parse::<std::net::Ipv6Addr>().ok()?;
+        if !tail.is_empty() {
+            let port = tail.strip_prefix(':')?.parse::<u16>().ok().filter(|p| *p > 0)?;
+            return Some(format!("[{}]:{port}", v6.to_ascii_lowercase()));
+        }
+        return Some(format!("[{}]", v6.to_ascii_lowercase()));
+    }
+    let (name, port) = match trimmed.rsplit_once(':') {
+        Some((name, port)) => {
+            let parsed = port.parse::<u16>().ok().filter(|p| *p > 0)?;
+            (name, Some(parsed))
+        }
+        None => (trimmed, None),
+    };
+    if name.is_empty()
+        || name.contains(':')
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return None;
+    }
+    Some(match port {
+        Some(port) => format!("{}:{port}", name.to_ascii_lowercase()),
+        None => name.to_ascii_lowercase(),
+    })
+}
+
+fn clean_origin(origin: &str) -> Option<String> {
+    let trimmed = origin.trim().trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https://", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http://", rest)
+    } else {
+        return None;
+    };
+    let authority = clean_authority(rest)?;
+    Some(format!("{scheme}{authority}"))
+}
+
+/// Projects the selected node's trusted Forge admin link into `forge.status` fields, refusing
+/// unauthorized callers and unavailable or untrusted destinations with zero credentials.
+#[allow(clippy::too_many_arguments)]
+pub fn project_admin_link(
+    fields: &mut serde_json::Map<String, serde_json::Value>,
+    selected_node: &str,
+    primary_node: Option<&str>,
+    selected_name: Option<&str>,
+    web_port: u16,
+    forge_url: Option<&str>,
+    local_password_ready: Option<bool>,
+    overlay: bool,
+    context: AdminLinkContext<'_>,
+) {
+    use serde_json::Value;
+
+    fields.remove("adminUrl");
+    fields.remove("linkRefused");
+    let refuse = |fields: &mut serde_json::Map<String, Value>, why: &str| {
+        fields.insert("adminUrl".to_string(), Value::Null);
+        fields.insert("linkRefused".to_string(), Value::String(why.to_string()));
+    };
+    if overlay {
+        return refuse(fields, "unauthorized");
+    }
+    let local_base = match context {
+        AdminLinkContext::ApiKey | AdminLinkContext::Web { may_sign_in: false, .. } => {
+            return refuse(fields, "unauthorized");
+        }
+        AdminLinkContext::Web { origin, may_sign_in: true } => {
+            let Some(base) = clean_origin(origin) else {
+                return refuse(fields, "unauthorized");
+            };
+            base
+        }
+        AdminLinkContext::Desktop { host } => {
+            let Some(authority) = clean_authority(host) else {
+                return refuse(fields, "unauthorized");
+            };
+            format!("http://{authority}")
+        }
+    };
+    let Some(primary_id) = primary_node else {
+        return refuse(fields, "unavailable");
+    };
+    let ready = fields.get("enabled").and_then(Value::as_bool) == Some(true)
+        && fields.get("running").and_then(Value::as_bool) == Some(true)
+        && matches!(fields.get("role").and_then(Value::as_str), Some("record" | "mirror"))
+        && fields.get("ownerReady").and_then(Value::as_bool) == Some(true)
+        && fields
+            .get("nodeId")
+            .is_none_or(|id| id.is_null() || id.as_str() == Some(selected_node));
+    if !ready {
+        return refuse(fields, "unavailable");
+    }
+    let url = if selected_node == primary_id {
+        if upstream(forge_url).is_none() || local_password_ready == Some(false) {
+            return refuse(fields, "unavailable");
+        }
+        format!("{local_base}{PREFIX}/")
+    } else {
+        if fields.get("webShared").and_then(Value::as_bool) != Some(true) {
+            return refuse(fields, "unavailable");
+        }
+        let Some(label) = selected_name.and_then(valid_host_label) else {
+            return refuse(fields, "unavailable");
+        };
+        match fields.get("host") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(reported)) if valid_host_label(reported).as_deref() == Some(label.as_str()) => {}
+            Some(_) => return refuse(fields, "unavailable"),
+        }
+        match fields.get("webPort") {
+            None | Some(Value::Null) => {}
+            Some(port) if port.as_u64() == Some(u64::from(web_port)) => {}
+            Some(_) => return refuse(fields, "unavailable"),
+        }
+        format!("http://{label}.local:{web_port}{PREFIX}/")
+    };
+    if url.contains(['@', '?', '#']) || !url.ends_with("/forge/") {
+        return refuse(fields, "unavailable");
+    }
+    fields.insert("adminUrl".to_string(), Value::String(url));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +627,93 @@ mod tests {
         assert_eq!(form_value("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
         assert_eq!(csrf_field("<input name=\"_csrf\" value=\"tok\">").as_deref(), Some("tok"));
         assert_eq!(csrf_field("<input name=\"user_name\">"), None);
+    }
+
+    #[test]
+    fn project_admin_link_validates_destinations_and_strips_untrusted_urls() {
+        use serde_json::json;
+
+        let mut primary_fields = json!({
+            "nodeId": "n1",
+            "enabled": true,
+            "running": true,
+            "role": "record",
+            "ownerReady": true,
+            "adminUrl": "https://owner:secret@evil.example/forge/"
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        project_admin_link(
+            &mut primary_fields,
+            "n1",
+            Some("n1"),
+            Some("studio"),
+            3100,
+            None,
+            Some(true),
+            false,
+            AdminLinkContext::Web { origin: "https://studio.local:3100", may_sign_in: true },
+        );
+        assert_eq!(primary_fields["adminUrl"], json!("https://studio.local:3100/forge/"));
+        assert!(!primary_fields.contains_key("linkRefused"));
+
+        // Watch / unauthorized web caller gets refused even when node is ready.
+        project_admin_link(
+            &mut primary_fields,
+            "n1",
+            Some("n1"),
+            Some("studio"),
+            3100,
+            None,
+            Some(true),
+            false,
+            AdminLinkContext::Web { origin: "https://studio.local:3100", may_sign_in: false },
+        );
+        assert!(primary_fields["adminUrl"].is_null());
+        assert_eq!(primary_fields["linkRefused"], json!("unauthorized"));
+
+        // Member node projects distinct .local destination only when webShared and host matches.
+        let mut member_fields = json!({
+            "nodeId": "n2",
+            "host": "attic",
+            "webPort": 3100,
+            "webShared": true,
+            "enabled": true,
+            "running": true,
+            "role": "mirror",
+            "ownerReady": true
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        project_admin_link(
+            &mut member_fields,
+            "n2",
+            Some("n1"),
+            Some("attic"),
+            3100,
+            None,
+            None,
+            false,
+            AdminLinkContext::Desktop { host: "127.0.0.1:3100" },
+        );
+        assert_eq!(member_fields["adminUrl"], json!("http://attic.local:3100/forge/"));
+
+        // Host mismatch or webShared=false refuses as unavailable.
+        member_fields.insert("host".into(), json!("spoofed-host"));
+        project_admin_link(
+            &mut member_fields,
+            "n2",
+            Some("n1"),
+            Some("attic"),
+            3100,
+            None,
+            None,
+            false,
+            AdminLinkContext::Desktop { host: "127.0.0.1:3100" },
+        );
+        assert!(member_fields["adminUrl"].is_null());
+        assert_eq!(member_fields["linkRefused"], json!("unavailable"));
     }
 }

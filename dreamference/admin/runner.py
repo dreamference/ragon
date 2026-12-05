@@ -193,6 +193,28 @@ PAGE_GAUGES: Final[re.Pattern[bytes]] = re.compile(
 )
 LABS_LIST: Final[str] = "labs.list"
 LABS_SET: Final[str] = "labs.set"
+FORGE_STATUS: Final[str] = "forge.status"
+FORGE_STORAGE: Final[str] = "forge.storage"
+FORGE_ON: Final[str] = "forge.on"
+FORGE_OFF: Final[str] = "forge.off"
+_FORGE_HOST_LABEL: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
+_FORGE_REPO_NAME: Final[re.Pattern[str]] = re.compile(
+    r"^[A-Za-z0-9._-]{1,64}/[A-Za-z0-9._-]{1,100}$"
+)
+_FORGE_SAFE_NAME: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_FORGE_DUMP_FAILED: Final[str] = "the dump failed"
+_FORGE_INCOMPLETE_COPIES: Final[re.Pattern[str]] = re.compile(r"^reached \d+ of \d+ nodes$")
+_FORGE_REPO_LIMIT: Final[int] = 200
+_FORGE_SENT_LIMIT: Final[int] = 16
+_FORGE_SECRET_FILES: Final[tuple[str, ...]] = (
+    "owner-password",
+    "admin-password",
+    "admin-token",
+    "mirror-token",
+    "oauth-client-secret",
+)
 PLATFORM_NAMES: Final[dict[str, str]] = {"linux": "Linux", "darwin": "macOS", "win32": "Windows"}
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -237,6 +259,10 @@ class AdminRunner:
                 SERVER_LOGS: cls.server_logs,
                 LABS_LIST: cls.labs_list,
                 LABS_SET: cls.labs_set,
+                FORGE_STATUS: cls.forge_status,
+                FORGE_STORAGE: cls.forge_storage,
+                FORGE_ON: cls.forge_on,
+                FORGE_OFF: cls.forge_off,
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
@@ -1792,6 +1818,302 @@ class AdminRunner:
         elif start != end:
             summary += " To undo, use Clear quiet hours."
         return {"summary": summary}
+
+    @classmethod
+    def _register_forge_secrets(cls) -> None:
+        """Registers stored Forge secrets for log/field scrubbing without emitting `once`."""
+        from dreamference.forge.forge_settings import ForgeSettings
+
+        state = cls._once.get()
+        if state is None:
+            return
+        _bag, registered = state
+        for name in _FORGE_SECRET_FILES:
+            secret = ForgeSettings.read_secret(name)
+            if secret:
+                registered.extend(AdminJobs.secret_values(secret))
+
+    @classmethod
+    def _forge_backup_fields(cls, role: str | None) -> dict[str, Any]:
+        """Projects sanitized Forge backup status without arbitrary on-disk error strings."""
+        from dreamference.forge.forge_backup import SET_NAME, ForgeBackup
+        from dreamference.forge.forge_settings import ROLE_RECORD
+
+        latest = ForgeBackup.latest() if role != ROLE_RECORD else None
+        latest_held = (
+            latest.name if latest is not None and SET_NAME.fullmatch(latest.name) else None
+        )
+        raw = ForgeBackup.status()
+        if not isinstance(raw, Mapping):
+            return {
+                "recorded": False,
+                "ok": None,
+                "at": None,
+                "set": None,
+                "sentTo": [],
+                "errorCode": None,
+                "latestHeld": latest_held,
+            }
+        ok = raw.get("ok") if isinstance(raw.get("ok"), bool) else None
+        raw_at = raw.get("at")
+        at = (
+            int(raw_at)
+            if isinstance(raw_at, (int, float))
+            and not isinstance(raw_at, bool)
+            and 0 <= raw_at < float("inf")
+            else None
+        )
+        raw_set = raw.get("set")
+        set_name = raw_set if isinstance(raw_set, str) and SET_NAME.fullmatch(raw_set) else None
+        raw_sent = raw.get("sent_to")
+        sent_to = (
+            [
+                item
+                for item in raw_sent[:_FORGE_SENT_LIMIT]
+                if isinstance(item, str) and _FORGE_SAFE_NAME.fullmatch(item)
+            ]
+            if isinstance(raw_sent, list)
+            else []
+        )
+        raw_error = str(raw.get("error") or "")
+        error_code: str | None = None
+        if ok is not True and raw_error:
+            if raw_error == _FORGE_DUMP_FAILED:
+                error_code = "dump_failed"
+            elif _FORGE_INCOMPLETE_COPIES.fullmatch(raw_error):
+                error_code = "incomplete_copies"
+            else:
+                error_code = "failed"
+        elif ok is False:
+            error_code = "failed"
+        return {
+            "recorded": True,
+            "ok": ok,
+            "at": at,
+            "set": set_name,
+            "sentTo": sent_to,
+            "errorCode": error_code,
+            "latestHeld": latest_held,
+        }
+
+    @classmethod
+    def _forge_mirror_fields(cls) -> dict[str, Any]:
+        """Projects GitHub mirror aggregate counts without account names or raw hook text."""
+        from dreamference.forge.forge_github_mirror import ForgeGithubMirror
+
+        enabled = bool(ForgeGithubMirror.settings().get("enabled"))
+        last = ForgeGithubMirror.status()
+        if not isinstance(last, Mapping):
+            return {
+                "enabled": enabled,
+                "at": None,
+                "ok": None,
+                "stopped": False,
+                "failedCount": 0,
+                "heldCount": 0,
+            }
+        raw_at = last.get("at")
+        at = (
+            int(raw_at)
+            if isinstance(raw_at, (int, float))
+            and not isinstance(raw_at, bool)
+            and 0 <= raw_at < float("inf")
+            else None
+        )
+        stopped = bool(last.get("stopped"))
+        repos = last.get("repositories")
+        entries = (
+            [entry for entry in repos.values() if isinstance(entry, Mapping)]
+            if isinstance(repos, Mapping)
+            else []
+        )
+        failed_count = sum(1 for entry in entries if not entry.get("ok"))
+        held_count = sum(
+            len(entry.get("held") or {})
+            for entry in entries
+            if isinstance(entry.get("held"), Mapping)
+        )
+        return {
+            "enabled": enabled,
+            "at": at,
+            "ok": not stopped and failed_count == 0,
+            "stopped": stopped,
+            "failedCount": failed_count,
+            "heldCount": held_count,
+        }
+
+    @classmethod
+    def _forge_lifecycle_fields(cls) -> dict[str, Any]:
+        """Projects the node's current Forge lifecycle state."""
+        from dreamference.forge.forge_container import ForgeContainer
+        from dreamference.forge.forge_settings import ROLES, ForgeSettings
+
+        enabled = ForgeSettings.enabled()
+        raw_role = ForgeSettings.role()
+        role = raw_role if raw_role in ROLES else None
+        running = False
+        if role is not None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                running = bool(ForgeContainer.running())
+        return {
+            "state": "on" if enabled and running else "off",
+            "enabled": enabled,
+            "running": running,
+            "role": role,
+        }
+
+    @classmethod
+    def _forge_repositories(cls, running: bool) -> tuple[list[dict[str, Any]], bool]:
+        """Reads non-secret repository descriptors when the Forge container runs."""
+        from dreamference.forge.forge_repositories import ForgeRepositories
+
+        if not running:
+            return [], False
+        try:
+            raw_repos = ForgeRepositories.all()
+        except (
+            OSError,
+            subprocess.SubprocessError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ):
+            return [], False
+        entries = sorted(
+            (item for item in raw_repos if isinstance(item, Mapping)),
+            key=lambda item: str(item.get("full_name", "")),
+        )[:_FORGE_REPO_LIMIT]
+        repositories = [
+            {
+                "name": full_name,
+                "private": ForgeRepositories.never_mirrored(dict(repo)),
+                "archived": bool(repo.get("archived")),
+                "mirror": bool(repo.get("mirror")),
+            }
+            for repo in entries
+            if _FORGE_REPO_NAME.fullmatch(full_name := str(repo.get("full_name") or ""))
+        ]
+        return repositories, True
+
+    @classmethod
+    def forge_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`forge.status`: structured per-node Forge state without credentials."""
+        del inputs
+        from dreamference.config.ports import WEB_PORT
+        from dreamference.forge.forge_container import ForgeContainer
+        from dreamference.forge.forge_move import ForgeMove
+        from dreamference.forge.forge_service import ForgeService
+        from dreamference.forge.forge_settings import ROLE_MIRROR, ROLE_RECORD, ROLES, ForgeSettings
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_settings import NodeSettings
+
+        cls._register_forge_secrets()
+        enabled = ForgeSettings.enabled()
+        raw_state = ForgeSettings.state()
+        raw_role = raw_state.get("role")
+        role = str(raw_role) if raw_role in ROLES else None
+        running = False
+        if role is not None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                running = bool(ForgeContainer.running())
+        frozen = ForgeMove.frozen_flag().exists()
+        raw_node_id = NodeIdentity.read()
+        node_id = (
+            raw_node_id
+            if isinstance(raw_node_id, str) and _FORGE_SAFE_NAME.fullmatch(raw_node_id)
+            else None
+        )
+        raw_host = ForgeService.host_name().strip()
+        host = raw_host.lower() if _FORGE_HOST_LABEL.fullmatch(raw_host) else None
+        web_shared = bool(NodeSettings.load().get("web"))
+        owner_ready = bool(ForgeSettings.read_secret("owner-password"))
+        record_name: str | None = None
+        if role == ROLE_MIRROR:
+            candidate = str(
+                raw_state.get("record_name") or raw_state.get("record_node") or ""
+            ).strip()
+            record_name = candidate if _FORGE_SAFE_NAME.fullmatch(candidate) else None
+        repositories, repositories_readable = cls._forge_repositories(running)
+        fields: dict[str, Any] = {
+            "nodeId": node_id,
+            "host": host,
+            "webPort": WEB_PORT,
+            "webShared": web_shared,
+            "enabled": enabled,
+            "role": role,
+            "running": running,
+            "frozen": frozen,
+            "ownerReady": owner_ready,
+            "recordName": record_name,
+            "repositories": repositories,
+            "repositoryCount": len(repositories) if repositories_readable else None,
+            "repositoriesReadable": repositories_readable,
+            "backup": cls._forge_backup_fields(role),
+            "githubMirror": cls._forge_mirror_fields() if role == ROLE_RECORD else None,
+        }
+        summary = f"Forge {'on' if enabled else 'off'} ({role or 'not set up'})"
+        return {"summary": summary, "fields": fields}
+
+    @classmethod
+    def forge_storage(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`forge.storage`: disk use by kind, budget warnings, and sanitized backup state."""
+        del inputs
+        from dreamference.forge.forge_settings import BUDGET_GB, ROLES, ForgeSettings
+        from dreamference.forge.forge_storage import ForgeStorage
+
+        cls._register_forge_secrets()
+        raw_role = ForgeSettings.role()
+        role = raw_role if raw_role in ROLES else None
+        usage = ForgeStorage.usage()
+        clean_usage = {
+            key: max(0, int(usage.get(key, 0)))
+            for key in ("repositories", "logs_artefacts", "dumps", "other", "total")
+        }
+        free_gb = round(max(0.0, ForgeStorage.free_gb()), 2)
+        return {
+            "summary": "Forge storage and backup state",
+            "fields": {
+                "usage": clean_usage,
+                "freeGb": free_gb,
+                "budgetGb": BUDGET_GB,
+                "warnings": list(ForgeStorage.warnings(clean_usage)),
+                "backup": cls._forge_backup_fields(role),
+            },
+        }
+
+    @classmethod
+    def forge_on(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`forge.on`: starts Forge without emitting or printing credentials."""
+        del inputs
+        from dreamference.forge.forge_service import ForgeService
+
+        cls._register_forge_secrets()
+        ok = ForgeService.on(show_password=False) == 0
+        cls._register_forge_secrets()
+        if not ok:
+            return {"ok": False, "summary": "Could not start Forge.", "fields": {}}
+        return {
+            "ok": True,
+            "summary": "Forge is on.",
+            "fields": cls._forge_lifecycle_fields(),
+        }
+
+    @classmethod
+    def forge_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`forge.off`: stops Forge units and advertisement while keeping repository data."""
+        del inputs
+        from dreamference.forge.forge_service import ForgeService
+
+        cls._register_forge_secrets()
+        ok = ForgeService.off() == 0
+        if not ok:
+            return {"ok": False, "summary": "Could not stop Forge.", "fields": {}}
+        return {
+            "ok": True,
+            "summary": "Forge is off.",
+            "fields": cls._forge_lifecycle_fields(),
+        }
 
     # ---- the command ---------------------------------------------------------------------------
 
