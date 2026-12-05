@@ -117,7 +117,8 @@ impl Control {
         true
     }
 
-    fn drain(&self) -> Vec<ManualRun> {
+    /// Takes the manual runs awaiting the scheduler's next tick.
+    pub fn take_requested(&self) -> Vec<ManualRun> {
         self.manual.lock().map(|mut manual| std::mem::take(&mut *manual)).unwrap_or_default()
     }
 }
@@ -260,7 +261,7 @@ impl Scheduler {
         let loaded = self.store.list()?;
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 
-        for manual in control.drain() {
+        for manual in control.take_requested() {
             if self.queue.iter().any(|pending| pending.manual && pending.automation_id == manual.automation_id) {
                 // Accepted by the API under this id while another is queued: the id still gets its record.
                 if let Some(automation) = by_id.get(manual.automation_id.as_str()).copied() {
