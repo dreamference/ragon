@@ -7,11 +7,12 @@ use std::thread;
 
 use chrono::{TimeZone, Utc};
 use ragon_automations::{
-    AutomationStore, MEMORY_WARN_BYTES, NightRole, RunMode, RunState, SchedulerState, Sidecar,
+    AutomationStore, MEMORY_WARN_BYTES, NightRole, RunMode, SchedulerState, Sidecar,
     SidecarKind,
 };
 use ragon_automations_cli::{Environment, Output, run_with_env};
-use ragon_automations_sched::Api;
+use ragon_automations_cli::remote::ApiClient;
+use ragon_automations_sched::{Api, ApiResponse};
 use ragon_automations_sched::engine::Control;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -575,10 +576,6 @@ fn spawn_stub_api_server(
     machine: &str,
     expected_cookie: &str,
 ) -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-    let calls_clone = calls.clone();
     let control = Arc::new(Control::default());
     let api = Api::new(
         store,
@@ -587,6 +584,20 @@ fn spawn_stub_api_server(
         Arc::new(|| {}),
         Arc::new(|| false),
     );
+    spawn_http_fixture(expected_cookie, move |method, path, body| {
+        api.handle(method, path, &HashMap::new(), body, 1_796_000_050_000)
+            .unwrap_or(ApiResponse { status: 404, body: Value::Null })
+    })
+}
+
+fn spawn_http_fixture(
+    expected_cookie: &str,
+    handle: impl Fn(&str, &str, &[u8]) -> ApiResponse + Send + 'static,
+) -> (u16, Arc<Mutex<Vec<(String, String)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let calls_clone = calls.clone();
     let cookie_expected = expected_cookie.to_string();
 
     thread::spawn(move || {
@@ -648,7 +659,7 @@ fn spawn_stub_api_server(
             // Enforce cookie + Origin on mutating requests, matching `ragon web`.
             let cookie_ok = headers
                 .get("cookie")
-                .is_some_and(|c| c.contains(&cookie_expected));
+                .is_some_and(|c| c == &cookie_expected);
             let is_mutating = !matches!(method, "GET" | "HEAD");
             let origin_ok = !is_mutating
                 || headers
@@ -670,13 +681,7 @@ fn spawn_stub_api_server(
                 .unwrap()
                 .push((method.to_string(), target.to_string()));
             let (path, _query) = target.split_once('?').unwrap_or((target, ""));
-            let empty_q = HashMap::new();
-            let reply = api
-                .handle(method, path, &empty_q, body, 1_796_000_050_000)
-                .unwrap_or(ragon_automations_sched::ApiResponse {
-                    status: 404,
-                    body: json!({ "error": "not found" }),
-                });
+            let reply = handle(method, path, body);
             let payload = serde_json::to_vec(&reply.body).unwrap();
             let resp = format!(
                 "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -691,7 +696,7 @@ fn spawn_stub_api_server(
 }
 
 #[test]
-fn run_uses_local_web_when_up_and_local_runner_when_offline() {
+fn manual_run_requires_a_single_scheduler_admission() {
     let mut h = Harness::new();
     let marker = h._tmp.path().join("runner-invoked.txt");
     let runner_script = h.write_script(
@@ -720,46 +725,64 @@ fn run_uses_local_web_when_up_and_local_runner_when_offline() {
         0
     );
 
-    // 1. Offline without runner installed -> clean error, no stuck Starting record!
-    let no_runner = h.run(&["run", "local-job"]);
-    assert_eq!(no_runner.exit_code, 1);
-    assert!(h.store().list_runs(Some("local-job"), None).unwrap().is_empty());
-
-    // 2. Offline with `ragon-automation-run-one` configured -> creates Starting record & spawns runner.
     h.env.runner_argv = Some(vec![runner_script.to_string_lossy().into_owned()]);
-    let run_out = h.run(&["run", "local-job", "--json"]);
-    assert_eq!(run_out.exit_code, 0, "stderr: {}", run_out.stderr);
-    let run_json: Value = serde_json::from_str(&run_out.stdout).unwrap();
-    let run_id = run_json["run_id"].as_str().unwrap();
-    let saved = h.store().load_run("local-job", run_id).unwrap();
-    assert_eq!(saved.state, RunState::Starting);
-
-    // Duplicate `run` while `Starting` is refused.
+    // A listener which has never been started cannot have admitted this request.
+    let loopback = std::net::Ipv4Addr::LOCALHOST;
+    let closed = TcpListener::bind((loopback, 0)).unwrap();
+    h.env.local_web_port = closed.local_addr().unwrap().port();
+    drop(closed);
     assert_eq!(h.run(&["run", "local-job"]).exit_code, 1);
 
-    // Wait briefly for detached script to write marker.
-    for _ in 0..40 {
-        if marker.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+    // Every fixture consumes the submitted POST, then refuses, disconnects, or
+    // returns an incomplete acceptance. No retry or offline run may follow.
+    for (response, reason) in [
+        ("HTTP/1.1 401 Unauthorized\r\n\r\n", "401"),
+        ("HTTP/1.1 403 Forbidden\r\n\r\n", "403"),
+        ("HTTP/1.1 409 Conflict\r\n\r\n", "409"),
+        ("HTTP/1.1 503 Unavailable\r\n\r\n", "503"),
+        ("", "malformed"),
+        ("HTTP/1.1 202 Accepted\r\nContent-Length: 100\r\n\r\n{}", "length"),
+        ("HTTP/1.1 202 Accepted\r\n\r\n{}", "receipt"),
+    ] {
+        let listener = TcpListener::bind((loopback, 0)).unwrap();
+        h.env.local_web_port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+            assert!(line.starts_with("POST /api/automations/local-job/run "));
+            loop {
+                line.clear();
+                assert!(std::io::BufRead::read_line(&mut reader, &mut line).unwrap() > 0);
+                if line == "\r\n" { break; }
+            }
+            let mut body = [0; 2];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"{}");
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let result = h.run(&["run", "local-job", "--json"]);
+        let listener = server.join().unwrap();
+        assert_eq!(result.exit_code, 1);
+        assert!(result.stderr.contains(reason), "{}", result.stderr);
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
-    let marker_text = std::fs::read_to_string(&marker).unwrap();
-    assert!(marker_text.contains(&format!("{run_id}|local-job|")));
-
-    // Mark finished, then test delegating to live local `ragon web` with one-time login code.
-    let mut done = saved;
-    done.state = RunState::Done;
-    done.ended_at_ms = Some(h.env.now_ms + 1_000);
-    h.store().save_run(&done).unwrap();
+    assert!(h.store().list_runs(Some("local-job"), None).unwrap().is_empty());
+    assert!(!marker.exists());
 
     std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
     let (port, calls) = spawn_stub_api_server(h.store(), "node-alpha", "ragon_session=localtok");
     h.env.local_web_port = port;
-    h.env.runner_argv = None; // runner not needed when `ragon web` handles it
+    // The configured runner must stay unused even when a scheduler accepts.
 
     let web_run = h.run(&["run", "local-job", "--json"]);
     assert_eq!(web_run.exit_code, 0, "stderr: {}", web_run.stderr);
+    assert!(serde_json::from_str::<Value>(&web_run.stdout).unwrap()["run_id"].is_string());
+    assert!(!marker.exists());
     assert!(
         calls
             .lock()
@@ -770,13 +793,82 @@ fn run_uses_local_web_when_up_and_local_runner_when_offline() {
 
 #[test]
 fn foreign_owned_automations_forward_to_primary_api_and_refuse_public_ips() {
-    // Primary node store
-    let primary_tmp = TempDir::new().unwrap();
-    let primary_repo = primary_tmp.path().join("srv-repo");
-    std::fs::create_dir_all(&primary_repo).unwrap();
-    let primary_store = AutomationStore::new(primary_tmp.path().join("ragon"));
-    let (port, calls) =
-        spawn_stub_api_server(primary_store.clone(), "node-primary", "ragon_device=pairedsecret");
+    exercise_foreign_owner(false);
+    exercise_foreign_owner(true);
+}
+
+// A paired directory with one fixture member. The member requires its own
+// credential on an independent listener and runs its real scheduler handler.
+struct FixturePeers(Environment);
+
+impl FixturePeers {
+    fn request(&self, method: &str, path: &str, body: &[u8]) -> ApiResponse {
+        let mut client = ApiClient::primary(&self.0).unwrap().unwrap();
+        let body = if body.is_empty() { None } else { Some(serde_json::from_slice(body).unwrap()) };
+        let response = client.request(method, path, body.as_ref()).unwrap();
+        ApiResponse { status: response.status, body: response.body }
+    }
+}
+
+impl ragon_automations_sched::api::PairedOwners for FixturePeers {
+    fn views(&self) -> Result<Vec<Value>, ApiResponse> {
+        let reply = self.request("GET", "/api/automations", &[]);
+        if reply.status != 200 { return Err(reply); }
+        Ok(reply.body["automations"].as_array().unwrap().clone())
+    }
+
+    fn dispatch(&self, owner: &str, method: &str, path: &str, body: &[u8]) -> ApiResponse {
+        if owner != "node-member" {
+            return ApiResponse { status: 403, body: json!({"error":"owner is not paired"}) };
+        }
+        self.request(method, path, body)
+    }
+}
+
+#[test]
+fn legacy_primary_never_receives_an_unscoped_foreign_create() {
+    let local = Harness::new();
+    let mut client = Harness::new();
+    let (port, calls) = spawn_stub_api_server(local.store(), "primary", "ragon_device=client-fixture");
+    client.env.primary_api_url = Some(format!("http://{}:{port}", std::net::Ipv4Addr::LOCALHOST));
+    client.env.api_cookie = Some("ragon_device=client-fixture".into());
+    let refused = client.run(&[
+        "add", "--id", "foreign", "--name", "Foreign", "--rrule", "FREQ=DAILY",
+        "--cwd", ".", "--node", "other", "--prompt", "inspect",
+    ]);
+    assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
+    assert_eq!(*calls.lock().unwrap(), vec![
+        ("GET".into(), "/api/automations".into()),
+        ("POST".into(), "/api/automations/owners/other/entries".into()),
+    ]);
+    assert!(client.store().load("foreign").is_err());
+    assert!(local.store().load("foreign").is_err());
+}
+
+fn exercise_foreign_owner(third_machine: bool) {
+    let owner = if third_machine { "node-member" } else { "node-primary" };
+    let home = TempDir::new().unwrap();
+    let owner_repo = home.path().join("srv-repo");
+    std::fs::create_dir_all(&owner_repo).unwrap();
+    let owner_store = AutomationStore::new(home.path().join("owner"));
+    let primary_store = AutomationStore::new(home.path().join("primary"));
+    let (port, calls) = if third_machine {
+        let (owner_port, _) = spawn_stub_api_server(owner_store.clone(), owner, "ragon_device=owner-fixture");
+        let mut pairing = Harness::new();
+        pairing.env.primary_api_url = Some(format!("http://{}:{owner_port}", std::net::Ipv4Addr::LOCALHOST));
+        pairing.env.api_cookie = Some("ragon_device=owner-fixture".into());
+        let mut wrong_pairing = pairing.env.clone();
+        wrong_pairing.api_cookie = Some("ragon_device=pairedsecret".into());
+        assert_eq!(FixturePeers(wrong_pairing).request("GET", "/api/automations", &[]).status, 401);
+        let peers = FixturePeers(pairing.env.clone());
+        let primary = Api::new(primary_store.clone(), "node-primary", Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+        spawn_http_fixture("ragon_device=pairedsecret", move |method, path, body| {
+            primary.handle_primary(&peers, method, path, &HashMap::new(), body, 1_796_000_050_000)
+                .unwrap_or(ApiResponse { status: 404, body: Value::Null })
+        })
+    } else {
+        spawn_stub_api_server(owner_store.clone(), owner, "ragon_device=pairedsecret")
+    };
 
     // Client laptop environment
     let mut client = Harness::new();
@@ -795,9 +887,9 @@ fn foreign_owned_automations_forward_to_primary_api_and_refuse_public_ips() {
         "--rrule",
         "FREQ=DAILY;BYHOUR=7;BYMINUTE=0",
         "--cwd",
-        primary_repo.to_str().unwrap(),
+        owner_repo.to_str().unwrap(),
         "--node",
-        "node-primary",
+        owner,
         "--prompt",
         "check server",
     ]);
@@ -822,34 +914,55 @@ fn foreign_owned_automations_forward_to_primary_api_and_refuse_public_ips() {
         "--rrule",
         "FREQ=DAILY;BYHOUR=7;BYMINUTE=0",
         "--cwd",
-        primary_repo.to_str().unwrap(),
+        owner_repo.to_str().unwrap(),
         "--node",
-        "node-primary",
+        owner,
         "--prompt",
         "check server",
     ]);
     assert_eq!(add_remote.exit_code, 0, "stderr: {}", add_remote.stderr);
-    assert!(primary_store.load("srv-task").is_ok());
+    assert!(owner_store.load("srv-task").is_ok());
+    if third_machine {
+        assert!(primary_store.load("srv-task").is_err());
+        let mut primary = ApiClient::primary(&client.env).unwrap().unwrap();
+        let wrong_route = "/api/automations/owners/other/entries/srv-task/run";
+        assert_eq!(primary.request("POST", wrong_route, Some(&json!({}))).unwrap().status, 409);
+        let unpaired_create = primary.request("POST", "/api/automations/owners/other/entries",
+            Some(&json!({"sidecar":{"node":"other"}}))).unwrap();
+        assert_eq!(unpaired_create.status, 403);
+        let mut unpaired = client.env.clone();
+        unpaired.api_cookie = Some("ragon_device=unpaired-fixture".into());
+        let denied = run_with_env(&["run".into(), "srv-task".into()], &unpaired);
+        assert_eq!(denied.exit_code, 1);
+        assert!(denied.stderr.contains("401"));
+
+        let file = owner_store.load("srv-task").unwrap().file.unwrap();
+        primary_store.create(&file, Some(&Sidecar { node: Some("node-primary".into()), ..Sidecar::default() })).unwrap();
+        let ambiguous = client.run(&["run", "srv-task"]);
+        assert_eq!(ambiguous.exit_code, 1);
+        assert!(ambiguous.stderr.contains("ambiguous"));
+        primary_store.remove_to_trash("srv-task", client.env.now_ms).unwrap();
+    }
     assert!(client.store().load("srv-task").is_err(), "created on primary, not local");
 
     let list_merged = client.run(&["list"]);
     assert_eq!(list_merged.exit_code, 0);
     assert!(list_merged.stdout.contains("srv-task"));
-    assert!(list_merged.stdout.contains("(owned by node-primary)"));
+    assert!(list_merged.stdout.contains(&format!("(owned by {owner})")));
 
     let show_remote = client.run(&["show", "srv-task"]);
     assert_eq!(show_remote.exit_code, 0);
-    assert!(show_remote.stdout.contains("(owned by node-primary)"));
+    assert!(show_remote.stdout.contains(&format!("(owned by {owner})")));
 
     assert_eq!(client.run(&["pause", "srv-task"]).exit_code, 0);
     assert_eq!(
-        primary_store.load("srv-task").unwrap().file.unwrap().status.as_str(),
+        owner_store.load("srv-task").unwrap().file.unwrap().status.as_str(),
         "PAUSED"
     );
 
     assert_eq!(client.run(&["resume", "srv-task"]).exit_code, 0);
     assert_eq!(
-        primary_store.load("srv-task").unwrap().file.unwrap().status.as_str(),
+        owner_store.load("srv-task").unwrap().file.unwrap().status.as_str(),
         "ACTIVE"
     );
 
@@ -861,13 +974,21 @@ fn foreign_owned_automations_forward_to_primary_api_and_refuse_public_ips() {
     let edit_remote_out = client.run(&["edit", "srv-task"]);
     assert_eq!(edit_remote_out.exit_code, 0, "stderr: {}", edit_remote_out.stderr);
     assert_eq!(
-        primary_store.load("srv-task").unwrap().file.unwrap().prompt,
+        owner_store.load("srv-task").unwrap().file.unwrap().prompt,
         "check server deeply"
     );
 
     assert_eq!(client.run(&["run", "srv-task"]).exit_code, 0);
+    let duplicate = client.run(&["run", "srv-task"]);
+    assert_eq!(duplicate.exit_code, 1);
+    assert!(duplicate.stderr.contains("already waiting"), "{}", duplicate.stderr);
+    if third_machine {
+        let path = "/api/automations/owners/node-member/entries/srv-task/run";
+        assert_eq!(calls.lock().unwrap().iter().filter(|(m,p)| m == "POST" && p == path).count(), 2);
+        assert!(primary_store.load("srv-task").is_err());
+    }
     assert_eq!(client.run(&["rm", "srv-task"]).exit_code, 0);
-    assert!(primary_store.load("srv-task").is_err());
+    assert!(owner_store.load("srv-task").is_err());
     assert!(calls.lock().unwrap().len() >= 6);
 }
 

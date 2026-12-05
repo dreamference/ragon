@@ -3,6 +3,7 @@
 //! caller's (the same device credentials as `/api/night/*`).
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -71,6 +72,45 @@ fn merged_sidecar(current: &Sidecar, edit: &Value) -> Result<Sidecar, ApiRespons
     serde_json::from_value(value).map_err(|err| error(400, format!("sidecar: {err}")))
 }
 
+/// The primary's index and transport for the peers this authenticated caller may manage.
+/// Index views must be attributed to their paired source. Dispatch must authenticate to
+/// that owner, carry the caller's authority, and return its reply without retry or failover.
+pub trait PairedOwners {
+    fn views(&self) -> Result<Vec<Value>, ApiResponse>;
+    fn dispatch(&self, owner: &str, method: &str, path: &str, body: &[u8]) -> ApiResponse;
+}
+
+/// Resolve one id in an index built from the primary and its paired owners.
+pub fn indexed_automation<'a>(index: &'a Value, id: &str) -> Result<(&'a str, &'a Value), ApiResponse> {
+    let items = index["automations"].as_array().ok_or_else(|| error(503, "primary index unavailable"))?;
+    let mut views = items.iter().filter(|view| view["id"].as_str() == Some(id));
+    let view = views.next().ok_or_else(|| error(404, "automation has no indexed owner"))?;
+    let owner = view["owner"].as_str().filter(|owner| !owner.is_empty())
+        .ok_or_else(|| error(404, "automation has no indexed owner"))?;
+    if views.next().is_some() {
+        return Err(error(409, "automation ownership is ambiguous"));
+    }
+    Ok((owner, view))
+}
+
+/// An owner-scoped collection cannot match a legacy scheduler's mutating routes.
+pub fn owner_collection(owner: &str) -> Result<String, String> {
+    if owner.is_empty() || matches!(owner, "." | "..")
+        || owner.contains(['/', '\\', '%']) || owner.chars().any(char::is_control)
+    {
+        return Err("invalid owner in primary route".into());
+    }
+    let mut segment = String::new();
+    for byte in owner.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            segment.push(char::from(byte));
+        } else {
+            write!(&mut segment, "%{byte:02X}").expect("writing to a string");
+        }
+    }
+    Ok(format!("{ROUTE}/owners/{segment}/entries"))
+}
+
 pub struct Api {
     store: AutomationStore,
     machine: String,
@@ -122,6 +162,84 @@ impl Api {
             ("POST", [id, "run"]) => self.run_now(id, now_ms),
             _ => error(404, "no such automations route"),
         })
+    }
+
+    /// Primary-side extension of the scheduler API. The web adapter supplies a
+    /// caller-authorized peer directory after checking device credentials and Origin.
+    pub fn handle_primary(
+        &self, peers: &dyn PairedOwners, method: &str, path: &str,
+        query: &HashMap<String, String>, body: &[u8], now_ms: i64,
+    ) -> Option<ApiResponse> {
+        let path = path.trim_end_matches('/');
+        if method == "GET" && path == ROUTE {
+            return Some(self.primary_index(peers));
+        }
+        let Some(route) = path.strip_prefix("/api/automations/owners/") else {
+            if method == "POST" && path == ROUTE
+                && serde_json::from_slice::<Value>(body).ok()
+                    .and_then(|value| value["sidecar"]["node"].as_str().map(str::to_owned))
+                    .is_some_and(|owner| owner != self.machine)
+            {
+                return Some(error(409, "foreign create requires an owner-scoped route"));
+            }
+            return self.handle(method, path, query, body, now_ms);
+        };
+        let Some((segment, rest)) = route.split_once('/') else {
+            return Some(error(404, "no such owner route"));
+        };
+        let parts: Vec<_> = rest.split('/').collect();
+        let id = match (method, parts.as_slice()) {
+            ("POST", ["entries"]) => None,
+            ("PATCH" | "DELETE", ["entries", id]) | ("POST", ["entries", id, "run"])
+                if !matches!(*id, "runs" | "reports") && ragon_automations::validate_automation_id(id).is_ok() => Some(*id),
+            _ => return Some(error(404, "no such owner route")),
+        };
+        let payload = if body.is_empty() { Value::Null } else {
+            match serde_json::from_slice(body) {
+                Ok(value) => value,
+                Err(_) => return Some(error(400, "invalid owner request body")),
+            }
+        };
+        let owner = if let Some(id) = id {
+            let index = self.primary_index(peers);
+            if index.status != 200 {
+                return Some(index);
+            }
+            match indexed_automation(&index.body, id) {
+                Ok((owner, _)) => owner.to_owned(),
+                Err(err) => return Some(err),
+            }
+        } else {
+            let Some(owner) = payload["sidecar"]["node"].as_str() else {
+                return Some(error(400, "forwarded create requires an owner"));
+            };
+            owner.to_owned()
+        };
+        let collection = format!("{ROUTE}/owners/{segment}/entries");
+        if owner == self.machine || owner_collection(&owner).as_ref() != Ok(&collection)
+            || payload.get("sidecar").and_then(|sidecar| sidecar.get("node"))
+                .is_some_and(|node| node.as_str() != Some(&owner))
+        {
+            return Some(error(409, "owner does not match the requested route"));
+        }
+        let suffix = &rest["entries".len()..];
+        Some(peers.dispatch(&owner, method, &format!("{ROUTE}{suffix}"), body))
+    }
+
+    fn primary_index(&self, peers: &dyn PairedOwners) -> ApiResponse {
+        let mut list = self.list();
+        if list.status != 200 {
+            return list;
+        }
+        let foreign = match peers.views() {
+            Ok(views) => views,
+            Err(err) => return err,
+        };
+        let items = list.body["automations"].as_array_mut().expect("local list of automations");
+        // Copied files aren't authoritative. Each peer supplies its own indexed entries.
+        items.retain(|view| view["owner"].as_str() == Some(&self.machine));
+        items.extend(foreign.into_iter().filter(|view| view["owner"].as_str().is_some_and(|o| o != self.machine)));
+        list
     }
 
     fn view(&self, automation: &LoadedAutomation, next_due: &HashMap<String, Option<i64>>) -> Value {

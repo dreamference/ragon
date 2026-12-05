@@ -8,7 +8,7 @@
 //! `<codex_home>/web/device-cookie`.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,7 +37,8 @@ struct Endpoint {
 }
 
 pub struct ApiClient {
-    endpoint: Endpoint,
+    authority: String,
+    addr: SocketAddr,
     cookie: Option<String>,
     codex_home: std::path::PathBuf,
     is_loopback_target: bool,
@@ -51,9 +52,12 @@ impl ApiClient {
         };
         let endpoint = parse_http_url(raw)?;
         let is_loopback_target = is_loopback_host(&endpoint.host);
+        let addr = resolve_allowed_addr(&endpoint.host, endpoint.port)?;
+        verify_local_target(is_loopback_target, addr)?;
         let cookie = env.api_cookie.clone().or_else(|| read_device_cookie(&env.codex_home));
         Ok(Some(Self {
-            endpoint,
+            authority: endpoint.authority,
+            addr,
             cookie,
             codex_home: env.codex_home.clone(),
             is_loopback_target,
@@ -64,25 +68,59 @@ impl ApiClient {
     pub fn local_web(env: &Environment) -> Self {
         let port = env.local_web_port;
         Self {
-            endpoint: Endpoint {
-                host: "127.0.0.1".to_string(),
-                port,
-                authority: format!("127.0.0.1:{port}"),
-            },
+            addr: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            authority: format!("{}:{port}", Ipv4Addr::LOCALHOST),
             cookie: env.api_cookie.clone().or_else(|| read_device_cookie(&env.codex_home)),
             codex_home: env.codex_home.clone(),
             is_loopback_target: true,
         }
     }
 
+    /// Address a mutation through the authenticated primary index. The unscoped
+    /// collection on a legacy scheduler belongs exclusively to its own machine.
+    pub fn request_owner(
+        &mut self,
+        method: &str,
+        suffix: &str,
+        expected_owner: Option<&str>,
+        body: Option<&Value>,
+    ) -> Result<HttpReply, String> {
+        let index = self.request("GET", "/api/automations", None)?;
+        if index.status != 200 {
+            return Err(format!("primary ownership lookup failed (HTTP {})", index.status));
+        }
+        if self.cookie.is_none() {
+            return Err("owner forwarding requires an authenticated primary".into());
+        }
+        let machine = index.body["machine"].as_str().filter(|s| !s.is_empty())
+            .ok_or("primary index did not identify its machine")?;
+        let owner = if suffix.is_empty() {
+            expected_owner.ok_or("create requires an owner")?
+        } else {
+            let id = suffix.trim_start_matches('/').split('/').next().unwrap_or("");
+            let (owner, _) = ragon_automations_sched::api::indexed_automation(&index.body, id)
+                .map_err(|err| err.body["error"].as_str().unwrap_or("ownership lookup failed").to_owned())?;
+            if expected_owner.is_some_and(|expected| expected != owner) {
+                return Err("automation ownership has changed".into());
+            }
+            owner
+        };
+        let path = if owner == machine {
+            format!("/api/automations{suffix}")
+        } else {
+            let collection = ragon_automations_sched::api::owner_collection(owner)?;
+            format!("{collection}{suffix}")
+        };
+        self.request(method, &path, body)
+    }
+
     pub fn request(&mut self, method: &str, path: &str, body: Option<&Value>) -> Result<HttpReply, String> {
-        let addr = resolve_allowed_addr(&self.endpoint.host, self.endpoint.port)?;
+        let addr = self.addr;
+        verify_local_target(self.is_loopback_target, addr)?;
         if self.cookie.is_none() && self.is_loopback_target {
             let web_state = self.codex_home.join("web");
-            if web_state.is_dir()
-                && let Ok(session_cookie) = loopback_sign_in(&web_state, addr, &self.endpoint.authority)
-            {
-                self.cookie = Some(session_cookie);
+            if web_state.is_dir() {
+                self.cookie = Some(loopback_sign_in(&web_state, addr, &self.authority)?);
             }
         }
 
@@ -92,7 +130,7 @@ impl ApiClient {
         };
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: http://{authority}\r\nAccept: application/json\r\nConnection: close\r\n",
-            authority = self.endpoint.authority
+            authority = self.authority
         );
         if let Some(cookie) = &self.cookie {
             let sanitized: String = cookie.chars().filter(|c| *c != '\r' && *c != '\n').collect();
@@ -111,21 +149,26 @@ impl ApiClient {
         wire.extend_from_slice(&payload);
 
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-            .map_err(|err| format!("could not connect to {}: {err}", self.endpoint.authority))?;
+            .map_err(|err| format!("could not connect to {}: {err}", self.authority))?;
+        if self.is_loopback_target {
+            verify_local_target(true, stream.peer_addr().map_err(|err| err.to_string())?)?;
+        }
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        stream
-            .write_all(&wire)
-            .map_err(|err| format!("failed sending request to {}: {err}", self.endpoint.authority))?;
-
-        let raw = read_bounded(&mut stream)?;
-        let (status, _headers, body_bytes) = split_http_response(&raw)?;
-        let parsed = if body_bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&body_bytes).unwrap_or_else(|_| {
-                json!({ "error": String::from_utf8_lossy(&body_bytes).trim().to_string() })
-            })
+        let delivery_error = |err: String| {
+            if matches!(method, "GET" | "HEAD") { err } else {
+                format!("{err}; delivery unconfirmed, check the owner before retrying")
+            }
+        };
+        stream.write_all(&wire).map_err(|err| delivery_error(err.to_string()))?;
+        let raw = read_bounded(&mut stream).map_err(&delivery_error)?;
+        let (status, _headers, body_bytes) = split_http_response(&raw).map_err(&delivery_error)?;
+        let parsed = match serde_json::from_slice(&body_bytes) {
+            Ok(value) => value,
+            Err(_) if (200..300).contains(&status) => {
+                return Err(delivery_error("missing or invalid JSON response".into()));
+            }
+            Err(_) => Value::Null,
         };
         Ok(HttpReply { status, body: parsed })
     }
@@ -148,6 +191,13 @@ pub fn is_allowed_node_ip(ip: IpAddr) -> bool {
     }
 }
 
+fn verify_local_target(local: bool, addr: SocketAddr) -> Result<(), String> {
+    if local && !addr.ip().is_loopback() {
+        return Err("local sign-in requires a verified loopback address".into());
+    }
+    Ok(())
+}
+
 fn is_loopback_host(host: &str) -> bool {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     bare.eq_ignore_ascii_case("localhost")
@@ -160,28 +210,28 @@ fn parse_http_url(raw: &str) -> Result<Endpoint, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     let rest = trimmed
         .strip_prefix("http://")
-        .ok_or_else(|| format!("primary API URL must start with http:// (got `{raw}`)"))?;
+        .ok_or_else(|| "primary API URL must start with http://".to_string())?;
     if rest.contains('@') || rest.contains('/') || rest.contains('?') || rest.contains('#') {
-        return Err(format!("primary API URL must be http://host[:port] without path or credentials (got `{raw}`)"));
+        return Err("primary API URL must be http://host[:port] without path or credentials".to_string());
     }
     let (host, port) = if let Some(after_bracket) = rest.strip_prefix('[') {
         let (v6, tail) = after_bracket
             .split_once(']')
-            .ok_or_else(|| format!("unclosed IPv6 bracket in `{raw}`"))?;
+            .ok_or_else(|| "unclosed IPv6 bracket in primary API URL".to_string())?;
         let port = match tail.strip_prefix(':') {
-            Some(p) => p.parse::<u16>().map_err(|_| format!("invalid port in `{raw}`"))?,
+            Some(p) => p.parse::<u16>().map_err(|_| "invalid port in primary API URL".to_string())?,
             None if tail.is_empty() => 3100,
-            None => return Err(format!("invalid host/port in `{raw}`")),
+            None => return Err("invalid host/port in primary API URL".to_string()),
         };
         (v6.to_string(), port)
     } else if let Some((h, p)) = rest.rsplit_once(':') {
-        let port = p.parse::<u16>().map_err(|_| format!("invalid port in `{raw}`"))?;
+        let port = p.parse::<u16>().map_err(|_| "invalid port in primary API URL".to_string())?;
         (h.to_string(), port)
     } else {
         (rest.to_string(), 3100)
     };
     if host.trim().is_empty() || host.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(format!("invalid host in `{raw}`"));
+        return Err("invalid host in primary API URL".to_string());
     }
     let authority = if host.contains(':') {
         format!("[{host}]:{port}")
@@ -226,19 +276,24 @@ fn read_device_cookie(codex_home: &Path) -> Option<String> {
 }
 
 fn loopback_sign_in(web_state: &Path, addr: SocketAddr, authority: &str) -> Result<String, String> {
-    let code = issue_login_code(web_state)?;
+    verify_local_target(true, addr)?;
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .map_err(|err| format!("ragon web is not answering on {authority}: {err}"))?;
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    verify_local_target(true, stream.peer_addr().map_err(|err| err.to_string())?)?;
+    let code = issue_login_code(web_state)?;
     let req = format!("GET /login?code={code} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).map_err(|err| err.to_string())?;
     let raw = read_bounded(&mut stream)?;
-    let (_status, headers, _body) = split_http_response(&raw)?;
+    let (status, headers, _body) = split_http_response(&raw)?;
+    if status != 303 {
+        return Err(format!("local sign-in refused (HTTP {status})"));
+    }
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("set-cookie")
             && let Some(pair) = value.split(';').next()
-            && !pair.trim().is_empty()
+            && pair.trim().strip_prefix("ragon_session=").is_some_and(|value| !value.is_empty())
         {
             return Ok(pair.trim().to_string());
         }
@@ -333,11 +388,13 @@ fn split_http_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8
     let head = String::from_utf8_lossy(&raw[..sep]);
     let mut lines = head.split("\r\n");
     let status_line = lines.next().ok_or_else(|| "empty HTTP status line".to_string())?;
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
+    let mut fields = status_line.split_whitespace();
+    if !matches!(fields.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err("invalid HTTP status line".into());
+    }
+    let status = fields.next()
         .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| format!("invalid HTTP status line `{status_line}`"))?;
+        .ok_or_else(|| "invalid HTTP status line".to_string())?;
     let mut headers = Vec::new();
     let mut chunked = false;
     for line in lines {
@@ -353,6 +410,13 @@ fn split_http_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8
         }
     }
     let rest = &raw[sep + 4..];
+    if !chunked {
+        for (_, value) in headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
+            if value.parse::<usize>().ok() != Some(rest.len()) {
+                return Err("incomplete or invalid HTTP response length".into());
+            }
+        }
+    }
     let body = if chunked { decode_chunked(rest)? } else { rest.to_vec() };
     Ok((status, headers, body))
 }
@@ -366,12 +430,15 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         let size_str = String::from_utf8_lossy(&rest[..line_end]);
         let hex_part = size_str.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(hex_part, 16)
-            .map_err(|_| format!("invalid chunk size `{hex_part}`"))?;
+            .map_err(|_| "invalid HTTP chunk size".to_string())?;
         rest = &rest[line_end + 2..];
         if size == 0 {
+            if !rest.ends_with(b"\r\n") {
+                return Err("truncated chunked response".into());
+            }
             break;
         }
-        if rest.len() < size + 2 {
+        if size > MAX_RESPONSE_BYTES || rest.get(size..).is_none_or(|tail| !tail.starts_with(b"\r\n")) {
             return Err("truncated chunk payload".to_string());
         }
         if out.len() + size > MAX_RESPONSE_BYTES {
@@ -381,4 +448,39 @@ fn decode_chunked(mut rest: &[u8]) -> Result<Vec<u8>, String> {
         rest = &rest[size + 2..];
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_credentials_require_a_loopback_socket_before_issuance() {
+        let state = tempfile::tempdir().unwrap();
+        let addr = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 1), 0));
+        assert!(is_allowed_node_ip(addr.ip()));
+        assert!(loopback_sign_in(state.path(), addr, "localhost").unwrap_err().contains("loopback"));
+        assert!(!state.path().join("logins").exists());
+
+        let mut client = ApiClient {
+            authority: "localhost".into(),
+            addr,
+            cookie: Some("ragon_session=fixture".into()),
+            codex_home: state.path().into(),
+            is_loopback_target: true,
+        };
+        assert!(client.request("GET", "/api/automations", None).unwrap_err().contains("loopback"));
+    }
+
+    #[test]
+    fn rejected_authorities_do_not_echo_the_input() {
+        for url in [
+            "http://device:private-fixture@localhost",
+            "https://private-fixture",
+            "http://localhost:private-fixture",
+            "http://[private-fixture",
+        ] {
+            assert!(!parse_http_url(url).unwrap_err().contains("private-fixture"));
+        }
+    }
 }

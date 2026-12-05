@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, Stdio};
+use std::process::Command as ProcessCommand;
 
 use chrono::{TimeZone, Utc};
 use ragon_automations::{
     AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch,
     AutomationStatus, AutomationStore, DEFAULT_HEARTBEAT_FLOOR_MINUTES, LoadedAutomation,
     MAX_PROJECTS_PER_AUTOMATION, MAX_STANDALONE_PROMPT_CHARS, MEMORY_WARN_BYTES, NightRole,
-    RunMode, RunRecord, RunState, Sidecar, make_run_id, next_due_time, next_occurrences,
+    RunMode, Sidecar, next_due_time, next_occurrences,
     validate_automation_id,
 };
 use ragon_automations_sched::api::{MAX_ACTIVE_HEARTBEATS, MAX_ACTIVE_STANDALONE};
@@ -553,7 +553,7 @@ fn cmd_add(env: &Environment, store: &AutomationStore, args: AddArgs) -> Output 
         if let Some(obj) = body.as_object_mut() {
             obj.insert("sidecar".to_string(), serde_json::to_value(&sidecar).unwrap_or(Value::Null));
         }
-        return match client.request("POST", "/api/automations", Some(&body)) {
+        return match client.request_owner("POST", "", Some(&owner), Some(&body)) {
             Ok(reply) if (200..300).contains(&reply.status) => {
                 let created = reply.body.get("automation").cloned().unwrap_or(reply.body);
                 if args.json {
@@ -640,7 +640,7 @@ fn cmd_edit(env: &Environment, store: &AutomationStore, id: &str) -> Output {
         Ok(current) => {
             let owner = current.sidecar.node.as_deref().unwrap_or(&env.machine);
             if owner != env.machine {
-                return edit_foreign(env, id, current.file.as_ref());
+                return edit_foreign(env, id, Some(owner));
             }
             let toml_path = store.automation_toml_path(id);
             if std::fs::symlink_metadata(&toml_path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -718,14 +718,14 @@ fn cmd_edit(env: &Environment, store: &AutomationStore, id: &str) -> Output {
     }
 }
 
-fn edit_foreign(env: &Environment, id: &str, local_copy: Option<&AutomationFile>) -> Output {
+fn edit_foreign(env: &Environment, id: &str, known_owner: Option<&str>) -> Output {
     if let Err(err) = validate_reserved_id(id) {
         return Output::err(1, format!("ragon automations edit: {err}\n"));
     }
     let mut client = match ApiClient::primary(env) {
         Ok(Some(c)) => c,
         Ok(None) => {
-            let msg = if local_copy.is_some() {
+            let msg = if known_owner.is_some() {
                 format!("automation `{id}` is owned by another machine, and no primary `/api/automations` URL is configured")
             } else {
                 format!("automation `{id}` not found")
@@ -735,30 +735,22 @@ fn edit_foreign(env: &Environment, id: &str, local_copy: Option<&AutomationFile>
         Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
     };
 
-    let remote_file = match local_copy.cloned() {
-        Some(f) => f,
-        None => {
-            let reply = match client.request("GET", "/api/automations", None) {
-                Ok(r) if r.status == 200 => r,
-                Ok(r) => return Output::err(1, format!("ragon automations edit: {}\n", api_error_msg(&r))),
-                Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
-            };
-            let Some(file_val) = reply
-                .body
-                .get("automations")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(id)))
-                .and_then(|v| v.get("file"))
-            else {
-                return Output::err(1, format!("ragon automations edit: automation `{id}` not found\n"));
-            };
-            match serde_json::from_value::<AutomationFile>(file_val.clone()) {
-                Ok(f) => f,
-                Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
-            }
-        }
+    let index = match client.request("GET", "/api/automations", None) {
+        Ok(reply) if reply.status == 200 => reply.body,
+        Ok(reply) => return Output::err(1, format!("ragon automations edit: {}\n", api_error_msg(&reply))),
+        Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
     };
-
+    let (owner, view) = match ragon_automations_sched::api::indexed_automation(&index, id) {
+        Ok(entry) => entry,
+        Err(err) => return Output::err(1, format!("ragon automations edit: {}\n", err.body["error"])),
+    };
+    if known_owner.is_some_and(|expected| expected != owner) {
+        return Output::err(1, "ragon automations edit: automation ownership has changed\n");
+    }
+    let remote_file: AutomationFile = match serde_json::from_value(view["file"].clone()) {
+        Ok(file) => file,
+        Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
+    };
     let initial_raw = match remote_file.to_toml_string() {
         Ok(s) => s,
         Err(err) => return Output::err(1, format!("ragon automations edit: {err}\n")),
@@ -797,7 +789,7 @@ fn edit_foreign(env: &Environment, id: &str, local_copy: Option<&AutomationFile>
     {
         obj.insert("sidecar".to_string(), json!({ "run_in": mode }));
     }
-    match client.request("PATCH", &format!("/api/automations/{id}"), Some(&body)) {
+    match client.request_owner("PATCH", &format!("/{id}"), Some(owner), Some(&body)) {
         Ok(reply) if reply.status == 200 => Output::ok(format!("Updated automation `{id}`.\n")),
         Ok(reply) => Output::err(1, format!("ragon automations edit: {}\n", api_error_msg(&reply))),
         Err(err) => Output::err(1, format!("ragon automations edit: {err}\n")),
@@ -887,7 +879,7 @@ fn patch_remote_status(
         Err(err) => return Output::err(1, format!("ragon automations {verb}: {err}\n")),
     };
     let body = json!({ "status": target });
-    match client.request("PATCH", &format!("/api/automations/{id}"), Some(&body)) {
+    match client.request_owner("PATCH", &format!("/{id}"), known_owner, Some(&body)) {
         Ok(reply) if reply.status == 200 => {
             let updated = reply.body.get("automation").cloned().unwrap_or(reply.body);
             if json_out {
@@ -921,106 +913,13 @@ fn cmd_run(env: &Environment, store: &AutomationStore, id: &str, json_out: bool)
                 return Output::err(1, format!("ragon automations run: {reason}\n"));
             }
 
-            // Prefer the live local `ragon web` scheduler when it is running and its handler is
-            // installed, so slot limits and the in-memory manual queue apply uniformly.
-            let mut local_web = ApiClient::local_web(env);
-            if let Ok(reply) = local_web.request("POST", &format!("/api/automations/{id}/run"), Some(&json!({}))) {
-                if reply.status == 202 {
-                    let run_id = reply
-                        .body
-                        .get("run_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("accepted");
-                    if json_out {
-                        let rendered = serde_json::to_string_pretty(&reply.body).unwrap_or_else(|_| "{}".to_string());
-                        return Output::ok(format!("{rendered}\n"));
-                    }
-                    return Output::ok(format!("Queued run `{run_id}` for automation `{id}`.\n"));
-                }
-                if reply.status == 409 {
-                    return Output::err(1, format!("ragon automations run: {}\n", api_error_msg(&reply)));
-                }
-            }
-
-            run_locally(env, store, &current, json_out)
+            let result = ApiClient::local_web(env).request(
+                "POST", &format!("/api/automations/{id}/run"), Some(&json!({})),
+            );
+            render_run_result(id, json_out, result)
         }
         Err(AutomationError::NotFound(_)) => trigger_remote_run(env, id, None, json_out),
         Err(err) => Output::err(1, format!("ragon automations run: {err}\n")),
-    }
-}
-
-fn run_locally(
-    env: &Environment,
-    store: &AutomationStore,
-    current: &LoadedAutomation,
-    json_out: bool,
-) -> Output {
-    let Some(file) = current.file.as_ref() else {
-        return Output::err(1, "ragon automations run: the automation file is invalid\n");
-    };
-    if let Ok(runs) = store.list_runs(Some(&current.id), None)
-        && runs
-            .iter()
-            .any(|r| matches!(r.state, RunState::Starting | RunState::Running | RunState::NeedsApproval))
-    {
-        return Output::err(
-            1,
-            format!("ragon automations run: a run of `{}` is already active\n", current.id),
-        );
-    }
-    for cwd in &file.cwds {
-        if !Path::new(cwd).is_dir() {
-            return Output::err(1, format!("ragon automations run: project not found: {cwd}\n"));
-        }
-    }
-    if let Some(hold) = ragon_automations_sched::host::benchmark_reason(&env.codex_home.join("night"), &env.home) {
-        return Output::err(1, format!("ragon automations run: benchmark running ({hold})\n"));
-    }
-    let Some(runner) = env.find_runner() else {
-        return Output::err(
-            1,
-            "ragon automations run: neither a running `ragon web` scheduler nor `ragon-automation-run-one` is available\n",
-        );
-    };
-    let (program, runner_args) = runner.split_first().expect("non-empty runner argv");
-    let run_id = make_run_id(env.now_ms);
-    let record = RunRecord::starting(&run_id, &current.id, env.now_ms, env.now_ms, Some(env.machine.clone()));
-    if let Err(err) = store.save_run(&record) {
-        return Output::err(1, format!("ragon automations run: {err}\n"));
-    }
-
-    let mut cmd = ProcessCommand::new(program);
-    cmd.args(runner_args)
-        .arg(&run_id)
-        .env("CODEX_HOME", &env.codex_home)
-        .env("RAGON_AUTOMATION_ID", &current.id)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(host) = std::env::var("DREAMFERENCE_VLLM_HOST")
-        && !host.is_empty()
-    {
-        cmd.env("DREAMFERENCE_VLLM_HOST", host);
-    } else if env.home.join(".config/dreamference/node-id").is_file() {
-        cmd.env("DREAMFERENCE_VLLM_HOST", "http://127.0.0.1:8000");
-    }
-
-    if let Err(err) = cmd.spawn() {
-        let mut failed = record;
-        failed.state = RunState::Failed;
-        failed.ended_at_ms = Some(env.now_ms);
-        failed.error = Some(format!("failed to start runner `{program}`: {err}"));
-        failed.archived = true;
-        let _ = store.save_run(&failed);
-        return Output::err(1, format!("ragon automations run: could not start runner `{program}`: {err}\n"));
-    }
-
-    if json_out {
-        let payload = json!({ "accepted": true, "run_id": run_id, "automation_id": current.id });
-        let rendered = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
-        Output::ok(format!("{rendered}\n"))
-    } else {
-        Output::ok(format!("Started run `{run_id}` for automation `{}`.\n", current.id))
     }
 }
 
@@ -1046,18 +945,27 @@ fn trigger_remote_run(
         }
         Err(err) => return Output::err(1, format!("ragon automations run: {err}\n")),
     };
-    match client.request("POST", &format!("/api/automations/{id}/run"), Some(&json!({}))) {
-        Ok(reply) if (200..300).contains(&reply.status) => {
-            if json_out {
-                let rendered = serde_json::to_string_pretty(&reply.body).unwrap_or_else(|_| "{}".to_string());
-                Output::ok(format!("{rendered}\n"))
-            } else {
-                let run_id = reply.body.get("run_id").and_then(Value::as_str).unwrap_or("accepted");
-                Output::ok(format!("Queued run `{run_id}` for automation `{id}`.\n"))
-            }
-        }
-        Ok(reply) => Output::err(1, format!("ragon automations run: {}\n", api_error_msg(&reply))),
-        Err(err) => Output::err(1, format!("ragon automations run: {err}\n")),
+    let result = client.request_owner("POST", &format!("/{id}/run"), known_owner, Some(&json!({})));
+    render_run_result(id, json_out, result)
+}
+
+fn render_run_result(id: &str, json_out: bool, result: Result<crate::remote::HttpReply, String>) -> Output {
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(err) => return Output::err(1, format!("ragon automations run: {err}\n")),
+    };
+    if reply.status != 202 {
+        return Output::err(1, format!("ragon automations run: {}\n", api_error_msg(&reply)));
+    }
+    let Some(run_id) = reply.body["run_id"].as_str().filter(|id| !id.is_empty())
+        .filter(|_| reply.body["accepted"] == true)
+    else {
+        return Output::err(1, "ragon automations run: scheduler returned an incomplete admission receipt; check runs before retrying\n");
+    };
+    if json_out {
+        Output::ok(format!("{}\n", serde_json::to_string_pretty(&reply.body).expect("JSON value")))
+    } else {
+        Output::ok(format!("Queued run `{run_id}` for automation `{id}`.\n"))
     }
 }
 
@@ -1109,7 +1017,7 @@ fn delete_remote(env: &Environment, id: &str, known_owner: Option<&str>, json_ou
         }
         Err(err) => return Output::err(1, format!("ragon automations rm: {err}\n")),
     };
-    match client.request("DELETE", &format!("/api/automations/{id}"), None) {
+    match client.request_owner("DELETE", &format!("/{id}"), known_owner, None) {
         Ok(reply) if reply.status == 200 => {
             if json_out {
                 let rendered = serde_json::to_string_pretty(&reply.body).unwrap_or_else(|_| "{}".to_string());
