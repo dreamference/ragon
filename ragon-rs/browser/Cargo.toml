@@ -12,6 +12,7 @@ name = "ragon_browser"
 path = "src/lib.rs"
 
 [dependencies]
+base64 = { workspace = true }
 ragon-airgapped = { path = "../airgapped" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
