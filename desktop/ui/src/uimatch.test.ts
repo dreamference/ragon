@@ -9,8 +9,8 @@ import { statusLines } from "./StatusButton";
 import keymap from "./keymap.json";
 
 /** Every component's source, read as text (vite's raw import: no node types needed). */
-const sources = (import.meta as unknown as { glob: (pattern: string, options: object) => Record<string, string> })
-  .glob("./*.tsx", { query: "?raw", import: "default", eager: true });
+const sources = (import.meta as unknown as { glob: (pattern: string | string[], options: object) => Record<string, string> })
+  .glob(["./*.tsx", "!./*.test.tsx"], { query: "?raw", import: "default", eager: true });
 /** The logic files' sources (messages, command descriptions, confirmations). */
 const logic = (import.meta as unknown as { glob: (pattern: string | string[], options: object) => Record<string, string> })
   .glob(["./*.ts", "!./*.test.ts"], { query: "?raw", import: "default", eager: true });

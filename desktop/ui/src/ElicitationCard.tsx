@@ -4,9 +4,19 @@
 import { useState } from "react";
 
 import { openWebLink } from "./bridge";
+import { BrowserApprovalCard } from "./BrowserCard";
+import { isBrowserElicitation } from "./browserCard";
 import { elicitationAnswer, elicitationContent, elicitationFields, type ElicitationField } from "./elicitation";
 
-export function ElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; onAnswer: (result: unknown) => void }) {
+/** `browserCards` is true only in Work on the desktop host; Ask and `ragon web` keep the generic card. */
+export function ElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; browserCards?: boolean; onAnswer: (result: unknown) => void }) {
+  if (props.browserCards === true && isBrowserElicitation(props.params)) {
+    return <BrowserApprovalCard params={props.params} airgappedOn={props.airgappedOn} onAnswer={props.onAnswer} />;
+  }
+  return <GenericElicitationCard params={props.params} airgappedOn={props.airgappedOn} onAnswer={props.onAnswer} />;
+}
+
+function GenericElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; onAnswer: (result: unknown) => void }) {
   const { params, onAnswer } = props;
   const server = String(params.serverName ?? "An MCP server");
   const message = typeof params.message === "string" ? params.message : "";

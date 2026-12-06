@@ -129,6 +129,8 @@ import { AdminShell, ModeSwitch } from "./admin/AdminShell";
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
+import { BrowserCard } from "./BrowserCard";
+import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCard";
 import { toolView, type ToolView } from "./toolitems";
 import { latestFindings } from "./findings";
 import { threadContext, withThreadContext } from "./tonight";
@@ -3487,13 +3489,32 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="icon" aria-label="Close find" onClick={() => setFindOpen(false)}><Icon name="x" size={14} /></button>
           </div>
         ) : null}
-        <OpenFileContext.Provider value={view === "work" ? { open: (path, line) => {
-          if (plainWork && selected) setDeskDetails(selected.thread.id);
-          openFile(path, line);
-        }, cwd: selected?.thread.cwd ?? null, ask: false, viewChanges: () => {
-          if (plainWork && selected) setDeskDetails(selected.thread.id);
-          setReviewOpen(true);
-        } } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
+        <OpenFileContext.Provider value={view === "work" ? {
+          open: (path, line) => {
+            if (plainWork && selected) setDeskDetails(selected.thread.id);
+            openFile(path, line);
+          },
+          cwd: selected?.thread.cwd ?? null,
+          ask: false,
+          viewChanges: () => {
+            if (plainWork && selected) setDeskDetails(selected.thread.id);
+            setReviewOpen(true);
+          },
+          ...(HOST !== "web" ? {
+            browserModes: selected ? threadBrowserModes(selected.turns, airgap?.level === "on") : new Map<string, BrowserModeState>(),
+            airgappedOn: airgap?.level === "on",
+            codexHome: askRoot ? askRoot.replace(/[\\/]+ask[\\/]*$/, "") : null,
+            scopeBucket: selected?.thread.id ?? null,
+            readShot: async (rawPath: string) => {
+              const codexHome = askRoot ? askRoot.replace(/[\\/]+ask[\\/]*$/, "") : null;
+              if (!codexHome) return null;
+              const vetted = vettedBrowserShotPath(rawPath, { codexHome, scopeBucket: selected?.thread.id ?? null });
+              if (!vetted) return null;
+              const answer = await client.request("fs/readFile", { path: vetted });
+              return answer.dataBase64;
+            },
+          } : {}),
+        } : askFolder ? { open: openFile, cwd: askFolder, ask: true } : null}>
         <div className="turns" ref={turnsRef} onScroll={onTurnsScroll}>
           {incognitoShown || (view === "ask" && !selected && incognitoNext) ? (
             <div className="incognito-banner" role="note">
@@ -3564,6 +3585,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               request={request}
               airgappedOn={airgap?.level === "on"}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
+              browserCards={HOST !== "web" && view !== "ask"}
               onAnswer={(result) => answer(request, result)}
             />
           </div>
@@ -4133,7 +4155,17 @@ function VersionSwitch(props: { versions: MessageVersions; onVersion?: (threadId
  * Opens a file in a tab (Phase 3 item 1), for the items of the stream: Work's threads, and Ask's
  * questions beside their answers (`ask`, DESKTOP_PARITY_CLAUDE §4.1); null with no thread shown.
  */
-const OpenFileContext = createContext<{ open: (path: string, line: number | null) => void; cwd: string | null; ask: boolean; viewChanges?: () => void } | null>(null);
+const OpenFileContext = createContext<{
+  open: (path: string, line: number | null) => void;
+  cwd: string | null;
+  ask: boolean;
+  viewChanges?: () => void;
+  browserModes?: ReadonlyMap<string, BrowserModeState>;
+  airgappedOn?: boolean;
+  codexHome?: string | null;
+  scopeBucket?: string | null;
+  readShot?: (path: string) => Promise<string | null>;
+} | null>(null);
 
 /** A file an Ask answer made, as a card that opens it beside the answer, the diff folded under it. */
 function MadeFile(props: { path: string; diff: string; onOpen: () => void }) {
@@ -4243,7 +4275,24 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
         </div>
       );
     }
-    case "mcpToolCall":
+    case "mcpToolCall": {
+      if (files?.browserModes && isBrowserToolCall(item)) {
+        return (
+          <BrowserCard
+            item={item}
+            progress={progress}
+            inheritedMode={files.browserModes.get(item.id) ?? null}
+            airgappedOn={files.airgappedOn}
+            codexHome={files.codexHome}
+            scopeBucket={files.scopeBucket}
+            onOpenShot={(path) => files.open(path, null)}
+            readShot={files.readShot}
+          />
+        );
+      }
+      const view = toolView(item, progress);
+      return view ? <ToolItem view={view} status={item.status} /> : null;
+    }
     case "dynamicToolCall":
     case "imageView":
     case "hookPrompt":
@@ -4318,7 +4367,7 @@ function Diff({ text: diff }: { text: string }) {
   );
 }
 
-function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; onAnswer: (result: unknown) => void }) {
+function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; browserCards?: boolean; onAnswer: (result: unknown) => void }) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
   switch (request.method) {
@@ -4367,7 +4416,7 @@ function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneR
         </div>
       );
     case "mcpServer/elicitation/request":
-      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} onAnswer={onAnswer} />;
+      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} browserCards={props.browserCards === true} onAnswer={onAnswer} />;
     case "item/tool/requestUserInput":
       return <QuestionCard params={params} onAnswer={onAnswer} />;
     default:
