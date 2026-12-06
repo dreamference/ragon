@@ -440,10 +440,6 @@ pub fn prepare(
             context_limit: None,
         });
     }
-    // The desk look reminder (ragon-desk `look`): one command, two events.
-    if !bare {
-        plan.groups.extend(look_groups(&exe, cfg!(windows)));
-    }
     plan
 }
 
@@ -471,9 +467,24 @@ pub fn look_groups(exe: &Path, windows: bool) -> Vec<Group> {
 
 /// Finish the session's hook override after all launcher MCP declarations are in the arguments.
 pub fn with_hooks(args: Vec<std::ffi::OsString>, plan: Plan, codex_home: &Path) -> Vec<std::ffi::OsString> {
+    let bare = std::env::var_os(crate::compat_print::BARE_ENV).is_some();
+    with_hooks_in(args, plan, codex_home, bare, cfg!(windows))
+}
+
+fn with_hooks_in(
+    args: Vec<std::ffi::OsString>,
+    plan: Plan,
+    codex_home: &Path,
+    bare: bool,
+    windows: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut plan = plan;
+    // The desk look reminder (ragon-desk `look`): one command, two events, in every session mode.
+    if !bare && let Ok(exe) = std::env::current_exe() {
+        plan.groups.extend(look_groups(&exe, windows));
+    }
     #[cfg(unix)]
     let (plan, mut settings) = {
-        let mut plan = plan;
         let environment = std::env::current_exe().ok().and_then(|exe| {
             let nonce: [u8; 12] = rand::random();
             let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -906,6 +917,40 @@ mod tests {
         assert_eq!(hooks["PostToolUse"][0]["matcher"].as_str(), Some("Bash|view_image"));
         assert_eq!(hooks["PostToolUse"][0]["hooks"][0]["command"].as_str(), Some(command));
         assert_eq!(hooks["state"].as_table().unwrap().len(), 2);
+    }
+
+    fn look_setting(args: &[std::ffi::OsString]) -> Option<toml::Table> {
+        let text = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks") && arg.contains("look-hook"))?;
+        toml::from_str(text).ok()
+    }
+
+    #[test]
+    fn a_default_session_registers_the_look_hook_beside_the_users_hooks() {
+        let home = std::path::PathBuf::from("/tmp/ragon-home-unused");
+        let mut plan = Plan::default();
+        plan.groups.push(Group {
+            event: "Stop".into(),
+            matcher: None,
+            handlers: vec![Handler { command: "./project-hook".into(), timeout: 30, status_message: None }],
+            trusted: false,
+            context_limit: None,
+        });
+        for windows in [false, true] {
+            let plan = Plan { groups: plan.groups.clone(), ..Plan::default() };
+            let args = with_hooks_in(vec!["ragon".into()], plan, &home, false, windows);
+            let parsed = look_setting(&args).expect("look hook registered");
+            let hooks = &parsed["hooks"];
+            assert_eq!(hooks["PostToolUse"].as_array().unwrap().iter().filter(|g| g["hooks"][0]["command"].as_str().is_some_and(|c| c.ends_with("desk look-hook"))).count(), 1);
+            assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2);
+            let command = hooks["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+            assert_eq!(command.starts_with('"'), windows);
+        }
+    }
+
+    #[test]
+    fn a_bare_session_registers_no_look_hook() {
+        let args = with_hooks_in(vec!["ragon".into()], Plan::default(), Path::new("/tmp/ragon-home-unused"), true, false);
+        assert!(look_setting(&args).is_none());
     }
 
     #[test]
