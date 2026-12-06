@@ -128,6 +128,22 @@ def test_a_machine_that_is_not_a_gb10_is_refused_before_its_safety_checks(launch
     assert "host safety" not in launch.seen["calls"] and "index scopes" not in launch.seen["calls"]
 
 
+def test_a_strix_halo_linux_node_passes_the_gb10_gate(launch, monkeypatch):
+    launch.seen["readings"] = [_telemetry(100.0, is_gb10=False)]
+    monkeypatch.setenv("DREAMFERENCE_PLATFORM", "strix-halo-linux")
+
+    with pytest.raises(SeenEnoughError):  # the first step after the gate
+        launch.go()
+
+
+def test_a_plain_x86_host_is_still_refused(launch, monkeypatch):
+    launch.seen["readings"] = [_telemetry(100.0, is_gb10=False)]
+    monkeypatch.setenv("DREAMFERENCE_PLATFORM", "gb10")
+
+    with pytest.raises(RuntimeError, match="or an AMD Strix Halo Linux node"):
+        launch.go()
+
+
 def test_weights_larger_than_the_machine_less_its_reserve_are_refused(launch, capsys):
     launch.state["weights"] = {"model": TOTAL_GB - HOST_MEMORY_RESERVE_GB + 0.5}
 
