@@ -12,14 +12,13 @@
 // app-server`, `LOG_FORMAT=json`, `RUST_LOG=warn`, the resources folder on PATH (for a bundled
 // `rg`); never the Codex app's analytics flag.
 
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { command } from "./platform";
 import path from "node:path";
-import readline from "node:readline";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel } from "./bridge";
+import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
 
@@ -37,7 +36,8 @@ export interface ServerEvents {
 export type ServerObserver = (message: unknown, kind: "serverRequest" | "notification" | "response") => boolean;
 
 export class AppServer {
-  private child: ChildProcessWithoutNullStreams | null = null;
+  private child: ChildProcess | null = null;
+  private generation = 0;
   private readonly pending = new Set<string>();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
@@ -61,8 +61,22 @@ export class AppServer {
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
-    const run = command(ragon, ["-c", "features.code_mode_host=true", "app-server"]);
-    const child = spawn(run.file, run.args, { env, stdio: ["pipe", "pipe", "pipe"], shell: run.shell, windowsHide: true });
+    const generation = ++this.generation;
+    const child = new ChildProcess(
+      { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
+      {
+        line: (line) => {
+          if (this.generation === generation) this.incoming(line);
+        },
+        stderr: (line) => {
+          if (this.generation === generation) {
+            this.events.deliver({ channel: "work://stderr", payload: line });
+          }
+        },
+        exit: (code) => this.exited(code),
+      },
+      { launcher: (file, args) => command(file, args) },
+    );
     this.child = child;
     this.launch = { ragon, env };
     this.pending.clear();
@@ -70,16 +84,8 @@ export class AppServer {
     this.places.clear();
     this.initialized = false;
     this.busy = new BusyTracker();
+    child.start();
     this.marker = home && child.pid ? busyMarker(home, child.pid) : null;
-    readline.createInterface({ input: child.stdout }).on("line", (line) => this.incoming(line));
-    readline.createInterface({ input: child.stderr }).on("line", (line) => this.events.deliver({ channel: "work://stderr", payload: line }));
-    child.once("exit", (code) => this.exited(code));
-    // A server going down closes its input before it exits: a write then fails with EPIPE, which unheard would crash the app (its exit is reported above).
-    child.stdin.on("error", () => undefined);
-    child.once("error", (error) => {
-      this.events.deliver({ channel: "work://stderr", payload: `could not start ${ragon} app-server: ${error.message}` });
-      this.exited(null);
-    });
     return { served_model: home ? servedModel(home) : null, started: true, ask_root: this.askRootFor(home) };
   }
 
@@ -104,7 +110,7 @@ export class AppServer {
    */
   request(method: string, params: unknown, timeoutMs = 30_000): Promise<unknown> {
     const child = this.child;
-    if (!child || !child.stdin.writable) return Promise.reject(new Error("the agent's server is not running"));
+    if (!child || !child.running) return Promise.reject(new Error("the agent's server is not running"));
     const id = `app\u241f${++this.ownCount}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -115,7 +121,11 @@ export class AppServer {
         clearTimeout(timer);
         resolve(answer);
       });
-      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+      if (!child.write({ id, method, params })) {
+        clearTimeout(timer);
+        this.own.delete(JSON.stringify(id));
+        reject(new Error("the agent's server is not running"));
+      }
     });
   }
 
@@ -234,13 +244,13 @@ export class AppServer {
     const prompts = new MessagePrompts(root, prompt, on);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
-    if (!child || !child.stdin.writable) throw new Error("the agent's server is not running");
+    if (!child || !child.running) throw new Error("the agent's server is not running");
     const method = typeof vetted.method === "string" ? vetted.method : null;
     const cwd = (vetted.params as { cwd?: unknown } | undefined)?.cwd;
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
     }
-    child.stdin.write(`${JSON.stringify(vetted)}\n`);
+    if (!child.write(vetted)) throw new Error("the agent's server is not running");
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
   }
 
@@ -263,16 +273,10 @@ export class AppServer {
 
   /** Kills the server and removes its busy marker; the next `start` starts a fresh one. */
   stop(): void {
+    this.generation += 1;
     const child = this.child;
     if (!child) return;
-    child.removeAllListeners("exit");
-    this.child = null;
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // Already gone.
-    }
-    this.exited(null);
+    child.stop();
   }
 
   get running(): boolean {

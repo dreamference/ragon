@@ -52,6 +52,17 @@
         "command": "ragon.openInTab",
         "title": "Ragon: Open in editor tab"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Ragon",
+      "properties": {
+        "ragon.executable": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute path to the `ragon` executable (`~` is not expanded). Leave empty to find it on PATH or in the installer's folders. Machine scope: a workspace cannot set it."
+        }
+      }
+    }
   }
 }
