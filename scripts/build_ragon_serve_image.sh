@@ -46,7 +46,7 @@
 # (/opt/ragon-deps made by root and given to the build user; ccache off so that no object compiled
 # under another path comes back from its cache.)
 #
-# Structured output: the engine is built with -DRAGON_GRAMMAR=ON (its grammar library; structured
+# Structured output: the engine is built with -DRAGON_GRAMMAR=ON on both platforms (its grammar library; structured
 # output is then on by default in ragon-serve, RAGON_STRUCTURED=0 turns it off) against the XGrammar
 # prebuilt at DEPS/xgrammar (static, linked into the binary, so the image needs no library for it).
 # The lanes' prebuilt (~/ragon-deps/xgrammar, ragon-engine scripts/build_xgrammar.sh) was compiled
@@ -79,8 +79,10 @@
 # finds TheRock's libraries through LD_LIBRARY_PATH=/opt/rocm/lib. The TheRock libraries staged are the
 # binary's `ldd` closure under ROCM, copied in TheRock's layout (their RUNPATHs are $ORIGIN-relative), plus ROCr's dlopened AQLprofile,
 # with libdrm_amdgpu's amdgpu.ids and the licence files of HIP, ROCr, Comgr, rocprofiler-register,
-# rocm-core and TheRock's NOTICES.txt. The HIP build has no proxygen, glog or grammar library, so
-# none is staged or required. A file under /opt/rocm that is byte-for-byte ROCM's own is third-party
+# rocm-core and TheRock's NOTICES.txt. The HIP build has no proxygen or glog, so neither is staged or
+# required; it links the grammar library against the same XGrammar prebuilt as the CUDA build (DEPS/xgrammar,
+# built on the x86-64 machine with the recipe above: gcc's libstdc++ is the one TheRock's clang links), and
+# XGrammar's licence texts (with dlpack's and picojson's) are staged beside TheRock's. A file under /opt/rocm that is byte-for-byte ROCM's own is third-party
 # content for the anonymity check (TheRock's build paths). Two builds of one COMMIT at the same WORK
 # give the same ragon-serve bytes (its sha256 is the image's ai.dreamference.ragon-serve.sha256
 # label); at two WORK paths they differ in the HIP compilation-unit ids (__hip_cuid_*), which clang
@@ -174,6 +176,19 @@ for d in "$WORK" "$DEPS"; do
 done
 mkdir -p "$WORK/context"
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$WORK/build.log" >&2; }
+# The XGrammar prebuilt both platforms' engine builds link (see above): under DEPS, never under a home directory.
+require_xgrammar() {
+    XGRAMMAR=$DEPS/xgrammar
+    [ -f "$XGRAMMAR/lib/libxgrammar.a" ] || { log "no XGrammar at $XGRAMMAR (see above)"; exit 1; }
+    if strings -a "$XGRAMMAR/lib/libxgrammar.a" | grep -q -e /home/ -e "$HOME"; then
+        log "$XGRAMMAR/lib/libxgrammar.a names a home directory: rebuild it with the paths mapped (see above)"; exit 1
+    fi
+}
+# A build without the grammar library serves no structured output, on either platform: refuse it (its startup
+# line is compiled in only with RAGON_GRAMMAR).
+require_grammar() {
+    grep -q -a -F "structured output on:" "$BINARY" || { log "$BINARY was built without -DRAGON_GRAMMAR=ON"; exit 1; }
+}
 
 if [ "$PLATFORM" = hip ]; then
     [ -n "$ROCM" ] && [ -x "$ROCM/llvm/bin/clang++" ] || { log "ROCM must name a TheRock dist directory"; exit 1; }
@@ -188,16 +203,19 @@ if [ "$PLATFORM" = hip ]; then
         fi
         [ "$(cat "$WORK/src/.engine-commit")" = "$COMMIT" ] || { log "$WORK/src is not $COMMIT"; exit 1; }
         MAPS="-ffile-prefix-map=$WORK/src=/build -ffile-prefix-map=$ROCM=/opt/rocm"
+        require_xgrammar
         log "configure $COMMIT (HIP, gfx1151, TheRock $(cat "$ROCM/.info/version" 2>/dev/null || echo unknown))"
         PATH=$ROCM/bin:$PATH cmake -S "$WORK/src" -B "$WORK/src/build" -G Ninja -DRAGON_BACKEND=hip -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_HIP_COMPILER="$ROCM/llvm/bin/clang++" -DCMAKE_CXX_COMPILER="$ROCM/llvm/bin/clang++" \
             -DCMAKE_C_COMPILER="$ROCM/llvm/bin/clang" -DCMAKE_PREFIX_PATH="$ROCM" \
             -DCMAKE_HIP_ARCHITECTURES=gfx1151 -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DCMAKE_SKIP_RPATH=ON \
+            -DRAGON_GRAMMAR=ON -DRAGON_XGRAMMAR_PREFIX="$XGRAMMAR" \
             -DCMAKE_C_FLAGS="$MAPS" -DCMAKE_CXX_FLAGS="$MAPS" -DCMAKE_HIP_FLAGS="$MAPS"
         log "build"
         PATH=$ROCM/bin:$PATH nice -n 19 ninja -C "$WORK/src/build"
         BINARY=$WORK/src/build/ragon-serve
     fi
+    require_grammar
     ! readelf -d "$BINARY" | grep -q -E 'RPATH|RUNPATH' || { log "$BINARY has a RUNPATH: build it with -DCMAKE_SKIP_RPATH=ON"; exit 1; }
     rm -rf "$WORK/context"; mkdir -p "$WORK/context/rocm" "$WORK/context/licenses"
     build=$(cd "$(dirname "$BINARY")" && pwd)
@@ -223,6 +241,12 @@ if [ "$PLATFORM" = hip ]; then
     done
     cp "$ROCM/share/doc/NOTICES.txt" "$WORK/context/licenses/NOTICES.txt"
     cp "$DOCKERDIR/THIRD_PARTY_LICENSES.md" "$WORK/context/licenses/"
+    # XGrammar is linked in statically: its licence, dlpack's and picojson's (the comment that opens its header).
+    xsrc=$DEPS/src/xgrammar
+    mkdir -p "$WORK/context/licenses/xgrammar"
+    cp "$xsrc/LICENSE" "$WORK/context/licenses/xgrammar/LICENSE"
+    cp "$xsrc/3rdparty/dlpack/LICENSE" "$WORK/context/licenses/xgrammar/dlpack-LICENSE"
+    sed -n '1,/\*\//p' "$xsrc/3rdparty/picojson/picojson.h" > "$WORK/context/licenses/xgrammar/picojson-LICENSE"
     # Every staged TheRock file is named, with its licence, in THIRD_PARTY_LICENSES.md.
     unlisted=$(cd "$WORK/context/rocm/lib" && find . -type f | sed 's|^\./||' | while IFS= read -r f; do
         grep -q -F "| $f |" "$DOCKERDIR/THIRD_PARTY_LICENSES.md" || echo "$f"; done)
@@ -259,11 +283,7 @@ if [ -z "$BINARY" ]; then
     [ "$(cat "$WORK/src/.engine-commit")" = "$COMMIT" ] || { log "$WORK/src is not $COMMIT"; exit 1; }
     export PATH=/usr/local/cuda/bin:$PATH
     MAPS="-ffile-prefix-map=$WORK/src=/build -fdebug-prefix-map=$WORK/src=/build -ffile-prefix-map=$DEPS=/deps -fdebug-prefix-map=$DEPS=/deps"
-    XGRAMMAR=$DEPS/xgrammar
-    [ -f "$XGRAMMAR/lib/libxgrammar.a" ] || { log "no XGrammar at $XGRAMMAR (see above)"; exit 1; }
-    if strings -a "$XGRAMMAR/lib/libxgrammar.a" | grep -q -e /home/ -e "$HOME"; then
-        log "$XGRAMMAR/lib/libxgrammar.a names a home directory: rebuild it with the paths mapped (see above)"; exit 1
-    fi
+    require_xgrammar
     log "configure $COMMIT"
     cmake -S "$WORK/src" -B "$WORK/src/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DRAGON_PROXYGEN_PREFIX="$DEPS/proxygen" \
@@ -274,9 +294,7 @@ if [ -z "$BINARY" ]; then
     nice -n 19 ninja -C "$WORK/src/build" -j 4 ragon-serve
     BINARY=$WORK/src/build/ragon-serve
 fi
-# A build without the grammar library serves no structured output: refuse it (its startup line is
-# compiled in only with RAGON_GRAMMAR).
-grep -q -a -F "structured output on:" "$BINARY" || { log "$BINARY was built without -DRAGON_GRAMMAR=ON"; exit 1; }
+require_grammar
 GLOG=$(ldd "$BINARY" | awk '/libglog/ {print $3}')
 [ -n "$GLOG" ] && [ -f "$GLOG" ] || { log "libglog.so.1 not found by ldd (is $DEPS built?)"; exit 1; }
 cp "$BINARY" "$WORK/context/ragon-serve"

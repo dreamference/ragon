@@ -32,3 +32,14 @@ repository.
 
 The LGPL libraries (libelf, libnuma) are shared libraries loaded by the HIP runtime and the HSA
 runtime, unmodified; a user may replace them in `/opt/rocm/lib/rocm_sysdeps/lib`.
+
+## Linked into ragon-serve
+
+`ragon-serve` links XGrammar's C++ core statically for structured output (the release pinned in
+ragon-engine's `scripts/build_xgrammar.sh`). Its licence texts sit in `xgrammar/` beside this file.
+
+| Component | Project | Licence (SPDX) |
+|---|---|---|
+| XGrammar | mlc-ai/xgrammar | Apache-2.0 |
+| dlpack (headers) | dmlc/dlpack | Apache-2.0 |
+| picojson (header) | kazuho/picojson | BSD-2-Clause |
