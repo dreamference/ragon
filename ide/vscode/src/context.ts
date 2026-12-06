@@ -65,7 +65,7 @@ function emptyRange(range: Range): boolean {
 }
 
 /** The first `max` characters (code points, as Codex counts them), or null when the text fits. */
-function truncateChars(text: string, max: number): string | null {
+export function truncateChars(text: string, max: number): string | null {
   let count = 0;
   for (let index = 0; index < text.length; ) {
     if (count === max) return text.slice(0, index);
