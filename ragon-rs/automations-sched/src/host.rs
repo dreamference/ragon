@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ragon_automations::{AutomationFile, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso};
+use ragon_automations::{
+    AutomationFile, AutomationKind, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso,
+};
+use serde_json::{Value, json};
 
 use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
 
@@ -143,6 +146,7 @@ pub fn model_answers(host: &str, port: u16) -> bool {
 struct Child_ {
     run_id: String,
     automation_id: String,
+    thread_id: Option<String>,
     night: bool,
     child: Child,
 }
@@ -159,6 +163,8 @@ pub struct HostMachine {
     night_admin: Option<Vec<OsString>>,
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
+    /// Optional explicit shared `ragon app-server` socket (or endpoint file on Windows).
+    app_server_socket: Option<PathBuf>,
     codex_home: PathBuf,
     children: Vec<Child_>,
 }
@@ -176,9 +182,17 @@ impl HostMachine {
             run_one,
             night_admin: None,
             ragon_bin: None,
+            app_server_socket: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
+    }
+
+    /// Sets the shared `ragon app-server` socket (or Windows endpoint file) for live thread probes
+    /// and heartbeat turns (`ragon web` supplies `server.app_server.socket()`).
+    pub fn with_app_server_socket(mut self, socket: Option<PathBuf>) -> Self {
+        self.app_server_socket = socket;
+        self
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -455,10 +469,95 @@ impl HostMachine {
         self.children.push(Child_ {
             run_id: record.run_id.clone(),
             automation_id: file.id.clone(),
+            thread_id: None,
             night: true,
             child,
         });
         Ok(())
+    }
+
+    fn candidate_app_server_sockets(&self) -> Vec<PathBuf> {
+        if let Some(sock) = &self.app_server_socket {
+            return vec![sock.clone()];
+        }
+        if let Some(env_sock) = std::env::var_os("RAGON_APP_SERVER_SOCKET").filter(|s| !s.is_empty()) {
+            return vec![PathBuf::from(env_sock)];
+        }
+        #[cfg(unix)]
+        {
+            // Match `ragon_web_server::app_server::socket_for`: a second home never shares the
+            // machine owner's `$XDG_RUNTIME_DIR/ragon/app-server.sock`.
+            let web_sock = if self.codex_home == self.home.join(".ragon") {
+                match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+                    Some(dir) => PathBuf::from(dir).join("ragon/app-server.sock"),
+                    None => self.codex_home.join("web/run/app-server.sock"),
+                }
+            } else {
+                self.codex_home.join("web/run/app-server.sock")
+            };
+            vec![
+                web_sock,
+                self.codex_home.join("app-server-control/app-server-control.sock"),
+            ]
+        }
+        #[cfg(not(unix))]
+        {
+            vec![self.codex_home.join("web/run/app-server.endpoint")]
+        }
+    }
+
+    fn probe_live_thread(&self, thread_id: &str) -> Option<Result<Value, String>> {
+        for candidate in self.candidate_app_server_sockets() {
+            if !candidate.exists() {
+                continue;
+            }
+            if let Some(result) = ws_probe_thread_read(&candidate, thread_id) {
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    fn heartbeat_blocker(&self, file: &AutomationFile, sidecar: &Sidecar) -> Option<String> {
+        let local_machine = machine_name(&self.home);
+        if let Some(owner) = sidecar.node.as_deref().filter(|n| !n.is_empty())
+            && owner != local_machine
+        {
+            return Some(format!("automation owner mismatch: owned by {owner}"));
+        }
+        let Some(tid) = file.target_thread_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Some("heartbeat automation requires target_thread_id".to_string());
+        };
+        if has_rollout_for_thread(&self.codex_home.join("archived_sessions"), tid, 0)
+            && !has_rollout_for_thread(&self.codex_home.join("sessions"), tid, 0)
+        {
+            return Some("target thread is archived".to_string());
+        }
+        if let Some(foreign_dev) = foreign_sync_thread_owner(&self.codex_home, tid, &local_machine)
+            && !has_rollout_for_thread(&self.codex_home.join("sessions"), tid, 0)
+        {
+            return Some(format!(
+                "thread owner mismatch: target thread is owned by another device ({foreign_dev})"
+            ));
+        }
+        match self.probe_live_thread(tid) {
+            Some(Ok(thread)) => {
+                check_live_thread_admission(&thread, &self.codex_home, &local_machine, file)
+            }
+            Some(Err(err)) => {
+                let lower = err.to_ascii_lowercase();
+                if lower.contains("not found")
+                    || lower.contains("no such thread")
+                    || lower.contains("unknown thread")
+                    || lower.contains("does not exist")
+                {
+                    Some(format!("target thread not found: {err}"))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
     }
 }
 
@@ -475,6 +574,19 @@ impl Machine for HostMachine {
         self.children.iter().any(|entry| entry.automation_id == automation_id)
     }
 
+    fn thread_running(&self, thread_id: &str) -> bool {
+        self.children
+            .iter()
+            .any(|entry| entry.thread_id.as_deref() == Some(thread_id))
+    }
+
+    fn thread_mid_turn(&self, thread_id: &str) -> bool {
+        matches!(
+            self.probe_live_thread(thread_id),
+            Some(Ok(thread)) if thread.pointer("/status/type").and_then(Value::as_str) == Some("active")
+        )
+    }
+
     fn benchmark(&self) -> Option<String> {
         benchmark_reason(&self.night_dir, &self.home)
     }
@@ -485,6 +597,13 @@ impl Machine for HostMachine {
 
     fn project_problem(&self, file: &AutomationFile) -> Option<String> {
         file.cwds.iter().find(|cwd| !Path::new(cwd).is_dir()).map(|cwd| format!("project not found: {cwd}"))
+    }
+
+    fn launch_blocker(&self, file: &AutomationFile, sidecar: &Sidecar) -> Option<String> {
+        if file.kind == AutomationKind::Heartbeat {
+            return self.heartbeat_blocker(file, sidecar);
+        }
+        None
     }
 
     fn run_alive(&self, record: &RunRecord) -> bool {
@@ -502,18 +621,436 @@ impl Machine for HostMachine {
         let (program, args) = self.run_one.split_first().ok_or_else(|| "no runner is configured".to_string())?;
         let mut command = Command::new(program);
         command.args(args).arg(&record.run_id)
+            .env("HOME", &self.home)
             .env("CODEX_HOME", &self.codex_home)
             .env("RAGON_AUTOMATION_ID", &file.id)
             .env("DREAMFERENCE_VLLM_HOST", &self.model_host);
+        if let Some(sock) = &self.app_server_socket {
+            command.env("RAGON_APP_SERVER_SOCKET", sock);
+        }
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|err| format!("the runner could not be started: {err}"))?;
-        self.children.push(Child_ { run_id: record.run_id.clone(), automation_id: file.id.clone(), night: false, child });
+        let thread_id = (file.kind == AutomationKind::Heartbeat)
+            .then(|| file.target_thread_id.clone())
+            .flatten();
+        self.children.push(Child_ {
+            run_id: record.run_id.clone(),
+            automation_id: file.id.clone(),
+            thread_id,
+            night: false,
+            child,
+        });
         Ok(())
     }
+}
+
+fn has_rollout_for_thread(dir: &Path, thread_id: &str, depth: usize) -> bool {
+    if depth > 4 || !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let suffix_jsonl = format!("-{thread_id}.jsonl");
+    let suffix_zst = format!("-{thread_id}.jsonl.zst");
+    let prefix_revert = format!("-{thread_id}_");
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        if ft.is_dir() {
+            if has_rollout_for_thread(&path, thread_id, depth + 1) {
+                return true;
+            }
+        } else if ft.is_file()
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with("rollout-")
+            && (name.ends_with(&suffix_jsonl)
+                || name.ends_with(&suffix_zst)
+                || name.contains(&prefix_revert))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn local_sync_device_id(codex_home: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(codex_home.join("sync/device.toml")).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = trimmed.split_once('=') else { continue };
+        if matches!(k.trim(), "device" | "id" | "device_id") {
+            let unquoted = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn foreign_sync_thread_owner(
+    codex_home: &Path,
+    thread_id: &str,
+    local_machine: &str,
+) -> Option<String> {
+    let rollouts_dir = codex_home.join("sync/hub/rollouts");
+    let entries = std::fs::read_dir(rollouts_dir).ok()?;
+    let local_sync = local_sync_device_id(codex_home);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else { continue };
+        if val.get("thread").and_then(Value::as_str) != Some(thread_id) {
+            continue;
+        }
+        let owner = val
+            .get("device")
+            .or_else(|| val.get("owner"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if owner != local_machine && local_sync.as_deref() != Some(owner) {
+            return Some(owner.to_string());
+        }
+    }
+    None
+}
+
+fn store_owner_account(codex_home: &Path) -> Option<String> {
+    let read_json = |p: PathBuf| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    };
+    if let Some(v) = read_json(codex_home.join("web/served-account.json"))
+        && let Some(uid) = v.get("user_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+    {
+        return Some(uid.to_string());
+    }
+    let auth = read_json(codex_home.join("auth.json"))?;
+    let active = auth.get("active").and_then(Value::as_str)?;
+    auth.pointer(&format!("/entries/{active}/tokens/account_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn check_live_thread_admission(
+    thread: &Value,
+    codex_home: &Path,
+    local_machine: &str,
+    file: &AutomationFile,
+) -> Option<String> {
+    if let Some(envs) = thread.get("environments").and_then(Value::as_array)
+        && envs.iter().any(|env| {
+            env.get("environmentId")
+                .or_else(|| env.get("environment_id"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != "local")
+        })
+    {
+        return Some("remote-session threads are not supported on same-machine heartbeats".to_string());
+    }
+    if thread.get("remote") == Some(&Value::Bool(true))
+        || thread.pointer("/extra/remoteSession") == Some(&Value::Bool(true))
+        || thread.pointer("/extra/remote") == Some(&Value::Bool(true))
+        || thread.get("source").and_then(Value::as_str) == Some("remote")
+        || thread.pointer("/source/custom").and_then(Value::as_str) == Some("remote-session")
+        || thread
+            .get("cwd")
+            .and_then(Value::as_str)
+            .is_some_and(|cwd| cwd.contains("://"))
+    {
+        return Some("remote-session threads are not supported on same-machine heartbeats".to_string());
+    }
+    if thread.get("ephemeral") == Some(&Value::Bool(true))
+        || thread
+            .get("parentThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    {
+        return Some("target thread cannot be ephemeral or a subagent thread".to_string());
+    }
+    let thread_machine = thread
+        .get("ownerNode")
+        .or_else(|| thread.get("node"))
+        .or_else(|| thread.get("machine"))
+        .or_else(|| thread.pointer("/extra/ownerNode"))
+        .or_else(|| thread.pointer("/extra/node"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(tm) = thread_machine
+        && tm != local_machine
+    {
+        return Some(format!("thread owner mismatch: target thread is hosted on {tm}"));
+    }
+    let expected_owner = store_owner_account(codex_home).or_else(|| {
+        file.extra
+            .get("owner")
+            .or_else(|| file.extra.get("account_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+    let thread_owner = thread
+        .get("owner")
+        .or_else(|| thread.get("accountId"))
+        .or_else(|| thread.get("userId"))
+        .or_else(|| thread.pointer("/extra/owner"))
+        .or_else(|| thread.pointer("/extra/accountId"))
+        .or_else(|| thread.pointer("/extra/userId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    if let Some(to) = thread_owner {
+        match expected_owner.as_deref() {
+            Some(exp) if exp != to => {
+                return Some(format!(
+                    "thread owner mismatch: thread belongs to {to}, expected {exp}"
+                ));
+            }
+            None if to != local_machine => {
+                return Some(format!("thread owner mismatch: thread belongs to {to}"));
+            }
+            _ => {}
+        }
+    }
+    if let Some(rollout_str) = thread.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let rollout_path = Path::new(rollout_str);
+        let canon_home = codex_home
+            .canonicalize()
+            .unwrap_or_else(|_| codex_home.to_path_buf());
+        let resolved = rollout_path
+            .canonicalize()
+            .unwrap_or_else(|_| normalize_lexical(rollout_path));
+        if resolved.starts_with(canon_home.join("archived_sessions")) {
+            return Some("target thread is archived".to_string());
+        }
+        if !resolved.starts_with(&canon_home) {
+            return Some(
+                "thread owner mismatch: target thread rollout is outside this user's home"
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn ws_probe_thread_read(endpoint: &Path, thread_id: &str) -> Option<Result<Value, String>> {
+    use std::io::{BufReader, Read, Write};
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::net::UnixStream;
+        let stream = UnixStream::connect(endpoint).ok()?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+        let writer = stream.try_clone().ok()?;
+        ws_exchange_thread_read(BufReader::new(stream), writer, None, thread_id)
+    }
+    #[cfg(not(unix))]
+    {
+        use std::net::{SocketAddr, TcpStream};
+        let port: u16 = std::fs::read_to_string(endpoint).ok()?.trim().parse().ok()?;
+        let token = std::fs::read_to_string(endpoint.with_extension("token")).ok()?;
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).ok()?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+        let writer = stream.try_clone().ok()?;
+        ws_exchange_thread_read(
+            BufReader::new(stream),
+            writer,
+            Some(token.trim()),
+            thread_id,
+        )
+    }
+}
+
+fn ws_exchange_thread_read<R: std::io::Read, W: std::io::Write>(
+    mut reader: std::io::BufReader<R>,
+    mut writer: W,
+    bearer: Option<&str>,
+    thread_id: &str,
+) -> Option<Result<Value, String>> {
+    use std::io::BufRead;
+
+    let auth_header = bearer
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    let req = format!(
+        "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{auth_header}\r\n"
+    );
+    writer.write_all(req.as_bytes()).ok()?;
+    writer.flush().ok()?;
+
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).ok()?;
+    if !status_line.starts_with("HTTP/1.1 101") && !status_line.starts_with("HTTP/1.0 101") {
+        return None;
+    }
+    let mut header_bytes = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).ok()?;
+        header_bytes = header_bytes.saturating_add(n);
+        if n == 0 || header_bytes > 16 * 1024 {
+            return None;
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+
+    let send_frame = |writer: &mut W, opcode: u8, payload: &[u8]| -> std::io::Result<()> {
+        let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+        let mut head = Vec::with_capacity(14);
+        head.push(0x80 | (opcode & 0x0f));
+        if payload.len() < 126 {
+            head.push(0x80 | (payload.len() as u8));
+        } else if payload.len() <= u16::MAX as usize {
+            head.push(0x80 | 126);
+            head.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        } else {
+            head.push(0x80 | 127);
+            head.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        }
+        head.extend_from_slice(&mask);
+        writer.write_all(&head)?;
+        let masked: Vec<u8> = payload
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ mask[i & 3])
+            .collect();
+        writer.write_all(&masked)?;
+        writer.flush()
+    };
+
+    let init = json!({
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {"name": "ragon-automations-sched", "title": null, "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": {"experimentalApi": true}
+        }
+    });
+    send_frame(&mut writer, 0x1, init.to_string().as_bytes()).ok()?;
+
+    let recv_json = |reader: &mut std::io::BufReader<R>, writer: &mut W| -> Option<Value> {
+        let mut assembled = Vec::new();
+        loop {
+            let mut h = [0u8; 2];
+            reader.read_exact(&mut h).ok()?;
+            let fin = (h[0] & 0x80) != 0;
+            let opcode = h[0] & 0x0f;
+            let masked = (h[1] & 0x80) != 0;
+            let mut len = (h[1] & 0x7f) as usize;
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                reader.read_exact(&mut ext).ok()?;
+                len = u16::from_be_bytes(ext) as usize;
+            } else if len == 127 {
+                let mut ext = [0u8; 8];
+                reader.read_exact(&mut ext).ok()?;
+                len = usize::try_from(u64::from_be_bytes(ext)).ok()?;
+            }
+            if len > 4 * 1024 * 1024 {
+                return None;
+            }
+            let mut mask = [0u8; 4];
+            if masked {
+                reader.read_exact(&mut mask).ok()?;
+            }
+            let mut data = vec![0u8; len];
+            reader.read_exact(&mut data).ok()?;
+            if masked {
+                for (i, b) in data.iter_mut().enumerate() {
+                    *b ^= mask[i & 3];
+                }
+            }
+            match opcode {
+                0x8 => return None,
+                0x9 => {
+                    let _ = send_frame(writer, 0xA, &data);
+                }
+                0xA => {}
+                0x1 | 0x0 => {
+                    if assembled.len().saturating_add(data.len()) > 4 * 1024 * 1024 {
+                        return None;
+                    }
+                    assembled.extend_from_slice(&data);
+                    if fin {
+                        if let Ok(text) = std::str::from_utf8(&assembled)
+                            && let Ok(val) = serde_json::from_str::<Value>(text)
+                        {
+                            return Some(val);
+                        }
+                        assembled.clear();
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+
+    for _ in 0..32 {
+        let msg = recv_json(&mut reader, &mut writer)?;
+        if msg.get("id") == Some(&json!(1)) && msg.get("method").is_none() {
+            if msg.get("error").is_some() {
+                let _ = send_frame(&mut writer, 0x8, &[]);
+                return None;
+            }
+            break;
+        }
+    }
+    send_frame(&mut writer, 0x1, json!({"method": "initialized"}).to_string().as_bytes()).ok()?;
+    let read_req = json!({
+        "id": 2,
+        "method": "thread/read",
+        "params": {"threadId": thread_id}
+    });
+    send_frame(&mut writer, 0x1, read_req.to_string().as_bytes()).ok()?;
+
+    let mut out = None;
+    for _ in 0..32 {
+        let msg = recv_json(&mut reader, &mut writer)?;
+        if msg.get("id") == Some(&json!(2)) && msg.get("method").is_none() {
+            out = Some(if let Some(err) = msg.get("error") {
+                Err(err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("thread/read failed")
+                    .to_string())
+            } else {
+                Ok(msg.pointer("/result/thread").cloned().unwrap_or(Value::Null))
+            });
+            break;
+        }
+    }
+    let _ = send_frame(&mut writer, 0x8, &[]);
+    out
 }
 
 /// Takes the scheduler's `.scheduler.lock`, independently of the store's writer lock. Only one loop fires the

@@ -12,3 +12,42 @@ pub mod serve;
 
 pub use api::{Api, ApiResponse};
 pub use engine::{Control, Machine, Scheduler, Settings, TickReport};
+pub use ragon_automations;
+
+/// Pauses every active local heartbeat automation bound to `thread_id` while keeping its file on
+/// disk (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md Q9, fixing upstream's deletion on chat archive).
+pub fn pause_heartbeats_for_thread(
+    codex_home: &std::path::Path,
+    local_machine: Option<&str>,
+    thread_id: &str,
+    now_ms: i64,
+) -> usize {
+    if thread_id.trim().is_empty() {
+        return 0;
+    }
+    let store = ragon_automations::AutomationStore::new(codex_home);
+    let Ok(items) = store.list() else {
+        return 0;
+    };
+    let patch = ragon_automations::AutomationPatch {
+        status: Some(ragon_automations::AutomationStatus::Paused),
+        ..ragon_automations::AutomationPatch::default()
+    };
+    let mut paused = 0usize;
+    for item in items {
+        if let Some(local) = local_machine
+            && item.sidecar.node.as_deref().is_some_and(|owner| owner != local)
+        {
+            continue;
+        }
+        let Some(file) = item.file.as_ref() else { continue };
+        if file.kind == ragon_automations::AutomationKind::Heartbeat
+            && file.status == ragon_automations::AutomationStatus::Active
+            && file.target_thread_id.as_deref() == Some(thread_id)
+            && store.update(&item.id, &patch, None, now_ms).is_ok()
+        {
+            paused += 1;
+        }
+    }
+    paused
+}

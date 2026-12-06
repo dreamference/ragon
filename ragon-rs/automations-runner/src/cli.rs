@@ -3,14 +3,16 @@
 //! The scheduler (phase 2) starts it for a run it has admitted; `ragon automations run <id>` does
 //! the same for "run now". It prints one line, the run's state, and exits 0 unless the run failed.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ragon_automations::{
-    AutomationError, AutomationStore, LoadedAutomation, RunState, validate_automation_id,
+    AutomationError, AutomationKind, AutomationStore, LoadedAutomation, RunState,
+    validate_automation_id,
 };
 
-use crate::appserver::{ChildTransport, Client};
+use crate::appserver::{ChildTransport, Client, RuntimeTransport, SocketTransport};
 use crate::env::run_env;
 use crate::limits::Limits;
 use crate::limits::scope_unit;
@@ -122,7 +124,7 @@ pub fn resolve_run(
 /// Runs `run-one`; returns the exit code.
 pub fn main_with(args: &[String]) -> i32 {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let parsed = match parse_args(args, std::env::var("CODEX_HOME").ok(), home) {
+    let parsed = match parse_args(args, std::env::var("CODEX_HOME").ok(), home.clone()) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("run-one: {e}");
@@ -140,10 +142,20 @@ pub fn main_with(args: &[String]) -> i32 {
         }
     };
     let automation_id = loaded.id.clone();
+    let is_heartbeat = loaded
+        .file
+        .as_ref()
+        .is_some_and(|f| f.kind == AutomationKind::Heartbeat);
     let cwds = loaded.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default();
-    let Some(project) = cwds.get(parsed.cwd_index) else {
-        eprintln!("run-one: the automation has no project number {}", parsed.cwd_index);
-        return 2;
+    let project = match cwds.get(parsed.cwd_index) {
+        Some(project) => PathBuf::from(project),
+        None if is_heartbeat && cwds.is_empty() && parsed.cwd_index == 0 => {
+            parsed.codex_home.clone()
+        }
+        None => {
+            eprintln!("run-one: the automation has no project number {}", parsed.cwd_index);
+            return 2;
+        }
     };
     let limits = Limits::new(loaded.sidecar.max_minutes, parsed.task_memory.as_deref());
     let input = RunInput {
@@ -151,24 +163,41 @@ pub fn main_with(args: &[String]) -> i32 {
         automation: &loaded,
         run_id,
         scheduled_at_ms,
-        project: PathBuf::from(project),
+        project,
         machine,
         limits: limits.clone(),
         deadline_override: None,
     };
     let vllm_host = std::env::var("DREAMFERENCE_VLLM_HOST").ok();
+    let explicit_socket = std::env::var_os("RAGON_APP_SERVER_SOCKET")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let linux = cfg!(target_os = "linux");
     let unit = scope_unit(&input.run_id);
+    let spawned_scope = Cell::new(false);
     let record = run(&input, &host, |cwd, airgapped| {
+        if is_heartbeat
+            && let Some(sock) = SocketTransport::connect_for_home(
+                &parsed.codex_home,
+                home.as_deref(),
+                explicit_socket.as_deref(),
+            )
+        {
+            return Ok(Client::new(RuntimeTransport::Socket(sock)));
+        }
         let env = run_env(&parsed.codex_home, &automation_id, vllm_host.as_deref(), airgapped);
         // On Linux the memory and time limits are not optional: without a scope no run starts.
         if linux && !scope_works() {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
         }
+        spawned_scope.set(linux);
         let argv = app_server_command(&ragon_program(), &limits, linux.then_some(unit.as_str()));
-        ChildTransport::spawn(&argv, &env, cwd).map(Client::new).map_err(|e| e.to_string())
+        ChildTransport::spawn(&argv, &env, cwd)
+            .map(RuntimeTransport::Child)
+            .map(Client::new)
+            .map_err(|e| e.to_string())
     });
-    if linux {
+    if spawned_scope.get() {
         // The scope outlives the app-server only if the model detached something; stop it all.
         let _ = std::process::Command::new("systemctl")
             .args(["--user", "stop", &format!("{unit}.scope")])

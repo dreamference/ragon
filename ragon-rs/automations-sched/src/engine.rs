@@ -32,6 +32,7 @@ pub const REASON_BENCHMARK: &str = "benchmark running";
 pub const REASON_BUSY: &str = "node busy";
 pub const REASON_MODEL_DOWN: &str = "model down";
 pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
+pub const REASON_THREAD_MID_TURN: &str = "the target thread is mid-turn";
 pub const REASON_MISSED_WHILE_OFF: &str = "the machine or the scheduler was off at the due time";
 pub const REASON_INTERRUPTED: &str = "interrupted";
 pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
@@ -45,6 +46,14 @@ pub trait Machine {
     fn running(&self, night: bool) -> usize;
     /// Whether this automation has a run in flight (a heartbeat never runs twice at once).
     fn automation_running(&self, automation_id: &str) -> bool;
+    /// Whether any heartbeat targeting `thread_id` has a run in flight (never two at once on one thread, §4.5).
+    fn thread_running(&self, _thread_id: &str) -> bool {
+        false
+    }
+    /// Whether `thread_id` is currently mid-turn in the local app-server (§4.5).
+    fn thread_mid_turn(&self, _thread_id: &str) -> bool {
+        false
+    }
     /// Why a benchmark or a GPU window holds the machine, or `None`.
     fn benchmark(&self) -> Option<String>;
     /// Whether the model server answers its health check.
@@ -90,6 +99,69 @@ impl Settings {
             heartbeat_floor_minutes: ragon_automations::DEFAULT_HEARTBEAT_FLOOR_MINUTES,
         }
     }
+
+    /// Loads `[automations]` overrides (`max_parallel`, `heartbeat_floor_minutes`) from
+    /// `<codex_home>/config.toml`, enforcing §4.9's bounds (`max_parallel` in `1..=2`,
+    /// `heartbeat_floor_minutes >= 5`).
+    pub fn load(
+        codex_home: &std::path::Path,
+        machine: impl Into<String>,
+        timezone: impl Into<String>,
+    ) -> Self {
+        let mut settings = Self::new(machine, timezone);
+        if let Ok(raw) = std::fs::read_to_string(codex_home.join("config.toml")) {
+            let mut in_automations = false;
+            for line in raw.lines() {
+                let code = strip_toml_comment(line).trim();
+                if code.is_empty() {
+                    continue;
+                }
+                if let Some(section) = code.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    in_automations = section.trim() == "automations";
+                    continue;
+                }
+                if !in_automations {
+                    continue;
+                }
+                let Some((key, val)) = code.split_once('=') else { continue };
+                match key.trim() {
+                    "max_parallel" => {
+                        if let Ok(n) = val.trim().parse::<usize>() {
+                            settings.max_parallel = n.clamp(1, 2);
+                        }
+                    }
+                    "heartbeat_floor_minutes" => {
+                        if let Ok(n) = val.trim().parse::<u32>() {
+                            settings.heartbeat_floor_minutes =
+                                n.max(ragon_automations::DEFAULT_HEARTBEAT_FLOOR_MINUTES);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        settings
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
 }
 
 /// A "run now" asked through the API, taken up by the next tick.
@@ -299,7 +371,11 @@ impl Scheduler {
                 continue;
             }
             let after = self.armed.get(&automation.id).copied().unwrap_or_else(|| prev_tick.max(file.created_at));
-            let floor = (file.kind == AutomationKind::Heartbeat).then_some(self.settings.heartbeat_floor_minutes);
+            let floor = (file.kind == AutomationKind::Heartbeat).then(|| {
+                self.settings
+                    .heartbeat_floor_minutes
+                    .max(ragon_automations::DEFAULT_HEARTBEAT_FLOOR_MINUTES)
+            });
             let anchor_ms = match resolve_anchor_ms(&automation.sidecar, &self.settings.timezone, file.created_at) {
                 Ok(ms) => ms,
                 Err(err) => {
@@ -372,9 +448,19 @@ impl Scheduler {
         if file.kind == AutomationKind::Heartbeat {
             // A heartbeat is never caught up: a late one is recorded and the next fires normally.
             if late {
+                for &time in &due {
+                    self.seen.insert((automation.id.clone(), time));
+                }
                 let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", due.len());
                 self.record_skip(automation, latest, now_ms, &reason, None, report)?;
             } else {
+                if let Some(&last_missed) = older.last() {
+                    for &time in older {
+                        self.seen.insert((automation.id.clone(), time));
+                    }
+                    let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", older.len());
+                    self.record_skip(automation, last_missed, now_ms, &reason, None, report)?;
+                }
                 self.seen.insert((automation.id.clone(), latest));
                 fresh.push(new_pending(&automation.id, latest, now_ms));
             }
@@ -504,8 +590,22 @@ impl Scheduler {
         if let Some(reason) = machine.launch_blocker(file, &automation.sidecar) {
             return Decision::Skip(reason);
         }
-        if heartbeat && machine.automation_running(&automation.id) {
+        if heartbeat
+            && (machine.automation_running(&automation.id)
+                || file
+                    .target_thread_id
+                    .as_deref()
+                    .is_some_and(|tid| machine.thread_running(tid)))
+        {
             return Decision::Skip(REASON_STILL_RUNNING.to_string());
+        }
+        if heartbeat
+            && file
+                .target_thread_id
+                .as_deref()
+                .is_some_and(|tid| machine.thread_mid_turn(tid))
+        {
+            return Decision::Skip(REASON_THREAD_MID_TURN.to_string());
         }
         if !pending.manual && machine.benchmark().is_some() {
             return Decision::Skip(REASON_BENCHMARK.to_string());

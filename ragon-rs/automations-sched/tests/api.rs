@@ -385,3 +385,69 @@ fn primary_adapter_validates_local_mutations_patch_owner_and_owners_id() {
     assert_eq!(call_primary(&rig, &clean_peers, "DELETE", "/api/automations/owners", Value::Null).status, 200);
     assert!(rig.store.load("owners").is_err());
 }
+
+#[test]
+fn heartbeat_active_cap_of_twenty_and_quiet_no_findings_reports() {
+    let rig = rig();
+    let hb = |id: &str, status: &str| {
+        json!({
+            "id": id,
+            "kind": "heartbeat",
+            "name": id,
+            "prompt": "Check chat status.",
+            "status": status,
+            "rrule": "RRULE:FREQ=MINUTELY;INTERVAL=5",
+            "cwds": [],
+            "model": null,
+            "reasoning_effort": null,
+            "target_thread_id": format!("thr-{id}"),
+            "destination": "thread"
+        })
+    };
+
+    for n in 0..20 {
+        let res = call(&rig, "POST", "/api/automations", &[], hb(&format!("hb-{n}"), "ACTIVE"));
+        assert_eq!(res.status, 201, "{:?}", res.body);
+    }
+    let over = call(&rig, "POST", "/api/automations", &[], hb("hb-20", "ACTIVE"));
+    assert_eq!(over.status, 409);
+    assert!(
+        over.body["error"].as_str().unwrap().contains("20 active heartbeat automations"),
+        "{:?}",
+        over.body
+    );
+
+    // Paused heartbeat can still be saved, while standalone cron keeps its own 50-slot cap.
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], hb("hb-paused", "PAUSED")).status, 201);
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("cron-ok")).status, 201);
+
+    // Quiet NO_FINDINGS heartbeat run is archived (excluded from inbox & reports), while findings surface.
+    let mut quiet = RunRecord::starting("run-hb-quiet", "hb-0", NOW, NOW, Some("box-a".to_string()));
+    quiet.state = ragon_automations::RunState::Done;
+    quiet.ended_at_ms = Some(NOW + 1_000);
+    quiet.thread_id = Some("thr-hb-0".to_string());
+    quiet.final_message = Some("All clear.\nNO_FINDINGS".to_string());
+    quiet.findings = false;
+    quiet.archived = true;
+    rig.store.save_run(&quiet).unwrap();
+
+    let mut loud = RunRecord::starting("run-hb-loud", "hb-0", NOW + 5_000, NOW + 5_000, Some("box-a".to_string()));
+    loud.state = ragon_automations::RunState::Done;
+    loud.ended_at_ms = Some(NOW + 6_000);
+    loud.thread_id = Some("thr-hb-0".to_string());
+    loud.final_message = Some("Regression detected in test_login.".to_string());
+    loud.findings = true;
+    loud.archived = false;
+    rig.store.save_run(&loud).unwrap();
+
+    let inbox = call(&rig, "GET", "/api/automations/runs", &[("archived", "false")], Value::Null);
+    let inbox_runs = inbox.body["runs"].as_array().unwrap();
+    assert_eq!(inbox_runs.len(), 1);
+    assert_eq!(inbox_runs[0]["run_id"], "run-hb-loud");
+    assert_eq!(inbox_runs[0]["thread_id"], "thr-hb-0");
+
+    let reports = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    let report_items = reports.body["reports"].as_array().unwrap();
+    assert_eq!(report_items.len(), 1);
+    assert_eq!(report_items[0]["run_id"], "run-hb-loud");
+}
