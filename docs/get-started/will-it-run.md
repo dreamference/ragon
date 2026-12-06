@@ -1,5 +1,7 @@
 # Will it run on your machine?
 
+<p><span class="new-0910">New in 0.9.10</span> The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset starting in 0.9.10 (0.9.10 is coming on 20 December 2026; today's 0.9.9.2 installer covers DGX Spark nodes and clients).</p>
+
 The fit check reads your chip, memory, graphics, operating system and free disk before you install Ragon. It tells you in a few seconds whether the machine can run the model itself or should use Ragon as a client.
 
 ## Run the check
@@ -28,14 +30,15 @@ The answer is one of three tiers, with the reason in one plain sentence.
 
 | Tier | What it means |
 | --- | --- |
-| **Full node** | The machine runs the model with room for many conversations at once. |
-| **Entry node** | The machine runs the model at the same per-conversation speed as the full machine of the same chip, with fewer conversations at once. |
-| **Client only** | The machine cannot run a Ragon node today because of chip support, the operating system version or available memory. |
+| **Full node** | The machine runs the model (128 GB tier) with room for several conversations at once. |
+| **Entry node** | The machine runs the model (64 GB tier) at the same per-conversation speed as the full machine of the same chip, with fewer conversations at once. |
+| **Client only** | The machine cannot run a Ragon node today because of chip support, the operating system version or available memory (including 32 GiB machines). |
 
 The check determines your tier from chip and operating system support, then memory.
 
-1. **Chip and operating system.** The chip family must have a supported engine, on a supported operating system version.
-2. **Memory.** The nominal size is read honestly, including the part reserved for the graphics chip on machines that split it off. Sizes between the steps take the step below.
+1. **Chip and operating system.** The chip family must have a supported engine (NVIDIA DGX Spark, Apple M5 Max / M5 Pro on macOS 26+, or AMD Ryzen AI Max+ 395 on Windows 11 or Ubuntu 24.04), on a supported operating system version.
+2. **Memory.** The nominal size is read honestly, including the part reserved for the graphics chip on machines that split it off. Sizes between the steps take the step below; on Linux on AMD Ryzen AI Max, a firmware graphics carve-out that is still on `Auto` (0.5 to 4 GB) triggers a warning naming the BIOS setting to raise.
+3. **32 GiB machines.** A machine with 32 GiB of memory is reported as **Client only** for the default 27B model; if `ragon-serve` is started directly on a 32 GiB host in 0.9.10, it exits with a plain-words message stating the installed memory, the host reserve and the GiB needed.
 
 The check reports free disk separately. If a node is short on space, it keeps its tier and the check tells you how much space to free before installing.
 
@@ -49,7 +52,7 @@ The [website fit table](https://ragon.dreamference.ai/#fit) shows each listed ch
 
 ## The next step
 
-- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk.
+- **Full or entry node:** the fit check gives node installation guidance. Follow the [installation instructions](installation.md) for your release once you have enough free disk. In 0.9.10, `--role node` (`install.sh`) and `-Role node` (`install.ps1`) run the verified fit check first and stop cleanly before changing the machine if the check reports client only.
 - **Client only:** Install the client and use a node on your network. See [Installation](installation.md#install-a-release) and [System requirements](system-requirements.md).
 
-Use the fit check or the system requirements before requesting a node installation. Installer support for automatic fit checks depends on your release.
+Use the fit check or the system requirements before requesting a node installation. Installer support for automatic fit checks arrives in 0.9.10.
