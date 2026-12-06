@@ -297,6 +297,8 @@
 /dreamference/vllm_server/network_retry_forever.py    @dreamference/nodes
 /dreamference/vllm_server/psi_guard_unit.py     @dreamference/models @dreamference/nodes
 /dreamference/remote/                            @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
+/tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
 /ragon-rs/src/remote_join.rs                     @dreamference/nodes
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
 
@@ -404,4 +406,5 @@
 /desktop/ui/src/admin/pages/forge/                @dreamference/desktop
 /desktop/ui/src/admin/pages/host/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
