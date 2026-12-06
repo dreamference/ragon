@@ -656,7 +656,7 @@ function stampOfRun(record: LocalRunRecord): number {
   return record.ended_at_ms ?? record.started_at_ms ?? record.scheduled_at_ms;
 }
 
-export function listLocalRuns(codexHome: string, afterMs?: number | null): LocalRunRecord[] {
+function listPersistedLocalRuns(codexHome: string): LocalRunRecord[] {
   const sidecarsRoot = path.join(codexHome, "ragon-automations");
   let ids: string[];
   try {
@@ -681,27 +681,254 @@ export function listLocalRuns(codexHome: string, afterMs?: number | null): Local
         // A record must name the folder and file it sits in; an edited one is skipped.
         if (!ID_RE.test(rec.run_id) || !ID_RE.test(rec.automation_id)) continue;
         if (rec.automation_id !== id || file !== `${rec.run_id}.json`) continue;
-        if (afterMs !== undefined && afterMs !== null && stampOfRun(rec) <= afterMs) continue;
         runs.push(rec);
       } catch {
         // Ignore partial or invalid record.
       }
     }
   }
-  return runs.sort((a, b) => stampOfRun(b) - stampOfRun(a) || b.run_id.localeCompare(a.run_id));
+  return runs;
 }
 
-function findLocalRun(codexHome: string, runId: string): LocalRunRecord | null {
+function readNightTaskJson(
+  codexHome: string,
+  taskId: string,
+  includeArchive: boolean,
+): { parsed: Record<string, unknown>; mtimeMs: number } | null {
+  if (!ID_RE.test(taskId)) return null;
+  const night = path.join(codexHome, "night");
+  const primary = path.join(night, "tasks", `${taskId}.json`);
+  const archivePath = path.join(night, "archive", "tasks", `${taskId}.json`);
+  const target = fs.existsSync(primary) ? primary : includeArchive && fs.existsSync(archivePath) ? archivePath : null;
+  if (!target) return null;
+  try {
+    const stat = fs.statSync(target);
+    const parsed = JSON.parse(fs.readFileSync(target, "utf8")) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return { parsed, mtimeMs: Math.floor(stat.mtimeMs) };
+  } catch {
+    return null;
+  }
+}
+
+function parseHistoryMs(parsed: Record<string, unknown>, wantedStatus?: string): number | null {
+  if (!Array.isArray(parsed.history)) return null;
+  const items = wantedStatus ? parsed.history : [...parsed.history].reverse();
+  for (const entry of items) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    if (wantedStatus && rec.status !== wantedStatus) continue;
+    if (typeof rec.at === "string") {
+      const ms = Date.parse(rec.at);
+      if (!Number.isNaN(ms)) return ms;
+    }
+  }
+  return null;
+}
+
+function nightSessionFromLogs(nightDir: string, taskId: string, chosen: number | null): string | undefined {
+  const logsDir = path.join(nightDir, "logs");
+  const candidates = chosen ? [path.join(logsDir, `${taskId}-a${chosen}.jsonl`), path.join(logsDir, `${taskId}.jsonl`)] : [path.join(logsDir, `${taskId}.jsonl`)];
+  for (const file of candidates) {
+    try {
+      const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+      for (const line of lines) {
+        if (!line.includes("thread.started")) continue;
+        const ev = JSON.parse(line) as Record<string, unknown>;
+        if (ev.type === "thread.started" && typeof ev.thread_id === "string" && ev.thread_id.trim()) {
+          return ev.thread_id.trim();
+        }
+      }
+    } catch {
+      // Ignore missing or unreadable log.
+    }
+  }
+  return undefined;
+}
+
+function nightLastMessageFromLogs(nightDir: string, taskId: string, chosen: number | null): string | undefined {
+  const logsDir = path.join(nightDir, "logs");
+  const candidates = chosen ? [path.join(logsDir, `${taskId}-a${chosen}.last.txt`), path.join(logsDir, `${taskId}.last.txt`)] : [path.join(logsDir, `${taskId}.last.txt`)];
+  for (const file of candidates) {
+    try {
+      const trimmed = fs.readFileSync(file, "utf8").trim();
+      if (trimmed) return trimmed;
+    } catch {
+      // Ignore missing or unreadable message file.
+    }
+  }
+  return undefined;
+}
+
+function synthesizeNightRunForTask(codexHome: string, taskId: string, machine = "local"): LocalRunRecord | null {
+  const loaded = readNightTaskJson(codexHome, taskId, false);
+  if (!loaded) return null;
+  const { parsed, mtimeMs } = loaded;
+  const rawId = typeof parsed.id === "string" && parsed.id.trim() ? parsed.id.trim() : taskId;
+  if (rawId !== taskId || !ID_RE.test(taskId)) return null;
+  const status = typeof parsed.status === "string" ? parsed.status : "";
+  if (!status || status === "queued" || status === "running") return null;
+
+  const result = parsed.result && typeof parsed.result === "object" ? (parsed.result as Record<string, unknown>) : {};
+  let state = "failed";
+  let findings = true;
+  let errorMsg: string | undefined;
+  let skipReason: string | undefined;
+  if (status === "done") {
+    state = "done";
+    findings = true;
+  } else if (status === "no-change") {
+    state = "done";
+    findings = false;
+  } else if (status === "cancelled" || status === "cancel-requested") {
+    state = "skipped";
+    findings = false;
+    skipReason = "cancelled";
+  } else if (status === "interrupted") {
+    state = "timed_out";
+    findings = true;
+    errorMsg = "interrupted at window end";
+  } else if (status === "stalled") {
+    state = "failed";
+    findings = true;
+    errorMsg = "stalled";
+  } else {
+    const hint = (typeof result.hint === "string" && result.hint.trim()) || (typeof result.error === "string" && result.error.trim()) || status;
+    state = "failed";
+    findings = true;
+    errorMsg = String(hint);
+  }
+
+  const dropped = parsed.decision === "dropped";
+  const schedMs = parseHistoryMs(parsed, "queued") ?? parseHistoryMs(parsed) ?? mtimeMs;
+  const startMs = parseHistoryMs(parsed, "running") ?? schedMs;
+  const endMs = parseHistoryMs(parsed) ?? Math.max(mtimeMs, startMs);
+  const bestOf = result.best_of && typeof result.best_of === "object" ? (result.best_of as Record<string, unknown>) : null;
+  const chosen = bestOf && typeof bestOf.chosen === "number" && Number.isInteger(bestOf.chosen) && bestOf.chosen >= 1 ? bestOf.chosen : null;
+
+  const nightDir = path.join(codexHome, "night");
+  const sessionRaw = (typeof parsed.session === "string" && parsed.session.trim()) || (typeof result.session === "string" && result.session.trim());
+  const threadId = sessionRaw ? String(sessionRaw).trim() : nightSessionFromLogs(nightDir, taskId, chosen);
+  const wtDir = path.join(nightDir, "worktrees", taskId);
+  const worktree = (() => {
+    try {
+      return fs.statSync(wtDir).isDirectory() ? wtDir : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const branchRaw = (typeof result.branch === "string" && result.branch) || (typeof parsed.branch === "string" && parsed.branch) || "";
+  const branch = status === "done" && !dropped && isNightBranch(branchRaw) ? branchRaw : undefined;
+  const diffStat = typeof result.diff_stat === "string" && result.diff_stat.trim() ? result.diff_stat.trim() : undefined;
+  const lastMsg = typeof result.last_message === "string" && result.last_message.trim()
+    ? result.last_message.trim()
+    : nightLastMessageFromLogs(nightDir, taskId, chosen);
+  const taskText = typeof parsed.task === "string" ? parsed.task.trim() : "";
+  const finalMessage = lastMsg || `${taskText} (${status})`.trim() || undefined;
+  const runId = `night-${taskId}`.slice(0, 128);
+  if (!ID_RE.test(runId)) return null;
+
+  return {
+    run_id: runId,
+    automation_id: "night-shift",
+    scheduled_at_ms: schedMs,
+    started_at_ms: startMs,
+    ended_at_ms: endMs,
+    state,
+    machine,
+    ...(threadId ? { thread_id: threadId } : {}),
+    ...(worktree ? { worktree } : {}),
+    ...(branch ? { branch } : {}),
+    ...(diffStat ? { diff_stat: diffStat } : {}),
+    ...(finalMessage ? { final_message: finalMessage } : {}),
+    ...(errorMsg ? { error: errorMsg } : {}),
+    sandbox: "workspace-write",
+    approval_policy: "never",
+    findings,
+    read: false,
+    archived: !findings || dropped,
+    pinned: false,
+    ...(skipReason ? { skip_reason: skipReason } : {}),
+    night_task_id: taskId,
+  };
+}
+
+function synthesizeLegacyNightRuns(codexHome: string, existing: readonly LocalRunRecord[], machine = "local"): LocalRunRecord[] {
+  const tasksDir = path.join(codexHome, "night", "tasks");
+  let names: string[];
+  try {
+    names = fs.readdirSync(tasksDir).filter((n) => n.endsWith(".json")).sort();
+  } catch {
+    return [];
+  }
+  const out: LocalRunRecord[] = [];
+  for (const name of names) {
+    const taskId = name.slice(0, -5);
+    const expectedRunId = `night-${taskId}`.slice(0, 128);
+    if (existing.some((r) => r.night_task_id === taskId || r.run_id === expectedRunId)) continue;
+    const rec = synthesizeNightRunForTask(codexHome, taskId, machine);
+    if (rec) out.push(rec);
+  }
+  return out;
+}
+
+function enrichLocalRun(codexHome: string, record: LocalRunRecord): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...record };
+  if (record.night_task_id) {
+    const loaded = readNightTaskJson(codexHome, record.night_task_id, true);
+    if (loaded) {
+      if (typeof loaded.parsed.repo === "string" && loaded.parsed.repo) out.night_repo = loaded.parsed.repo;
+      if (typeof loaded.parsed.task === "string" && loaded.parsed.task.trim()) out.night_task = loaded.parsed.task;
+    }
+  }
+  return out;
+}
+
+export function listLocalRuns(codexHome: string, afterMs?: number | null, machine = "local"): LocalRunRecord[] {
+  const runs = listPersistedLocalRuns(codexHome);
+  runs.push(...synthesizeLegacyNightRuns(codexHome, runs, machine));
+  const filtered = afterMs !== undefined && afterMs !== null ? runs.filter((rec) => stampOfRun(rec) > afterMs) : runs;
+  return filtered.sort((a, b) => stampOfRun(b) - stampOfRun(a) || b.run_id.localeCompare(a.run_id));
+}
+
+function findLocalRun(codexHome: string, runId: string, machine = "local"): LocalRunRecord | null {
   validateId(runId);
-  const all = listLocalRuns(codexHome);
-  return all.find((r) => r.run_id === runId) ?? null;
+  const persisted = listPersistedLocalRuns(codexHome).find((r) => r.run_id === runId);
+  if (persisted) return persisted;
+  if (runId.startsWith("night-")) {
+    return synthesizeNightRunForTask(codexHome, runId.slice("night-".length), machine);
+  }
+  return null;
 }
 
 async function saveLocalRun(codexHome: string, record: LocalRunRecord): Promise<void> {
   validateId(record.automation_id);
   validateId(record.run_id);
-  const filePath = path.join(codexHome, "ragon-automations", record.automation_id, "runs", `${record.run_id}.json`);
-  await writePrivateFile(filePath, `${JSON.stringify(record, null, 2)}\n`);
+  const clean: LocalRunRecord = {
+    run_id: record.run_id,
+    automation_id: record.automation_id,
+    scheduled_at_ms: record.scheduled_at_ms,
+    ...(record.started_at_ms !== undefined ? { started_at_ms: record.started_at_ms } : {}),
+    ...(record.ended_at_ms !== undefined ? { ended_at_ms: record.ended_at_ms } : {}),
+    state: record.state,
+    ...(record.machine !== undefined ? { machine: record.machine } : {}),
+    ...(record.thread_id !== undefined ? { thread_id: record.thread_id } : {}),
+    ...(record.worktree !== undefined ? { worktree: record.worktree } : {}),
+    ...(record.branch !== undefined ? { branch: record.branch } : {}),
+    ...(record.diff_stat !== undefined ? { diff_stat: record.diff_stat } : {}),
+    ...(record.final_message !== undefined ? { final_message: record.final_message } : {}),
+    ...(record.error !== undefined ? { error: record.error } : {}),
+    ...(record.sandbox !== undefined ? { sandbox: record.sandbox } : {}),
+    ...(record.approval_policy !== undefined ? { approval_policy: record.approval_policy } : {}),
+    findings: record.findings,
+    read: record.read,
+    archived: record.archived,
+    pinned: record.pinned,
+    ...(record.skip_reason !== undefined ? { skip_reason: record.skip_reason } : {}),
+    ...(record.night_task_id !== undefined ? { night_task_id: record.night_task_id } : {}),
+  };
+  const filePath = path.join(codexHome, "ragon-automations", clean.automation_id, "runs", `${clean.run_id}.json`);
+  await writePrivateFile(filePath, `${JSON.stringify(clean, null, 2)}\n`);
 }
 
 /** Whether a run record belongs in Scheduled's Inbox (§4.5, §4.6). */
@@ -714,9 +941,32 @@ export function isLocalInboxRun(record: LocalRunRecord): boolean {
 /** Unread inbox items in `$CODEX_HOME/ragon-automations`, excluding Night Shift task ids already counted by `nightUnread`. */
 export function unreadAutomationInboxCount(codexHome: string, countedNightTaskIds: ReadonlySet<string> = new Set()): number {
   let count = 0;
-  for (const run of listLocalRuns(codexHome)) {
+  for (const run of listPersistedLocalRuns(codexHome)) {
     if (!isLocalInboxRun(run) || run.read) continue;
     if (run.night_task_id && countedNightTaskIds.has(run.night_task_id)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Unified Scheduled inbox unread count for the system tray (§4.6, §4.8): counts unread Inbox runs
+ * across both persisted automation/Night Shift run records and legacy `night/tasks/` results
+ * without double-counting, while respecting `nightSeen` and `nightRead` window preferences.
+ */
+export function scheduledTrayUnreadCount(codexHome: string, prefs: Record<string, unknown> = {}): number {
+  const seenMs = typeof prefs.nightSeen === "string" && prefs.nightSeen ? Date.parse(prefs.nightSeen) : Number.NaN;
+  const nightReadSet = new Set(Array.isArray(prefs.nightRead) ? prefs.nightRead.filter((v): v is string => typeof v === "string") : []);
+  const markedInNightPrefs = (taskId: string | undefined, stampMs: number): boolean => {
+    if (!taskId) return false;
+    if (nightReadSet.has(taskId)) return true;
+    return !Number.isNaN(seenMs) && stampMs <= seenMs;
+  };
+
+  let count = 0;
+  for (const run of listLocalRuns(codexHome)) {
+    if (!isLocalInboxRun(run) || run.read) continue;
+    if (markedInNightPrefs(run.night_task_id, stampOfRun(run))) continue;
     count += 1;
   }
   return count;
@@ -758,17 +1008,27 @@ async function worktreeTree(wt: string): Promise<{ wtHead: string; headTree: str
   }
 }
 
-function nightTaskMeta(codexHome: string, record: LocalRunRecord): { repo: string | null; base: string | null } {
-  if (!record.night_task_id || !ID_RE.test(record.night_task_id)) return { repo: null, base: null };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, "night", "tasks", `${record.night_task_id}.json`), "utf8")) as Record<string, unknown>;
-    return {
-      repo: typeof parsed.repo === "string" && parsed.repo ? parsed.repo : null,
-      base: typeof parsed.base === "string" && OBJECT_ID_RE.test(parsed.base) ? parsed.base : null,
-    };
-  } catch {
-    return { repo: null, base: null };
-  }
+function nightTaskMeta(codexHome: string, record: LocalRunRecord): { repo: string | null; base: string | null; chosen: number | null } {
+  if (!record.night_task_id || !ID_RE.test(record.night_task_id)) return { repo: null, base: null, chosen: null };
+  const loaded = readNightTaskJson(codexHome, record.night_task_id, true);
+  if (!loaded) return { repo: null, base: null, chosen: null };
+  const { parsed } = loaded;
+  const res = parsed.result && typeof parsed.result === "object" ? (parsed.result as Record<string, unknown>) : null;
+  const best = res?.best_of && typeof res.best_of === "object" ? (res.best_of as Record<string, unknown>) : null;
+  const chosen = best && typeof best.chosen === "number" && Number.isInteger(best.chosen) && best.chosen >= 1 ? best.chosen : null;
+  return {
+    repo: typeof parsed.repo === "string" && path.isAbsolute(parsed.repo) ? parsed.repo : null,
+    base: typeof parsed.base === "string" && OBJECT_ID_RE.test(parsed.base) ? parsed.base : null,
+    chosen,
+  };
+}
+
+/** A branch Night Shift manages: `night/<name>` in `git check-ref-format` shape (matches the scheduler's check). */
+function isNightBranch(s: string): boolean {
+  if (!s.startsWith("night/") || s.length > 200 || s.endsWith(".") || s.includes("..") || s.includes("@{")) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(s)) return false;
+  return s.slice(6).split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
 const OBJECT_ID_RE = /^[0-9a-f]{40,64}$/;
@@ -779,7 +1039,7 @@ function nightTaskBranch(codexHome: string, record: LocalRunRecord): string | nu
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, "night", "tasks", `${record.night_task_id}.json`), "utf8")) as { result?: { branch?: unknown } };
     const branch = parsed.result?.branch;
-    return typeof branch === "string" && branch ? branch : null;
+    return typeof branch === "string" && isNightBranch(branch) ? branch : null;
   } catch {
     return null;
   }
@@ -832,7 +1092,7 @@ async function validateRunPaths(codexHome: string, record: LocalRunRecord, linke
   }
   if (record.branch) {
     const ok = record.night_task_id
-      ? nightTaskBranch(codexHome, record) === record.branch
+      ? isNightBranch(record.branch) && nightTaskBranch(codexHome, record) === record.branch
       : record.branch === `automation/${record.automation_id}/${record.run_id}`;
     if (!ok) refuse("branch");
   }
@@ -908,7 +1168,7 @@ async function localApplyRun(codexHome: string, record: LocalRunRecord, body: un
   }
 
   if (!patch.trim()) {
-    return { applied: false, message: `Nothing to apply: ${label} has no changes beyond ${into}.`, run: record };
+    return { applied: false, message: `Nothing to apply: ${label} has no changes beyond ${into}.`, run: enrichLocalRun(codexHome, record) };
   }
   try {
     await git(into, ["apply", "--check", "--binary", "--whitespace=nowarn", "-"], patch);
@@ -916,7 +1176,7 @@ async function localApplyRun(codexHome: string, record: LocalRunRecord, body: un
     throw new ApiError(409, `Not applied: the changes on ${label} conflict with ${into} (${(err as Error).message}). Nothing was changed.`);
   }
   await git(into, ["apply", "--binary", "--whitespace=nowarn", "-"], patch);
-  return { applied: true, cwd: into, message: `Applied ${label} to ${into} as uncommitted changes.`, run: record };
+  return { applied: true, cwd: into, message: `Applied ${label} to ${into} as uncommitted changes.`, run: enrichLocalRun(codexHome, record) };
 }
 
 async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promise<unknown> {
@@ -929,7 +1189,7 @@ async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promi
   await validateRunPaths(codexHome, record, true);
   const wtExists = Boolean(record.worktree && (await userFs.isDirectory(record.worktree)));
   if (!wtExists && !record.branch && !record.worktree) {
-    return { discarded: false, snapshot: null, snapshot_ref: null, run: record };
+    return { discarded: false, snapshot: null, snapshot_ref: null, run: enrichLocalRun(codexHome, record) };
   }
 
   const roots = await candidateRoots(codexHome, record);
@@ -994,17 +1254,18 @@ async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promi
     discarded: true,
     snapshot: snapshotSha,
     snapshot_ref: snapshotSha ? snapshotRef : null,
-    run: record,
+    run: enrichLocalRun(codexHome, record),
   };
 }
 
-async function localRunDiff(codexHome: string, runId: string): Promise<unknown> {
-  const record = findLocalRun(codexHome, runId);
+async function localRunDiff(codexHome: string, runId: string, machine = "local"): Promise<unknown> {
+  const record = findLocalRun(codexHome, runId, machine);
   if (!record) throw new ApiError(404, `not found: ${runId}`);
   await validateRunPaths(codexHome, record, false);
   const roots = await candidateRoots(codexHome, record);
   const repoRoot = roots[0] ?? null;
-  const nightBase = repoRoot ? await usableNightBase(repoRoot, nightTaskMeta(codexHome, record).base) : null;
+  const { base: rawNightBase, chosen: nightChosen } = nightTaskMeta(codexHome, record);
+  const nightBase = repoRoot ? await usableNightBase(repoRoot, rawNightBase) : null;
   let diffText: string | null = null;
 
   if (record.worktree && (await userFs.isDirectory(record.worktree))) {
@@ -1029,14 +1290,26 @@ async function localRunDiff(codexHome: string, runId: string): Promise<unknown> 
     const snapRef = `${SNAPSHOTS}/${record.run_id}`;
     const hasSnap = await git(repoRoot, ["rev-parse", "--verify", "--quiet", snapRef]).then(() => true, () => false);
     if (hasSnap) {
-      diffText = await git(repoRoot, ["diff", "--no-color", `${snapRef}^..${snapRef}`]).catch(() => null);
+      const hasBase = nightBase ? await git(repoRoot, ["cat-file", "-e", `${nightBase}^{commit}`]).then(() => true, () => false) : false;
+      const spec = hasBase && nightBase ? `${nightBase}..${snapRef}` : `${snapRef}^..${snapRef}`;
+      diffText = await git(repoRoot, ["diff", "--no-color", spec]).catch(() => null);
     }
   }
   if (!diffText && record.night_task_id && ID_RE.test(record.night_task_id)) {
-    try {
-      diffText = fs.readFileSync(path.join(codexHome, "night", "logs", `${record.night_task_id}.diff`), "utf8");
-    } catch {
-      diffText = null;
+    const night = path.join(codexHome, "night");
+    for (const logsDir of [path.join(night, "logs"), path.join(night, "archive", "logs")]) {
+      const candidates = nightChosen
+        ? [path.join(logsDir, `${record.night_task_id}-a${nightChosen}.diff`), path.join(logsDir, `${record.night_task_id}.diff`)]
+        : [path.join(logsDir, `${record.night_task_id}.diff`)];
+      for (const candidate of candidates) {
+        try {
+          diffText = fs.readFileSync(candidate, "utf8");
+          break;
+        } catch {
+          diffText = null;
+        }
+      }
+      if (diffText) break;
     }
   }
   if (diffText && diffText.length > DIFF_LIMIT) {
@@ -1087,12 +1360,15 @@ function formatReportText(displayName: string, project: string, summary: string,
 
 function localReports(codexHome: string, machine: string, afterMs: number, airgapped: boolean) {
   if (airgapped) return { reports: [], latest: afterMs, airgapped: true };
-  const runs = listLocalRuns(codexHome, afterMs).reverse();
+  const runs = listPersistedLocalRuns(codexHome)
+    .filter((rec) => stampOfRun(rec) > afterMs)
+    .sort((a, b) => stampOfRun(a) - stampOfRun(b) || a.run_id.localeCompare(b.run_id));
   const automations = new Map(listLocalAutomations(codexHome).map((a) => [a.id, a]));
   let latest = afterMs;
   const reports: Record<string, unknown>[] = [];
   for (const record of runs) {
     if (!["done", "failed", "timed_out", "needs_approval", "skipped"].includes(record.state)) continue;
+    if (record.automation_id === "night-shift" || Boolean(record.night_task_id)) continue;
     const auto = automations.get(record.automation_id);
     if (!auto) continue;
     if (auto.sidecar.kind === "night") continue;
@@ -1172,13 +1448,13 @@ async function handleLocalRequest(options: {
   if (req.method === "GET" && segments.length === 1 && segments[0] === "runs") {
     const afterRaw = parsedUrl.searchParams.get("after");
     const after = afterRaw !== null && /^-?\d+$/.test(afterRaw) ? Number(afterRaw) : null;
-    let runs = listLocalRuns(codexHome, after);
+    let runs = listLocalRuns(codexHome, after, machine);
     if (parsedUrl.searchParams.get("archived") === "false") runs = runs.filter((r) => !r.archived);
     const latest = runs.length > 0 ? Math.max(...runs.map(stampOfRun)) : after;
-    return { runs, latest };
+    return { runs: runs.map((r) => enrichLocalRun(codexHome, r)), latest };
   }
   if (req.method === "GET" && segments.length === 3 && segments[0] === "runs" && segments[2] === "diff") {
-    return localRunDiff(codexHome, segments[1]);
+    return localRunDiff(codexHome, segments[1], machine);
   }
   if (req.method === "GET" && segments.length === 1 && segments[0] === "reports") {
     const afterRaw = parsedUrl.searchParams.get("after");
@@ -1187,7 +1463,7 @@ async function handleLocalRequest(options: {
   }
   if (req.method === "POST" && segments.length === 3 && segments[0] === "runs") {
     const [, runId, action] = segments;
-    const record = findLocalRun(codexHome, runId);
+    const record = findLocalRun(codexHome, runId, machine);
     if (!record) throw new ApiError(404, `not found: ${runId}`);
     if (record.machine && record.machine !== machine) throw new ApiError(409, `owned by ${record.machine}`);
     const auto = loadAutomation(codexHome, record.automation_id);
@@ -1202,7 +1478,7 @@ async function handleLocalRequest(options: {
     else if (action === "archive") record.archived = val;
     else record.pinned = val;
     await saveLocalRun(codexHome, record);
-    return { run: record };
+    return { run: enrichLocalRun(codexHome, record) };
   }
   if (req.method === "POST" && segments.length === 0) {
     if (!req.body || typeof req.body !== "object") throw new ApiError(400, "send an automation as JSON");

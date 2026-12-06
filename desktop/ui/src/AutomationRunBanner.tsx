@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  applyTargetCwd,
   canActOnWorktree,
   isNightAutomation,
   type AutomationRun,
@@ -25,13 +26,18 @@ export interface AutomationRunBannerProps {
   notice: (error: unknown) => void;
   onRunUpdated: (run: AutomationRun) => void;
   onOpenScheduled: () => void;
+  /** Opens this run's thread in Work when inspected inline from Scheduled (§4.6). */
+  onOpenInWork?: (resolvedThreadId?: string | null) => void;
   onDismiss?: () => void;
 }
 
 export function AutomationRunBanner(props: AutomationRunBannerProps) {
   const { run, automation, notice, onRunUpdated } = props;
-  const [tab, setTab] = useState<"message" | "diff">(run.final_message ? "message" : "diff");
+  const isNight = isNightAutomation(automation, run);
+  const hasTranscriptTab = isNight && Boolean(run.night_task_id) && bridge.host() === "electron";
+  const [tab, setTab] = useState<"message" | "diff" | "transcript">(run.final_message ? "message" : "diff");
   const [diffData, setDiffData] = useState<AutomationRunDiff | null>(props.initialDiff ?? null);
+  const [nightDetails, setNightDetails] = useState<{ result: string | null; diff: string | null; transcript: string | null; session: string | null } | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -53,16 +59,35 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
 
   useEffect(loadDiff, [loadDiff]);
 
-  const title = automation?.file?.name?.trim() || run.automation_id;
-  const isNight = isNightAutomation(automation, run);
+  useEffect(() => {
+    if (!hasTranscriptTab || !run.night_task_id) return;
+    let active = true;
+    bridge.night
+      .details(run.night_task_id, false)
+      .then((ans) => {
+        if (active) setNightDetails(ans);
+      })
+      .catch(() => {
+        if (active) setNightDetails({ result: null, diff: null, transcript: null, session: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [hasTranscriptTab, run.night_task_id]);
+
+  const nightHeadline = run.night_task?.split(/\r?\n/)[0]?.trim() || "";
+  const title = (isNight && nightHeadline) ? nightHeadline : (automation?.file?.name?.trim() || (isNight ? "Night Shift" : run.automation_id));
   const canWorktree = canActOnWorktree(run);
   const effectiveBranch = run.branch ?? diffData?.branch ?? null;
   const effectiveDiffStat = run.diff_stat ?? diffData?.diff_stat ?? null;
+  const effectiveMessage = run.final_message ?? nightDetails?.result ?? null;
+  const effectiveDiff = diffData?.diff ?? nightDetails?.diff ?? null;
+  const effectiveThreadId = run.thread_id ?? nightDetails?.session ?? null;
 
   const runApply = () => {
     setBusy(true);
     bridge.automations
-      .apply(run.run_id, props.cwd ?? null)
+      .apply(run.run_id, applyTargetCwd(run, automation, props.cwd))
       .then((res) => {
         setFeedback(res.message);
         onRunUpdated(res.run);
@@ -136,45 +161,58 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
 
       <nav className="review-scopes" aria-label="Automation run output">
         <button className={tab === "message" ? "selected" : ""} aria-pressed={tab === "message"} onClick={() => setTab("message")}>
-          Final message
+          {isNight ? "Result" : "Final message"}
         </button>
         <button className={tab === "diff" ? "selected" : ""} aria-pressed={tab === "diff"} onClick={() => setTab("diff")}>
-          Diff
+          {isNight ? "Changes" : "Diff"}
         </button>
+        {hasTranscriptTab ? (
+          <button className={tab === "transcript" ? "selected" : ""} aria-pressed={tab === "transcript"} onClick={() => setTab("transcript")}>
+            Transcript
+          </button>
+        ) : null}
       </nav>
 
       {tab === "message" ? (
-        run.final_message ? (
-          <div className="markdown automation-final-message" dangerouslySetInnerHTML={{ __html: renderMarkdown(run.final_message) }} />
+        effectiveMessage ? (
+          <div className="markdown automation-final-message" dangerouslySetInnerHTML={{ __html: renderMarkdown(effectiveMessage) }} />
         ) : run.error ? (
           <p className="planned-note">{run.error}</p>
         ) : (
           <p className="empty small">The run left no final message.</p>
         )
-      ) : diffData === null ? (
-        <p className="empty small">Reading diff…</p>
-      ) : diffData.diff ? (
-        <pre className="diff night-diff">
-          {diffData.diff.split("\n").map((line, idx) => (
-            <span
-              key={idx}
-              className={
-                line.startsWith("+") && !line.startsWith("+++")
-                  ? "add"
-                  : line.startsWith("-") && !line.startsWith("---")
-                    ? "del"
-                    : line.startsWith("@@")
-                      ? "hunk"
-                      : ""
-              }
-            >
-              {line}
-              {"\n"}
-            </span>
-          ))}
-        </pre>
+      ) : tab === "diff" ? (
+        diffData === null && !nightDetails ? (
+          <p className="empty small">Reading diff…</p>
+        ) : effectiveDiff ? (
+          <pre className="diff night-diff">
+            {effectiveDiff.split("\n").map((line, idx) => (
+              <span
+                key={idx}
+                className={
+                  line.startsWith("+") && !line.startsWith("+++")
+                    ? "add"
+                    : line.startsWith("-") && !line.startsWith("---")
+                      ? "del"
+                      : line.startsWith("@@")
+                        ? "hunk"
+                        : ""
+                }
+              >
+                {line}
+                {"\n"}
+              </span>
+            ))}
+          </pre>
+        ) : (
+          <p className="empty small">No diff changes.</p>
+        )
+      ) : nightDetails === null ? (
+        <p className="empty small">Reading the run…</p>
+      ) : nightDetails.transcript ? (
+        <pre className="night-transcript">{nightDetails.transcript}</pre>
       ) : (
-        <p className="empty small">No diff changes.</p>
+        <p className="empty small">No transcript was kept.</p>
       )}
 
       {feedback ? <pre className="info-pre night-card-said">{feedback}</pre> : null}
@@ -205,7 +243,10 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
         ) : null}
         <button onClick={togglePin}>{run.pinned ? "Unpin" : "Pin"}</button>
         <button onClick={toggleArchive}>{run.archived ? "Unarchive" : "Archive"}</button>
-        <button onClick={props.onOpenScheduled}>Scheduled inbox</button>
+        {props.onOpenInWork && (!isNight || effectiveThreadId) ? (
+          <button onClick={() => props.onOpenInWork?.(effectiveThreadId)}>{isNight ? "Open as a chat" : "Open in Work"}</button>
+        ) : null}
+        {!props.onOpenInWork ? <button onClick={props.onOpenScheduled}>Scheduled inbox</button> : null}
       </div>
     </section>
   );

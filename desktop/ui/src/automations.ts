@@ -89,6 +89,18 @@ export interface AutomationRun {
   pinned: boolean;
   skip_reason?: string | null;
   night_task_id?: string | null;
+  night_repo?: string | null;
+  night_task?: string | null;
+}
+
+export interface NightTaskLike {
+  id: string;
+  repo: string;
+  task: string;
+  status: string;
+  branch: string | null;
+  at: string | null;
+  result?: unknown;
 }
 
 export interface AutomationRunsResponse {
@@ -138,6 +150,142 @@ export function isNightAutomation(view?: AutomationView | null, run?: Automation
   if (view?.sidecar.kind === "night") return true;
   if (run?.automation_id === "night-shift" || Boolean(run?.night_task_id)) return true;
   return false;
+}
+
+/** Target `cwd` sent on `POST /api/automations/runs/<run>/apply` (null when unambiguous, avoiding unrelated-repo 403s). */
+export function applyTargetCwd(
+  run: AutomationRun,
+  automation?: AutomationView | null,
+  defaultCwd?: string | null,
+): string | null {
+  if (isNightAutomation(automation, run)) return null;
+  const cwds = automation?.file?.cwds ?? [];
+  if (cwds.length > 1 && defaultCwd && cwds.includes(defaultCwd)) return defaultCwd;
+  return null;
+}
+
+function isNightTaskMarkedReadInPrefs(
+  taskId: string | null | undefined,
+  stampMs: number,
+  seen?: string | null,
+  read?: readonly string[],
+): boolean {
+  if (!taskId) return false;
+  if (read?.includes(taskId)) return true;
+  if (!seen) return false;
+  const markedMs = Date.parse(seen);
+  if (Number.isNaN(markedMs)) return false;
+  return stampMs <= markedMs;
+}
+
+/** Synthesizes an `AutomationRun` view from a finished `night/tasks/<id>.json` entry when no run record exists yet. */
+export function synthesizeNightTaskRun(
+  task: NightTaskLike,
+  seen?: string | null,
+  read?: readonly string[],
+): AutomationRun | null {
+  if (!task.id || task.status === "queued" || task.status === "running" || task.status === "unknown") return null;
+  const res = task.result && typeof task.result === "object" ? (task.result as Record<string, unknown>) : {};
+  let state: RunState = "failed";
+  let findings = true;
+  let error: string | null = null;
+  let skipReason: string | null = null;
+  if (task.status === "done") {
+    state = "done";
+    findings = true;
+  } else if (task.status === "no-change") {
+    state = "done";
+    findings = false;
+  } else if (task.status === "cancelled" || task.status === "cancel-requested") {
+    state = "skipped";
+    findings = false;
+    skipReason = "cancelled";
+  } else if (task.status === "interrupted") {
+    state = "timed_out";
+    findings = true;
+    error = "interrupted at window end";
+  } else if (task.status === "stalled") {
+    state = "failed";
+    findings = true;
+    error = "stalled";
+  } else {
+    const hint = (typeof res.hint === "string" && res.hint.trim()) || (typeof res.error === "string" && res.error.trim()) || task.status;
+    state = "failed";
+    findings = true;
+    error = String(hint);
+  }
+  const parsedAt = task.at ? Date.parse(task.at) : Number.NaN;
+  const stampMs = Number.isNaN(parsedAt) ? 0 : parsedAt;
+  const lastMsg = typeof res.last_message === "string" && res.last_message.trim() ? res.last_message.trim() : null;
+  const diffStat = typeof res.diff_stat === "string" && res.diff_stat.trim() ? res.diff_stat.trim() : null;
+  const session = typeof res.session === "string" && res.session.trim() ? res.session.trim() : null;
+  const branchRaw = (typeof res.branch === "string" && res.branch) || task.branch || null;
+  const markedRead = isNightTaskMarkedReadInPrefs(task.id, stampMs, seen, read);
+
+  return {
+    run_id: `night-${task.id}`.slice(0, 128),
+    automation_id: "night-shift",
+    scheduled_at_ms: stampMs,
+    started_at_ms: stampMs,
+    ended_at_ms: stampMs,
+    state,
+    thread_id: session,
+    branch: task.status === "done" ? branchRaw : null,
+    diff_stat: diffStat,
+    final_message: lastMsg ?? `${task.task.trim()} (${task.status})`.trim(),
+    error,
+    sandbox: "workspace-write",
+    approval_policy: "never",
+    findings,
+    read: markedRead,
+    archived: !findings,
+    pinned: false,
+    skip_reason: skipReason,
+    night_task_id: task.id,
+    night_repo: task.repo || null,
+    night_task: task.task || null,
+  };
+}
+
+/**
+ * Merges `/api/automations/runs` with `night/tasks/` entries so Night Shift results appear once in
+ * the unified Scheduled inbox (never twice), enriched with task prompt/repo and `nightSeen`/`nightRead`.
+ */
+export function mergeNightTasksIntoRuns(
+  runs: readonly AutomationRun[],
+  tasks: readonly NightTaskLike[],
+  seen?: string | null,
+  read?: readonly string[],
+): AutomationRun[] {
+  const byTaskId = new Map(tasks.map((t) => [t.id, t]));
+  const represented = new Set<string>();
+  const out: AutomationRun[] = runs.map((run) => {
+    const inferredId = run.night_task_id ?? (run.automation_id === "night-shift" && run.run_id.startsWith("night-") ? run.run_id.slice(6) : null);
+    if (!inferredId) return run;
+    represented.add(inferredId);
+    const task = byTaskId.get(inferredId);
+    const stamp = runStampMs(run);
+    const nextRead = run.read || isNightTaskMarkedReadInPrefs(inferredId, stamp, seen, read);
+    const nextRepo = run.night_repo ?? task?.repo ?? null;
+    const nextTask = run.night_task ?? task?.task ?? null;
+    if (nextRead === run.read && nextRepo === (run.night_repo ?? null) && nextTask === (run.night_task ?? null) && run.night_task_id === inferredId) {
+      return run;
+    }
+    return {
+      ...run,
+      night_task_id: inferredId,
+      read: nextRead,
+      night_repo: nextRepo,
+      night_task: nextTask,
+    };
+  });
+
+  for (const task of tasks) {
+    if (represented.has(task.id)) continue;
+    const syn = synthesizeNightTaskRun(task, seen, read);
+    if (syn) out.push(syn);
+  }
+  return out;
 }
 
 /** Timestamp used to order runs newest-first. */

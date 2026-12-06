@@ -13,6 +13,7 @@ import {
   AutomationReportPoller,
   handleAutomationsRequest,
   isAllowedNodeIp,
+  scheduledTrayUnreadCount,
   unreadAutomationInboxCount,
   type AutomationNotification,
   type LocalRunRecord,
@@ -408,6 +409,36 @@ describe("run records may only name what Ragon created (apply, discard, diff sha
     await t.call("POST", "/api/automations/runs/run-5/apply", {}).catch(() => undefined);
     expect(fs.existsSync(out)).toBe(false);
   });
+
+  it("refuses hostile Night task JSON (unmanaged branch, bad base, odd repo) in persisted and synthesized runs", async () => {
+    const t = await rig("run-6");
+    gitCmd(t.repo, ["branch", "develop"]);
+    const tasks = path.join(t.codexHome, "night", "tasks");
+    fs.mkdirSync(tasks, { recursive: true });
+    const out = path.join(t.repo, "pwned");
+    const hostile = ["-D", "develop", "night/../develop", "night/a b", "night/x.lock", "night/"];
+    hostile.forEach((branch, n) => {
+      const id = `20261205-0400-h0${n}`;
+      fs.writeFileSync(
+        path.join(tasks, `${id}.json`),
+        JSON.stringify({ id, repo: n % 2 ? "-C" : "relative/repo", base: `--output=${out}`, branch, status: "done", task: "x", result: { branch, last_message: "m" } }),
+        "utf8",
+      );
+    });
+    const listed = (await t.call("GET", "/api/automations/runs")) as { runs: Array<{ run_id: string; branch?: string | null }> };
+    for (const run of listed.runs) {
+      expect(run.branch ?? null).toBeNull();
+      for (const [method, verb] of [["POST", "discard"], ["POST", "apply"], ["GET", "diff"]] as const) {
+        await t.call(method, `/api/automations/runs/${run.run_id}/${verb}`, method === "POST" ? {} : undefined).catch(() => undefined);
+      }
+    }
+    // A persisted record naming a task branch that is not Night's managed shape is refused as well.
+    fs.writeFileSync(path.join(tasks, "t2.json"), JSON.stringify({ repo: t.repo, result: { branch: "develop" } }), "utf8");
+    t.save({ night_task_id: "t2", branch: "develop" });
+    await t.all();
+    expect(gitCmd(t.repo, ["branch", "--list", "develop"])).not.toBe("");
+    expect(fs.existsSync(out)).toBe(false);
+  });
 });
 
 describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
@@ -532,5 +563,150 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
     writeFinding("run-airgapped", 4000, "Suppressed while airgapped");
     await poller.tick();
     expect(delivered).toHaveLength(1);
+  });
+
+  it("synthesizes legacy night/tasks, supports apply/discard/pin/archive on Night Shift runs, and never duplicates night reports (§4.6, §4.8)", async () => {
+    const root = makeTempDir("p8b-night");
+    const codexHome = path.join(root, ".ragon");
+    const repo = path.join(root, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    gitCmd(repo, ["init", "-q"]);
+    fs.writeFileSync(path.join(repo, "app.py"), "VALUE = 1\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    const baseSha = gitCmd(repo, ["commit", "-q", "-m", "init"]).length >= 0 ? gitCmd(repo, ["rev-parse", "HEAD"]) : "";
+
+    const taskId = "20261205-0200-abc";
+    const branch = `night/${taskId}`;
+    gitCmd(repo, ["checkout", "-q", "-b", branch]);
+    fs.writeFileSync(path.join(repo, "app.py"), "VALUE = 2\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    gitCmd(repo, ["commit", "-q", "-m", "night change"]);
+    const mainBranch = gitCmd(repo, ["branch", "--list", "main"]) ? "main" : "master";
+    gitCmd(repo, ["checkout", "-q", mainBranch]);
+
+    const nightDir = path.join(codexHome, "night");
+    fs.mkdirSync(path.join(nightDir, "tasks"), { recursive: true });
+    fs.mkdirSync(path.join(nightDir, "logs"), { recursive: true });
+    fs.writeFileSync(
+      path.join(nightDir, "tasks", `${taskId}.json`),
+      JSON.stringify({
+        id: taskId,
+        repo,
+        base: baseSha,
+        branch,
+        task: "Bump VALUE to 2",
+        status: "done",
+        history: [{ at: "2026-12-05T02:00:00Z", status: "queued" }, { at: "2026-12-05T02:15:00Z", status: "done" }],
+        result: { branch, best_of: { chosen: 2 }, diff_stat: "1 file changed, 1 insertion(+), 1 deletion(-)" },
+      }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(nightDir, "logs", `${taskId}-a2.last.txt`), "Updated VALUE to 2.\n", "utf8");
+    fs.writeFileSync(
+      path.join(nightDir, "logs", `${taskId}-a2.jsonl`),
+      `${JSON.stringify({ type: "thread.started", thread_id: "thread-night-2" })}\n`,
+      "utf8",
+    );
+
+    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "local", RAGON_WEB_PORT: "65531" };
+
+    // Legacy completed task appears in /api/automations/runs with thread_id, message, repo and task.
+    const runsRes = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "GET", path: "/api/automations/runs?archived=false" },
+    })) as { runs: Record<string, unknown>[] };
+    expect(runsRes.runs).toHaveLength(1);
+    expect(runsRes.runs[0]).toMatchObject({
+      run_id: `night-${taskId}`,
+      automation_id: "night-shift",
+      night_task_id: taskId,
+      thread_id: "thread-night-2",
+      final_message: "Updated VALUE to 2.",
+      night_repo: repo,
+      night_task: "Bump VALUE to 2",
+      findings: true,
+      archived: false,
+    });
+
+    // Unified tray unread count sees 1 unread item, dropping to 0 when marked read via nightRead or /read.
+    expect(scheduledTrayUnreadCount(codexHome, {})).toBe(1);
+    expect(scheduledTrayUnreadCount(codexHome, { nightRead: [taskId] })).toBe(0);
+
+    // Apply writes uncommitted changes into the task's repo; pin/unpin/discard snapshots and deletes branch.
+    const applied = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: `/api/automations/runs/night-${taskId}/apply`, body: {} },
+    })) as { applied: boolean };
+    expect(applied.applied).toBe(true);
+    expect(fs.readFileSync(path.join(repo, "app.py"), "utf8")).toBe("VALUE = 2\n");
+    gitCmd(repo, ["checkout", "--", "app.py"]);
+
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: `/api/automations/runs/night-${taskId}/pin`, body: { value: true } },
+    });
+    await expect(
+      handleAutomationsRequest({
+        codexHome,
+        home: root,
+        env,
+        request: { method: "POST", path: `/api/automations/runs/night-${taskId}/discard`, body: {} },
+      }),
+    ).rejects.toThrow(/pinned/);
+
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: `/api/automations/runs/night-${taskId}/pin`, body: { value: false } },
+    });
+    const discarded = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: `/api/automations/runs/night-${taskId}/discard`, body: {} },
+    })) as { discarded: boolean; snapshot_ref: string };
+    expect(discarded.discarded).toBe(true);
+    expect(discarded.snapshot_ref).toBe(`refs/ragon/snapshots/night-${taskId}`);
+    expect(gitCmd(repo, ["branch", "--list", branch])).toBe("");
+
+    // Diff still resolves from snapshot ref after discard!
+    const diffAfter = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "GET", path: `/api/automations/runs/night-${taskId}/diff` },
+    })) as { diff: string };
+    expect(diffAfter.diff).toContain("+VALUE = 2");
+
+    // Archive sets archived=true and clears tray unread badge.
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: `/api/automations/runs/night-${taskId}/archive`, body: { value: true } },
+    });
+    expect(scheduledTrayUnreadCount(codexHome, {})).toBe(0);
+
+    // Even when `automations/night-shift/automation.toml` exists without sidecar, `/api/automations/reports` never emits Night Shift runs (§4.8).
+    fs.mkdirSync(path.join(codexHome, "automations", "night-shift"), { recursive: true });
+    fs.writeFileSync(
+      path.join(codexHome, "automations", "night-shift", "automation.toml"),
+      'version = 1\nid = "night-shift"\nkind = "cron"\nname = "Night Shift"\nprompt = "Run"\nstatus = "ACTIVE"\nrrule = "FREQ=DAILY;BYHOUR=1;BYMINUTE=0"\ncwds = []\ncreated_at = 1000\nupdated_at = 1000\n',
+      "utf8",
+    );
+    const reports = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "GET", path: "/api/automations/reports?after=0" },
+    })) as { reports: unknown[] };
+    expect(reports.reports).toEqual([]);
   });
 });
