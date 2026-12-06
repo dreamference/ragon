@@ -18,6 +18,7 @@ page reads; a member's record is read through `admin-job status`.
 
 import codecs
 import copy
+import hashlib
 import heapq
 import json
 import os
@@ -94,6 +95,13 @@ ERROR_MAX: Final[int] = 500
 
 RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
+BUNDLE_FILE: Final[str] = "bundle.tar.gz"
+BUNDLE_CAP_BYTES: Final[int] = 16 * 1024 * 1024
+SHA256_HEX_LEN: Final[int] = 64
+DIAG_BUNDLE_ACTION: Final[str] = "diag.bundle"
+HIDDEN_BUNDLE_FIELDS: Final[frozenset[str]] = frozenset(
+    {"bundle", "bytes", "data", "dataBase64", "archive", "content"}
+)
 SECRETS_FILE: Final[str] = ".secrets.json"
 LOCK_FILE: Final[str] = ".lock"
 WORKER_LOCK_FILE: Final[str] = ".worker.lock"
@@ -197,6 +205,18 @@ class AdminJobs:
         if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
             raise ValueError("not a job id")
         return cls.jobs_dir() / job_id
+
+    @classmethod
+    def bundle_path(cls, job_id: object) -> Path:
+        """Return the private on-disk path for a `diag.bundle` job's verified `.tar.gz` archive.
+
+        Args:
+            job_id: The 16-hex job identifier.
+
+        Returns:
+            Path: `~/.local/state/dreamference/admin-jobs/<id>/bundle.tar.gz`.
+        """
+        return cls.job_dir(job_id) / BUNDLE_FILE
 
     @classmethod
     def unit_name(cls, job_id: str) -> str:
@@ -1734,14 +1754,163 @@ class AdminJobs:
 
     @staticmethod
     def present(record: Mapping[str, Any]) -> dict[str, Any]:
-        """Returns a job record stripped of `once` and kept `running` while a cancelled unit stops."""
+        """Returns a job record stripped of `once` and raw bundle data."""
         shown = dict(record)
         result = shown.get("result")
         if isinstance(result, Mapping):
-            shown["result"] = {key: val for key, val in result.items() if key != ONCE_FIELD}
+            cleaned_result = {
+                key: val
+                for key, val in result.items()
+                if key != ONCE_FIELD and key not in HIDDEN_BUNDLE_FIELDS
+            }
+            fields = cleaned_result.get("fields")
+            if isinstance(fields, Mapping):
+                cleaned_result["fields"] = {
+                    key: val for key, val in fields.items() if key not in HIDDEN_BUNDLE_FIELDS
+                }
+            shown["result"] = cleaned_result
         if shown.get("state") == STATE_CANCELLED and AdminJobs.holds_node(record):
             shown["state"] = STATE_RUNNING
         return shown
+
+    @classmethod
+    def verify_bundle_download(
+        cls,
+        job_id: object,
+        *,
+        expected_node: str,
+        admin_id: str,
+    ) -> dict[str, object]:
+        """Verify ownership, node, terminal state, and digest for a `diag.bundle` download.
+
+        Never returns archive bytes: callers receive verified metadata only and read the regular
+        `bundle.tar.gz` file directly for attachment streaming.
+
+        Args:
+            job_id: Candidate job identifier.
+            expected_node: Node id of this store (`NodeIdentity.read()`).
+            admin_id: Authenticated user id of the requesting admin.
+
+        Returns:
+            dict[str, object]: `ok: True` with verified metadata, or `ok: False` with `refused`.
+        """
+        try:
+            archive_path = cls.bundle_path(job_id)
+        except ValueError:
+            return {"ok": False, "local": False, "refused": "no_job"}
+        assert isinstance(job_id, str)
+        record = cls.status(job_id)
+        if record is None:
+            return {"ok": False, "local": False, "refused": "no_job"}
+        gate_refusal = cls._check_bundle_record(
+            record, expected_node=expected_node, admin_id=admin_id
+        )
+        if gate_refusal is not None:
+            return {"ok": False, "local": True, "refused": gate_refusal}
+        return cls._verify_bundle_file(job_id, expected_node, archive_path, record)
+
+    @staticmethod
+    def _check_bundle_record(
+        record: Mapping[str, Any],
+        *,
+        expected_node: str,
+        admin_id: str,
+    ) -> str | None:
+        inputs = record.get("inputs")
+        target_input = inputs.get("node") if isinstance(inputs, Mapping) else None
+        if (
+            not expected_node
+            or record.get("node") != expected_node
+            or target_input != expected_node
+        ):
+            return "wrong_node"
+        if record.get("action") != DIAG_BUNDLE_ACTION:
+            return "no_bundle"
+        starter = record.get("admin")
+        starter_id = starter.get("id") if isinstance(starter, Mapping) else None
+        if not admin_id or not isinstance(starter_id, str) or starter_id != admin_id:
+            return "unowned_job"
+        state = record.get("state")
+        if state in OPEN_STATES:
+            return "not_ready"
+        result = record.get("result")
+        if state != STATE_DONE or not isinstance(result, Mapping) or result.get("ok") is not True:
+            return "failed"
+        return None
+
+    @staticmethod
+    def _verify_bundle_file(
+        job_id: str,
+        expected_node: str,
+        archive_path: Path,
+        record: Mapping[str, Any],
+    ) -> dict[str, object]:
+        meta = AdminJobs._extract_bundle_meta(record)
+        if meta is None:
+            return {"ok": False, "local": True, "refused": "failed"}
+        expected_size, expected_sha, raw_name = meta
+        digest_ok = AdminJobs._bundle_digest_matches(archive_path, expected_size, expected_sha)
+        if not digest_ok:
+            return {"ok": False, "local": True, "refused": "failed"}
+        safe_name = (
+            raw_name
+            if isinstance(raw_name, str)
+            and re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.tar\.gz", raw_name)
+            else f"ragon-support-{expected_node}-{job_id}.tar.gz"
+        )
+        return {
+            "ok": True,
+            "local": True,
+            "node": expected_node,
+            "job": job_id,
+            "fileName": safe_name,
+            "byteSize": expected_size,
+            "sha256": expected_sha,
+        }
+
+    @staticmethod
+    def _extract_bundle_meta(record: Mapping[str, Any]) -> tuple[int, str, object] | None:
+        result = record.get("result")
+        fields = result.get("fields") if isinstance(result, Mapping) else None
+        if not isinstance(fields, Mapping):
+            return None
+        expected_size = fields.get("byteSize")
+        expected_sha = fields.get("sha256")
+        if (
+            not isinstance(expected_size, int)
+            or isinstance(expected_size, bool)
+            or expected_size <= 0
+            or expected_size > BUNDLE_CAP_BYTES
+            or not isinstance(expected_sha, str)
+            or len(expected_sha) != SHA256_HEX_LEN
+        ):
+            return None
+        return expected_size, expected_sha, fields.get("fileName")
+
+    @staticmethod
+    def _bundle_digest_matches(archive_path: Path, expected_size: int, expected_sha: str) -> bool:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(archive_path, flags)
+        except OSError:
+            return False
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+                return False
+            hasher = hashlib.sha256()
+            read_bytes = 0
+            while read_bytes <= BUNDLE_CAP_BYTES:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                read_bytes += len(chunk)
+                hasher.update(chunk)
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+        return read_bytes == expected_size and hasher.hexdigest() == expected_sha
 
     @classmethod
     def holds_node(cls, record: Mapping[str, Any]) -> bool:

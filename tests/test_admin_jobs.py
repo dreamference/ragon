@@ -1539,3 +1539,78 @@ def test_overlapping_workers_claim_once_consume_secrets_for_winner_and_keep_node
     assert secrets_file.is_file()
     assert AdminJobs.execute(running_id, lambda _i, progress, log: {"ok": True}) == 1
     assert secrets_file.is_file()
+
+
+def test_bundle_present_verification_and_prune(manager, monkeypatch):
+    import gzip
+    import hashlib
+    import io
+    import tarfile
+
+    record = AdminJobs.start(
+        {
+            "node": "node-1",
+            "action": "diag.bundle",
+            "inputs": {"node": "node-1"},
+            "admin": {"id": "u1", "username": "ana"},
+            "secret_fields": [],
+            "cancellable": True,
+        },
+        "/bin/true",
+    )
+    job_id = record["id"]
+    buf = io.BytesIO()
+    with (
+        gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0) as gz,
+        tarfile.open(mode="w", fileobj=gz) as tar,
+    ):
+        payload = b'{"ok":true}\n'
+        info = tarfile.TarInfo(name="versions.json")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    archive_bytes = buf.getvalue()
+    sha = hashlib.sha256(archive_bytes).hexdigest()
+    bundle_path = AdminJobs.bundle_path(job_id)
+    bundle_path.write_bytes(archive_bytes)
+    bundle_path.chmod(0o600)
+
+    def finish(_inputs, progress, log):
+        return {
+            "ok": True,
+            "summary": "Support bundle ready for download.",
+            "fields": {
+                "node": "node-1",
+                "fileName": f"ragon-support-node-1-{job_id}.tar.gz",
+                "byteSize": len(archive_bytes),
+                "sha256": sha,
+                "downloadOnly": True,
+                "bytes": "MUST_BE_STRIPPED",
+                "dataBase64": "MUST_BE_STRIPPED",
+            },
+        }
+
+    assert AdminJobs.execute(job_id, finish) == 0
+    manager.active.discard(AdminJobs.unit_name(job_id))
+
+    shown = AdminJobs.present(AdminJobs.read(job_id))
+    assert "bytes" not in shown["result"]["fields"]
+    assert "dataBase64" not in shown["result"]["fields"]
+
+    ok_meta = AdminJobs.verify_bundle_download(job_id, expected_node="node-1", admin_id="u1")
+    assert ok_meta["ok"] is True
+    assert "bytes" not in ok_meta
+    assert (
+        AdminJobs.verify_bundle_download(job_id, expected_node="node-2", admin_id="u1")["refused"]
+        == "wrong_node"
+    )
+    assert (
+        AdminJobs.verify_bundle_download(job_id, expected_node="node-1", admin_id="u2")["refused"]
+        == "unowned_job"
+    )
+
+    # Pruning an expired job removes bundle.tar.gz along with log.txt and the job directory.
+    future = AdminJobs.now() + timedelta(days=95)
+    monkeypatch.setattr(AdminJobs, "now", classmethod(lambda cls: future))
+    pruned = AdminJobs.prune()
+    assert job_id in pruned
+    assert not bundle_path.exists()
