@@ -60,26 +60,25 @@ The pre-flight refuses a start when memory stays allocated with no engine runnin
 `mem_info_vram_used` or `mem_info_gtt_used` is above `STRIX_STUCK_GPU_MEMORY_BYTES` (8 GiB) and no
 `ragon-serve` is alive. A dead container's allocations are not returned until a reboot.
 
-### Host memory at start (open)
+### Host memory at start
 
-The engine and `ragon-admin server start` both judge a start against the host's `MemAvailable`, as on
-the GB10. On this platform, though, the weights, the KV page pool and the prefix KV store live in the
-carve-out. On a 128 GB machine with a 64 GiB carve-out (62 GB left to Linux), the production layout
-does not fit:
+The plan is counted against the memory it is allocated from, and the reserve against host memory:
 
-- ragon-serve needs its plan (46.2 GB with vision off, 48.8 GB with vision on) plus `--host-reserve-mb`
-  (16,384 MiB by default).
-- `ragon-admin host setup` writes the GB10's `vm.min_free_kbytes=1048576` and
-  `vm.watermark_scale_factor=200`. On 62 GB these raise the Normal zone's low/high watermarks to
-  about 2.2/3.5 GiB, which takes about 7 GB off `MemAvailable`: 61,256 MiB before host setup, 52,691 MiB
-  after it.
-- The pre-load check in `vllm_server_manager.py` adds the engine's reserve, a load peak of 0.15 x the
-  weights and the side services to the plan: 68.4 GB.
+- The weights, the KV page pool, the prefix KV store and the workspace live in the carve-out. On a
+  128 GB machine with a 64 GiB carve-out, `hipMemGetInfo` reports 68,719,476,736 bytes total, while
+  Linux sees about 62 GB (`MemTotal`). ragon-serve checks its plan (46.2 GB with the production layout)
+  against the carve-out's free memory, and keeps `--host-reserve-mb` (16,384 MiB by default) free in
+  host memory. Its `--plan-only` line says `"host_planned_bytes":0` there.
+- The pre-load check in `vllm_server_manager.py` counts `host_planned_bytes` (when the engine reports
+  it) rather than the whole plan, plus the engine's reserve, the load peak and the side services, against
+  `MemAvailable`. When the field is missing, as on the GB10, it counts the whole plan, as before.
+- `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of host RAM, at most the GB10's
+  1,048,576 kB: 654,669 kB on 62 GB. With the GB10's value, the watermarks took about 7 GB off
+  `MemAvailable` (61,256 MiB before host setup, 52,691 MiB after it).
 
-After a load, measured with those checks lowered for a test, `MemAvailable` was still 54.7 GB: the
-engine takes little host RAM. Until the engine and the pre-load check count the carve-out instead of
-host RAM, a start on such a node is refused. `install.sh` still skips the model step on a Strix Halo,
-with a message that predates the pinned `ragon-serve-hip` image.
+Measured on a 128 GB machine: loading 32.3 GB of weights and 1.3 GB of scratch into the carve-out
+lowered `MemAvailable` by at most 0.6 GB, and only for a moment. The HIP build has no vision tower, so
+on `strix-halo-linux` the launcher starts the model text-only (`--vision off`).
 
 The kernel floors (6.18.4, HWE 6.17.0-19, OEM 6.14.0-1018) are the KFD fixes for `gfx1151`. The
 installer checks them before any download.
