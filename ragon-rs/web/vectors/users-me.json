@@ -1,0 +1,72 @@
+{
+  "about": "GET /ragon/v1/users/me as dreamference/accounts/accounts_oauth.py answers it for each kind of credential, and what ragon web makes of it (web_login.rs Identity::from_profile, AUTH §13, §14.1, §14.4). `binding_verified` attests that the presented credential is a live binding's own key; it is false for a session JWT and for a person's own API key, which are not refused for it. A key named in the binding namespace (`bridge-`) that Accounts does not attest opens nothing. tests/test_accounts_users_me_contract.py checks the profiles against the service; web_login.rs checks the outcomes.",
+  "cases": [
+    {
+      "name": "session JWT of a browser or terminal sign-in",
+      "credential": "session",
+      "profile": {
+        "username": "alice",
+        "user_id": "0123456789abcdef0123456789abcdef",
+        "role": "admin",
+        "email": "alice@box.local",
+        "primary_name": "box",
+        "must_change": false,
+        "has_password": true,
+        "binding_verified": false
+      },
+      "accepted": true,
+      "binding": false
+    },
+    {
+      "name": "a person's own API key",
+      "credential": "api_key",
+      "profile": {
+        "username": "alice",
+        "user_id": "0123456789abcdef0123456789abcdef",
+        "role": "admin",
+        "email": "alice@box.local",
+        "primary_name": "box",
+        "must_change": false,
+        "has_password": true,
+        "key_name": "laptop",
+        "binding_verified": false
+      },
+      "accepted": true,
+      "binding": false
+    },
+    {
+      "name": "a live binding's own key",
+      "credential": "binding_key",
+      "profile": {
+        "username": "alice",
+        "user_id": "0123456789abcdef0123456789abcdef",
+        "role": "admin",
+        "email": "alice@box.local",
+        "primary_name": "box",
+        "must_change": false,
+        "has_password": true,
+        "key_name": "bridge-0123456789abcdef",
+        "binding_verified": true
+      },
+      "accepted": true,
+      "binding": true
+    },
+    {
+      "name": "a key in the binding namespace that no live binding holds (unbound, legacy or self-named)",
+      "credential": "unverified_binding_key",
+      "profile": {
+        "username": "alice",
+        "user_id": "0123456789abcdef0123456789abcdef",
+        "role": "admin",
+        "email": "alice@box.local",
+        "primary_name": "box",
+        "must_change": false,
+        "has_password": true,
+        "key_name": "bridge-0123456789abcdef",
+        "binding_verified": false
+      },
+      "accepted": false,
+      "binding": false
+    }
+  ]
+}

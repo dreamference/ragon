@@ -76,7 +76,8 @@ async fn accounts() -> String {
                         (400, json!({ "error": "invalid_grant", "error_description": "Wrong name or password." }))
                     }
                 } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok {
-                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin" }))
+                    // A session JWT, as accounts_oauth.py answers it: never a binding's key.
+                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "must_change": false, "has_password": true, "binding_verified": false }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
                     (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-reserved-name") {
@@ -92,10 +93,10 @@ async fn accounts() -> String {
                     (200, json!({ "username": "fixture-admin", "user_id": "8", "role": "admin", "key_name": "bridge-fedcba9876543210", "binding_verified": true }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-own") {
                     // ann's own API key: not a binding.
-                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "laptop" }))
+                    (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "key_name": "laptop", "binding_verified": false }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer bt1") {
                     // Another account's JWT.
-                    (200, json!({ "username": "bea", "user_id": 8, "role": "user" }))
+                    (200, json!({ "username": "bea", "user_id": 8, "role": "user", "binding_verified": false }))
                 } else if first.starts_with("POST /oauth/device/approve") && bearer_ok {
                     (200, json!({ "approved": body.contains("ABCD1234") }))
                 } else {
@@ -455,6 +456,45 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
     // The binding key still opens the voice upload, as the JWT does.
     let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+/// The 0.9.10 regression: the accounts service says `binding_verified: false` for every session JWT
+/// and every person's own key, and that is no refusal. A key in the binding namespace that no live
+/// binding holds (`sk-ragon-unbound`: false; `sk-ragon-reserved-name`: no attestation) still opens
+/// nothing: not the socket, not the bridge's calls, not a browser session.
+#[tokio::test]
+async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_binding_key_is() {
+    let (server, _dir) = server_for("attest").await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    server.login.register(1, tx);
+    let (status, body) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
+    assert_eq!(status, StatusCode::OK, "the browser session: {body}");
+    assert_eq!(serde_json::from_str::<Value>(rx.recv().await.unwrap().to_text().unwrap()).unwrap()["params"]["accessToken"], "at1");
+    for token in ["at1", "sk-ragon-own"] {
+        let (status, _) = call(&server, req("POST", "/api/transcribe").header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{token} opens the voice upload");
+    }
+    for token in ["sk-ragon-unbound", "sk-ragon-reserved-name"] {
+        let bearer = format!("Bearer {token}");
+        for (method, path) in [
+            ("GET", "/ws"),
+            ("POST", "/api/transcribe"),
+            ("GET", "/api/ask/files"),
+            ("GET", "/api/airgapped"),
+            ("GET", "/api/chat/settings"),
+            ("GET", "/api/night/status"),
+            ("GET", "/api/automations"),
+            ("GET", "/api/automations/reports"),
+            ("PATCH", "/api/automations/daily"),
+            ("POST", "/api/automations/daily/run"),
+        ] {
+            let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, bearer.as_str()).body(Body::empty()).unwrap()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {token}");
+        }
+        let (status, _) = call(&server, post_json("/api/auth/session", Some(token), json!({ "refresh_token": "rt1" }))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "a browser session for {token}");
+        assert!(server.login.verify(token).await.is_none(), "{token}");
+    }
 }
 
 #[tokio::test]
