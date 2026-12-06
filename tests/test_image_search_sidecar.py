@@ -643,6 +643,8 @@ def test_the_service_runs_as_the_invoking_user_and_siglip_on_loopback_only(monke
     assert run[run.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     (siglip,) = fake.runs(SIGLIP_CONTAINER_NAME)
     assert siglip[siglip.index("-p") + 1] == "127.0.0.1:9100:9100"
+    # The image defaults to the optimum engine, which has no image embeddings.
+    assert siglip[siglip.index("v2") + 1 : siglip.index("v2") + 3] == ["--engine", "torch"]
     # Nothing was there to replace.
     assert ["docker", "rm", "-f", SIGLIP_CONTAINER_NAME] not in fake.commands
 
