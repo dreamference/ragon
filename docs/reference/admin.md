@@ -225,6 +225,25 @@ Install the pinned tools of ragon-code's code index.
 
 Install codebase-memory-mcp, the scip CLI and the language indexers, each checked against its pin.
 
+### `ragon-admin browser`
+
+Install or inspect the pinned clean Chromium build used by ragon-browser.
+
+#### `ragon-admin browser install`
+
+Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin.
+
+Alias: `setup`.
+
+| Option | Description |
+|---|---|
+| `--from` | Unpack from a local Chrome for Testing .zip archive (offline / air-gapped) |
+| `--force` | Reinstall even if the pinned clean browser is already installed. |
+
+#### `ragon-admin browser status`
+
+Show pinned clean-browser installation, system candidates and sandbox status.
+
 ### `ragon-admin host`
 
 Check or apply the host settings a model load and ragon's sandbox need (swap, sysctls, earlyoom, sysstat, bubblewrap, Wi-Fi power saving).
