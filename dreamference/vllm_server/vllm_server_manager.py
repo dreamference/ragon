@@ -1514,10 +1514,9 @@ class VLLMServerManager:
     def _mem_total_kb() -> int:
         """MemTotal from /proc/meminfo in kB, the RAM Linux sees (a GPU carve-out is not in it); 0 if unreadable."""
         try:
-            with Path("/proc/meminfo").open() as f:
-                for line in f:
-                    if line.startswith("MemTotal:"):
-                        return int(line.split()[1])
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemTotal:"):
+                    return int(line.split()[1])
         except (OSError, ValueError, IndexError):
             pass
         return 0
