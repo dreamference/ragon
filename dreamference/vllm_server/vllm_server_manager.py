@@ -2092,10 +2092,11 @@ class VLLMServerManager:
         from dreamference.hardware.hardware_manager import HardwareManager
 
         hw = HardwareManager.detect_gb10_hardware()
-        if not hw.is_gb10:
+        if not hw.is_gb10 and current_platform() != PLATFORM_STRIX_HALO_LINUX:
             raise RuntimeError(
                 "ragon-admin server start requires an NVIDIA GB10 machine (DGX Spark or one of its OEM "
-                "siblings): the model recipes and host-safety checks are written for its unified memory."
+                "siblings) or an AMD Strix Halo Linux node: the model recipes and host-safety checks "
+                "are written for those."
             )
 
         # The code index's runs must not share the machine with a model load: a frozen or running
