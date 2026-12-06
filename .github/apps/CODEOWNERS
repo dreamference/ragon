@@ -94,6 +94,7 @@
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent
 /dreamference/runner/                           @dreamference/agent
+/dreamference/runner/clean_browser_installer.py @dreamference/agent
 /dreamference/cli/                              @dreamference/agent
 /dreamference/config/                           @dreamference/agent
 /dreamference/config/log_level_spec.py            @dreamference/agent
@@ -433,3 +434,4 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
+/tests/test_clean_browser_installer.py         @dreamference/quality
