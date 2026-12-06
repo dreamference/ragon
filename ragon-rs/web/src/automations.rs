@@ -104,7 +104,7 @@ impl Caller {
                     Err(api_error(403, "watch devices cannot modify automations"))
                 }
             }
-            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body),
+            CallerKind::BridgeBinding { .. } => check_bridge_route_operation(method, path, body),
         }
     }
 
@@ -119,7 +119,7 @@ impl Caller {
             CallerKind::WatchDevice { .. } => {
                 Err(api_error(403, "watch devices cannot modify automations"))
             }
-            CallerKind::BridgeBinding { .. } => check_bridge_binding_operation(method, path, body),
+            CallerKind::BridgeBinding { .. } => check_bridge_dispatch_operation(method, path, body),
         }
     }
 
@@ -1162,13 +1162,13 @@ fn classify_owner_dispatch_route<'a>(
     }
 }
 
-fn check_bridge_binding_operation(
+fn check_bridge_route_operation(
     method: &str,
     path: &str,
     body: &[u8],
 ) -> Result<(), ApiResponse> {
     if path == "/api/automations" {
-        return if method == "GET" {
+        return if matches!(method, "GET" | "POST") {
             Ok(())
         } else {
             Err(api_error(403, "operation not permitted for phone bridge binding"))
@@ -1183,13 +1183,42 @@ fn check_bridge_binding_operation(
     }
     match (method, parts.as_slice()) {
         ("GET", ["index" | "reports"]) => Ok(()),
+        ("PATCH" | "DELETE", [id]) if valid_automation_id(id) => Ok(()),
         ("POST", [id, "run"]) if valid_automation_id(id) => Ok(()),
         ("POST", ["owners", seg, "entries", id, "run"])
             if valid_owner_segment(seg) && valid_automation_id(id) =>
         {
             Ok(())
         }
+        ("PATCH", ["owners", seg, "entries", id])
+            if valid_owner_segment(seg) && valid_automation_id(id) =>
+        {
+            validate_bridge_patch_body(body)
+        }
+        _ => Err(api_error(403, "operation not permitted for phone bridge binding")),
+    }
+}
+
+fn check_bridge_dispatch_operation(
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<(), ApiResponse> {
+    let Some(rest) = path.strip_prefix("/api/automations/") else {
+        return Err(api_error(403, "operation not permitted for phone bridge binding"));
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Err(api_error(403, "operation not permitted for phone bridge binding"));
+    }
+    match (method, parts.as_slice()) {
+        ("POST", [id, "run"]) if valid_automation_id(id) => Ok(()),
         ("PATCH", [id]) if valid_automation_id(id) => validate_bridge_patch_body(body),
+        ("POST", ["owners", seg, "entries", id, "run"])
+            if valid_owner_segment(seg) && valid_automation_id(id) =>
+        {
+            Ok(())
+        }
         ("PATCH", ["owners", seg, "entries", id])
             if valid_owner_segment(seg) && valid_automation_id(id) =>
         {

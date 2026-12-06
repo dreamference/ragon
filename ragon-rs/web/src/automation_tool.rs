@@ -122,6 +122,9 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 }
 
 fn validate_until_value(val: &str) -> bool {
+    if !val.is_ascii() {
+        return false;
+    }
     let up = val.to_ascii_uppercase();
     let parse_ymd = |s: &str| -> Option<()> {
         if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -763,7 +766,7 @@ pub fn parse_call(
             {
                 return Err(format!("heartbeat destination must be 'thread', got `{dest}`"));
             }
-            if (patch_kind == Some("heartbeat") || (patch_kind.is_none() && patch_dest == Some("thread")))
+            if patch_kind == Some("heartbeat")
                 && let Some(p) = patch_prompt
             {
                 check_heartbeat_fit(&id, p)?;
@@ -844,6 +847,49 @@ pub fn phone_question(op: &AutomationOp) -> Option<String> {
             Some(format!("Update scheduled automation `{id}` ({fields})?\n\nReply YES or NO."))
         }
         AutomationOp::Delete { id } => Some(format!("Delete scheduled automation `{id}`?\n\nReply YES or NO.")),
+    }
+}
+
+/// Formats the YES/NO question a phone bridge asks before any create, update or delete (§3.3, §5),
+/// embedding a per-request confirmation code so overlapping prompts require `YES <code>` / `NO <code>`.
+pub fn phone_question_with_code(op: &AutomationOp, code: &str) -> Option<String> {
+    let base = phone_question(op)?;
+    if code.is_empty() {
+        return Some(base);
+    }
+    let suffix = "\n\nReply YES or NO.";
+    if let Some(prefix) = base.strip_suffix(suffix) {
+        Some(format!(
+            "{prefix}\nConfirmation code: {code} (reply YES {code} or NO {code} if several prompts are open)\n\nReply YES or NO."
+        ))
+    } else {
+        Some(format!("{base}\nConfirmation code: {code}"))
+    }
+}
+
+/// Parses a strict text confirmation for a phone `automation_update` mutation.
+///
+/// Accepts only `YES` / `NO` (never single-letter aliases `"y"`/`"n"`, `"ok"`, `"approve"`, or
+/// numeric choices `"1"`/`"2"`), optionally followed by the request's confirmation `code`.
+pub fn parse_automation_confirmation(text: &str) -> Option<(bool, Option<&str>)> {
+    let trimmed = text.trim().trim_end_matches(['.', '!']).trim();
+    let mut parts = trimmed.split_whitespace();
+    let first = parts.next()?;
+    let approve = if first.eq_ignore_ascii_case("yes") {
+        true
+    } else if first.eq_ignore_ascii_case("no") {
+        false
+    } else {
+        return None;
+    };
+    match (parts.next(), parts.next()) {
+        (None, None) => Some((approve, None)),
+        (Some(code), None)
+            if !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            Some((approve, Some(code)))
+        }
+        _ => None,
     }
 }
 
@@ -1067,6 +1113,20 @@ mod tests {
             )
             .is_err()
         );
+        // Partial update with destination="thread" and omitted `kind` does NOT infer heartbeat (B1):
+        // a standalone cron with a 4,000-byte prompt and destination="thread" passes client parsing
+        // and defers persisted-kind validation to the store.
+        let partial = parse_call(
+            &json!({ "mode": "update", "id": "cron-job", "destination": "thread", "prompt": "a".repeat(4_000) }),
+            None,
+            None,
+            None,
+        )
+        .expect("partial update omitting kind must not infer heartbeat from destination=thread");
+        let AutomationOp::Update { body, .. } = partial else { panic!("expected Update") };
+        assert!(body.get("kind").is_none());
+        assert_eq!(body["destination"], "thread");
+        assert_eq!(body["prompt"].as_str().unwrap().len(), 4_000);
     }
 
     #[test]
@@ -1093,6 +1153,10 @@ mod tests {
             "FREQ=DAILY;UNTIL=notadate",
             "FREQ=DAILY;UNTIL=20270229",
             "FREQ=DAILY;UNTIL=20270101T250000Z",
+            "FREQ=DAILY;UNTIL=2026123ä235959",
+            "FREQ=DAILY;UNTIL=2026123ä235959Z",
+            "FREQ=DAILY;UNTIL=2026ä31",
+            "FREQ=DAILY;UNTIL=20261231T2359🚀",
             "FREQ=WEEKLY;BYDAY=1MO",
             "FREQ=DAILY;BYDAY=-1FR",
             "FREQ=WEEKLY;BYMONTHDAY=15",
@@ -1137,5 +1201,13 @@ mod tests {
         let AutomationOp::Create { body, .. } = op else { panic!("expected Create") };
         assert_eq!(body["extra"], json!({ "custom_field": "kept" }));
         assert!(body.get("sidecar").is_none());
+
+        assert_eq!(parse_automation_confirmation("YES"), Some((true, None)));
+        assert_eq!(parse_automation_confirmation("no."), Some((false, None)));
+        assert_eq!(parse_automation_confirmation("YES a1b2c3d4"), Some((true, Some("a1b2c3d4"))));
+        assert_eq!(parse_automation_confirmation("no a1b2c3d4!"), Some((false, Some("a1b2c3d4"))));
+        for alias in ["y", "n", "ok", "approve", "decline", "1", "2", "✅", "yes maybe later"] {
+            assert_eq!(parse_automation_confirmation(alias), None, "{alias} must not confirm an automation");
+        }
     }
 }
