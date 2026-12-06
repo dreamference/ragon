@@ -23,6 +23,26 @@ const LOG_RESPONSE_CAP: u64 = 16 * 1024 * 1024;
 const CONTROL_CAP: u64 = 8192;
 const SIGN_TIMEOUT: Duration = Duration::from_secs(10);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(90);
+const NO_SOURCE_REASON: &str = "This node was installed without the source tree.";
+
+fn is_developer_action(action: &str) -> bool {
+    matches!(action, "audit.egress" | "codex.build" | "codex.test" | "desktop.build")
+        || action.starts_with("swe-bench.")
+}
+
+fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
+    if summary_result.get("ok").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let Some(sources) = summary_result
+        .pointer("/fields/sources")
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    let key = if action == "desktop.build" { "desktop" } else { "codex" };
+    sources.get(key).and_then(Value::as_bool) == Some(true)
+}
 
 pub fn install(server: &Server, home: &Path) {
     let runtime = Arc::new(LocalRuntime {
@@ -175,6 +195,62 @@ impl Runner for LocalRuntime {
             let Ok(_permit) = runtime.members.clone().try_acquire_owned() else {
                 return RunAnswer::Unavailable;
             };
+            if is_developer_action(&request.action) {
+                let probe_runtime = Arc::new(runtime.clone());
+                let names_runtime = probe_runtime.clone();
+                let probe = Hop {
+                    signer: probe_runtime.clone(),
+                    clock: probe_runtime.clone(),
+                    resolver: probe_runtime.clone(),
+                    transport: probe_runtime,
+                    ticket: None,
+                    names: Arc::new(move |id| {
+                        names_runtime
+                            .member(id)
+                            .map_or_else(|| id.into(), |node| node.name)
+                    }),
+                }
+                .run(RunRequest {
+                    node: request.node.clone(),
+                    action: "dashboard.summary".into(),
+                    inputs: json!({}),
+                    risk: "read".into(),
+                    job: false,
+                    step_up: false,
+                    request_key: String::new(),
+                    admin_id: request.admin_id.clone(),
+                    admin_name: request.admin_name.clone(),
+                })
+                .await;
+                match probe {
+                    RunAnswer::Done { result }
+                        if member_has_developer_source(&request.action, &result) => {}
+                    RunAnswer::Done { .. } => {
+                        return RunAnswer::Done {
+                            result: json!({
+                                "ok": false,
+                                "refused": "no_source",
+                                "summary": NO_SOURCE_REASON,
+                            }),
+                        };
+                    }
+                    RunAnswer::Failed { reason }
+                        if reason.contains("update it") || reason.contains("no_source") =>
+                    {
+                        return RunAnswer::Done {
+                            result: json!({
+                                "ok": false,
+                                "refused": "no_source",
+                                "summary": NO_SOURCE_REASON,
+                            }),
+                        };
+                    }
+                    RunAnswer::Failed { reason } => return RunAnswer::Failed { reason },
+                    RunAnswer::Unavailable | RunAnswer::Started { .. } => {
+                        return RunAnswer::Unavailable;
+                    }
+                }
+            }
             // The request's destination is committed on the primary before anything is sent: a
             // request already bound to this member's job is settled here (its index entry bound
             // again), and one bound or reserved for another node or action (or for a job when
@@ -436,6 +512,9 @@ impl LocalRuntime {
                 None => RunAnswer::Unavailable,
             },
         };
+        if result["refused"].as_str() == Some("no_source") {
+            return RunAnswer::Done { result };
+        }
         if result["greyed"] == true
             && result["reason"]
                 .as_str()
@@ -1375,6 +1454,12 @@ esac
 
             let job = RunRequest { action: "server.stop".into(), job: true, ..request.clone() };
             assert!(matches!(parts.runner.run(job).await, RunAnswer::Started { job, member: true } if job == "0123456789abcdef"));
+
+            let dev_member_job = RunRequest { action: "codex.build".into(), job: true, ..request.clone() };
+            assert!(matches!(parts.runner.run(dev_member_job).await, RunAnswer::Done { result }
+                if result["ok"] == false && result["refused"] == "no_source"));
+            assert!(!member_has_developer_source("codex.build", &json!({ "ok": true, "fields": { "sources": { "codex": false, "desktop": true } } })));
+            assert!(member_has_developer_source("desktop.build", &json!({ "ok": true, "fields": { "sources": { "codex": false, "desktop": true } } })));
 
             let missing = RunRequest { node: unpaired.into(), ..request.clone() };
             assert!(matches!(parts.runner.run(missing).await, RunAnswer::Failed { reason } if reason.contains("Pair ")));

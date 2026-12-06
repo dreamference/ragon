@@ -72,6 +72,7 @@ TEXT: Final[dict[str, str]] = {
     "busy": "{admin} is running {action} on this node since {since}.",
     "busy_unreadable": "Could not read the running job store on this node.",
     "no_job": "No such job on this node.",
+    "no_source": "This node was installed without the source tree.",
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
@@ -179,7 +180,25 @@ LINUX_ONLY_PREFIXES: Final[tuple[str, ...]] = (
     "signal.",
     "diffusion-model.",
 )
-LINUX_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"backup.set"})
+LINUX_ONLY_ACTIONS: Final[frozenset[str]] = frozenset({"backup.set", "audit.egress"})
+AUDIT_EGRESS: Final[str] = "audit.egress"
+AUDIT_SURFACE_FIELD: Final[str] = "surface"
+COMPAT_FIELD: Final[str] = "compat"
+CLAUDE_MODE: Final[str] = "claude"
+AUDIT_SURFACES: Final[tuple[str, ...]] = ("tui", "app", "web", COMPAT_FIELD, "docs", "sync")
+CODEX_BUILD: Final[str] = "codex.build"
+CODEX_TEST: Final[str] = "codex.test"
+DESKTOP_BUILD: Final[str] = "desktop.build"
+SWE_BENCH_PREFIX: Final[str] = "swe-bench."
+SWE_BENCH_STATUS: Final[str] = "swe-bench.status"
+SWE_BENCH_PIN_IMAGES: Final[str] = "swe-bench.pin-images"
+SWE_BENCH_RUN: Final[str] = "swe-bench.run"
+DEVELOPER_CODEX_ACTIONS: Final[frozenset[str]] = frozenset({AUDIT_EGRESS, CODEX_BUILD, CODEX_TEST})
+MAX_PICK_TOKEN_LEN: Final[int] = 256
+MIN_PRINTABLE_ASCII: Final[int] = 32
+ASCII_DEL: Final[int] = 127
+_PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
+_IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
 # Actions whose output is a secret shown once: greyed until a result function of their own hands
@@ -299,6 +318,7 @@ class AdminRunner:
                 METRICS_HISTORY: cls.metrics_history,
                 FLEET_TAG_SET: cls.fleet_tag_set,
                 FLEET_TAG_REMOVE: cls.fleet_tag_remove,
+                SWE_BENCH_STATUS: cls.swe_bench_status,
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
@@ -459,7 +479,9 @@ class AdminRunner:
             else catalogue.load_catalogue()["actions"][action]["inputs"]
         )
         return all(
-            cls._option(chain[-1][0], cls._dest(action, field)) is not None for field in fields
+            (action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD)
+            or cls._option(chain[-1][0], cls._dest(action, field)) is not None
+            for field in fields
         )
 
     @classmethod
@@ -500,7 +522,20 @@ class AdminRunner:
     ) -> None:
         """Lays the inputs over the defaults and refuses a command's missing required argument."""
         given = set()
+        if action == AUDIT_EGRESS:
+            surface = inputs.get(AUDIT_SURFACE_FIELD)
+            if not isinstance(surface, str) or surface not in AUDIT_SURFACES:
+                raise AdminRefusalError(
+                    f"`{action}`: {cls._text('not_choice', field=AUDIT_SURFACE_FIELD)}"
+                )
+            if surface == COMPAT_FIELD:
+                namespace.compat = CLAUDE_MODE
+            else:
+                setattr(namespace, surface, True)
+            namespace.json = True
         for field, value in inputs.items():
+            if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
+                continue
             option = cls._option(parser, cls._dest(action, field))
             if option is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{field}`)")
@@ -557,8 +592,14 @@ class AdminRunner:
         )
         many = takes_value and (option.nargs in ("+", "*") or isinstance(option.nargs, int))
         if isinstance(value, bool) and takes_value:
-            on_off = ON if value else OFF
-            if on_off not in (option.choices or ()):
+            choices = option.choices or ()
+            on_choice = (
+                ON
+                if ON in choices
+                else (CLAUDE_MODE if (action, field) == (SWE_BENCH_RUN, COMPAT_FIELD) else ON)
+            )
+            on_off = on_choice if value else OFF
+            if on_off not in choices:
                 raise AdminRefusalError(f"`{action}`: {cls._text('unplaceable', field=field)}")
             value = on_off
         text_option = takes_value and not many and not isinstance(option, argparse._AppendAction)
@@ -608,6 +649,13 @@ class AdminRunner:
         words = ["ragon-admin", *action.split(".")]
         positional: list[str] = []
         for field, value in inputs.items():
+            if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
+                if not isinstance(value, str) or value not in AUDIT_SURFACES:
+                    raise AdminRefusalError(
+                        f"`{action}`: {cls._text('not_choice', field=AUDIT_SURFACE_FIELD)}"
+                    )
+                words.extend(["--compat", CLAUDE_MODE] if value == COMPAT_FIELD else [f"--{value}"])
+                continue
             option = cls._option(last, cls._dest(action, field))
             if option is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{field}`)")
@@ -615,14 +663,19 @@ class AdminRunner:
             shown = SECRET_PLACEHOLDER if kind in ("secret", "secret?") else value
             tokens = cls._tokens(option, shown)
             (words if option.option_strings else positional).extend(tokens)
+        if action == AUDIT_EGRESS:
+            words.append("--json")
         return shlex.join([*words, *positional])
 
     @classmethod
     def _tokens(cls, option: argparse.Action, value: object) -> list[str]:
         if option.nargs == 0:
             return [option.option_strings[0]] if value else []
-        if isinstance(value, bool) and option.choices and (ON in option.choices):
-            value = ON if value else OFF
+        if isinstance(value, bool) and option.choices:
+            if ON in option.choices:
+                value = ON if value else OFF
+            elif OFF in option.choices and CLAUDE_MODE in option.choices:
+                value = CLAUDE_MODE if value else OFF
         if (
             isinstance(value, list)
             and option.nargs is None
@@ -818,6 +871,9 @@ class AdminRunner:
             resolved["node.list"] = [node_id] if node_id else []
         if action == LABS_SET:
             resolved.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
+        if action.startswith(SWE_BENCH_PREFIX):
+            for key, items in cls._swe_bench_lists().items():
+                resolved.setdefault(key, items)
         return resolved
 
     @staticmethod
@@ -1491,6 +1547,10 @@ class AdminRunner:
         reason = None
         if PLANNED in entry:
             reason = cls._text("planned", spec=str(entry[PLANNED]))
+        if reason is None:
+            no_source = cls.source_answer(action)
+            if no_source is not None:
+                return no_source
         grey = cls.platform_answer(action, platform)
         if reason is None and grey is not None:
             return grey
@@ -1508,6 +1568,9 @@ class AdminRunner:
 
     @classmethod
     def _show(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        no_source = cls.source_answer(action)
+        if no_source is not None:
+            return no_source
         try:
             command = cls.show_command(action, inputs)
         except AdminRefusalError as error:
@@ -1588,6 +1651,15 @@ class AdminRunner:
             result = handler(inputs)
             return result, result.get("ok", True) is True, str(result.get("summary", ""))
         assert namespace is not None
+        if action == SWE_BENCH_PIN_IMAGES and getattr(namespace, "accept", None):
+            from dreamference.swe_bench import swe_bench_settings
+
+            namespace.accept = [
+                item
+                if any(sep in str(item) for sep in _IMAGE_REF_SEPARATORS)
+                else f"{swe_bench_settings.COMMUNITY_IMAGE_REPO}:{item}"
+                for item in namespace.accept
+            ]
         cls._call_command(namespace)
         return {"fields": {}}, True, ""
 
@@ -1999,11 +2071,14 @@ class AdminRunner:
             last_backup=last_backup,
             last_update=cls._read_state_json(UPDATE_STATUS_FILE),
         )
+        sources = cls.source_capabilities()
         fields = {
             "nodeId": node_id,
             "up": up,
             "version": __version__,
             "platform": cls.platform_name(),
+            "hasSource": sources["hasSource"],
+            "sources": {"codex": sources["codex"], "desktop": sources["desktop"]},
             "airgapped": level != AIRGAP_OFF,
             "airgapLevel": level,
             "model": model,
@@ -2585,6 +2660,152 @@ class AdminRunner:
             "ok": True,
             "summary": "Forge is off.",
             "fields": cls._forge_lifecycle_fields(),
+        }
+
+    # ---- Developer source capability and SWE-bench status (row A55) ------------------------
+
+    @staticmethod
+    def is_developer_action(action: str) -> bool:
+        """Whether `action` belongs to the Developer area gated on source presence (RQ-26.1-2)."""
+        return (
+            action == DESKTOP_BUILD
+            or action in DEVELOPER_CODEX_ACTIONS
+            or action.startswith(SWE_BENCH_PREFIX)
+        )
+
+    @classmethod
+    def source_capabilities(cls) -> dict[str, bool]:
+        """Source checkouts present beside this node's Python package (RQ-26.1)."""
+        from dreamference.chat.desktop_runner import DesktopRunner
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+        try:
+            codex = bool(CodexBrandedBuilder.has_source())
+            desktop = bool(DesktopRunner.has_source())
+        except OSError:
+            codex = False
+            desktop = False
+        return {
+            "hasSource": codex or desktop,
+            "codex": codex,
+            "desktop": desktop,
+        }
+
+    @classmethod
+    def source_answer(cls, action: str) -> dict[str, Any] | None:
+        """Fail-closed refusal when a Developer action targets an install lacking its source."""
+        if not cls.is_developer_action(action):
+            return None
+        caps = cls.source_capabilities()
+        present = caps["desktop"] if action == DESKTOP_BUILD else caps["codex"]
+        if present:
+            return None
+        return cls._refused(cls._text("no_source"), refused="no_source")
+
+    @staticmethod
+    def _valid_pick_token(item: str) -> bool:
+        """Matches `policy.json` picker item constraints: 1..256 chars, single safe segment."""
+        return (
+            1 <= len(item) <= MAX_PICK_TOKEN_LEN
+            and not any(sep in item for sep in _PICK_FORBIDDEN_CHARS)
+            and item not in (".", "..")
+            and not any(ord(ch) < MIN_PRINTABLE_ASCII or ord(ch) == ASCII_DEL for ch in item)
+        )
+
+    @classmethod
+    def _safe_folder_files(cls, folder: Path, *, suffix: str = "") -> set[str]:
+        """Safe single-segment filenames (or stems when `suffix` is set) inside `folder`."""
+        found: set[str] = set()
+        with contextlib.suppress(OSError):
+            if not folder.is_dir():
+                return found
+            entries = folder.glob(f"*{suffix}") if suffix else folder.iterdir()
+            for entry in entries:
+                token = entry.stem if suffix else entry.name
+                if (
+                    entry.is_file()
+                    and not entry.name.startswith(".")
+                    and cls._valid_pick_token(token)
+                ):
+                    found.add(token)
+        return found
+
+    @classmethod
+    def _safe_swe_image_tags(cls) -> list[str]:
+        """Safe benchmark image tags known locally from validated instances and pin digests."""
+        from dreamference.swe_bench.swe_bench_image_pins import SweBenchImagePins
+        from dreamference.swe_bench.swe_bench_images import SweBenchImages
+
+        tags: set[str] = set()
+        with contextlib.suppress(OSError, ValueError):
+            tags.update(
+                tag
+                for instance_id in SweBenchImages.validated()
+                for tag in (instance_id.replace("__", "-"),)
+                if cls._valid_pick_token(tag)
+            )
+            tags.update(
+                tag
+                for ref in SweBenchImagePins.load()
+                for tag in (ref.rpartition(":")[2],)
+                if cls._valid_pick_token(tag)
+            )
+        return sorted(tags)
+
+    @classmethod
+    def _swe_bench_lists(cls) -> dict[str, list[str]]:
+        """Local SWE-bench picker lists without invoking Docker or external commands."""
+        from dreamference.swe_bench import swe_bench_settings
+        from dreamference.swe_bench.swe_bench_hooks import HOOK_SETS
+        from dreamference.swe_bench.swe_bench_instance_run import TASK_RULES
+        from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+        from dreamference.swe_bench.swe_bench_runner import BUILT_IN_PROMPTS, PROMPT_DIR
+
+        runs = [run for run in SweBenchRunStore.runs() if cls._valid_pick_token(run)]
+        list_names: set[str] = set()
+        for folder in (
+            swe_bench_settings.RESULTS_DIR,
+            swe_bench_settings.RESULTS_DIR / "lists",
+            swe_bench_settings.CACHE_DIR / "lists",
+        ):
+            list_names.update(cls._safe_folder_files(folder))
+        codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".ragon"))
+        file_names: set[str] = {
+            str(item)
+            for item in (*BUILT_IN_PROMPTS, *TASK_RULES, *HOOK_SETS, *list_names)
+            if cls._valid_pick_token(str(item))
+        }
+        file_names.update(cls._safe_folder_files(codex_home / PROMPT_DIR, suffix=".md"))
+        return {
+            "swe-bench.runs": runs,
+            "swe-bench.lists": sorted(list_names),
+            "swe-bench.files": sorted(file_names),
+            "swe-bench.images": cls._safe_swe_image_tags(),
+        }
+
+    @classmethod
+    def swe_bench_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`swe-bench.status`: benchmark readiness, runs, and safe picker lists (RQ-26.2)."""
+        del inputs
+        from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
+        from dreamference.swe_bench.swe_bench_images import SweBenchImages
+        from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
+
+        cls._call_command(cls.build_namespace(SWE_BENCH_STATUS, {}))
+        lists = cls._swe_bench_lists()
+        validated = len(SweBenchImages.validated())
+        rejected = len(SweBenchImages.rejected())
+        return {
+            "fields": {
+                "runs": lists["swe-bench.runs"],
+                "lists": lists["swe-bench.lists"],
+                "files": lists["swe-bench.files"],
+                "images": lists["swe-bench.images"],
+                "validatedCount": validated,
+                "rejectedCount": rejected,
+                "smokePassed": SweBenchRunner.smoke_passed(),
+                "harnessVersion": SweBenchHarness.installed_version(),
+            }
         }
 
     # ---- the command ---------------------------------------------------------------------------

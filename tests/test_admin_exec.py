@@ -292,6 +292,25 @@ def test_windows_without_fcntl_imports_runner_and_answers_actions(tmp_path):
                 and tag_out["summary"] == expected_reason
             )
         assert "dreamference.admin.fleet" not in sys.modules
+        summary = AdminRunner.run(
+            {"action": "dashboard.summary", "inputs": {}},
+            platform="win32",
+            airgapped=False,
+        )
+        assert summary["ok"] is True
+        assert isinstance(summary["fields"]["hasSource"], bool)
+        assert set(summary["fields"]["sources"]) == {"codex", "desktop"}
+        egress = AdminRunner.run(
+            {"action": "audit.egress", "inputs": {"surface": "web"}},
+            platform="win32",
+            airgapped=False,
+        )
+        assert (
+            egress["ok"] is False
+            and egress["greyed"] is True
+            and egress["reason"] == expected_reason
+        )
+        assert "dreamference.audit.egress_audit" not in sys.modules
         """
     )
     repo = str(Path(__file__).resolve().parents[1])
@@ -373,18 +392,17 @@ def test_the_hidden_command_dispatches_to_the_runner(monkeypatch):
 
 
 def _t4_sample(kind):
+    if isinstance(kind, list):
+        return kind[0]
     kind = str(kind).rstrip("?")
-    if kind == "secret":
-        return "<secret>"
+    fixed = {"secret": "<secret>", "bool": True}
+    if kind in fixed:
+        return fixed[kind]
     if kind.startswith("one:"):
         return kind.removeprefix("one:").split("|")[0]
     if kind.startswith("list:"):
         return [_t4_sample(kind.removeprefix("list:"))]
-    if kind == "bool":
-        return True
-    if kind == "port" or kind.startswith("int"):
-        return _sample(kind)
-    return "x"
+    return _sample(kind) if kind == "port" or kind.startswith("int") else "x"
 
 
 def _sample_inputs(entry):
@@ -2448,3 +2466,260 @@ def test_forge_on_and_off_run_through_queued_jobs_without_leaking_secrets(tmp_pa
         ):
             assert secret not in dumped
             assert secret not in log_text
+
+
+def test_developer_source_capability_gates_inline_show_and_jobs_fail_closed(monkeypatch):
+    """Row A55: source capability uses CodexBrandedBuilder/DesktopRunner and fails closed."""
+    from dreamference.chat.desktop_runner import DesktopRunner
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+    node_id, _states, _ = _fake_job_units(monkeypatch, Path.home())
+    admin = {"id": "admin-a55", "username": "ana"}
+    called: list[str] = []
+    monkeypatch.setattr(
+        AdminRunner, "_call_command", classmethod(lambda cls, ns: called.append(str(ns.command)))
+    )
+
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: False))
+    monkeypatch.setattr(DesktopRunner, "has_source", classmethod(lambda cls: False))
+
+    summary = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert summary["ok"] is True
+    assert summary["fields"]["hasSource"] is False
+    assert summary["fields"]["sources"] == {"codex": False, "desktop": False}
+
+    dev_cases: list[tuple[str, dict[str, object], bool]] = [
+        ("audit.egress", {"surface": "web"}, True),
+        ("codex.build", {"force": False, "noAudit": True}, True),
+        ("codex.test", {"filter": "smoke"}, True),
+        ("desktop.build", {}, True),
+        ("swe-bench.status", {}, False),
+        ("swe-bench.smoke", {}, True),
+        ("swe-bench.setup", {"validate": False, "force": False}, True),
+        ("swe-bench.build-images", {"force": False, "validate": False}, True),
+        ("swe-bench.run", {"compat": True}, True),
+        (
+            "swe-bench.eval",
+            {"run": "sample-run", "dropTestHunks": False, "removeImages": False},
+            True,
+        ),
+        ("swe-bench.report", {"run": "sample-run", "dropTestHunks": False}, False),
+        ("swe-bench.clean", {"images": False}, True),
+        ("swe-bench.pin-images", {"new": True}, False),
+        ("swe-bench.shard", {"list": "tasks.txt", "shards": 2}, False),
+        ("swe-bench.merge", {"name": "merged-run", "runs": ["sample-run"]}, False),
+    ]
+    lists = {
+        "swe-bench.runs": ["sample-run"],
+        "swe-bench.lists": ["tasks.txt"],
+        "swe-bench.files": ["default"],
+        "swe-bench.images": ["astropy-astropy-12907"],
+    }
+
+    for index, (action, inputs, is_long) in enumerate(dev_cases):
+        inline = AdminRunner.run(
+            {"action": action, "inputs": dict(inputs)},
+            platform="linux",
+            airgapped=False,
+            lists=lists,
+        )
+        assert inline["ok"] is False and inline["refused"] == "no_source", action
+        assert "greyed" not in inline, action
+        shown = AdminRunner.run(
+            {"op": "show", "action": action, "inputs": dict(inputs)},
+            platform="linux",
+            airgapped=False,
+            lists=lists,
+        )
+        assert shown["ok"] is False and shown["refused"] == "no_source", action
+        if is_long:
+            job_out = AdminRunner.run(
+                {
+                    "op": "job.start",
+                    "node": node_id,
+                    "action": action,
+                    "inputs": dict(inputs),
+                    "admin": admin,
+                    "requestKey": f"{index:064x}",
+                },
+                platform="linux",
+                airgapped=False,
+                lists=lists,
+            )
+            assert job_out["ok"] is False and job_out["refused"] == "no_source", action
+            assert "job" not in job_out, action
+
+    assert called == []
+
+
+def test_developer_source_capability_partial_oserror_and_worker_recheck(monkeypatch):
+    """Row A55: OSError fails closed, partial source gates per tool, and execute_job rechecks."""
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.chat.desktop_runner import DesktopRunner
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+    node_id, _states, _ = _fake_job_units(monkeypatch, Path.home())
+    admin = {"id": "admin-a55", "username": "ana"}
+    called: list[str] = []
+    monkeypatch.setattr(
+        AdminRunner, "_call_command", classmethod(lambda cls, ns: called.append(str(ns.command)))
+    )
+
+    def _boom(_cls):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(_boom))
+    monkeypatch.setattr(DesktopRunner, "has_source", classmethod(_boom))
+    assert AdminRunner.source_capabilities() == {
+        "hasSource": False,
+        "codex": False,
+        "desktop": False,
+    }
+    assert (
+        AdminRunner.run({"action": "codex.build", "inputs": {}}, platform="linux", airgapped=False)[
+            "refused"
+        ]
+        == "no_source"
+    )
+
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: True))
+    monkeypatch.setattr(DesktopRunner, "has_source", classmethod(lambda cls: False))
+    partial = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert partial["fields"]["hasSource"] is True
+    assert partial["fields"]["sources"] == {"codex": True, "desktop": False}
+    assert (
+        AdminRunner.run(
+            {"action": "desktop.build", "inputs": {}}, platform="linux", airgapped=False
+        )["refused"]
+        == "no_source"
+    )
+    codex_job = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "codex.build",
+            "inputs": {"force": True, "noAudit": True},
+            "admin": admin,
+            "requestKey": "d" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert codex_job["ok"] is True
+    job_id = codex_job["job"]
+
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: False))
+    assert AdminRunner.execute_job(job_id) == 1
+    failed_record = AdminJobs.read(job_id)
+    assert failed_record is not None and failed_record["state"] == "failed"
+    assert called == []
+
+
+def test_developer_actions_wire_surfaces_pickers_airgap_and_jobs(tmp_path, monkeypatch):
+    """Row A55: audit.egress surfaces, swe-bench status/pickers/compat, airgap and A19/A4 jobs."""
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.chat.desktop_runner import DesktopRunner
+    from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+    from dreamference.swe_bench import swe_bench_settings
+    from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
+
+    node_id, _states, _ = _fake_job_units(monkeypatch, Path.home())
+    admin = {"id": "admin-dev", "username": "ana"}
+    monkeypatch.setattr(CodexBrandedBuilder, "has_source", classmethod(lambda cls: True))
+    monkeypatch.setattr(DesktopRunner, "has_source", classmethod(lambda cls: True))
+
+    parser = DreamferenceCLIController.build_parser()
+    for surface in ("tui", "app", "web", "compat", "docs", "sync"):
+        inputs = (
+            {"surface": surface, "prompt": "ping"} if surface != "docs" else {"surface": surface}
+        )
+        ns = AdminRunner.build_namespace("audit.egress", inputs)
+        shown = AdminRunner.show_command("audit.egress", inputs)
+        assert vars(ns) == vars(parser.parse_args(shlex.split(shown)[1:])), surface
+        assert ns.json is True
+
+    for compat_val, expected in ((True, "claude"), (False, "off")):
+        ns = AdminRunner.build_namespace("swe-bench.run", {"compat": compat_val})
+        shown = AdminRunner.show_command("swe-bench.run", {"compat": compat_val})
+        assert ns.compat == expected
+        assert vars(ns) == vars(parser.parse_args(shlex.split(shown)[1:]))
+
+    for net_action in ("codex.build", "desktop.build", "swe-bench.setup", "swe-bench.build-images"):
+        blocked = AdminRunner.run(
+            {"action": net_action, "inputs": {}}, platform="linux", airgapped=True
+        )
+        assert blocked["ok"] is False and blocked["refused"] == "airgapped", net_action
+
+    for linux_action, linux_inputs in (
+        ("audit.egress", {"surface": "web"}),
+        ("codex.build", {}),
+        ("codex.test", {}),
+        ("swe-bench.status", {}),
+    ):
+        greyed = AdminRunner.run(
+            {"action": linux_action, "inputs": linux_inputs}, platform="darwin", airgapped=False
+        )
+        assert greyed["ok"] is False and greyed["greyed"] is True, linux_action
+
+    results_dir = tmp_path / "swe-results"
+    monkeypatch.setattr(swe_bench_settings, "RESULTS_DIR", results_dir)
+    (results_dir / "lists").mkdir(parents=True)
+    (results_dir / "lists" / "smoke-slice.txt").write_text(
+        "astropy__astropy-12907\n", encoding="utf-8"
+    )
+    SweBenchRunStore("nightly-run-1").write_manifest({"dataset": "verified"})
+
+    seen_namespaces: list[argparse.Namespace] = []
+
+    def _fake_cli(ns: argparse.Namespace) -> None:
+        seen_namespaces.append(ns)
+        sub = (
+            getattr(ns, "audit_command", None)
+            or getattr(ns, "codex_command", None)
+            or getattr(ns, "swe_bench_command", None)
+        )
+        print(f"executed {ns.command} {sub}")
+
+    monkeypatch.setattr(AdminRunner, "_call_command", staticmethod(_fake_cli))
+
+    status_out = AdminRunner.run(
+        {"action": "swe-bench.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert status_out["ok"] is True
+    assert "nightly-run-1" in status_out["fields"]["runs"]
+    assert "smoke-slice.txt" in status_out["fields"]["lists"]
+    assert "high-swe" in status_out["fields"]["files"]
+
+    pinned = AdminRunner.run(
+        {"action": "swe-bench.pin-images", "inputs": {"accept": ["astropy-astropy-12907"]}},
+        platform="linux",
+        airgapped=False,
+        lists={"swe-bench.images": ["astropy-astropy-12907"]},
+    )
+    assert pinned["ok"] is True
+    assert seen_namespaces[-1].accept == [
+        f"{swe_bench_settings.COMMUNITY_IMAGE_REPO}:astropy-astropy-12907"
+    ]
+
+    egress_start = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "audit.egress",
+            "inputs": {"surface": "web"},
+            "admin": admin,
+            "requestKey": "e" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert egress_start["ok"] is True
+    egress_job = egress_start["job"]
+    assert AdminRunner.execute_job(egress_job) == 0
+    egress_record = AdminJobs.read(egress_job)
+    assert egress_record is not None and egress_record["state"] == "done"
+    assert "executed audit egress" in AdminJobs.read_log(egress_job)[0]

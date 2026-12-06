@@ -816,6 +816,43 @@ struct Picker {
     list: String,
 }
 
+const NO_SOURCE_REASON: &str = "This node was installed without the source tree.";
+
+fn swe_bench_pick_field(list: &str) -> Option<&'static str> {
+    match list {
+        "swe-bench.runs" => Some("runs"),
+        "swe-bench.lists" => Some("lists"),
+        "swe-bench.files" => Some("files"),
+        "swe-bench.images" => Some("images"),
+        _ => None,
+    }
+}
+
+fn project_developer_capability(response: &mut Value) {
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(fields) = response
+        .get_mut("result")
+        .and_then(|result| result.get_mut("fields"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let (codex, desktop) = match fields.get("sources").and_then(Value::as_object) {
+        Some(sources) => (
+            sources.get("codex").and_then(Value::as_bool).unwrap_or(false),
+            sources.get("desktop").and_then(Value::as_bool).unwrap_or(false),
+        ),
+        None => (false, false),
+    };
+    fields.insert("hasSource".to_string(), json!(codex || desktop));
+    fields.insert(
+        "sources".to_string(),
+        json!({ "codex": codex, "desktop": desktop }),
+    );
+}
+
 /// A picker runs only an explicitly projected read on the requested node. Its result exposes
 /// only picker values, never the action's original fields, log or once-only values.
 async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -> Response {
@@ -858,6 +895,56 @@ async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -
                     Some(items) => answer(StatusCode::OK, json!({ "items": items })),
                     None => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
                 }
+            }
+            RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
+            _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
+        };
+    }
+    if let Some(field) = swe_bench_pick_field(&list) {
+        let request = RunRequest {
+            node,
+            action: "swe-bench.status".to_string(),
+            inputs: json!({}),
+            risk: "read".to_string(),
+            job: false,
+            step_up: false,
+            request_key: String::new(),
+            admin_id: caller.user_id.clone(),
+            admin_name: caller.username.clone(),
+        };
+        return match parts.runner.run(request).await {
+            RunAnswer::Done { result } if result.get("ok") == Some(&Value::Bool(true)) => {
+                let items = result["fields"][field].as_array().and_then(|values| {
+                    values
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|list| list.iter().all(|item| valid_pick_item(item)))
+                });
+                match items {
+                    Some(items) => answer(StatusCode::OK, json!({ "items": items })),
+                    None => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
+                }
+            }
+            RunAnswer::Done { result }
+                if result.get("ok") == Some(&Value::Bool(false))
+                    && result.get("refused").and_then(Value::as_str) == Some("no_source") =>
+            {
+                let reason = result
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .filter(|summary| !summary.trim().is_empty())
+                    .unwrap_or(NO_SOURCE_REASON);
+                answer(
+                    StatusCode::FORBIDDEN,
+                    json!({ "ok": false, "refused": "no_source", "error": reason }),
+                )
+            }
+            RunAnswer::Done { result }
+                if result.get("ok") == Some(&Value::Bool(false))
+                    && result.get("greyed") == Some(&Value::Bool(true)) =>
+            {
+                answer(StatusCode::OK, json!({ "items": [] }))
             }
             RunAnswer::Unavailable => failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({})),
             _ => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
@@ -1104,6 +1191,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             if action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
+            if action == "dashboard.summary" {
+                project_developer_capability(&mut first);
+            }
             return answer(StatusCode::OK, first);
         }
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
@@ -1226,6 +1316,19 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
                 Some(Value::Bool(flag)) => *flag,
                 Some(_) => false,
             };
+            if !ok && result.get("refused").and_then(Value::as_str) == Some("no_source") {
+                admin.state().forget(&caller.user_id, &nonce);
+                write("refused: no source", None);
+                let reason = result
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .filter(|summary| !summary.trim().is_empty())
+                    .unwrap_or(NO_SOURCE_REASON);
+                return answer(
+                    StatusCode::FORBIDDEN,
+                    json!({ "ok": false, "refused": "no_source", "error": reason }),
+                );
+            }
             write(if ok { "ok" } else { "failed" }, None);
             let mut result = scrub(&action, &inputs, &result);
             if action == "forge.status"
@@ -1236,6 +1339,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             }
             let once = result.as_object_mut().and_then(|fields| fields.remove("once"));
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
+            if ok && action == "dashboard.summary" {
+                project_developer_capability(&mut first);
+            }
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             if ok && action == "forge.status" {
                 project_forge_status(server, caller, headers, &node, &mut first);

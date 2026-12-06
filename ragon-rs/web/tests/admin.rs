@@ -1562,3 +1562,95 @@ async fn forge_status_projects_selected_node_link_and_refuses_unauthorized_or_un
     assert!(json_of(&unavail_body)["result"]["fields"]["adminUrl"].is_null());
     assert_eq!(json_of(&unavail_body)["result"]["fields"]["linkRefused"], json!("unavailable"));
 }
+
+#[tokio::test]
+async fn developer_capability_projects_fail_closed_and_refuses_forged_source_less_requests() {
+    let env = env("a55-developer-gate", true, &[]).await;
+
+    // Missing or spoofed `hasSource` without valid `sources` booleans projects fail-closed to false.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "0 problem(s)",
+            "fields": { "nodeId": N2, "hasSource": true, "sources": "spoofed" }
+        }),
+    };
+    let (status, summary_body) = send(&env, &Spec::post("run", run_body(N2, "dashboard.summary", json!({}), 1))).await;
+    assert_eq!(status, StatusCode::OK, "{summary_body}");
+    let summary_json = json_of(&summary_body);
+    assert_eq!(summary_json["result"]["fields"]["hasSource"], json!(false));
+    assert_eq!(
+        summary_json["result"]["fields"]["sources"],
+        json!({ "codex": false, "desktop": false })
+    );
+
+    // Granular source capability projects truthfully and survives cached nonce replay.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "0 problem(s)",
+            "fields": {
+                "nodeId": N1,
+                "hasSource": false,
+                "sources": { "codex": true, "desktop": false }
+            }
+        }),
+    };
+    let (_, fresh_body) = send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 2))).await;
+    assert_eq!(json_of(&fresh_body)["result"]["fields"]["hasSource"], json!(true));
+    assert_eq!(
+        json_of(&fresh_body)["result"]["fields"]["sources"],
+        json!({ "codex": true, "desktop": false })
+    );
+    let (_, replay_body) = send(&env, &Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 2))).await;
+    assert_eq!(json_of(&replay_body)["result"]["fields"]["hasSource"], json!(true));
+
+    // Forged direct `admin/run` and `admin/pick` against a source-less node return 403 and release locks/nonces.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": false,
+            "refused": "no_source",
+            "summary": "This node was installed without the source tree."
+        }),
+    };
+    let (forged_status, forged_body) = send(&env, &Spec::post("run", run_body(N2, "codex.build", json!({}), 3))).await;
+    assert_eq!(forged_status, StatusCode::FORBIDDEN, "{forged_body}");
+    assert_eq!(json_of(&forged_body)["refused"], json!("no_source"));
+    assert_eq!(last_audit(&env)["result"], "refused: no source");
+
+    let (pick_status, pick_body) = send(
+        &env,
+        &Spec::get(&format!("pick?node={N2}&list=swe-bench.runs")),
+    )
+    .await;
+    assert_eq!(pick_status, StatusCode::FORBIDDEN, "{pick_body}");
+    assert_eq!(json_of(&pick_body)["refused"], json!("no_source"));
+
+    // Valid SWE-bench picker projection passes safe items and rejects unsafe path traversal items.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "fields": { "runs": ["nightly-20261205", "baseline-1"] }
+        }),
+    };
+    let (ok_pick, ok_pick_body) = send(
+        &env,
+        &Spec::get(&format!("pick?node={N1}&list=swe-bench.runs")),
+    )
+    .await;
+    assert_eq!(ok_pick, StatusCode::OK, "{ok_pick_body}");
+    assert_eq!(json_of(&ok_pick_body)["items"], json!(["nightly-20261205", "baseline-1"]));
+
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "fields": { "runs": ["../escape"] }
+        }),
+    };
+    let (bad_pick, _) = send(
+        &env,
+        &Spec::get(&format!("pick?node={N1}&list=swe-bench.runs")),
+    )
+    .await;
+    assert_eq!(bad_pick, StatusCode::BAD_GATEWAY);
+}
