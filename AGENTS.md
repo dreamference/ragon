@@ -178,6 +178,7 @@ Use `rg -n "^class Foo"` for a definition and `ast-grep` for call sites by shape
 - [airgapped.md](docs/dev/airgapped.md): `/airgapped`
 - [skills.md](docs/dev/skills.md): skills from other agents
 - [night-shift.md](docs/dev/night-shift.md): Night Shift
+- [automations.md](docs/dev/automations.md): Scheduled automations, the `ragon-rs/automations*` crates, the sidecar, admission and the `night` kind
 - [swe-bench.md](docs/dev/swe-bench.md): the SWE-bench harness
 - [node.md](docs/dev/node.md): clients, nodes, pairing and jobs
 - [desktop.md](docs/dev/desktop.md): the Electron desktop app
