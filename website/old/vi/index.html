@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI tiên phong trên phần cứng của chính bạn</title>
-<meta name="description" content="Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên DGX Spark (hoặc máy tương thích) của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.">
+<meta name="description" content="Ragon là tác nhân lập trình, trợ lý trò chuyện và ứng dụng máy tính chạy ngay trên DGX Spark của bạn, và (Mới trong 0.9.10) trên Mac dùng Apple silicon cùng Windows 11 hoặc Linux dùng AMD Ryzen AI Max. Không gì rời lên đám mây: không tài khoản đám mây, không tính phí theo token và không theo dõi.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/vi/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI tiên phong trên phần cứng của chính bạn.">
-<meta property="og:description" content="Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên DGX Spark (hoặc máy tương thích) của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.">
+<meta property="og:description" content="Ragon là tác nhân lập trình, trợ lý trò chuyện và ứng dụng máy tính chạy ngay trên DGX Spark của bạn, và (Mới trong 0.9.10) trên Mac dùng Apple silicon cùng Windows 11 hoặc Linux dùng AMD Ryzen AI Max. Không gì rời lên đám mây: không tài khoản đám mây, không tính phí theo token và không theo dõi.">
 <meta property="og:url" content="https://ragon.dreamference.ai/vi/">
 <meta property="og:locale" content="vi_VN">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI tiên phong trên phần cứng của chính bạn.</h1>
-<p class="lede">Một tác tử lập trình, một trợ lý trò chuyện và một ứng dụng desktop, chạy hoàn toàn trên DGX Spark (hoặc máy tương thích) của chính bạn. Không đám mây. Không tài khoản. Không hóa đơn API. Không telemetry.</p>
+<p class="lede">Ragon là trợ lý lập trình, trò chuyện và ứng dụng máy tính chạy trên DGX Spark của riêng bạn (hoặc máy tương thích), và — Mới trong 0.9.10 — trên Mac dùng Apple silicon cùng Windows 11 hoặc Linux dùng AMD Ryzen AI Max. Không gì gửi lên đám mây: không tài khoản đám mây, không hóa đơn theo lượt dùng và không theo dõi.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Cài đặt</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Tài liệu</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># tải mô hình một lần (~20 GB), rồi bắt đầu phục vụ</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># xong rồi đấy</span></pre></div>
-<p class="note">Chạy trên NVIDIA DGX Spark và các máy tương thích. Script xác minh từng tệp tải về theo checksum của bản phát hành và in ra từng lệnh <code>sudo</code> trước khi chạy. Nếu muốn, bạn có thể <a href="https://github.com/dreamference/ragon/blob/main/install.sh">đọc script trước</a>.</p>
+<p class="note">Trình cài đặt sẽ cài bản 0.9.9.2 cho đến khi 0.9.10 được gắn thẻ; bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026. Hiện chạy trên NVIDIA DGX Spark và máy tương thích, còn trong 0.9.10 chạy thêm trên Mac Apple silicon và hệ thống AMD Ryzen AI Max (64 GB khởi điểm, 128 GB đầy đủ). Kịch bản đối chiếu từng tệp tải về với mã kiểm tra và hiển thị mọi lệnh <code>sudo</code> trước khi chạy. Bạn có thể <a href="https://github.com/dreamference/ragon/blob/main/install.sh">đọc kịch bản trước</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Máy khách Mac và Linux</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Chạy trên DGX Spark và các máy tương thích</h3>
+<h3>Chạy trên DGX Spark, cộng thêm (Mới trong 0.9.10) Apple silicon và AMD Ryzen AI Max</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">Chúng dùng chung con chip, 128 GB bộ nhớ hợp nhất và DGX OS 7, nên một trình cài đặt bao phủ tất cả. Ragon được phát triển và kiểm thử hằng ngày trên ASUS Ascent GX10; các máy còn lại được bao phủ bằng kiểm thử.</p>
+<p class="sub flush">DGX Spark và các máy tương thích dùng chung 128 GB bộ nhớ hợp nhất cùng DGX OS 7. Mới trong 0.9.10 (bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026): Ragon còn chạy làm nút trên Mac Apple silicon (M5 Max và M5 Pro) cùng Windows 11 hoặc Linux dùng AMD Ryzen AI Max (64 GB khởi điểm, 128 GB đầy đủ; máy 32 GB bị từ chối kèm thông báo GiB; bản dựng Apple và AMD từ chối ảnh trong 0.9.10, đầu vào ảnh Mac sẽ có ở 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 Bảo mật</h3>
 <p>Mô hình, mã của bạn, các prompt và câu trả lời đều ở lại trên chính chiếc máy chứa chúng.</p>
 <ul>
-<li>Không tài khoản, không telemetry</li>
+<li>Không tài khoản đám mây, không theo dõi</li>
 <li>Kiểm toán egress bạn có thể chạy lại</li>
 <li><code>/airgapped on</code>, do nhân hệ điều hành thực thi</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>Hỏi đáp</h2>
 <details><summary>Tôi có cần DGX Spark không?</summary>
-<p>Có, để chạy mô hình. Các máy tính khác của bạn dùng nó như máy khách: Linux (Arm hoặc x86) và macOS với cùng lệnh cài đặt, Windows (Arm hoặc x86, bản xem trước) với <a href="#install">dòng PowerShell</a>. Nút Mac và Windows: sắp có trong 0.9.10.</p></details>
+<p>Hiện nay (0.9.9.2), DGX Spark chạy mô hình. Mới trong 0.9.10 (bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026): Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Mac Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB) cùng Windows 11 hoặc Linux dùng AMD Ryzen AI Max (64 GB hoặc 128 GB). Mọi máy Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href="#install">dòng lệnh PowerShell</a>).</p></details>
 <details><summary>Có thật sự miễn phí không?</summary>
 <p>Có. Ragon là mã nguồn mở theo AGPL, và trọng số của mô hình cũng miễn phí. Chi phí vận hành duy nhất của bạn là tiền điện.</p></details>
 <details><summary>Ngoài máy này tôi cần gì nữa?</summary>
-<p>Hệ điều hành đi kèm máy (DGX OS 7, hoặc Ubuntu 24.04 nếu nhà cung cấp có hỗ trợ), Docker với NVIDIA Container Toolkit, Python 3 và Git. Trên Ubuntu thường, <code>ragon-admin host check</code> sẽ cho bạn biết còn thiếu gì.</p></details>
+<p>Trên DGX Spark: DGX OS 7 hoặc Ubuntu 24.04, Docker kèm NVIDIA Container Toolkit, Python 3 và Git. Mới trong 0.9.10: trên Linux AMD Ryzen AI Max cần Ubuntu 24.04 đã cấp phát GPU trong firmware và Docker; trên Mac Apple silicon cần macOS 26+; trên Windows 11 AMD Ryzen AI Max cần PowerShell. Lệnh <code>ragon-admin host check</code> cho biết còn thiếu gì.</p></details>
 <details><summary>Có thứ gì đi ra internet không?</summary>
 <p>Chỉ những gì bạn hoặc tác tử yêu cầu, chẳng hạn một lần tìm kiếm web qua SearXNG trên chính máy của bạn, và các lần tải xuống lần đầu. <code>/airgapped on</code> tắt toàn bộ những thứ đó.</p></details>
 <details><summary>Nó chạy mô hình nào?</summary>
-<p>Qwen3.8-27B ở định dạng NVFP4 4-bit của NVIDIA, phục vụ bởi công cụ ragon-serve của chúng tôi với bộ nháp DFlash2 (SGLang vẫn là phương án dự phòng trong suốt 0.9.x), được chọn và tinh chỉnh cho DGX Spark. Trọng số khoảng 20 GB; còn khoảng 38 GB bộ nhớ của máy vẫn trống trong lúc nó phục vụ.</p></details>
+<p>Qwen3.8-27B, do động cơ riêng ragon-serve phục vụ cùng một bộ dự đoán nhỏ gọi là drafter (NVFP4 trên DGX Spark; Mới trong 0.9.10: HIP trên AMD Ryzen AI Max, và Metal bật mặc định phép chiếu Q4 cùng Neural Engine trên Apple silicon; SGLang giữ vai trò dự phòng trên DGX Spark suốt nhánh 0.9.x). Mới trong 0.9.10: tích hợp sẵn KV phân trang, phân nhánh thật và đầu ra có cấu trúc, còn --auto-prefix mặc định vẫn tắt.</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Ứng dụng desktop</a></li>
 <li><a href="#workflows">Hãy thử những việc này trước</a></li>
 <li><a href="#surfaces">Bạn nhận được gì</a></li>
-<li><a href="#machines">Chạy trên DGX Spark và các máy tương thích</a></li>
+<li><a href="#machines">Chạy trên DGX Spark, cộng thêm (Mới trong 0.9.10) Apple silicon và AMD Ryzen AI Max</a></li>
 </ul>
 </div>
 <div class="footer-col">

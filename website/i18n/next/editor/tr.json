@@ -4,7 +4,7 @@
   "editor.label_vscode": "VS Code",
   "editor.label_jetbrains": "JetBrains",
   "editor.explain": "VS Code ve JetBrains eklentileri, Ragon ile bu makinede çalışır. Ragon'u proje klasörünüzde başlatın: ajan çalışma kopyanızı yerinde düzenler, bu yüzden editörünüz her değişikliği hemen gösterir.",
-  "editor.extension": "0.9.10 sürümünden itibaren VS Code için Ragon eklentisi editöre bir Ragon paneli ekler: konuşmalarınız, kabul ettiğiniz ya da reddettiğiniz farklar ve onaylar. Open VSX üzerinden kurun ya da internet olmadan GitHub sürümündeki .vsix dosyasından kurun. Makinenizde kurulu olan ragon'u kullanır, telemetri göndermez ve yalnızca makinenize ve düğümünüze bağlanır.",
+  "editor.extension": "0.9.10'da yeni: VS Code için Ragon eklentisi düzenleyiciye bir Ragon paneli ekler: dizileriniz, kabul veya reddedeceğiniz farklar ve onaylar. Open VSX üzerinden veya GitHub sürümündeki .vsix dosyasından çevrimdışı kurun. Makinenizde kurulu ragon'u kullanır, telemetri göndermez ve yalnızca makinenize ve düğümünüze bağlanır.",
   "editor.extension_link": "VS Code eklentisini kurun",
   "editor.snippet": "cd ~/my-project\nragon"
 }

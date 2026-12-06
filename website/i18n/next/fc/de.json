@@ -1,6 +1,6 @@
 {
   "fc.heading": "Läuft es auf meinem Rechner?",
-  "fc.lead": "Eine Zeile pro Chipfamilie und Speichergröße aus den Release-Messungen sowie ein schreibgeschützter Prüfbefehl. Diese Seite liest nichts aus Ihrem Browser und sendet nichts.",
+  "fc.lead": "Neu in 0.9.10: eine Zeile pro Chipfamilie und Speichergröße aus den Fit-Card-Messungen (32K-Token-Lesen und 400-Token-Schreiben) samt schreibgeschütztem Prüfbefehl; die am 6. Dezember 2026 gemessenen Standardgeschwindigkeiten von 0.9.10 stehen unten in der Benchmark-Tabelle. Physische 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt. Diese Seite liest nichts aus deinem Browser und sendet nichts.",
   "fc.cmd.availability": "Diese Befehle funktionieren, sobald die neueste veröffentlichte Version fit.sh und fit.ps1 zum Download anbietet.",
   "fc.cmd.unix_label": "macOS und Linux",
   "fc.cmd.windows_label": "Windows über PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "geschätzt",
   "fc.not_measured": "noch nicht gemessen",
   "fc.os.any": "Windows oder Linux",
-  "fc.compare.apple_m5_max": "Liest lange Eingaben etwa so schnell wie das schnellste allgemeine lokale Laufzeitprogramm und schreibt etwa so schnell wie die besten darunter, gemessen am 2026-11-30.",
-  "fc.compare.amd_windows": "Liest und schreibt in bester Einstellung rund 1.6-mal so schnell wie ein allgemeines lokales Laufzeitprogramm, gemessen am 2026-11-30.",
+  "fc.compare.apple_m5_max": "Neu in 0.9.10: Mit standardmäßig aktiven Q4-Projektionen erreicht das Schreiben kurzer Antworten 103.1 tok/s (gemessen am 6. Dezember 2026; Tempo-Optimierungen im Abschlusstest). Keine Bildeingabe in 0.9.10 (folgt in 0.9.11).",
+  "fc.compare.amd_windows": "Neu in 0.9.10: Liest und schreibt 1.6- bis 2.0-mal so schnell wie ein allgemeiner lokaler Runner auf demselben Rechner; Warmstart 5.63 s und Ruhespeicher bei 32K 24.74 GiB (gemessen am 6. Dezember 2026; Dauertest im Abschlusstest).",
   "fc.reason.full": "Dieser Rechner ({chip}, {memory}, {os}) führt Ragon als vollständigen Knoten aus.",
   "fc.reason.entry": "Dieser Rechner ({chip}, {memory}, {os}) führt Ragon als Einstiegsknoten aus: gleiche Geschwindigkeit pro Gespräch wie beim 128-GB-Modell, bei weniger gleichzeitigen Gesprächen.",
   "fc.reason.client_memory": "{memory} reichen nicht aus, um das Modell samt Arbeitsraum im Speicher zu halten; dieser Rechner kann Ragon als Client eines Knotens nutzen.",

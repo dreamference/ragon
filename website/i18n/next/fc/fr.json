@@ -1,6 +1,6 @@
 {
   "fc.heading": "Fonctionnera-t-il sur ma machine ?",
-  "fc.lead": "Une ligne par famille de puces et taille de mémoire selon les mesures de la version, ainsi qu'une commande de vérification en lecture seule. Cette page ne lit rien dans votre navigateur et n'envoie rien.",
+  "fc.lead": "Nouveau dans 0.9.10 : une ligne par famille de puce et taille mémoire issue des mesures d'aptitude (lecture 32K jetons et écriture 400 jetons), accompagnée d'une commande de vérification en lecture seule ; les débits par défaut de 0.9.10 mesurés le 6 décembre 2026 figurent dans le tableau ci-dessous. Les machines physiques de 32 GB sont refusées avec un message clair en GiB. Cette page ne lit rien dans votre navigateur et n'envoie rien.",
   "fc.cmd.availability": "Ces commandes fonctionneront dès que la dernière version publiée proposera fit.sh et fit.ps1 en téléchargement.",
   "fc.cmd.unix_label": "macOS et Linux",
   "fc.cmd.windows_label": "Windows avec PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "estimé",
   "fc.not_measured": "pas encore mesuré",
   "fc.os.any": "Windows ou Linux",
-  "fc.compare.apple_m5_max": "Lit les longues invites à peu près à la vitesse du meilleur exécuteur local généraliste et écrit presque aussi vite que les plus rapides d'entre eux, mesuré le 2026-11-30.",
-  "fc.compare.amd_windows": "Lit et écrit environ 1.6 fois plus vite qu'un exécuteur local généraliste dans son meilleur réglage, mesuré le 2026-11-30.",
+  "fc.compare.apple_m5_max": "Nouveau dans 0.9.10 : avec les projections Q4 activées par défaut, l'écriture de réponses courtes atteint 103.1 tok/s (mesuré le 6 décembre 2026 ; optimisations de vitesse en test final). Pas d'entrée image dans 0.9.10 (prévue dans 0.9.11).",
+  "fc.compare.amd_windows": "Nouveau dans 0.9.10 : lit et écrit 1.6 à 2.0 fois plus vite qu'un exécuteur local généraliste sur la même machine ; chargement à chaud en 5.63 s et mémoire au repos à 32K de 24.74 GiB (mesuré le 6 décembre 2026 ; test d'endurance en phase finale).",
   "fc.reason.full": "Cette machine ({chip}, {memory}, {os}) fait tourner Ragon comme nœud complet.",
   "fc.reason.entry": "Cette machine ({chip}, {memory}, {os}) fait tourner Ragon comme nœud d'entrée : la même vitesse par conversation que le modèle 128 GB, avec moins de conversations simultanées.",
   "fc.reason.client_memory": "{memory} ne suffisent pas à loger le modèle avec une marge de travail ; cette machine peut utiliser Ragon comme client d'un nœud.",

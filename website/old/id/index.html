@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI terdepan di perangkat milik Anda sendiri</title>
-<meta name="description" content="Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di DGX Spark (atau mesin yang kompatibel) milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.">
+<meta name="description" content="Ragon adalah agen pemrograman, asisten obrolan, dan aplikasi desktop yang berjalan di DGX Spark milik Anda, serta (Baru di 0.9.10) di Mac Apple silicon dan Windows 11 atau Linux berprosesor AMD Ryzen AI Max. Tidak ada yang dikirim ke cloud: tanpa akun cloud, tanpa tagihan per token, dan tanpa pelacakan.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/id/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI terdepan di perangkat milik Anda sendiri.">
-<meta property="og:description" content="Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di DGX Spark (atau mesin yang kompatibel) milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.">
+<meta property="og:description" content="Ragon adalah agen pemrograman, asisten obrolan, dan aplikasi desktop yang berjalan di DGX Spark milik Anda, serta (Baru di 0.9.10) di Mac Apple silicon dan Windows 11 atau Linux berprosesor AMD Ryzen AI Max. Tidak ada yang dikirim ke cloud: tanpa akun cloud, tanpa tagihan per token, dan tanpa pelacakan.">
 <meta property="og:url" content="https://ragon.dreamference.ai/id/">
 <meta property="og:locale" content="id_ID">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI terdepan di perangkat milik Anda sendiri.</h1>
-<p class="lede">Agen coding, asisten obrolan, dan aplikasi desktop, berjalan sepenuhnya di DGX Spark (atau mesin yang kompatibel) milik Anda sendiri. Tanpa cloud. Tanpa akun. Tanpa tagihan API. Tanpa telemetri.</p>
+<p class="lede">Ragon adalah pembantu pemrograman, asisten obrolan, dan aplikasi desktop yang berjalan di DGX Spark milik Anda (atau mesin yang kompatibel), serta — Baru di 0.9.10 — di Mac Apple silicon dan Windows 11 atau Linux berprosesor AMD Ryzen AI Max. Tidak ada yang dikirim ke cloud: tanpa akun cloud, tanpa tagihan per pemakaian, dan tanpa pelacakan.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Instal</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Dokumentasi</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># mengunduh model sekali (~20 GB), lalu menjalankannya</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># selesai, itu saja</span></pre></div>
-<p class="note">Berfungsi di NVIDIA DGX Spark dan mesin yang kompatibel. Skrip memverifikasi setiap unduhan dengan checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum menjalankannya. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Baca dulu</a> kalau Anda mau.</p>
+<p class="note">Penginstal memasang 0.9.9.2 hingga 0.9.10 diberi tag; 0.9.10 hadir pada 20 Desember 2026. Saat ini berjalan di NVIDIA DGX Spark dan mesin kompatibel, dan pada 0.9.10 juga di Mac Apple silicon serta sistem AMD Ryzen AI Max (64 GB pemula, 128 GB penuh). Skrip memeriksa tiap unduhan terhadap checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum dijalankan. Anda dapat <a href="https://github.com/dreamference/ragon/blob/main/install.sh">membaca skripnya terlebih dahulu</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Klien Mac dan Linux</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Berjalan di DGX Spark dan mesin yang kompatibel</h3>
+<h3>Berjalan di DGX Spark, ditambah (Baru di 0.9.10) Apple silicon dan AMD Ryzen AI Max</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">Semuanya memakai chip yang sama, memori terpadu 128 GB, dan DGX OS 7, jadi satu penginstal mencakup semuanya. Ragon dikembangkan dan diuji setiap hari di ASUS Ascent GX10; yang lain dicakup oleh tes.</p>
+<p class="sub flush">DGX Spark dan mesin kompatibel berbagi memori terpadu 128 GB serta DGX OS 7. Baru di 0.9.10 (0.9.10 hadir pada 20 Desember 2026): Ragon juga berjalan sebagai node di Mac Apple silicon (M5 Max dan M5 Pro) dan di Windows 11 atau Linux berprosesor AMD Ryzen AI Max (64 GB pemula, 128 GB penuh; mesin 32 GB ditolak disertai pesan GiB; rakitan Apple dan AMD menolak input gambar di 0.9.10, sementara input gambar Mac hadir di 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 Privasi Terjaga</h3>
 <p>Model, kode, prompt, dan jawaban Anda tetap berada di mesin tempatnya berada.</p>
 <ul>
-<li>Tanpa akun, tanpa telemetri</li>
+<li>Tanpa akun cloud, tanpa pelacakan</li>
 <li>Egress audit yang bisa Anda jalankan ulang</li>
 <li><code>/airgapped on</code>, ditegakkan oleh kernel</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>Apakah saya butuh DGX Spark?</summary>
-<p>Ya, untuk menjalankan modelnya. Komputer Anda yang lain memakainya sebagai klien: Linux (Arm atau x86) dan macOS dengan perintah instalasi yang sama, Windows (Arm atau x86, pratinjau) dengan <a href="#install">baris PowerShell</a>. Node Mac dan Windows: hadir di 0.9.10.</p></details>
+<p>Saat ini (0.9.9.2), DGX Spark menjalankan model. Baru di 0.9.10 (0.9.10 hadir pada 20 Desember 2026): Ragon juga menjalankan model berdukungan penuh di Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB) serta Windows 11 atau Linux berprosesor AMD Ryzen AI Max (64 GB atau 128 GB). Komputer Linux, macOS, atau Windows 11 mana pun dapat menjadi klien (Windows memakai <a href="#install">baris PowerShell</a>).</p></details>
 <details><summary>Benarkah gratis?</summary>
 <p>Ya. Ragon bersumber terbuka di bawah AGPL, dan bobot modelnya gratis. Satu-satunya biaya operasional Anda adalah listrik.</p></details>
 <details><summary>Apa yang saya butuhkan selain mesinnya?</summary>
-<p>OS bawaannya (DGX OS 7, atau Ubuntu 24.04 jika vendor menawarkannya), Docker dengan NVIDIA Container Toolkit, Python 3, dan Git. Di Ubuntu biasa, <code>ragon-admin host check</code> memberi tahu apa yang kurang.</p></details>
+<p>Di DGX Spark: DGX OS 7 atau Ubuntu 24.04, Docker beserta NVIDIA Container Toolkit, Python 3, dan Git. Baru di 0.9.10: di Linux AMD Ryzen AI Max perlu Ubuntu 24.04 beserta alokasi GPU firmware dan Docker; di Mac Apple silicon perlu macOS 26 ke atas; di Windows 11 AMD Ryzen AI Max perlu PowerShell. <code>ragon-admin host check</code> memberi tahu apa yang kurang.</p></details>
 <details><summary>Apakah ada yang pernah menjangkau internet?</summary>
 <p>Hanya yang Anda atau agen minta, seperti pencarian web lewat SearXNG di mesin Anda sendiri, dan unduhan pertama kali. <code>/airgapped on</code> mematikan semuanya.</p></details>
 <details><summary>Model apa yang dijalankannya?</summary>
-<p>Qwen3.8-27B dalam format NVFP4 4-bit NVIDIA, dilayani oleh mesin kami ragon-serve dengan drafter DFlash2 (SGLang tetap menjadi cadangan sepanjang 0.9.x), dipilih dan disetel untuk DGX Spark. Bobot sekitar 20 GB; sekitar 38 GB memori mesin tetap bebas selama melayani.</p></details>
+<p>Qwen3.8-27B, dilayani mesin kami ragon-serve bersama pembantu kecil bernama drafter (NVFP4 di DGX Spark; Baru di 0.9.10: HIP di AMD Ryzen AI Max, dan Metal memakai proyeksi Q4 serta Neural Engine bawaan di Apple silicon; SGLang tetap sebagai cadangan di DGX Spark sepanjang 0.9.x). Baru di 0.9.10: KV berhalaman, fork sejati, dan keluaran terstruktur sudah terpasang, sementara --auto-prefix tetap nonaktif secara bawaan.</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Aplikasi desktop</a></li>
 <li><a href="#workflows">Coba ini dulu</a></li>
 <li><a href="#surfaces">Yang Anda dapatkan</a></li>
-<li><a href="#machines">Berjalan di DGX Spark dan mesin yang kompatibel</a></li>
+<li><a href="#machines">Berjalan di DGX Spark, ditambah (Baru di 0.9.10) Apple silicon dan AMD Ryzen AI Max</a></li>
 </ul>
 </div>
 <div class="footer-col">

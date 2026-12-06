@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — آپ کے اپنے ہارڈویئر پر جدید ترین AI</title>
-<meta name="description" content="کوڈنگ ایجنٹ، چیٹ اسسٹنٹ اور ڈیسک ٹاپ ایپ، سب کچھ مکمل طور پر آپ کے اپنے DGX Spark (یا کوئی مطابقت رکھنے والی مشین) پر چلتا ہے۔ نہ کلاؤڈ۔ نہ اکاؤنٹ۔ نہ API بل۔ نہ ٹیلی میٹری۔">
+<meta name="description" content="Ragon ایک کوڈنگ ایجنٹ، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark اور (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max والے Windows 11 یا Linux پر چلتی ہے۔ کلاؤڈ پر کچھ نہیں جاتا: نہ کلاؤڈ اکاؤنٹ، نہ فی ٹوکن بل اور نہ ٹریکنگ۔">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ur/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — آپ کے اپنے ہارڈویئر پر جدید ترین AI۔">
-<meta property="og:description" content="کوڈنگ ایجنٹ، چیٹ اسسٹنٹ اور ڈیسک ٹاپ ایپ، سب کچھ مکمل طور پر آپ کے اپنے DGX Spark (یا کوئی مطابقت رکھنے والی مشین) پر چلتا ہے۔ نہ کلاؤڈ۔ نہ اکاؤنٹ۔ نہ API بل۔ نہ ٹیلی میٹری۔">
+<meta property="og:description" content="Ragon ایک کوڈنگ ایجنٹ، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark اور (0.9.10 میں نیا) Apple silicon Mac اور AMD Ryzen AI Max والے Windows 11 یا Linux پر چلتی ہے۔ کلاؤڈ پر کچھ نہیں جاتا: نہ کلاؤڈ اکاؤنٹ، نہ فی ٹوکن بل اور نہ ٹریکنگ۔">
 <meta property="og:url" content="https://ragon.dreamference.ai/ur/">
 <meta property="og:locale" content="ur_PK">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>آپ کے اپنے ہارڈویئر پر جدید ترین AI۔</h1>
-<p class="lede">کوڈنگ ایجنٹ، چیٹ اسسٹنٹ اور ڈیسک ٹاپ ایپ، سب کچھ مکمل طور پر آپ کے اپنے DGX Spark (یا کوئی مطابقت رکھنے والی مشین) پر چلتا ہے۔ نہ کلاؤڈ۔ نہ اکاؤنٹ۔ نہ API بل۔ نہ ٹیلی میٹری۔</p>
+<p class="lede">Ragon ایک کوڈنگ مددگار، چیٹ معاون اور ڈیسک ٹاپ ایپ ہے جو آپ کے اپنے DGX Spark (یا ہم آہنگ مشین) اور — 0.9.10 میں نیا — Apple silicon Mac اور AMD Ryzen AI Max والے Windows 11 یا Linux پر چلتی ہے۔ کلاؤڈ کو کچھ نہیں بھیجا جاتا: نہ کلاؤڈ اکاؤنٹ، نہ ہر استعمال کا بل اور نہ ٹریکنگ۔</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">انسٹال</a>
 <a class="btn ghost" href="/docs/get-started/installation/">دستاویزات</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># ماڈل ایک بار ڈاؤن لوڈ کرتا ہے (~20 GB)، پھر اسے چلاتا ہے</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># بس یہی</span></pre></div>
-<p class="note">NVIDIA DGX Spark اور مطابقت رکھنے والی مشینوں پر چلتا ہے۔ اسکرپٹ ہر ڈاؤن لوڈ کو ریلیز کے چیک سمز سے جانچتا ہے اور ہر <code>sudo</code> کمانڈ چلانے سے پہلے دکھاتا ہے۔ چاہیں تو <a href="https://github.com/dreamference/ragon/blob/main/install.sh">پہلے اسے پڑھ لیں</a>۔</p>
+<p class="note">جب تک 0.9.10 ٹیگ نہیں ہوتا انسٹالر 0.9.9.2 انسٹال کرتا ہے؛ 0.9.10 کی آمد 20 دسمبر 2026 کو ہو رہی ہے۔ یہ آج NVIDIA DGX Spark اور ہم آہنگ مشینوں پر، اور 0.9.10 میں Apple silicon Mac اور AMD Ryzen AI Max سسٹمز (64 GB ابتدائی، 128 GB مکمل) پر چلتا ہے۔ اسکرپٹ ہر ڈاؤن لوڈ کو چیک سم سے پرکھتی ہے اور چلانے سے پہلے ہر <code>sudo</code> کمانڈ دکھاتی ہے۔ آپ <a href="https://github.com/dreamference/ragon/blob/main/install.sh">پہلے اسکرپٹ پڑھ سکتے ہیں</a>۔</p>
 <div class="clients">
 <div class="client">
 <h3>Mac اور Linux کلائنٹس</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>DGX Spark اور مطابقت رکھنے والی مشینوں پر چلتا ہے</h3>
+<h3>DGX Spark اور (0.9.10 میں نیا) Apple silicon و AMD Ryzen AI Max پر چلتا ہے</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">ان میں چپ، 128 GB یونیفائیڈ میموری اور DGX OS 7 مشترک ہیں، اس لیے ایک انسٹالر سب کو سنبھالتا ہے۔ Ragon روزانہ ASUS Ascent GX10 پر تیار اور ٹیسٹ ہوتا ہے؛ باقی ٹیسٹوں سے کور ہیں۔</p>
+<p class="sub flush">DGX Spark اور ہم آہنگ مشینوں میں 128 GB یکجا میموری اور DGX OS 7 مشترک ہیں۔ 0.9.10 میں نیا (0.9.10 کی آمد 20 دسمبر 2026 کو ہو رہی ہے): Ragon بطور نوڈ Apple silicon Mac (M5 Max اور M5 Pro) اور AMD Ryzen AI Max والے Windows 11 یا Linux پر بھی چلتا ہے (64 GB ابتدائی، 128 GB مکمل؛ 32 GB مشینیں GiB پیغام کے ساتھ مسترد ہوتی ہیں؛ 0.9.10 میں Apple اور AMD بلڈز تصویری ان پٹ مسترد کرتی ہیں جبکہ Mac تصویری ان پٹ 0.9.11 میں آئے گا)۔</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 رازدارانہ</h3>
 <p>ماڈل، آپ کا کوڈ، آپ کے پرامپٹس اور جوابات اسی مشین پر رہتے ہیں جس پر وہ ہیں۔</p>
 <ul>
-<li>نہ اکاؤنٹ، نہ ٹیلی میٹری</li>
+<li>نہ کلاؤڈ اکاؤنٹ، نہ ٹریکنگ</li>
 <li>ایگریس آڈٹ جو آپ دوبارہ چلا سکیں</li>
 <li><code>/airgapped on</code>، کرنل سے نافذ</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>عمومی سوالات</h2>
 <details><summary>کیا مجھے DGX Spark چاہیے؟</summary>
-<p>ہاں، ماڈل چلانے کے لیے۔ آپ کے باقی کمپیوٹر اسے کلائنٹ کے طور پر استعمال کرتے ہیں: Linux (Arm یا x86) اور macOS اسی انسٹال کمانڈ سے، Windows (Arm یا x86، پری ویو) <a href="#install">PowerShell والی لائن</a> سے۔ Mac اور Windows نوڈز: 0.9.10 میں آ رہے ہیں۔</p></details>
+<p>آج (0.9.9.2) ماڈل DGX Spark پر چلتا ہے۔ 0.9.10 میں نیا (0.9.10 کی آمد 20 دسمبر 2026 کو ہو رہی ہے): Ragon مکمل سپورٹ کے ساتھ Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB) اور AMD Ryzen AI Max والے Windows 11 یا Linux (64 GB یا 128 GB) پر بھی ماڈل چلاتا ہے۔ کوئی بھی Linux، macOS یا Windows 11 کمپیوٹر کلائنٹ بن سکتا ہے (Windows <a href="#install">PowerShell سطر</a> استعمال کرتا ہے)۔</p></details>
 <details><summary>کیا یہ واقعی مفت ہے؟</summary>
 <p>جی۔ Ragon AGPL کے تحت اوپن سورس ہے، اور ماڈل کے ویٹس مفت ہیں۔ آپ کا واحد جاری خرچ بجلی ہے۔</p></details>
 <details><summary>مشین کے علاوہ مجھے کیا چاہیے؟</summary>
-<p>وہ OS جو اس کے ساتھ آتا ہے (DGX OS 7، یا Ubuntu 24.04 جہاں وینڈر دیتا ہے)، NVIDIA Container Toolkit کے ساتھ Docker، Python 3 اور Git۔ سادہ Ubuntu پر <code>ragon-admin host check</code> بتاتا ہے کہ کیا کم ہے۔</p></details>
+<p>DGX Spark پر: DGX OS 7 یا Ubuntu 24.04، NVIDIA Container Toolkit سمیت Docker، Python 3 اور Git۔ 0.9.10 میں نیا: AMD Ryzen AI Max والے Linux پر فرم ویئر GPU تخصیص سمیت Ubuntu 24.04 اور Docker؛ Apple silicon Mac پر macOS 26+؛ AMD Ryzen AI Max والے Windows 11 پر PowerShell۔ <code>ragon-admin host check</code> بتاتا ہے کہ کیا کمی ہے۔</p></details>
 <details><summary>کیا کبھی کچھ انٹرنیٹ تک پہنچتا ہے؟</summary>
 <p>صرف وہ جو آپ یا ایجنٹ مانگیں، جیسے آپ کی اپنی مشین پر SearXNG کے ذریعے ویب سرچ، اور پہلی بار کے ڈاؤن لوڈز۔ <code>/airgapped on</code> یہ سب بند کر دیتا ہے۔</p></details>
 <details><summary>یہ کون سا ماڈل چلاتا ہے؟</summary>
-<p>Qwen3.8-27B، NVIDIA کے 4-بٹ NVFP4 فارمیٹ میں، ہمارے انجن ragon-serve سے DFlash2 ڈرافٹر کے ساتھ پیش کیا جاتا ہے (پورے 0.9.x میں SGLang فال بیک کے طور پر رہتا ہے)، DGX Spark کے لیے چنا اور ٹیون کیا گیا۔ ویٹس تقریباً 20 GB؛ چلتے وقت مشین کی میموری میں سے تقریباً 38 GB آزاد رہتی ہے۔</p></details>
+<p>Qwen3.8-27B، جسے ہمارا انجن ragon-serve ایک چھوٹے مددگار drafter کے ساتھ چلاتا ہے (DGX Spark پر NVFP4؛ 0.9.10 میں نیا: AMD Ryzen AI Max پر HIP، اور Apple silicon پر طے شدہ Q4 پروجیکشنز و Neural Engine سمیت Metal؛ 0.9.x کے دوران DGX Spark پر SGLang متبادل رہتا ہے)۔ 0.9.10 میں نیا: پیجڈ KV، حقیقی فورک اور ساختہ آؤٹ پٹ شامل ہیں، اور --auto-prefix طے شدہ طور پر بند ہے۔</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">ڈیسک ٹاپ ایپ</a></li>
 <li><a href="#workflows">پہلے یہ آزمائیں</a></li>
 <li><a href="#surfaces">آپ کو کیا ملتا ہے</a></li>
-<li><a href="#machines">DGX Spark اور مطابقت رکھنے والی مشینوں پر چلتا ہے</a></li>
+<li><a href="#machines">DGX Spark اور (0.9.10 میں نیا) Apple silicon و AMD Ryzen AI Max پر چلتا ہے</a></li>
 </ul>
 </div>
 <div class="footer-col">

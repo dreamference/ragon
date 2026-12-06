@@ -8,10 +8,11 @@
 <th scope="row">{{benchmarks.machine.spark}}</th>
 <td data-p="{{benchmarks.col.speed}}">
 <div class="bbs">
-<div class="bb" style="--w:100%"><span class="bnm">{{benchmarks.name.ragon}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 {{benchmarks.unit}}</span></div>
-<div class="bb" style="--w:80.8%"><span class="bnm">{{benchmarks.name.sglang}}</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 {{benchmarks.unit}}</span></div>
+<div class="bb" style="--w:86.4%"><span class="bnm">{{benchmarks.spark.four}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">89.1 {{benchmarks.unit}}</span></div>
+<div class="bb" style="--w:53.0%"><span class="bnm">{{benchmarks.name.ragon}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">54.6 {{benchmarks.unit}}</span></div>
+<div class="bb" style="--w:42.8%"><span class="bnm">{{benchmarks.name.sglang}}</span><span class="bt"><span class="bf"></span></span><span class="bv">44.1 {{benchmarks.unit}}</span></div>
 </div>
-<p class="bench-note">{{benchmarks.speed.note}} <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">{{benchmarks.method}}</a></p>
+<p class="bench-note">{{benchmarks.speed.note}} <a href="/docs/reference/benchmarks/">{{benchmarks.method}}</a></p>
 </td>
 <td data-p="{{benchmarks.col.tasks}}">
 <div class="bbs">
@@ -20,13 +21,45 @@
 <p class="bench-note">{{benchmarks.tasks.note}} <a href="/docs/reference/swe-bench-history/">{{benchmarks.method}}</a></p>
 </td>
 </tr>
-<tr class="bench-soon">
-<th scope="row">{{benchmarks.row.windows}}</th>
-<td colspan="2">{{benchmarks.soon}}</td>
+<tr>
+<th scope="row">{{benchmarks.row.linux_amd}}</th>
+<td data-p="{{benchmarks.col.speed}}">
+<div class="bbs">
+<div class="bb" style="--w:44.4%"><span class="bnm">{{benchmarks.name.ragon}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">45.8 {{benchmarks.unit}}</span></div>
+</div>
+<p class="bench-note">{{benchmarks.linux_amd.speed_note}} <a href="/docs/nodes/amd-linux/">{{benchmarks.method}}</a></p>
+</td>
+<td data-p="{{benchmarks.col.tasks}}">
+<p class="bench-note">{{benchmarks.linux_amd.tasks_note}} <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md">{{benchmarks.method}}</a></p>
+</td>
 </tr>
-<tr class="bench-soon">
+<tr>
+<th scope="row">{{benchmarks.row.windows}}</th>
+<td data-p="{{benchmarks.col.speed}}">
+<div class="bbs">
+<div class="bb" style="--w:40.6%"><span class="bnm">{{benchmarks.name.ragon}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">41.9 {{benchmarks.unit}}</span></div>
+</div>
+<p class="bench-note">{{benchmarks.windows.speed_note}} <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">{{benchmarks.method}}</a></p>
+</td>
+<td data-p="{{benchmarks.col.tasks}}">
+<p class="bench-note">{{benchmarks.windows.tasks_note}} <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md">{{benchmarks.method}}</a></p>
+</td>
+</tr>
+<tr>
 <th scope="row">{{benchmarks.row.mac}}</th>
-<td colspan="2">{{benchmarks.soon}}</td>
+<td data-p="{{benchmarks.col.speed}}">
+<div class="bbs">
+<div class="bb" style="--w:100%"><span class="bnm">{{benchmarks.mac.max}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">103.1 {{benchmarks.unit}}</span></div>
+<div class="bb" style="--w:62.0%"><span class="bnm">{{benchmarks.mac.pro}}</span><span class="bt"><span class="bf bfr"></span></span><span class="bv">63.9 {{benchmarks.unit}}</span></div>
+</div>
+<p class="bench-note">{{benchmarks.mac.speed_note}} <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">{{benchmarks.method}}</a></p>
+</td>
+<td data-p="{{benchmarks.col.tasks}}">
+<div class="bbs">
+<div class="bb" style="--w:71.8%"><span class="bt"><span class="bf bfr"></span></span><span class="bv">28 / 39</span></div>
+</div>
+<p class="bench-note">{{benchmarks.mac.tasks_note}} <a href="https://github.com/dreamference/ragon/blob/main/release/fit-measurements/2026-11-30-apple-m5-max-128.md">{{benchmarks.method}}</a></p>
+</td>
 </tr>
 </tbody>
 </table>

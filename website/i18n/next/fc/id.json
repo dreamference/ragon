@@ -1,6 +1,6 @@
 {
   "fc.heading": "Apakah bisa berjalan di mesin saya?",
-  "fc.lead": "Satu baris per keluarga chip dan ukuran memori berdasarkan pengukuran rilis, ditambah perintah pemeriksa baca-saja. Halaman ini tidak membaca apa pun di peramban Anda dan tidak mengirim apa pun.",
+  "fc.lead": "Baru di 0.9.10: satu baris per keluarga cip dan ukuran memori berdasarkan pengukuran kartu kecocokan (baca 32K token dan tulis 400 token), ditambah perintah cek baca-saja; kecepatan bawaan 0.9.10 hasil pengukuran 6 Desember 2026 tercantum di tabel tolok ukur di bawah. Mesin fisik 32 GB ditolak disertai pesan jelas dalam GiB. Halaman ini tidak membaca apa pun lewat browser dan tidak mengirim apa pun.",
   "fc.cmd.availability": "Perintah ini berfungsi setelah rilis terbaru yang dipublikasikan menyediakan unduhan fit.sh dan fit.ps1.",
   "fc.cmd.unix_label": "macOS dan Linux",
   "fc.cmd.windows_label": "Windows lewat PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "perkiraan",
   "fc.not_measured": "belum diukur",
   "fc.os.any": "Windows atau Linux",
-  "fc.compare.apple_m5_max": "Membaca prompt panjang hampir secepat penggerak lokal umum tercepat dan menulis hampir secepat yang terbaik di antaranya, diukur 2026-11-30.",
-  "fc.compare.amd_windows": "Membaca dan menulis sekitar 1.6 kali lebih cepat daripada penggerak lokal umum pada setelan terbaiknya, diukur 2026-11-30.",
+  "fc.compare.apple_m5_max": "Baru di 0.9.10: berkat proyeksi Q4 aktif secara bawaan, penulisan jawaban singkat mencapai 103.1 tok/s (diukur 6 Desember 2026; optimasi kecepatan dalam pengujian akhir). Tanpa input gambar di 0.9.10 (hadir di 0.9.11).",
+  "fc.compare.amd_windows": "Baru di 0.9.10: membaca dan menulis 1.6 hingga 2.0 kali kecepatan pelari lokal umum di mesin yang sama; muat hangat 5.63 s dan memori diam 32K sebesar 24.74 GiB (diukur 6 Desember 2026; uji ketahanan dalam pengujian akhir).",
   "fc.reason.full": "Mesin ini ({chip}, {memory}, {os}) menjalankan Ragon sebagai node penuh.",
   "fc.reason.entry": "Mesin ini ({chip}, {memory}, {os}) menjalankan Ragon sebagai node awal: kecepatan per percakapan sama seperti model 128 GB, namun jumlah percakapan serentak lebih sedikit.",
   "fc.reason.client_memory": "{memory} tidak cukup untuk memuat model beserta ruang kerja; mesin ini dapat memakai Ragon sebagai klien suatu node.",

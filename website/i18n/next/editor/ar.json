@@ -4,7 +4,7 @@
   "editor.label_vscode": "VS Code",
   "editor.label_jetbrains": "JetBrains",
   "editor.explain": "تعمل إضافتا VS Code وJetBrains مع Ragon على هذا الجهاز. شغِّل Ragon في مجلد مشروعك: يعدّل الوكيل نسختك مباشرةً، فيعرض محررك كل التغييرات فورًا.",
-  "editor.extension": "بدءًا من 0.9.10، تضيف إضافة Ragon لـ VS Code لوحة Ragon إلى المحرر: محادثاتك، والفروقات التي تقبلها أو ترفضها، والموافقات. ثبّتها من Open VSX، أو دون إنترنت من ملف .vsix في إصدار GitHub. تستخدم ragon المثبّت على جهازك، ولا ترسل أي قياس عن بُعد، ولا تتصل إلا بجهازك وعُقدتك.",
+  "editor.extension": "جديد في 0.9.10: تضيف إضافة Ragon لمحرر VS Code لوحة Ragon داخل المحرر: محادثاتك والفروق التي تقبلها أو ترفضها والموافقات. ثبّتها من Open VSX أو دون اتصال من ملف .vsix في إصدار GitHub. تستخدم ragon المثبّت على جهازك، ولا ترسل أي قياسات وتتصل بجهازك وعقدتك فقط.",
   "editor.extension_link": "ثبّت إضافة VS Code",
   "editor.snippet": "cd ~/my-project\nragon"
 }

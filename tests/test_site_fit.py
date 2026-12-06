@@ -21,7 +21,7 @@ FIT_CMD_UNIX = (
 )
 FIT_CMD_WINDOWS = "irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex"
 FAMILY_LABELS = {
-    "nvidia-gb10": "NVIDIA GB10",
+    "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
     "apple-m2": "Apple M2",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",

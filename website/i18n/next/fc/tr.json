@@ -1,6 +1,6 @@
 {
   "fc.heading": "Makinemde çalışır mı?",
-  "fc.lead": "Sürüm ölçümlerinden her yonga ailesi ve bellek boyutu için bir satır, ayrıca salt okunur kontrol komutu. Bu sayfa tarayıcınızdan hiçbir şey okumaz ve hiçbir şey göndermez.",
+  "fc.lead": "0.9.10'da yeni: uyumluluk kartı ölçümlerinden (32K-jeton okuma ve 400-jeton yazma) yonga ailesi ve bellek boyutuna göre birer satır ile salt okunur denetim komutu; 6 Aralık 2026'da ölçülen 0.9.10 varsayılan hızları aşağıdaki kıyaslama tablosundadır. Fiziksel 32 GB makineler GiB iletisiyle reddedilir. Bu sayfa tarayıcınızdan hiçbir şey okumaz ve hiçbir şey göndermez.",
   "fc.cmd.availability": "Bu komutlar, yayımlanan en son sürüm fit.sh ve fit.ps1 dosyalarını indirmeye sunduğunda çalışır.",
   "fc.cmd.unix_label": "macOS ve Linux",
   "fc.cmd.windows_label": "PowerShell ile Windows",
@@ -17,8 +17,8 @@
   "fc.estimated": "tahmini",
   "fc.not_measured": "henüz ölçülmedi",
   "fc.os.any": "Windows veya Linux",
-  "fc.compare.apple_m5_max": "Uzun istemleri en hızlı genel yerel çalıştırıcıyla yaklaşık aynı hızda okur ve en iyileri kadar hızlı yazar, ölçüm 2026-11-30.",
-  "fc.compare.amd_windows": "En iyi ayarındaki genel yerel çalıştırıcıdan yaklaşık 1.6 kat daha hızlı okur ve yazar, ölçüm 2026-11-30.",
+  "fc.compare.apple_m5_max": "0.9.10'da yeni: Q4 projeksiyonları varsayılan olarak açıkken kısa yanıt yazma hızı 103.1 tok/s düzeyine ulaşır (6 Aralık 2026 ölçümü; hız aktarımları son test aşamasında). 0.9.10'da görsel girişi yoktur (0.9.11'de gelir).",
+  "fc.compare.amd_windows": "0.9.10'da yeni: aynı makinedeki genel bir yerel çalıştırıcıdan 1.6 ila 2.0 kat hızlı okur ve yazar; sıcak yükleme 5.63 sn ve 32K boşta bellek 24.74 GiB'dir (6 Aralık 2026 ölçümü; dayanıklılık testi son aşamada).",
   "fc.reason.full": "Bu makine ({chip}, {memory}, {os}) Ragon uygulamasını tam düğüm olarak çalıştırır.",
   "fc.reason.entry": "Bu makine ({chip}, {memory}, {os}) Ragon uygulamasını giriş düğümü olarak çalıştırır: sohbet başına 128 GB modelle aynı hız, aynı anda daha az sohbet.",
   "fc.reason.client_memory": "{memory}, çalışma payıyla birlikte modeli tutmaya yetmez; bu makine Ragon uygulamasını bir düğümün istemcisi olarak kullanabilir.",

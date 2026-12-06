@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — أحدث ذكاء اصطناعي على أجهزة تملكها</title>
-<meta name="description" content="وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز DGX Spark (أو جهاز متوافق) الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.">
+<meta name="description" content="Ragon وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب يعمل على DGX Spark الخاص بك، و(جديد في 0.9.10) على أجهزة Mac بشريحة Apple silicon وعلى Windows 11 أو Linux بمعالج AMD Ryzen AI Max. لا يغادر شيء إلى السحابة: بلا حساب سحابي وبلا فاتورة لكل رمز وبلا تتبّع.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ar/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — أحدث ذكاء اصطناعي على أجهزة تملكها.">
-<meta property="og:description" content="وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز DGX Spark (أو جهاز متوافق) الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.">
+<meta property="og:description" content="Ragon وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب يعمل على DGX Spark الخاص بك، و(جديد في 0.9.10) على أجهزة Mac بشريحة Apple silicon وعلى Windows 11 أو Linux بمعالج AMD Ryzen AI Max. لا يغادر شيء إلى السحابة: بلا حساب سحابي وبلا فاتورة لكل رمز وبلا تتبّع.">
 <meta property="og:url" content="https://ragon.dreamference.ai/ar/">
 <meta property="og:locale" content="ar_AR">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>أحدث ذكاء اصطناعي على أجهزة تملكها.</h1>
-<p class="lede">وكيل برمجة ومساعد محادثة وتطبيق سطح مكتب، يعمل كله على جهاز DGX Spark (أو جهاز متوافق) الخاص بك. بلا سحابة. بلا حساب. بلا فواتير API. بلا تتبّع.</p>
+<p class="lede">Ragon مساعد برمجة ومساعد محادثة وتطبيق سطح مكتب يعمل على DGX Spark الخاص بك (أو جهاز متوافق)، و— جديد في 0.9.10 — على أجهزة Mac بشريحة Apple silicon وعلى Windows 11 أو Linux بمعالج AMD Ryzen AI Max. لا يُرسل شيء إلى السحابة: بلا حساب سحابي وبلا فاتورة لكل استخدام وبلا تتبّع.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">التثبيت</a>
 <a class="btn ghost" href="/docs/get-started/installation/">التوثيق</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># ينزّل النموذج مرة واحدة (نحو 20 GB) ثم يشغّله</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># هذا كل شيء</span></pre></div>
-<p class="note">يعمل على NVIDIA DGX Spark وعلى الأجهزة المتوافقة. يتحقق السكربت من كل تنزيل بمقارنته بمجاميع التحقق الخاصة بالإصدار، ويعرض كل أمر <code>sudo</code> قبل تنفيذه. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">اقرأه أولًا</a> إن شئت.</p>
+<p class="note">يثبّت المثبّت الإصدار 0.9.9.2 حتى يُوسم 0.9.10؛ سيصدر الإصدار 0.9.10 في 20 ديسمبر 2026. يعمل اليوم على NVIDIA DGX Spark والأجهزة المتوافقة، وفي 0.9.10 يعمل أيضاً على أجهزة Apple silicon Mac وأنظمة AMD Ryzen AI Max (64 GB عقدة ابتدائية، 128 GB عقدة كاملة). يتحقق النص البرمجي من كل تنزيل مقابل مجاميع التحقق ويعرض كل أمر <code>sudo</code> قبل تشغيله. يمكنك <a href="https://github.com/dreamference/ragon/blob/main/install.sh">قراءة النص البرمجي أولاً</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>عملاء Mac وLinux</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>يعمل على DGX Spark والأجهزة المتوافقة</h3>
+<h3>يعمل على DGX Spark، و(جديد في 0.9.10) على Apple silicon وAMD Ryzen AI Max</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">تشترك في الشريحة والذاكرة الموحدة بسعة 128 GB ونظام DGX OS 7، فيغطيها كلها مثبّت واحد. يُطوَّر Ragon ويُختبر يوميًا على ASUS Ascent GX10؛ أما الباقي فتغطيه الاختبارات.</p>
+<p class="sub flush">تشترك أجهزة DGX Spark والأجهزة المتوافقة في ذاكرة موحدة بسعة 128 GB ونظام DGX OS 7. جديد في 0.9.10 (سيصدر 0.9.10 في 20 ديسمبر 2026): يعمل Ragon أيضاً كعقدة على أجهزة Mac بشريحة Apple silicon (M5 Max وM5 Pro) وعلى Windows 11 أو Linux بمعالج AMD Ryzen AI Max (64 GB ابتدائية، 128 GB كاملة؛ تُرفض أجهزة 32 GB برسالة واضحة بوحدة GiB؛ وترفض نسخ Apple وAMD إدخال الصور في 0.9.10 على أن يأتي إدخال الصور على Mac في 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 سرّي</h3>
 <p>النموذج وشيفرتك وطلباتك وإجاباتك تبقى على الجهاز الذي هي عليه.</p>
 <ul>
-<li>بلا حساب ولا تتبّع</li>
+<li>بلا حساب سحابي، بلا تتبّع</li>
 <li>مراجعة خروج يمكنك إعادتها</li>
 <li><code>/airgapped on</code>، تفرضه النواة</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>الأسئلة الشائعة</h2>
 <details><summary>هل أحتاج إلى DGX Spark؟</summary>
-<p>نعم، لتشغيل النموذج. أما أجهزتك الأخرى فتستخدمه عملاءً: Linux (Arm أو x86) وmacOS بأمر التثبيت نفسه، وWindows (Arm أو x86، معاينة) عبر <a href="#install">سطر PowerShell</a>. عقد Mac وWindows: قادمة في 0.9.10.</p></details>
+<p>اليوم (0.9.9.2) يشغّل DGX Spark النموذج. جديد في 0.9.10 (سيصدر 0.9.10 في 20 ديسمبر 2026): يشغّل Ragon النموذج أيضاً بدعم كامل على أجهزة Mac بشريحة Apple silicon (M5 Max وM5 Pro بسعة 64 GB أو 128 GB) وعلى Windows 11 أو Linux بمعالج AMD Ryzen AI Max (بسعة 64 GB أو 128 GB). ويمكن لأي حاسوب Linux أو macOS أو Windows 11 الاتصال كعميل (يستخدم Windows <a href="#install">سطر PowerShell</a>).</p></details>
 <details><summary>هل هو مجاني فعلًا؟</summary>
 <p>نعم. Ragon مفتوح المصدر برخصة AGPL، وأوزان النموذج مجانية. تكلفتك الجارية الوحيدة هي الكهرباء.</p></details>
 <details><summary>ماذا أحتاج غير الجهاز؟</summary>
-<p>نظام التشغيل الذي يأتي به (DGX OS 7، أو Ubuntu 24.04 حيث يتيحه المورّد)، وDocker مع NVIDIA Container Toolkit، وPython 3 وGit. على Ubuntu العادي يخبرك <code>ragon-admin host check</code> بما ينقصك.</p></details>
+<p>على DGX Spark: نظام DGX OS 7 أو Ubuntu 24.04، وDocker مع NVIDIA Container Toolkit، وPython 3 وGit. جديد في 0.9.10: على Linux بمعالج AMD Ryzen AI Max يلزم Ubuntu 24.04 مع تخصيص ذاكرة الرسوميات في البرنامج الثابت وDocker؛ وعلى أجهزة Apple silicon يلزم macOS 26 أو أحدث؛ وعلى Windows 11 بمعالج AMD Ryzen AI Max يلزم PowerShell. يخبرك الأمر <code>ragon-admin host check</code> بما ينقص.</p></details>
 <details><summary>هل يصل أي شيء إلى الإنترنت؟</summary>
 <p>فقط ما تطلبه أنت أو الوكيل، مثل بحث على الويب عبر SearXNG على جهازك، وتنزيلات المرة الأولى. و<code>/airgapped on</code> يوقف ذلك كله.</p></details>
 <details><summary>أي نموذج يشغّل؟</summary>
-<p>Qwen3.8-27B بصيغة NVFP4 ذات 4 بت من NVIDIA، يقدّمه محرّكنا ragon-serve مع مسوّدة DFlash2 (ويبقى SGLang بديلًا احتياطيًا طوال إصدارات 0.9.x)، مختار ومضبوط لـ DGX Spark. نحو 20 GB من الأوزان؛ ويبقى نحو 38 GB من ذاكرة الجهاز حرة أثناء التشغيل.</p></details>
+<p>النموذج Qwen3.8-27B عبر محرّكنا ragon-serve مع مساعد تخمين صغير اسمه drafter (بصيغة NVFP4 على DGX Spark؛ وجديد في 0.9.10: عبر HIP على AMD Ryzen AI Max، وعبر Metal مع إسقاطات Q4 والمحرك العصبي افتراضياً على Apple silicon؛ ويبقى SGLang بديلاً احتياطياً على DGX Spark طوال سلسلة 0.9.x). جديد في 0.9.10: ذاكرة KV المقسّمة والتفرّع الحقيقي والمخرجات المهيكلة مدمجة، ويبقى --auto-prefix متوقفاً افتراضياً.</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">تطبيق سطح المكتب</a></li>
 <li><a href="#workflows">جرّب هذه أولًا</a></li>
 <li><a href="#surfaces">ماذا ستحصل عليه</a></li>
-<li><a href="#machines">يعمل على DGX Spark والأجهزة المتوافقة</a></li>
+<li><a href="#machines">يعمل على DGX Spark، و(جديد في 0.9.10) على Apple silicon وAMD Ryzen AI Max</a></li>
 </ul>
 </div>
 <div class="footer-col">

@@ -4,7 +4,7 @@
   "editor.label_vscode": "VS Code",
   "editor.label_jetbrains": "JetBrains",
   "editor.explain": "Viongezi vya VS Code na JetBrains vinafanya kazi na Ragon kwenye mashine hii. Anzisha Ragon kwenye folda ya mradi wako: wakala anahariri nakala yako papo hapo, hivyo mhariri wako unaonyesha kila mabadiliko mara moja.",
-  "editor.extension": "Kuanzia 0.9.10, kiendelezi cha Ragon kwa VS Code kinaongeza paneli ya Ragon kwenye kihariri: mazungumzo yako, tofauti unazokubali au kukataa, na idhini. Kisakinishe kutoka Open VSX, au bila intaneti kutoka faili ya .vsix kwenye toleo la GitHub. Kinatumia ragon iliyosakinishwa tayari kwenye mashine yako, hakitumi telemetria na kinaunganishwa tu na mashine yako na nodi yako.",
+  "editor.extension": "Mpya katika 0.9.10: kiendelezi cha Ragon cha VS Code huongeza paneli ya Ragon kwenye kihariri: nyuzi zako, tofauti za kukubali au kukataa, na uidhinishaji. Kisakinishe kupitia Open VSX au nje ya mtandao kupitia faili la .vsix kwenye toleo la GitHub. Hutumia ragon iliyosakinishwa tayari kwenye mashine yako, haitumi takwimu zozote na huunganisha kwenye mashine na nodi yako pekee.",
   "editor.extension_link": "Sakinisha kiendelezi cha VS Code",
   "editor.snippet": "cd ~/my-project\nragon"
 }
