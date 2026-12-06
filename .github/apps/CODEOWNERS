@@ -402,3 +402,5 @@
 /desktop/ui/src/admin/pages/accounts/             @dreamference/desktop
 /desktop/ui/src/admin/pages/developer/            @dreamference/desktop
 /desktop/ui/src/admin/pages/forge/                @dreamference/desktop
+/desktop/ui/src/admin/pages/host/                 @dreamference/desktop
+/tests/test_support_bundle.py                     @dreamference/models @dreamference/security
