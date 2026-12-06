@@ -646,3 +646,128 @@ fn edited_record_ids_are_refused_without_touching_worktrees_or_branches() {
         assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-9"]).is_empty());
     }
 }
+
+#[test]
+fn night_shift_legacy_tasks_surface_in_inbox_support_actions_and_never_duplicate_reports() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("night-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("mod.py"), "X = 10\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "init"]);
+    let base_sha = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    let default_branch = git_cmd(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+
+    let task_id = "20261205-0300-f01";
+    let night_branch = format!("night/{task_id}");
+    git_cmd(&repo, &["checkout", "-q", "-b", &night_branch]);
+    std::fs::write(repo.join("mod.py"), "X = 20\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "night commit"]);
+    git_cmd(&repo, &["checkout", "-q", &default_branch]);
+
+    let night_dir = rig.store.codex_home().join("night");
+    std::fs::create_dir_all(night_dir.join("tasks")).unwrap();
+    std::fs::create_dir_all(night_dir.join("logs")).unwrap();
+    std::fs::write(
+        night_dir.join("tasks").join(format!("{task_id}.json")),
+        serde_json::to_vec(&json!({
+            "id": task_id,
+            "repo": repo.to_string_lossy(),
+            "base": base_sha,
+            "branch": night_branch,
+            "task": "Set X to 20",
+            "status": "done",
+            "history": [
+                { "at": "2026-12-05T03:00:00+00:00", "status": "queued" },
+                { "at": "2026-12-05T03:05:00+00:00", "status": "running" },
+                { "at": "2026-12-05T03:12:00+00:00", "status": "done" }
+            ],
+            "result": {
+                "branch": night_branch,
+                "best_of": { "chosen": 2 },
+                "diff_stat": "1 file changed, 1 insertion(+), 1 deletion(-)"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(night_dir.join("logs").join(format!("{task_id}-a2.last.txt")), "Updated X to 20.\n").unwrap();
+    std::fs::write(
+        night_dir.join("logs").join(format!("{task_id}-a2.jsonl")),
+        format!("{}\n", json!({ "type": "thread.started", "thread_id": "thread-night-a2" })),
+    )
+    .unwrap();
+
+    // No-change task is archived at once (§4.6) and excluded from ?archived=false.
+    std::fs::write(
+        night_dir.join("tasks/20261205-0400-f02.json"),
+        serde_json::to_vec(&json!({
+            "id": "20261205-0400-f02",
+            "repo": repo.to_string_lossy(),
+            "task": "Check formatting",
+            "status": "no-change",
+            "history": [{ "at": "2026-12-05T04:00:00+00:00", "status": "no-change" }],
+            "result": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let inbox = call(&rig, "GET", "/api/automations/runs", &[("archived", "false")], Value::Null);
+    assert_eq!(inbox.status, 200);
+    let inbox_runs = inbox.body["runs"].as_array().unwrap();
+    assert_eq!(inbox_runs.len(), 1);
+    let run_id = format!("night-{task_id}");
+    assert_eq!(inbox_runs[0]["run_id"], run_id);
+    assert_eq!(inbox_runs[0]["automation_id"], "night-shift");
+    assert_eq!(inbox_runs[0]["thread_id"], "thread-night-a2");
+    assert_eq!(inbox_runs[0]["final_message"], "Updated X to 20.");
+    assert_eq!(inbox_runs[0]["night_repo"], repo.to_string_lossy().as_ref());
+    assert_eq!(inbox_runs[0]["night_task"], "Set X to 20");
+
+    let all_runs = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(all_runs.body["runs"].as_array().unwrap().len(), 2);
+
+    // Apply writes uncommitted changes onto the Night Shift task's repo even before `night-shift` automation.toml exists.
+    let applied = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/apply"), &[], Value::Null);
+    assert_eq!(applied.status, 200, "{:?}", applied.body);
+    assert_eq!(applied.body["applied"], true);
+    assert_eq!(std::fs::read_to_string(repo.join("mod.py")).unwrap(), "X = 20\n");
+    git_cmd(&repo, &["checkout", "--", "mod.py"]);
+
+    // Mark read & pin materialize the run record under ragon-automations/night-shift/runs/ without duplicating it in GET /runs.
+    assert_eq!(call(&rig, "POST", &format!("/api/automations/runs/{run_id}/read"), &[], json!({ "value": true })).status, 200);
+    assert_eq!(call(&rig, "POST", &format!("/api/automations/runs/{run_id}/pin"), &[], json!({ "value": true })).status, 200);
+    let dedup = call(&rig, "GET", "/api/automations/runs", &[("archived", "false")], Value::Null);
+    assert_eq!(dedup.body["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(dedup.body["runs"][0]["read"], true);
+    assert_eq!(dedup.body["runs"][0]["pinned"], true);
+    assert_eq!(dedup.body["runs"][0]["night_task"], "Set X to 20");
+
+    // Unpin + discard snapshots refs/ragon/snapshots/night-<id>, deletes night/<id>, and preserves diff via snapshot ref.
+    assert_eq!(call(&rig, "POST", &format!("/api/automations/runs/{run_id}/pin"), &[], json!({ "value": false })).status, 200);
+    let discarded = call(&rig, "POST", &format!("/api/automations/runs/{run_id}/discard"), &[], Value::Null);
+    assert_eq!(discarded.status, 200, "{:?}", discarded.body);
+    assert_eq!(discarded.body["discarded"], true);
+    assert_eq!(discarded.body["snapshot_ref"], format!("refs/ragon/snapshots/{run_id}"));
+    assert!(git_cmd(&repo, &["branch", "--list", &night_branch]).is_empty());
+
+    let diff_after = call(&rig, "GET", &format!("/api/automations/runs/{run_id}/diff"), &[], Value::Null);
+    assert_eq!(diff_after.status, 200);
+    assert!(diff_after.body["diff"].as_str().unwrap().contains("+X = 20"));
+
+    // Even if `automations/night-shift/automation.toml` exists WITHOUT `ragon.toml` sidecar, `/api/automations/reports` never emits Night Shift runs (§4.8).
+    let ns_toml_dir = rig.store.codex_home().join("automations/night-shift");
+    std::fs::create_dir_all(&ns_toml_dir).unwrap();
+    std::fs::write(
+        ns_toml_dir.join("automation.toml"),
+        "version = 1\nid = \"night-shift\"\nkind = \"cron\"\nname = \"Night Shift\"\nprompt = \"Run\"\nstatus = \"ACTIVE\"\nrrule = \"FREQ=DAILY;BYHOUR=1;BYMINUTE=0\"\ncwds = []\ncreated_at = 1000\nupdated_at = 1000\n",
+    )
+    .unwrap();
+    let reports = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(reports.status, 200);
+    assert_eq!(reports.body["reports"], json!([]));
+}
