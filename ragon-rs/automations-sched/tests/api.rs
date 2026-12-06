@@ -734,3 +734,62 @@ fn night_shift_legacy_tasks_surface_in_inbox_support_actions_and_never_duplicate
     assert_eq!(reports.status, 200);
     assert_eq!(reports.body["reports"], json!([]));
 }
+
+#[test]
+fn hostile_night_task_json_never_reaches_git() {
+    let rig = rig();
+    let work = TempDir::new().unwrap();
+    let repo = work.path().join("night-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_cmd(&repo, &["init", "-q"]);
+    std::fs::write(repo.join("mod.py"), "X = 10\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "init"]);
+    let default_branch = git_cmd(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git_cmd(&repo, &["branch", "develop"]);
+    let night_dir = rig.store.codex_home().join("night");
+    std::fs::create_dir_all(night_dir.join("tasks")).unwrap();
+    let out_file = work.path().join("x");
+
+    let hostile = ["-D", "main", "master", "develop", &default_branch, "night/../main", "night/a b", "night/x.lock", "night/"];
+    for (n, branch) in hostile.iter().enumerate() {
+        let task_id = format!("20261205-0400-h{n:02}");
+        std::fs::write(
+            night_dir.join("tasks").join(format!("{task_id}.json")),
+            serde_json::to_vec(&json!({
+                "id": task_id,
+                "repo": repo.to_string_lossy(),
+                "base": format!("--output={}", out_file.display()),
+                "branch": branch,
+                "status": "done",
+                "task": "hostile",
+                "result": { "branch": branch, "last_message": "x" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    // Relative and `-`-leading repos are not used as roots.
+    std::fs::write(
+        night_dir.join("tasks/20261205-0400-r01.json"),
+        serde_json::to_vec(&json!({
+            "id": "20261205-0400-r01", "repo": "-C", "base": "HEAD", "status": "done", "task": "t",
+            "result": { "branch": "night/20261205-0400-r01" }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let runs = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(runs.status, 200);
+    for run in runs.body["runs"].as_array().unwrap() {
+        let run_id = run["run_id"].as_str().unwrap().to_string();
+        assert!(run["branch"].is_null() || run["branch"].as_str() == Some("night/20261205-0400-r01"), "{run}");
+        for (verb, method) in [("discard", "POST"), ("apply", "POST"), ("diff", "GET")] {
+            let _ = call(&rig, method, &format!("/api/automations/runs/{run_id}/{verb}"), &[], Value::Null);
+        }
+    }
+    let branches = git_cmd(&repo, &["branch", "--list"]);
+    assert!(branches.contains("develop") && branches.contains(&default_branch), "{branches}");
+    assert!(!out_file.exists(), "a hostile base never reaches git");
+}
