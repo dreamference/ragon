@@ -93,6 +93,23 @@ def test_the_strix_recipe_starts_without_the_vision_tower_the_hip_build_lacks(mo
     assert VLLMServerManager.with_platform_plan({"engine": "ragon", "vision": True}) is None
 
 
+def test_the_strix_launch_cuts_the_recipe_once_for_the_sessions_start_server_chose(monkeypatch):
+    # start_server passes the cut's 3 sessions; cutting the 3-session recipe again kept the full
+    # recipe's pool per session and launched 1 session at a longer context.
+    monkeypatch.setattr(gpu_platform, "strix_usable_gpu_gb", lambda: 68.7)
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_STRIX_HALO_LINUX)
+    cmd = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine=ENGINE_RAGON, ragon_sessions=3
+    )
+    _, server = split_at_image(cmd, QWEN38_RAGON_HIP_IMAGE)
+
+    def arg(flag):
+        return server[server.index(flag) + 1]
+
+    assert (arg("--sessions"), arg("--kv-pool-mb"), arg("--max-context")) == ("3", "9996", "159808")
+    assert arg("--vision") == "off"
+
+
 def test_the_gpu_memory_is_the_reserved_carve_out_never_the_gtt(tmp_path, monkeypatch):
     dev = tmp_path / "card1" / "device"
     dev.mkdir(parents=True)
