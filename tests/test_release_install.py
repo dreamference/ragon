@@ -3268,9 +3268,20 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
 
         def run(self, command, **kwargs):
             actions.append("install command")
+            env = {**os.environ, "HOME": str(tmp_path)}
+            # shutil.which is patched above, so look through PATH directly.
+            if not any(
+                os.access(Path(d) / "sha256sum", os.X_OK) for d in env["PATH"].split(os.pathsep)
+            ):
+                # The command is written for the Linux node; macOS ships only shasum.
+                shim = tmp_path / "sha256sum-shim"
+                shim.mkdir(exist_ok=True)
+                (shim / "sha256sum").write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n')
+                (shim / "sha256sum").chmod(0o755)
+                env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
             return run(
                 ["bash", "-c", command],
-                env={**os.environ, "HOME": str(tmp_path)},
+                env=env,
                 capture_output=True,
                 text=True,
                 check=False,
