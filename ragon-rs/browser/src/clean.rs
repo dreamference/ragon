@@ -23,7 +23,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client with a display uses a visible window. Nodes use headless Chromium.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     Headed,
     Headless,
@@ -35,6 +35,7 @@ pub struct CleanBrowser {
     child: Option<Child>,
     pipe: Option<DevToolsPipe>,
     profile: Profile,
+    mode: Mode,
 }
 
 impl CleanBrowser {
@@ -111,6 +112,7 @@ impl CleanBrowser {
             child: Some(child),
             pipe: Some(pipe),
             profile,
+            mode,
         };
         browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
             io::Error::new(error.kind(), format!(
@@ -118,6 +120,11 @@ impl CleanBrowser {
             ))
         })?;
         Ok(browser)
+    }
+
+    /// Returns whether this clean browser was started headed or headless.
+    pub const fn mode(&self) -> Mode {
+        self.mode
     }
 
     /// Accesses the transport while this handle owns the process.
