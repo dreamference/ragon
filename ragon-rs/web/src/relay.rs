@@ -421,6 +421,16 @@ impl Tab {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             }
         }
+        if method == Some("thread/archive")
+            && let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
+                &self.server.config.codex_home,
+                self.server.automations.machine(),
+                thread_id,
+                ragon_automations_sched::serve::now_ms(),
+            );
+        }
         if method == Some("turn/start") {
             if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
                 if let Some(record) = self.server.chat_repos.find_by_app_thread(&self.server.config.codex_home, thread_id) {
@@ -775,6 +785,15 @@ pub fn handle_notification_repo_limits(
                     );
                 }
             }
+        }
+        "thread/archived" => {
+            let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
+            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
+                &server.config.codex_home,
+                server.automations.machine(),
+                thread_id,
+                ragon_automations_sched::serve::now_ms(),
+            );
         }
         "thread/closed" => {
             let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
