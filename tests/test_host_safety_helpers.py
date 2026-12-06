@@ -171,7 +171,9 @@ def test_without_sysstat_the_load_is_refused(healthy_host, monkeypatch, capsys):
         (0, 1_048_576),  # MemTotal unreadable: the cap
     ],
 )
-def test_min_free_kbytes_is_one_percent_of_host_ram_at_most_the_gb10s(monkeypatch, mem_total_kb, wanted):
+def test_min_free_kbytes_is_one_percent_of_host_ram_at_most_the_gb10s(
+    monkeypatch, mem_total_kb, wanted
+):
     monkeypatch.setattr(VLLMServerManager, "_mem_total_kb", staticmethod(lambda: mem_total_kb))
     assert VLLMServerManager.min_free_kbytes() == wanted
 

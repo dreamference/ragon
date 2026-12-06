@@ -260,7 +260,7 @@ def test_a_strix_start_counts_only_the_host_part_of_the_plan_against_host_ram(mo
 
 
 def test_a_plan_without_a_host_part_is_all_host_memory_as_on_the_gb10(monkeypatch, capsys):
-    mgr, calls = _start_on_strix_with_host(monkeypatch, {}, 51.4)
+    mgr, _calls = _start_on_strix_with_host(monkeypatch, {}, 51.4)
     with pytest.raises(SystemExit):
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
     assert "Not enough memory to start ragon-serve" in capsys.readouterr().out
