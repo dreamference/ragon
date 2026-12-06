@@ -828,7 +828,9 @@ def _cli_args(*argv: str) -> argparse.Namespace:
     return parser.parse_args(["user", *argv])
 
 
-def _run_on_creation_base_or_reconstructed(tmp_path: Path, script: str, db_path: Path) -> dict:
+def _run_on_creation_base_or_reconstructed(
+    tmp_path: Path, script: str, db_path: Path, *, allow_exact: bool = True
+) -> dict:
     """Runs `script` against exported creation-base e3c08132 code when in a full git checkout."""
     repo_root = Path(__file__).resolve().parents[1]
     has_commit = subprocess.run(
@@ -839,7 +841,7 @@ def _run_on_creation_base_or_reconstructed(tmp_path: Path, script: str, db_path:
     out_json = tmp_path / f"{db_path.stem}.seed.json"
     base_dir = tmp_path / f"{db_path.stem}_creation_base"
     base_dir.mkdir(parents=True, exist_ok=True)
-    if has_commit.returncode == 0:
+    if allow_exact and has_commit.returncode == 0:
         archive = subprocess.run(
             [
                 "git",
@@ -953,7 +955,10 @@ def _verify_refusal_and_resolution(
     )
 
 
-def test_creation_base_interrupted_and_gap_ordinary_mints_fail_closed(tmp_path, capsys):
+@pytest.mark.parametrize("allow_exact", [True, False], ids=["exact", "reconstructed"])
+def test_creation_base_interrupted_and_gap_ordinary_mints_fail_closed(
+    tmp_path, capsys, allow_exact
+):
     """Interrupted creation-base bind() and gap ordinary mints never revoke ordinary credentials."""
     db_path = tmp_path / "interrupted_and_gap.db"
     seed_script = """
@@ -967,16 +972,19 @@ if exact_base:
     assert Path(sys.modules[AccountsStore.__module__].__file__).resolve().is_relative_to(root / "dreamference")
     assert Path(sys.modules[AccountsBindings.__module__].__file__).resolve().is_relative_to(root / "dreamference")
 
+def drop_provenance(target_store):
+    if not exact_base:
+        target_store.db.executescript(
+            "DROP TRIGGER IF EXISTS forget_deleted_binding;"
+            "DROP TRIGGER IF EXISTS forget_updated_binding;"
+            "DROP TRIGGER IF EXISTS revoke_binding_credential;"
+            "DROP TRIGGER IF EXISTS delete_non_binding_key;"
+            "DROP TABLE IF EXISTS binding_credentials;"
+            "DROP TABLE IF EXISTS non_binding_keys;"
+        )
+
 store = AccountsStore(db_path, primary_name="box", audit_sink=lambda _: None)
-if not exact_base:
-    store.db.executescript(
-        "DROP TRIGGER IF EXISTS forget_deleted_binding;"
-        "DROP TRIGGER IF EXISTS forget_updated_binding;"
-        "DROP TRIGGER IF EXISTS revoke_binding_credential;"
-        "DROP TRIGGER IF EXISTS delete_non_binding_key;"
-        "DROP TABLE IF EXISTS binding_credentials;"
-        "DROP TABLE IF EXISTS non_binding_keys;"
-    )
+drop_provenance(store)
 
 def raw_mint(target_store, username, key_name):
     if exact_base:
@@ -1054,6 +1062,7 @@ for chat in ("int-exp-unbind", "int-exp-rebind"):
 
 # (c) Concurrent ordinary mint committing in the gap before bind()'s mint_key hits live-name uniqueness.
 peer_store = AccountsStore(db_path, primary_name="box", audit_sink=lambda _: None)
+drop_provenance(peer_store)
 for chat in ("gap-unbind", "gap-rebind"):
     name = AccountsBindings.key_name(kind, chat)
     holder = {}
@@ -1077,7 +1086,9 @@ assert "binding_credentials" not in tables and "non_binding_keys" not in tables
 store.db.close()
 out_json.write_text(json.dumps(seeded))
 """
-    seeded = _run_on_creation_base_or_reconstructed(tmp_path, seed_script, db_path)
+    seeded = _run_on_creation_base_or_reconstructed(
+        tmp_path, seed_script, db_path, allow_exact=allow_exact
+    )
 
     audit: list[str] = []
     store = AccountsStore(db_path, primary_name="box", audit_sink=audit.append)
@@ -1093,7 +1104,8 @@ out_json.write_text(json.dumps(seeded))
         _verify_refusal_and_resolution(oauth, audit, capsys, seeded, service, chats)
 
 
-def test_creation_base_same_second_role_loss_revocation_fails_closed(tmp_path, capsys):
+@pytest.mark.parametrize("allow_exact", [True, False], ids=["exact", "reconstructed"])
+def test_creation_base_same_second_role_loss_revocation_fails_closed(tmp_path, capsys, allow_exact):
     """Whole-second role-loss revocation in the binding's creation second fails closed."""
     db_path = tmp_path / "role_loss_same_second.db"
     seed_script = """
@@ -1195,7 +1207,9 @@ out_json.write_text(json.dumps({
     "rebind": ordinary_keys["role-rebind"],
 }))
 """
-    seeded = _run_on_creation_base_or_reconstructed(tmp_path, seed_script, db_path)
+    seeded = _run_on_creation_base_or_reconstructed(
+        tmp_path, seed_script, db_path, allow_exact=allow_exact
+    )
     first, second = seeded["first"], seeded["second"]
     first_key, second_key = seeded["first_key"], seeded["second_key"]
     unbind_chat, unbind_ord = seeded["unbind"]

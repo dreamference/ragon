@@ -237,3 +237,26 @@ def test_a_chrome_that_never_answers_still_fails_the_check(monkeypatch: Any) -> 
     except RuntimeError:
         return
     raise AssertionError("a silent Chrome must fail the check")
+
+
+def test_chrome_disables_desktop_keychain_prompts(monkeypatch: Any) -> None:
+    seen: list[list[str]] = []
+
+    class DummyProc:
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def kill(self) -> None:
+            pass
+
+    def fake_popen(args: list[str], **kwargs: Any) -> DummyProc:
+        seen.append(list(args))
+        return DummyProc()
+
+    monkeypatch.setattr(SQ.subprocess, "Popen", fake_popen)
+    chrome = SQ.Chrome("google-chrome", True)
+    try:
+        assert "--password-store=basic" in seen[0]
+        assert "--use-mock-keychain" in seen[0]
+    finally:
+        chrome.close()

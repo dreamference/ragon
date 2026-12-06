@@ -179,12 +179,21 @@ exec_leg() {
     mkdir -p "$dir" "$SCRATCH_HOME/.ragon-$leg"
     local -a target=(DREAMFERENCE_VLLM_HOST="http://$host:$MODEL_PORT")
     [[ "$leg" == LAN ]] && target=(RAGON_NODE="${host%.local}")
-    out="$(cd "$dir" && env -u DREAMFERENCE_VLLM_HOST HOME="$SCRATCH_HOME" \
-        CODEX_HOME="$SCRATCH_HOME/.ragon-$leg" DREAMFERENCE_RAGON_DOCS=0 "${target[@]}" \
-        timeout 300 "$ragon" exec --skip-git-repo-check --output-last-message "$dir/answer.txt" \
-        "Reply with exactly one word: pong" < /dev/null 2>&1)"
-    code=$?
-    answer="$(tr -d '[:space:][:punct:]' < "$dir/answer.txt" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    # Over Wi-Fi with many advertised nodes, one 4.5 s mDNS browse can drop the pinned node's
+    # multicast packet (`no such node on this network`); retry the browse before failing.
+    local attempt
+    for attempt in 1 2 3 4; do
+        rm -f "$dir/answer.txt"
+        out="$(cd "$dir" && env -u DREAMFERENCE_VLLM_HOST HOME="$SCRATCH_HOME" \
+            CODEX_HOME="$SCRATCH_HOME/.ragon-$leg" DREAMFERENCE_RAGON_DOCS=0 "${target[@]}" \
+            timeout 300 "$ragon" exec --skip-git-repo-check --output-last-message "$dir/answer.txt" \
+            "Reply with exactly one word: pong" < /dev/null 2>&1)"
+        code=$?
+        [[ $code -eq 0 || "$leg" != LAN || "$out" != *"no such node on this network"* ]] && break
+        sleep "${QA_BROWSE_RETRY_SLEEP:-2}"
+    done
+    answer=""
+    [[ -f "$dir/answer.txt" ]] && answer="$(tr -d '[:space:][:punct:]' < "$dir/answer.txt" | tr '[:upper:]' '[:lower:]')"
     if [[ $code -eq 0 && "$answer" == "pong" ]]; then
         result "$name" pass "answered pong ($which_ragon)" "$(since "$t")"
     elif [[ $code -eq 0 && "$answer" == *pong* ]]; then
@@ -192,7 +201,12 @@ exec_leg() {
     elif [[ $code -ne 0 && "$out" == *"503"*"running a benchmark"* ]]; then
         result "$name" skip "model busy (benchmark)" "$(since "$t")"
     else
-        result "$name" fail "exit $code, answer '$(head -c 80 "$dir/answer.txt" 2>/dev/null)' ($which_ragon, ${target[*]}, $host resolved in ${lookup:-?}s here): $(echo "$out" | tail -3)" "$(since "$t")"
+        local err_line tail_out raw_answer=""
+        [[ -f "$dir/answer.txt" ]] && raw_answer="$(head -c 80 "$dir/answer.txt")"
+        err_line="$(grep -m1 '^Error:' <<< "$out" || true)"
+        tail_out="$(echo "$out" | tail -3)"
+        [[ -n "$err_line" && "$tail_out" != *"$err_line"* ]] && tail_out="$err_line"$'\n'"$tail_out"
+        result "$name" fail "exit $code, answer '$raw_answer' ($which_ragon, ${target[*]}, $host resolved in ${lookup:-?}s here): $tail_out" "$(since "$t")"
     fi
 }
 
