@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -6,7 +6,13 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { automationsRequest, localAutomationsRequest, patchTomlPreservingFormat, validateRrule } from "./automations";
+import {
+  automationsRequest,
+  localAutomationsRequest,
+  patchTomlPreservingFormat,
+  setStoreLockOptionsForTests,
+  validateRrule,
+} from "./automations";
 
 function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-auto-"));
@@ -303,7 +309,149 @@ describe("desktop automations bridge", () => {
         rrule: "RRULE:FREQ=DAILY;BYHOUR=10;BYMINUTE=30",
       }) as { automation: { file: Record<string, unknown> } };
       expect(patchedUnprefixed.automation.file.rrule).toBe("FREQ=DAILY;BYHOUR=10;BYMINUTE=30");
+
+      // Partial PATCH on a standalone `cron` with a 4,000-byte prompt and `destination: "thread"`
+      // (omitting `kind`) succeeds and preserves `kind = "cron"` (B1), while a persisted heartbeat rejects >3,600.
+      const patchedCronThread = localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/unprefixed", {
+        destination: "thread",
+        prompt: "p".repeat(4_000),
+      }) as { automation: { file: Record<string, unknown> } };
+      expect(patchedCronThread.automation.file.kind).toBe("cron");
+      expect(patchedCronThread.automation.file.destination).toBe("thread");
+      expect((patchedCronThread.automation.file.prompt as string).length).toBe(4_000);
+
+      localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+        id: "persisted-hb",
+        kind: "heartbeat",
+        name: "Persisted HB",
+        prompt: "short",
+        status: "PAUSED",
+        rrule: "FREQ=MINUTELY;INTERVAL=15",
+        cwds: [],
+        target_thread_id: "th-1",
+        destination: "thread",
+      });
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/persisted-hb", {
+          destination: "thread",
+          prompt: "p".repeat(4_000),
+        }),
+      ).toThrow(/heartbeat envelope size/);
     } finally {
+      cleanup();
+    }
+  });
+
+  it("serializes POSIX .lock via fcntl.flock without requiring flock CLI and fails closed with zero writes when held (B2)", async () => {
+    if (process.platform === "win32") return;
+    const { home, codexHome, cleanup } = tempHome();
+    const prevPath = process.env.PATH;
+    const sidecars = path.join(codexHome, "ragon-automations");
+    fs.mkdirSync(sidecars, { recursive: true, mode: 0o700 });
+    const lockFile = path.join(sidecars, ".lock");
+
+    // Child process holds an exclusive `fcntl.flock` on `.lock` until stdin closes.
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        [
+          "import fcntl, os, sys",
+          "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)",
+          "fcntl.flock(fd, fcntl.LOCK_EX)",
+          "sys.stdout.write('LOCKED\\n')",
+          "sys.stdout.flush()",
+          "sys.stdin.read()",
+        ].join("\n"),
+        lockFile,
+      ],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.once("error", reject);
+        holder.stdout.once("data", (chunk: Buffer) => {
+          if (chunk.toString("utf8").includes("LOCKED")) resolve();
+          else reject(new Error(`unexpected holder output: ${chunk.toString("utf8")}`));
+        });
+      });
+
+      // Hide `flock` CLI by setting PATH to an empty directory (simulating macOS where `flock` is absent)
+      // and use a short 150ms lock timeout so contention fails fast.
+      const noFlockBin = path.join(home, "empty-bin");
+      fs.mkdirSync(noFlockBin, { recursive: true });
+      process.env.PATH = noFlockBin;
+      setStoreLockOptionsForTests({ timeoutMs: 150 });
+
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-direct",
+          kind: "cron",
+          name: "Blocked direct",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).toThrow(/lock timed out/);
+
+      await expect(
+        automationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-ipc",
+          kind: "cron",
+          name: "Blocked IPC",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).rejects.toThrow(/lock timed out/);
+
+      // Zero automation or sidecar files were written while `.lock` was held.
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      expect(fs.readdirSync(sidecars)).toEqual([".lock"]);
+
+      // If no POSIX lock helper is available at all, fail closed with zero writes.
+      setStoreLockOptionsForTests({ commands: [["/nonexistent/lock-helper", []]] });
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-unavailable",
+          kind: "cron",
+          name: "Unavailable helper",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).toThrow(/lock unavailable/);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+
+      // Release external holder and verify writes succeed through the `fcntl.flock` fallback when `flock` CLI is still hidden.
+      await new Promise<void>((resolve) => {
+        holder.once("close", () => resolve());
+        holder.stdin.end();
+      });
+      setStoreLockOptionsForTests({ timeoutMs: 500 });
+      await automationsRequest(codexHome, home, "POST", "/api/automations", {
+        id: "after-unlock",
+        kind: "cron",
+        name: "After unlock",
+        prompt: "Written once unlocked.",
+        status: "PAUSED",
+        rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        cwds: ["/repo"],
+      });
+      expect(fs.existsSync(path.join(codexHome, "automations", "after-unlock", "automation.toml"))).toBe(true);
+    } finally {
+      process.env.PATH = prevPath;
+      setStoreLockOptionsForTests(null);
+      try {
+        holder.stdin.end();
+        holder.kill();
+      } catch {
+        // Already exited.
+      }
       cleanup();
     }
   });

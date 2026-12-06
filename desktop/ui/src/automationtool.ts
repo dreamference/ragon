@@ -637,7 +637,7 @@ export function parseAutomationCall(
     if (patchKind === "heartbeat" && patchDest !== null && patchDest !== "thread") {
       return { ok: false, error: `invalid heartbeat destination \`${patchDest}\`` };
     }
-    if ((patchKind === "heartbeat" || (patchKind === null && patchDest === "thread")) && patchPrompt !== null) {
+    if (patchKind === "heartbeat" && patchPrompt !== null) {
       const hbErr = checkHeartbeatFit(id, patchPrompt);
       if (hbErr) return { ok: false, error: hbErr };
     }
