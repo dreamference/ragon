@@ -225,19 +225,92 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
   // offers "Compare", and the buffer keeps what the user typed.
   test("a completed file change on a dirty buffer warns with Compare and keeps the buffer", async () => {
     const ragonPath = writeStandIn(home, home);
-    startExtension(ragonPath, os.tmpdir()); // the stand-in writes its report.md into /tmp
+    startExtension(ragonPath);
     const view = openSidebarView();
     const { bridge, events } = connectPreload(view.webview);
     const dirtyText = "# typed but not saved\n";
-    const dirtyDoc: FakeTextDocument = { uri: Uri.file(path.join(os.tmpdir(), "report.md")), isDirty: true, getText: () => dirtyText };
+    const dirtyDoc: FakeTextDocument = { uri: Uri.file(path.join(workspace, "report.md")), isDirty: true, getText: () => dirtyText };
     registered.textDocuments.push(dirtyDoc);
     await bridge.sendMessageFromView({ type: "work/start" });
     await bridge.sendMessageFromView({
       type: "work/send",
-      message: { jsonrpc: "2.0", id: 106, method: "turn/start", params: { threadId: "n-ide-1", input: [{ type: "text", text: "Write the answer with a report", text_elements: [] }] } },
+      message: { jsonrpc: "2.0", id: 106, method: "thread/start", params: { cwd: workspace } },
+    });
+    const threadId = await vi.waitFor(
+      () => {
+        const frame = events.find((e) => (e as { payload?: { id?: unknown } }).payload?.id === 106) as
+          | { payload: { result: { thread: { id: string } } } }
+          | undefined;
+        expect(frame).toBeDefined();
+        return frame!.payload.result.thread.id;
+      },
+      { timeout: 4_000 },
+    );
+    await bridge.sendMessageFromView({
+      type: "work/send",
+      message: { jsonrpc: "2.0", id: 107, method: "turn/start", params: { threadId, input: [{ type: "text", text: "Write the answer with a report", text_elements: [] }] } },
     });
     await vi.waitFor(() => expect(JSON.stringify(events)).toContain("diff/dirtyWarning"), { timeout: 4_000 });
     expect(registered.warnings.some((w) => w.items.includes(STRINGS.compareAction))).toBe(true);
     expect(dirtyDoc.getText()).toBe(dirtyText);
+  });
+
+  // The panel answers approvals with the raw frame too: that frame goes through the coordinator, so
+  // the dirty-buffer guard holds on this path as well, and the app-server never hears an accept.
+  test("a raw panel accept on a dirty buffer is refused and the app-server hears nothing", async () => {
+    const ragonPath = writeStandIn(home, home);
+    startExtension(ragonPath);
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    registered.textDocuments.push({ uri: Uri.file(path.join(workspace, "client.py")), isDirty: true, getText: () => "# unsaved\n" });
+    await bridge.sendMessageFromView({ type: "work/start" });
+    await bridge.sendMessageFromView({
+      type: "work/send",
+      message: { jsonrpc: "2.0", id: 108, method: "turn/start", params: { threadId: "n-ide-1", input: [{ type: "text", text: "Fix the retry with a file change to approve", text_elements: [] }] } },
+    });
+    await vi.waitFor(() => expect(JSON.stringify(events)).toContain("item/fileChange/requestApproval"), { timeout: 4_000 });
+    const frame = events.find((e) => (e as { payload?: { method?: string } }).payload?.method === "item/fileChange/requestApproval") as { payload: { id: string } };
+    await expect(
+      bridge.sendMessageFromView({ type: "work/send", message: { id: frame.payload.id, result: { decision: "accept" } } }),
+    ).rejects.toThrow(/client\.py/);
+    // A later decline still gets through the same path, so the guard blocks accepts only.
+    await bridge.sendMessageFromView({ type: "work/send", message: { id: frame.payload.id, result: { decision: "decline" } } });
+    const answer = await waitForReceived(home, (line) => line.id === frame.payload.id);
+    expect((answer.result as { decision: string }).decision).toBe("decline");
+    expect(received(home).some((line) => (line.result as { decision?: unknown } | undefined)?.decision === "accept")).toBe(false);
+  });
+
+  test("the panel's approval routes refuse a wrong identity, and review and undo are not panel messages", async () => {
+    const ragonPath = writeStandIn(home, home);
+    startExtension(ragonPath);
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    await bridge.sendMessageFromView({
+      type: "work/send",
+      message: { jsonrpc: "2.0", id: 109, method: "turn/start", params: { threadId: "n-ide-1", input: [{ type: "text", text: "Fix the retry with a file change to approve", text_elements: [] }] } },
+    });
+    await vi.waitFor(() => expect(JSON.stringify(events)).toContain("item/fileChange/requestApproval"), { timeout: 4_000 });
+    const frame = events.find((e) => (e as { payload?: { method?: string } }).payload?.method === "item/fileChange/requestApproval") as { payload: { id: string; params: { threadId: string; turnId: string; itemId: string } } };
+    const identity = { requestId: frame.payload.id, threadId: frame.payload.params.threadId, turnId: "other-turn", itemId: frame.payload.params.itemId };
+    const wrong = (await bridge.sendMessageFromView({ type: "approval/answerFile", identity, decision: "accept" })) as { won: boolean; reason: string };
+    expect(wrong).toMatchObject({ won: false, reason: "identityMismatch" });
+    await expect(bridge.sendMessageFromView({ type: "review/changes" })).rejects.toThrow(/does not send/);
+    await expect(bridge.sendMessageFromView({ type: "undo/turn" })).rejects.toThrow(/does not send/);
+    // The right identity wins.
+    const right = (await bridge.sendMessageFromView({ type: "approval/answerFile", identity: { ...identity, turnId: frame.payload.params.turnId }, decision: "accept" })) as { won: boolean };
+    expect(right.won).toBe(true);
+    await waitForReceived(home, (line) => line.id === frame.payload.id);
+  });
+
+  test("a second window's approval frames never reach the first window's coordinator", async () => {
+    const ragonPath = writeStandIn(home, home);
+    startExtension(ragonPath);
+    const first = openSidebarView();
+    const a = connectPreload(first.webview);
+    await a.bridge.sendMessageFromView({ type: "work/start" });
+    const second = openSidebarView();
+    const b = connectPreload(second.webview);
+    await expect(b.bridge.sendMessageFromView({ type: "approval/openDiff", threadId: "n-ide-1", itemId: "x" })).rejects.toThrow(/another Ragon window|owns the approvals/);
   });
 });

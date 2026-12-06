@@ -84,6 +84,9 @@ interface ApprovalOwner {
 class ApprovalHub {
   owner: ApprovalOwner | null = null;
   approvals: ApprovalCoordinator | null = null;
+  readonly links = new Set<ApprovalOwner>();
+  private activeThread: string | null = null;
+  private queue: Promise<void> = Promise.resolve();
 
   readonly host: ApprovalHost = {
     sendResponse: async (response) => {
@@ -95,44 +98,94 @@ class ApprovalHub {
       return this.owner.server.request(method, params);
     },
     notifyPanel: (event: PanelApprovalEvent) => this.owner?.post({ channel: APPROVAL_CHANNEL, payload: event }),
+    activeThreadId: () => this.activeThread,
   };
 
-  claim(owner: ApprovalOwner): void {
-    if (this.owner === owner) return;
-    if (this.owner) void this.approvals?.reset();
-    this.owner = owner;
+  /** Serialises coordinator work so a diff never opens after the `serverRequest/resolved` that closes it. */
+  private enqueue(work: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(work, work);
+    this.queue = next.catch(() => undefined);
+    return next;
   }
 
+  /** Makes `owner` the window the coordinator serves; the old window hears the reset first. */
+  claim(owner: ApprovalOwner): Promise<void> {
+    if (this.owner === owner) return Promise.resolve();
+    return this.enqueue(async () => {
+      await this.approvals?.reset();
+      this.owner = owner;
+      this.activeThread = null;
+    });
+  }
+
+  /** Drops `owner`; another window with a running server takes over once the reset has been heard. */
   release(owner: ApprovalOwner): void {
+    this.links.delete(owner);
     if (this.owner !== owner) return;
-    this.owner = null;
-    void this.approvals?.reset();
+    void this.enqueue(async () => {
+      await this.approvals?.reset();
+      this.owner = [...this.links].find((link) => link.server.running) ?? null;
+      this.activeThread = null;
+    });
   }
 
   /** Feeds one vetted server frame to the coordinator, then opens the diff a file approval asks for. */
-  async onServerMessage(owner: ApprovalOwner, payload: Record<string, unknown>): Promise<void> {
-    const approvals = this.approvals;
-    if (this.owner !== owner || !approvals) return;
-    try {
-      await approvals.handleServerMessage(payload);
+  onServerMessage(owner: ApprovalOwner, payload: Record<string, unknown>): void {
+    if (this.owner !== owner) return;
+    void this.enqueue(async () => {
+      const approvals = this.approvals;
+      if (this.owner !== owner || !approvals) return;
       const params = isRecord(payload.params) ? payload.params : null;
-      if (
-        payload.method === "item/fileChange/requestApproval" &&
-        params &&
-        typeof params.threadId === "string" &&
-        typeof params.itemId === "string"
-      ) {
-        await approvals.openFileDiff(params.threadId, params.itemId);
+      if (params && typeof params.threadId === "string") this.activeThread = params.threadId;
+      try {
+        await approvals.handleServerMessage(payload);
+        if (
+          payload.method === "item/fileChange/requestApproval" &&
+          params &&
+          typeof params.threadId === "string" &&
+          typeof params.itemId === "string"
+        ) {
+          await approvals.openFileDiff(params.threadId, params.itemId);
+        }
+      } catch {
+        // A frame the coordinator cannot use never stops the panel; the raw frame was already delivered.
       }
-    } catch {
-      // A frame the coordinator cannot use never stops the panel; the raw frame was already delivered.
-    }
+    });
   }
 
   coordinatorFor(owner: ApprovalOwner): ApprovalCoordinator {
     if (this.owner !== owner || !this.approvals) throw new Error("another Ragon window owns the approvals");
     return this.approvals;
   }
+}
+
+/** Where the panel's raw answer to a server request goes when the shared coordinator holds that request. */
+async function routePanelAnswer(
+  hub: ApprovalHub,
+  link: ApprovalOwner,
+  message: unknown,
+): Promise<{ handled: boolean }> {
+  if (hub.owner !== link || !hub.approvals) return { handled: false };
+  if (!isRecord(message) || "method" in message || !("id" in message) || !isRecord(message.result)) {
+    return { handled: false };
+  }
+  const decision = message.result.decision;
+  if (decision === undefined) return { handled: false };
+  const approvals = hub.approvals;
+  const file = approvals.pendingFileApprovals().find((view) => view.requestId === message.id);
+  if (file) {
+    if (!isFileChangeDecision(decision)) throw new Error("the decision is invalid");
+    const answer = await approvals.answerFileChange(file, decision, "panel");
+    if (!answer.won) throw new Error("message" in answer && answer.message ? answer.message : `the approval was not answered (${answer.reason})`);
+    return { handled: true };
+  }
+  const command = approvals.pendingCommandApprovals().find((view) => view.requestId === message.id);
+  if (command && isCommandApprovalDecision(decision)) {
+    const answer = await approvals.answerCommandExecution(command, decision);
+    if (!answer.won) throw new Error(`the approval was not answered (${answer.reason})`);
+    return { handled: true };
+  }
+  return { handled: false };
 }
 
 const utf8 = (text: string): number => Buffer.byteLength(text, "utf8");
@@ -266,7 +319,7 @@ function attachSurface(
       message: (payload) => {
         ensureAuthWatch();
         post({ channel: "work://message", payload });
-        void hub.onServerMessage(link, payload);
+        hub.onServerMessage(link, payload);
       },
       protocolError: (line) => post({ channel: "work://protocol-error", payload: line }),
       stderr: (line) => {
@@ -291,6 +344,7 @@ function attachSurface(
   );
 
   const link: ApprovalOwner = { server, post };
+  hub.links.add(link);
 
   const gate = new AccountGate(
     {
@@ -349,6 +403,12 @@ function attachSurface(
     }
   }
 
+  /** A panel frame: an answer to an approval the coordinator holds goes through it, anything else is vetted and sent. */
+  async function sendFromPanel(message: unknown): Promise<void> {
+    if ((await routePanelAnswer(hub, link, message)).handled) return;
+    await server.send(withEditorContext(message));
+  }
+
   async function dispatchMessage(message: unknown): Promise<unknown> {
     if (isAccountMessage(message)) {
       const answer = await gate.handle(message);
@@ -364,7 +424,7 @@ function attachSurface(
           const found = locateRagon({ setting, env, platform });
           if (!found) throw new Error(notInstalled(setting, platform).message);
           const started = server.start(found);
-          hub.claim(link);
+          await hub.claim(link);
           if (disposed) {
             server.stop();
             throw new Error("the panel is closed");
@@ -391,16 +451,8 @@ function attachSurface(
           if (typeof message.threadId !== "string" || typeof message.itemId !== "string") {
             throw new Error("threadId and itemId must be strings");
           }
-          if (message.path !== undefined && typeof message.path !== "string") throw new Error("path must be a string");
-          return hub.coordinatorFor(link).openFileDiff(message.threadId, message.itemId, message.path);
+          return hub.coordinatorFor(link).openFileDiff(message.threadId, message.itemId);
         }
-        case "review/changes":
-          return hub.coordinatorFor(link).reviewChanges(typeof message.threadId === "string" ? message.threadId : undefined);
-        case "undo/turn":
-          return hub.coordinatorFor(link).undoTurnChanges(
-            typeof message.threadId === "string" ? message.threadId : undefined,
-            typeof message.turnId === "string" ? message.turnId : undefined,
-          );
         case "work/target":
           ensureAuthWatch();
           return { cwd: workspaceFolder(), thread: null };
@@ -428,7 +480,7 @@ function attachSurface(
           if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
             throw new Error("work/send carries only type and message");
           }
-          await server.send(withEditorContext(message.message));
+          await sendFromPanel(message.message);
           ensureAuthWatch();
           return null;
         }
@@ -438,7 +490,7 @@ function attachSurface(
         }
       }
     }
-    await server.send(withEditorContext(message));
+    await sendFromPanel(message);
     ensureAuthWatch();
     return null;
   }
