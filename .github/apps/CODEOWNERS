@@ -400,4 +400,5 @@
 /dreamference/admin/accounts.py                   @dreamference/nodes @dreamference/security @dreamference/web
 /tests/test_admin_accounts.py                     @dreamference/nodes @dreamference/security @dreamference/web
 /desktop/ui/src/admin/pages/accounts/             @dreamference/desktop
+/desktop/ui/src/admin/pages/developer/            @dreamference/desktop
 /desktop/ui/src/admin/pages/forge/                @dreamference/desktop
