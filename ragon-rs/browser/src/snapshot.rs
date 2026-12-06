@@ -39,9 +39,9 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-struct Document {
-    frame_id: String,
-    loader_id: String,
+pub(crate) struct Document {
+    pub(crate) frame_id: String,
+    pub(crate) loader_id: String,
 }
 
 impl Document {
@@ -60,7 +60,7 @@ impl Document {
     }
 }
 
-fn read_documents(value: Value) -> io::Result<Vec<Document>> {
+pub(crate) fn read_documents(value: Value) -> io::Result<Vec<Document>> {
     let mut documents = Vec::new();
     let mut frames = vec![&value["frameTree"]];
     while let Some(tree) = frames.pop() {
@@ -141,6 +141,214 @@ impl Snapshots {
     /// Drop references when the session is detached or its tab is closed.
     pub fn forget(&mut self, session_id: &str) {
         self.tabs.remove(session_id);
+    }
+
+    /// Find elements whose accessible name or role matches `needle` (case-insensitive),
+    /// returning matching lines with ancestor and neighbor surroundings and live refs.
+    pub fn find(
+        &mut self,
+        session_id: &str,
+        needle: &str,
+        max_tokens: Option<usize>,
+        mut request: impl FnMut(&str, SnapshotQuery<'_>) -> io::Result<Value>,
+    ) -> io::Result<Snapshot> {
+        let needle_lower = needle.trim().to_lowercase();
+        if needle_lower.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "find text must not be empty",
+            ));
+        }
+        let documents = read_documents(request(session_id, SnapshotQuery::Document)?)?;
+        let mut snapshot = Snapshot {
+            text: String::new(),
+            max_tokens: max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+            truncated: false,
+        };
+        let same_documents = self
+            .tabs
+            .get(session_id)
+            .is_some_and(|tab| tab.documents == documents);
+        let mut elements = if same_documents {
+            self.tabs
+                .get(session_id)
+                .map(|tab| {
+                    tab.elements
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                Element {
+                                    document_index: v.document_index,
+                                    backend_node_id: v.backend_node_id,
+                                    role: v.role.clone(),
+                                    name: v.name.clone(),
+                                },
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        let mut existing_refs: HashMap<(usize, u32), String> = elements
+            .iter()
+            .map(|(reference, elem)| {
+                ((elem.document_index, elem.backend_node_id), reference.clone())
+            })
+            .collect();
+
+        struct FlatEntry {
+            document_index: usize,
+            depth: usize,
+            parent_entry: Option<usize>,
+            role: String,
+            name: String,
+            backend_node_id: Option<u32>,
+        }
+
+        let mut entries: Vec<FlatEntry> = Vec::new();
+        for (doc_index, document) in documents.iter().enumerate() {
+            let tree = request(
+                session_id,
+                SnapshotQuery::Tree {
+                    frame_id: &document.frame_id,
+                },
+            )?;
+            let nodes = tree["nodes"]
+                .as_array()
+                .ok_or_else(|| invalid_tree("missing DevTools accessibility tree"))?;
+            let Some(root) = nodes.first() else {
+                continue;
+            };
+            if root["frameId"].as_str() != Some(&document.frame_id) {
+                return Err(invalid_tree(
+                    "DevTools accessibility root belongs to an unknown document",
+                ));
+            }
+            let root_id = root["nodeId"]
+                .as_str()
+                .ok_or_else(|| invalid_tree("missing DevTools accessibility root"))?;
+            let names = NameTree::new(nodes);
+            let mut seen = HashSet::new();
+            let mut stack: Vec<(&str, usize, Option<usize>)> = vec![(root_id, 0, None)];
+            while let Some((id, depth, parent_entry)) = stack.pop() {
+                let Some(&node) = names.by_id.get(id) else {
+                    continue;
+                };
+                if !seen.insert(id) || !is_in_document(node, document) {
+                    continue;
+                }
+                let role = ax_string(node, "role");
+                let editable = has_editable_value(node);
+                let mut child_depth = depth;
+                let mut child_parent = parent_entry;
+                if let Some(role) = role.filter(|role| {
+                    node["ignored"] == false
+                        && !(editable && matches!(*role, "StaticText" | "InlineTextBox"))
+                        && keep_role(role, node)
+                }) {
+                    let name = names.accessible_name(node);
+                    let entry_index = entries.len();
+                    entries.push(FlatEntry {
+                        document_index: doc_index,
+                        depth,
+                        parent_entry,
+                        role: role.to_owned(),
+                        name: name.to_owned(),
+                        backend_node_id: backend_id(node),
+                    });
+                    child_depth += 1;
+                    child_parent = Some(entry_index);
+                }
+                if !editable && let Some(children) = node["childIds"].as_array() {
+                    stack.extend(children.iter().rev().filter_map(|child| {
+                        Some((child.as_str()?, child_depth, child_parent))
+                    }));
+                }
+            }
+        }
+
+        let mut included = vec![false; entries.len()];
+        for (idx, entry) in entries.iter().enumerate() {
+            if entry.name.to_lowercase().contains(&needle_lower)
+                || entry.role.to_lowercase().contains(&needle_lower)
+            {
+                included[idx] = true;
+                let mut anc = entry.parent_entry;
+                while let Some(p) = anc {
+                    included[p] = true;
+                    anc = entries[p].parent_entry;
+                }
+                if idx > 0 && entries[idx - 1].document_index == entry.document_index {
+                    included[idx - 1] = true;
+                }
+                if idx + 1 < entries.len()
+                    && entries[idx + 1].document_index == entry.document_index
+                {
+                    included[idx + 1] = true;
+                }
+            }
+        }
+
+        for (idx, entry) in entries.iter().enumerate() {
+            if !included[idx] {
+                continue;
+            }
+            let label = Value::String(entry.name.clone());
+            let mut assigned_ref = None;
+            let mut line = format!("{}{} {label}", "  ".repeat(entry.depth), entry.role);
+            if let Some(backend_node_id) = entry.backend_node_id {
+                let reference = if let Some(existing) =
+                    existing_refs.get(&(entry.document_index, backend_node_id))
+                {
+                    existing.clone()
+                } else {
+                    let next_ref = self
+                        .last_ref
+                        .checked_add(1)
+                        .ok_or_else(|| io::Error::other("element reference space exhausted"))?;
+                    format!("e{next_ref}")
+                };
+                line.push_str(&format!(" [ref={reference}]"));
+                assigned_ref = Some((backend_node_id, reference));
+            }
+            line.push('\n');
+            if line.len() > snapshot.max_tokens - snapshot.text.len() {
+                snapshot.truncated = true;
+            } else {
+                snapshot.text.push_str(&line);
+                if let Some((backend_node_id, reference)) = assigned_ref
+                    && !existing_refs.contains_key(&(entry.document_index, backend_node_id))
+                {
+                    self.last_ref += 1;
+                    existing_refs
+                        .insert((entry.document_index, backend_node_id), reference.clone());
+                    elements.insert(
+                        reference,
+                        Element {
+                            document_index: entry.document_index,
+                            backend_node_id,
+                            role: entry.role.clone(),
+                            name: entry.name.clone(),
+                        },
+                    );
+                }
+            }
+        }
+
+        if read_documents(request(session_id, SnapshotQuery::Document)?)? != documents {
+            return Err(stale_ref());
+        }
+        self.tabs.insert(
+            session_id.to_owned(),
+            TabSnapshot {
+                documents,
+                elements,
+            },
+        );
+        Ok(snapshot)
     }
 
     /// Resolve a live DOM node for a tool whose schema takes a ref without a label.
@@ -344,7 +552,7 @@ fn has_document_root<'a>(mut node: &'a Value, nodes: &'a [Value], document: &Doc
     }
 }
 
-fn is_in_document(node: &Value, document: &Document) -> bool {
+pub(crate) fn is_in_document(node: &Value, document: &Document) -> bool {
     match node.get("frameId") {
         Some(frame) => frame.as_str() == Some(&document.frame_id),
         None => true,
@@ -357,11 +565,11 @@ fn backend_id(node: &Value) -> Option<u32> {
         .filter(|id| *id != 0)
 }
 
-fn ax_string<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
+pub(crate) fn ax_string<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
     node[field]["value"].as_str()
 }
 
-fn has_editable_value(node: &Value) -> bool {
+pub(crate) fn has_editable_value(node: &Value) -> bool {
     matches!(ax_string(node, "role"), Some("textbox" | "searchbox"))
         || node["properties"].as_array().is_some_and(|properties| {
             properties.iter().any(|property| {
@@ -374,14 +582,14 @@ fn has_editable_value(node: &Value) -> bool {
 // CDP can flatten a label containing a text field into the name of a different
 // control. With editors present, accept literal labels and text that can be traced
 // to ordinary StaticText nodes outside every editable subtree.
-struct NameTree<'a> {
-    by_id: HashMap<&'a str, &'a Value>,
+pub(crate) struct NameTree<'a> {
+    pub(crate) by_id: HashMap<&'a str, &'a Value>,
     by_backend: HashMap<u32, &'a Value>,
     editable: HashSet<&'a str>,
 }
 
 impl<'a> NameTree<'a> {
-    fn new(nodes: &'a [Value]) -> Self {
+    pub(crate) fn new(nodes: &'a [Value]) -> Self {
         let by_id: HashMap<_, _> = nodes
             .iter()
             .filter_map(|node| Some((node["nodeId"].as_str()?, node)))
@@ -419,7 +627,7 @@ impl<'a> NameTree<'a> {
                 .all(|label| backend_id(label).is_some_and(|id| self.by_backend.contains_key(&id)))
     }
 
-    fn accessible_name(&self, node: &'a Value) -> &'a str {
+    pub(crate) fn accessible_name(&self, node: &'a Value) -> &'a str {
         let name = ax_string(node, "name").unwrap_or_default();
         if let Some(label) = literal_or_value_name(node) {
             return label;
@@ -528,7 +736,7 @@ fn related_labels(source: &Value) -> impl Iterator<Item = &Vec<Value>> {
         .filter_map(|field| source[field]["relatedNodes"].as_array())
 }
 
-fn child_ids(node: &Value) -> impl DoubleEndedIterator<Item = &str> {
+pub(crate) fn child_ids(node: &Value) -> impl DoubleEndedIterator<Item = &str> {
     node["childIds"]
         .as_array()
         .into_iter()

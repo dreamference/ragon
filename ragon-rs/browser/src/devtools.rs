@@ -55,6 +55,20 @@ impl DevToolsPipe {
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_pipes(reader: PipeReader, writer: PipeWriter) -> io::Result<Self> {
+        set_nonblocking(writer.as_raw_fd())?;
+        set_nonblocking(reader.as_raw_fd())?;
+        Ok(Self {
+            reader: BufReader::new(reader),
+            writer,
+            frame: Vec::new(),
+            discarding_frame: false,
+            next_id: 1,
+            failed: false,
+        })
+    }
+
     /// Sends a command and returns the ID to match with its reply. A flattened target command
     /// carries its DevTools session ID on the message envelope.
     pub fn send(
