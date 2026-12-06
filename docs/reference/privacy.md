@@ -18,6 +18,7 @@ off.
 | `ragon update` | A check for, and download of, the latest Ragon release | GitHub |
 | Signal, only after `ragon signal setup` | Your Note to Self messages and Ragon's replies, end-to-end encrypted; setup itself downloads signal-cli and a Java runtime, pinned | Signal's servers; GitHub for the downloads |
 | Telegram, only after `ragon chat telegram setup` | What you send the bot and its answers, unencrypted | Telegram's servers |
+| Discord, only after `ragon chat discord setup` | What you send the bot and its answers, unencrypted | Discord's servers |
 | Matrix, only after `ragon-admin matrix start` | Your chat with the homeserver on the node, over your tailnet; with push on, push notifications (no text) | Your phone through Tailscale; with push on, the push gateway |
 
 Apart from these, Ragon does not send your repositories, prompts or chats anywhere. The only content that leaves the machine is what these features need: a search query,
@@ -32,7 +33,7 @@ a URL, a mailbox read.
 ## What Ragon switches off
 
 - **Cloud services in the agent.**
-  - `login`/`logout` are refused: there is no account.
+  - There is **no cloud or vendor account**: `ragon login` and `ragon logout` talk only to the local accounts service on your own Ragon primary node ([Accounts](../nodes/accounts.md)).
   - `cloud` and `remote-control`, which run or relay sessions on a vendor's servers, are hidden or
     refused.
   - `/feedback`, which uploaded session logs, is removed.
@@ -113,8 +114,9 @@ other untrusted input.
 
 ## Accounts
 
-Ragon has no accounts: one person owns each machine. `ragon web` signs in this machine's browser
-with a link that works once (`ragon web open`) and other devices by pairing (see [Web UI](../apps/web.md)).
+Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; paired phones and sessions belong to a single account so two people sharing a node never see each other's threads or files.
+
+<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026, when the [Admin mode](../apps/admin.md) view arrives): Admin mode checks `admin` roles live on the primary node, requires step-up password confirmation for destructive actions, records every administrative action in `ragon-admin node user log --admin`, and scrubs keys, tokens and conversation text before downloading a support bundle.
 
 ## This website {#this-website}
 

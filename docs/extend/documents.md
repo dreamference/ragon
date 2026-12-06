@@ -84,3 +84,13 @@ While a `ragon` session runs, the index follows your files: changes are noticed 
 the system's file-watch limit allows, and a full scan every 10 minutes catches the rest. Indexing
 runs in the background under a memory cap shared with the code index, never during a Night Shift or
 benchmark run, and stops for a model load.
+
+## Creating and editing office files (Desk work)
+
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2.
+
+Alongside read-only indexing with `ragon-docs`, Ragon 0.9.10 adds offline **Desk work** (`ragon desk`) for creating and editing Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files inside a workspace folder:
+
+- **Visual verification (`ragon desk check`)**: renders generated or edited pages offline so the agent inspects layout, page breaks and tables before finishing.
+- **Snapshot undo (`ragon desk undo`)**: keeps automatic workspace snapshots before mutations so changes to binary office files can be rolled back cleanly.
+- **Plain-language Work view**: opening a folder without a git repository in the [desktop app](../apps/desktop/use.md) presents files and previews directly without git or terminal clutter.

@@ -27,11 +27,14 @@ ragon-admin monitor status --json   # the monitor's JSON, unchanged
 
 The monitor reads the node's state from the machine and from the model server's own counters. It has no network access of its own, no message channel and no way to restart a unit or power-cycle the machine.
 
-## What is not there yet
+## History, fleet monitoring and messenger alerts
 
-- **No history.** There is no `monitor history` command and no chart on the status page yet. The samples are stored, but nothing on the node reads them back for you.
-- **No phone alerts.** The monitor does not send messages to your phone.
-- **No fleet view.** `status` covers the one node you run it on.
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2.
+
+- **Stored history and Dashboard charts**: read stored check series from a terminal with `ragon-admin monitor history` (`--window 30m`, `6h`, `2d`, or `--item <name>`), or view live CPU, memory, GPU, power and model-server history charts in [Admin mode](../apps/admin.md) (**Admin › Dashboard**).
+- **Power, reboot and model-port checks**: the monitor records unexpected reboots and power events and verifies model-port reachability alongside local unit health.
+- **Fleet monitoring (`fleet.toml`)**: inspect and validate paired nodes and clients with `ragon-admin monitor fleet show` and `ragon-admin monitor fleet check`, surfaced across nodes on **Admin › Dashboard**.
+- **Admin messenger notices**: when a paired admin bridge (Signal, Matrix, Telegram or Discord) is enabled, state transitions on the node or fleet send concise notices automatically.
 
 ## Where to look when a check is not `ok`
 
