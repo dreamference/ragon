@@ -841,3 +841,131 @@ def test_a_bot_that_never_confirms_is_an_unpairable_sender(tmp_path):
         pairing.pair(
             ragon, {"RAGON_API_KEY": "sk-ragon-x"}, "telegram", lambda code: None, lambda s: False
         )
+
+
+def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAGON_API_KEY", "sk-ragon-service")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-leak")
+    env = bridge.scratch_env(tmp_path / "home")
+    assert "RAGON_API_KEY" not in env
+    assert "OPENAI_API_KEY" not in env
+
+    monkeypatch.setattr(bridge, "cache_dir", lambda: tmp_path / "cache")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "telegram-test-bot-token").write_text("123:testtoken\n")
+    monkeypatch.setattr(bridge, "config_dir", lambda: cfg)
+    monkeypatch.setattr(pairing, "service_key", lambda: "sk-ragon-node-service")
+
+    scratch = bridge.ScratchBridge(tmp_path / "bridge.log")
+    assert "RAGON_API_KEY" not in scratch.env
+    assert scratch.bridge_env()["RAGON_API_KEY"] == "sk-ragon-node-service"
+
+    spawned: list[tuple[str, dict[str, str] | None]] = []
+
+    class DummyProc:
+        pid = 99999
+
+        @staticmethod
+        def poll():
+            return None
+
+    def record_spawn(args, tag, env=None):
+        spawned.append((tag, env))
+        scratch.log.write_text("18:00:00 bridge: ragon chat: Telegram: answering as @test_bot\n")
+        return DummyProc()
+
+    monkeypatch.setattr(bridge, "bridges_with_token", lambda token, own_home: [])
+    monkeypatch.setattr(scratch, "_spawn", record_spawn)
+    monkeypatch.setattr(scratch, "web_answers", lambda: True)
+    assert scratch.start() == "test_bot"
+    assert len(spawned) == 2
+    assert spawned[0][0] == "web" and "RAGON_API_KEY" not in (spawned[0][1] or {})
+    assert spawned[1][0] == "bridge" and (spawned[1][1] or {})["RAGON_API_KEY"] == (
+        "sk-ragon-node-service"
+    )
+
+
+def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_path, monkeypatch):
+    # Reproduces the real `ragon` CLI behaviour: with RAGON_API_KEY in the environment,
+    # `ragon login status` exits 0 ("Using API key as ragon-node-...") even without auth.json,
+    # and `ragon pair telegram` would bind to the service account instead of the test user.
+    ragon = fake_ragon(
+        tmp_path,
+        'if [ -n "${RAGON_API_KEY:-}" ]; then\n'
+        '  case "$1" in\n'
+        '    login) [ "$2" = status ] && { echo "Using API key as ragon-node-deadbeef"; exit 0; };;\n'
+        '    pair) echo "Pairing code for $2: BADKEY"; exit 0;;\n'
+        "  esac\n"
+        "fi\n"
+        'auth="${CODEX_HOME}/auth.json"\n'
+        'case "$1" in\n'
+        "  login)\n"
+        '    if [ "$2" = status ]; then\n'
+        '      [ -f "$auth" ] && { echo "Signed in as tester (user) at node"; exit 0; }\n'
+        '      echo "Not signed in. Run ragon login."; exit 1\n'
+        "    fi\n"
+        "    cat >/dev/null\n"
+        '    mkdir -p "$CODEX_HOME"\n'
+        '    printf \'{"version":2,"active":"p1","entries":'
+        '{"p1":{"tokens":{"account_id":"u-tester"}}}}\\n\' > "$auth"\n'
+        "    exit 0\n"
+        "    ;;\n"
+        '  pair) echo "Pairing code for $2: USR123"; exit 0;;\n'
+        "esac\n",
+    )
+    login = tmp_path / "login"
+    login.write_text("tester\nsecret\n")
+    login.chmod(0o600)
+    monkeypatch.setattr(pairing, "login_file", lambda: login)
+
+    codex_home = tmp_path / "scratch" / ".ragon"
+    chat_dir = codex_home / "chat"
+    chat_dir.mkdir(parents=True)
+    # Stale Dec 4/5 state: bindings.json bound to ragon-node-deadbeef, auth.json missing.
+    (chat_dir / "bindings.json").write_text(
+        json.dumps(
+            {
+                "bindings": {
+                    "telegram:42": {
+                        "username": "ragon-node-deadbeef",
+                        "key": "sk-ragon-stale",
+                        "chat": "telegram:42",
+                    }
+                }
+            }
+        )
+    )
+    assert pairing.is_bound(codex_home, "telegram", 42)
+    assert not pairing.is_bound(codex_home, "telegram", 42, "tester")
+    assert not pairing.has_served_account(codex_home)
+
+    env = {"CODEX_HOME": str(codex_home), "RAGON_API_KEY": "sk-ragon-node-service"}
+    user = pairing.prepare_home(ragon, codex_home, env, "telegram", 42, has_service_key=True)
+    assert user == "tester"
+    assert pairing.has_served_account(codex_home)
+    assert not pairing.is_bound(codex_home, "telegram", 42)
+
+    sent: list[str] = []
+    pairing.pair(ragon, env, "telegram", sent.append, lambda seconds: bool(sent))
+    assert sent == ["USR123"]
+
+    # Once bound to `tester`, subsequent prepare_home runs keep the binding intact.
+    (chat_dir / "bindings.json").write_text(
+        json.dumps(
+            {
+                "bindings": {
+                    "telegram:42": {
+                        "username": "tester",
+                        "key": "sk-ragon-good",
+                        "chat": "telegram:42",
+                    }
+                }
+            }
+        )
+    )
+    assert (
+        pairing.prepare_home(ragon, codex_home, env, "telegram", 42, has_service_key=True)
+        == "tester"
+    )
+    assert pairing.is_bound(codex_home, "telegram", 42, "tester")
