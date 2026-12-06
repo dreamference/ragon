@@ -3543,6 +3543,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             scopeBucket: selected?.thread.id ?? null,
             readShot: async (rawPath: string) => {
               const codexHome = askRoot ? askRoot.replace(/[\\/]+ask[\\/]*$/, "") : null;
+              if (!codexHome) return null;
               const vetted = vettedBrowserShotPath(rawPath, { codexHome, scopeBucket: selected?.thread.id ?? null });
               if (!vetted) return null;
               const answer = await client.request("fs/readFile", { path: vetted });
@@ -3623,6 +3624,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               userConfig={userConfig}
               requirements={configRequirements}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
+              browserCards={HOST !== "web" && view !== "ask"}
               onAnswer={(result) => answer(request, result)}
             />
           </div>
@@ -4411,6 +4413,7 @@ function Approval(props: {
   userConfig?: Record<string, unknown> | null;
   requirements?: { allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null;
   phoneRepo?: boolean;
+  browserCards?: boolean;
   onAnswer: (result: unknown) => void;
 }) {
   const { request, onAnswer } = props;
@@ -4472,7 +4475,7 @@ function Approval(props: {
         </div>
       );
     case "mcpServer/elicitation/request":
-      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} onAnswer={onAnswer} />;
+      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} browserCards={props.browserCards === true} onAnswer={onAnswer} />;
     case "item/tool/requestUserInput":
       return <QuestionCard params={params} onAnswer={onAnswer} />;
     default:
