@@ -22,6 +22,10 @@ The page follows the browser's light or dark theme. **Settings › Appearance** 
 **Light** or **Dark** instead; a browser remembers that choice for itself, so a phone and a computer
 can differ.
 
+### Admin mode in the browser
+
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026. When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**: Admin opens the fleet dashboard, durable jobs, node and account controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](admin.md).
+
 ### A phone or another computer
 
 On a node (`ragon-admin node enable`, which also starts `ragon web` on the local network), other
