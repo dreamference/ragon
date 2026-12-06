@@ -1105,8 +1105,11 @@ async fn browser_use_enabled(
         &NoopThreadConfigLoader,
     )
     .await?;
-    if let Some(required) = stack
-        .requirements_toml()
+    let requirements = stack.requirements_toml();
+    if requirements.allow_browser_and_computer_use == Some(false) {
+        return Ok(false);
+    }
+    if let Some(required) = requirements
         .feature_requirements
         .as_ref()
         .and_then(|features| features.entries.get("browser_use"))
@@ -2218,7 +2221,31 @@ mod tests {
             ["ragon", "--enable", "browser_use", "exec"],
         );
         assert_eq!(declare(&["--enable", "browser_use", "app-server"], false, true).await[2], command.as_str());
-        std::fs::write(requirements, "[features]\nbrowser_use = false\n")?;
+        std::fs::write(&requirements, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(
+            declare(&["--enable", "browser_use", "app-server"], false, true).await,
+            ["ragon", "--enable", "browser_use", "app-server"],
+        );
+
+        std::fs::remove_file(&config)?;
+        for managed in [
+            "allow_browser_and_computer_use = false\n",
+            "allow_browser_and_computer_use = false\n[features]\nbrowser_use = true\n",
+        ] {
+            std::fs::write(&requirements, managed)?;
+            assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+            assert_eq!(
+                declare(&["--enable", "browser_use", "app-server"], false, true).await,
+                ["ragon", "--enable", "browser_use", "app-server"],
+            );
+            assert_eq!(declare(&[], true, false).await, ["ragon"]);
+        }
+
+        std::fs::write(&requirements, "allow_browser_and_computer_use = true\n")?;
+        assert_eq!(declare(&app, false, true).await[2], command.as_str());
+        std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
         assert_eq!(
             declare(&["--enable", "browser_use", "app-server"], false, true).await,
             ["ragon", "--enable", "browser_use", "app-server"],
