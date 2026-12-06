@@ -88,6 +88,13 @@ describe("T15 shared renderer", () => {
           expect(html).toContain("Show command");
           continue;
         }
+        if (area === "keys") {
+          expect(html).toContain(`<h2>TLS certificates · ${node.name}</h2>`);
+          expect(html).toContain("<h2>API keys</h2>");
+          expect(html).toContain("Renew certificate");
+          expect(html).toContain("Revoke certificate");
+          continue;
+        }
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
         for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
@@ -409,6 +416,40 @@ describe("A51 Sidecars and air-gap mount in AdminPage", () => {
     }, true);
     const fallback = render(h(AdminPage, {
       area: "sidecars", node: withoutSidecars.nodes[0], session: admin, transport: withoutSidecars, openJob: noop,
+    }));
+    expect(fallback).toContain("This node offers no actions in this area.");
+  });
+});
+
+describe("A53 Keys and certificates mount in AdminPage", () => {
+  it("mounts KeysPage across online and offline nodes when cert.list is catalogued and falls back when absent", async () => {
+    const transport = mockPrimary();
+    const primaryHtml = render(h(AdminPage, {
+      area: "keys", node: transport.nodes[0], session: admin, transport, openJob: noop,
+    }));
+    expect(primaryHtml).toContain("Keys and certificates on Primary");
+    expect(primaryHtml).toContain("TLS certificates · Primary");
+    expect(primaryHtml).toContain("API keys");
+    expect(primaryHtml).toContain("Certificate renewal and revocation are unavailable");
+
+    const offlineHtml = render(h(AdminPage, {
+      area: "keys",
+      node: { ...transport.nodes[1], state: "offline" },
+      session: admin,
+      transport,
+      openJob: noop,
+    }));
+    expect(offlineHtml).toContain("TLS certificates · Member");
+    expect(offlineHtml).toContain("API keys");
+
+    const withoutKeys = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online" }] } };
+      }
+      return { status: 200, body: { actions: { "dashboard.summary": { risk: "read" } } } };
+    }, true);
+    const fallback = render(h(AdminPage, {
+      area: "keys", node: withoutKeys.nodes[0], session: admin, transport: withoutKeys, openJob: noop,
     }));
     expect(fallback).toContain("This node offers no actions in this area.");
   });

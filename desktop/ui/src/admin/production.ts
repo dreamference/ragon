@@ -23,9 +23,15 @@ import {
   registerSidecarsHelp,
   sidecarsActions,
 } from "./pages/sidecars/sidecars";
+import {
+  isKeysActionId,
+  keysActions,
+  registerKeysHelp,
+} from "./pages/keys/keys";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
+registerKeysHelp(helpEn);
 
 type ObjectValue = Record<string, unknown>;
 type AdminMessage = { type: string } & ObjectValue;
@@ -246,6 +252,7 @@ function allowsOnce(request: Request): boolean {
   if (
     isDeveloperActionId(request.action) ||
     isSidecarsActionId(request.action) ||
+    isKeysActionId(request.action) ||
     request.action === "diag.bundle" ||
     request.action.startsWith("host.") ||
     request.action.startsWith("backup.") ||
@@ -270,7 +277,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions].filter(action =>
+  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();

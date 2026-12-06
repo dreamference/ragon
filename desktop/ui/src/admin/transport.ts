@@ -31,6 +31,14 @@ import {
   type MockSidecarNode,
   type SidecarId,
 } from "./pages/sidecars/sidecars";
+import {
+  keysActions,
+  mockKeysStopAction,
+  registerKeysHelp,
+  type AdminKeyEntry,
+  type KeysRegularEntry,
+  type MockKeysState,
+} from "./pages/keys/keys";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
@@ -123,6 +131,7 @@ helpEn.actionHelp["forge.off"] ??= forgeText.offHelp;
 registerDeveloperHelp(helpEn);
 registerHostHelp(helpEn);
 registerSidecarsHelp(helpEn);
+registerKeysHelp(helpEn);
 
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -161,6 +170,8 @@ const actions: Action[] = [
   ...developerActions,
   ...hostActions,
   ...sidecarsActions,
+  mockKeysStopAction,
+  ...keysActions,
 ];
 
 const sampleSeries = (seed: number) => Array.from({ length: 12 }, (_, idx) => ({
@@ -221,6 +232,7 @@ export function mockPrimary(options: {
   developer?: Record<string, MockDeveloperNode>;
   host?: Record<string, MockHostNode>;
   sidecars?: Record<string, MockSidecarNode>;
+  keys?: MockKeysState;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
@@ -495,6 +507,167 @@ export function mockPrimary(options: {
       rootHelper: hostHelperFields(nodeId),
     };
   };
+  const mockRegularKeys: KeysRegularEntry[] = (options.keys?.regularKeys ?? [
+    {
+      selector: "0123456789abcdef0123456789abcdef:11112222333344445555666677778888",
+      accountId: "0123456789abcdef0123456789abcdef",
+      username: "ana",
+      keyId: "11112222333344445555666677778888",
+      name: "workstation-cli",
+      created: sampleDay - 7 * daySeconds,
+      lastUse: sampleDay - 1800,
+      revokedAt: null,
+      status: "active",
+      revocable: true,
+    },
+    {
+      selector: "fedcba9876543210fedcba9876543210:9999aaaabbbbccccddddeeeeffff0000",
+      accountId: "fedcba9876543210fedcba9876543210",
+      username: "bo",
+      keyId: "9999aaaabbbbccccddddeeeeffff0000",
+      name: "ci-runner",
+      created: sampleDay - 3 * daySeconds,
+      lastUse: null,
+      revokedAt: null,
+      status: "active",
+      revocable: true,
+    },
+  ]).map(entry => ({ ...entry }));
+  let mockAdminKeys: AdminKeyEntry[] = (options.keys?.adminKeys ?? [
+    {
+      id: "0123456789abcdef0123456789abcdef:ops-monitor",
+      key: "ops-monitor",
+      name: "ops-monitor",
+      accountId: "0123456789abcdef0123456789abcdef",
+      username: "ana",
+      actions: ["dashboard.summary", "cert.list"],
+      created: sampleDay - 2 * daySeconds,
+      expires: sampleDay + 28 * daySeconds,
+      lastUse: sampleDay - 600,
+      revocable: true,
+    },
+  ]).map(entry => ({ ...entry, actions: [...entry.actions] }));
+  const certListFields = (nodeId: string): Record<string, unknown> => {
+    const cfg = options.keys?.nodes?.[nodeId];
+    const isPrimary = nodeId === nodes[0].id;
+    if (cfg?.certificatesUnavailable) {
+      return {
+        nodeId: null,
+        certificatesUnavailable: true,
+        certificatesReason: cfg.certificatesReason ?? "node_disconnected",
+        certificates: [],
+        regularKeys: options.keys?.regularKeysUnavailable ? [] : mockRegularKeys.map(item => ({ ...item })),
+        regularKeysUnavailable: options.keys?.regularKeysUnavailable === true,
+        adminKeys: options.keys?.adminKeysUnavailable ? [] : mockAdminKeys.map(item => ({ ...item, actions: [...item.actions] })),
+        adminKeysUnavailable: options.keys?.adminKeysUnavailable === true,
+      };
+    }
+    const reportedNodeId = cfg?.reportedNodeId !== undefined ? cfg.reportedNodeId : nodeId;
+    const seed = isPrimary ? "a" : "c";
+    const caFp = (isPrimary ? "b" : "d").repeat(64);
+    const leafFp = seed.repeat(64);
+    const defaultCerts = [
+      {
+        nodeId: reportedNodeId,
+        service: "model_gate_ca",
+        state: "available",
+        renewal: "unavailable",
+        revocation: "unavailable",
+        renewable: false,
+        revocable: false,
+        evidence: "local_trust_anchor",
+        expiresAt: "2035-12-04T00:00:00Z",
+        fingerprint: caFp,
+        issuerFingerprint: caFp,
+      },
+      {
+        nodeId: reportedNodeId,
+        service: "model_gate",
+        state: "available",
+        renewal: "unavailable",
+        revocation: "unavailable",
+        renewable: false,
+        revocable: false,
+        evidence: "configured_listener_file",
+        expiresAt: isPrimary ? "2028-03-08T00:00:00Z" : "2026-12-20T00:00:00Z",
+        fingerprint: leafFp,
+        issuerFingerprint: caFp,
+        servesWebListener: isPrimary,
+      },
+      {
+        nodeId: reportedNodeId,
+        service: "overlay_ca",
+        state: "not_configured",
+        renewal: "unavailable",
+        revocation: "unavailable",
+        renewable: false,
+        revocable: false,
+        reason: "remote_access_not_configured",
+      },
+      {
+        nodeId: reportedNodeId,
+        service: "remote_control_plane",
+        state: "not_configured",
+        renewal: "unavailable",
+        revocation: "unavailable",
+        renewable: false,
+        revocable: false,
+        reason: "remote_access_not_configured",
+      },
+      {
+        nodeId: reportedNodeId,
+        service: "remote_relay",
+        state: "not_configured",
+        renewal: "unavailable",
+        revocation: "unavailable",
+        renewable: false,
+        revocable: false,
+        reason: "remote_access_not_configured",
+      },
+    ];
+    const overrideMap = new Map((cfg?.certificates ?? []).map(item => [item.service, item]));
+    const certificates = defaultCerts.map(base => {
+      const ov = overrideMap.get(base.service as "model_gate_ca");
+      if (!ov) return base;
+      const nextState = ov.state ?? "available";
+      if (nextState !== "available") {
+        return {
+          nodeId: reportedNodeId,
+          service: base.service,
+          state: nextState,
+          renewal: "unavailable",
+          revocation: "unavailable",
+          renewable: false,
+          revocable: false,
+          reason: ov.reason ?? "certificate_unverified",
+        };
+      }
+      return {
+        nodeId: reportedNodeId,
+        service: base.service,
+        state: "available",
+        renewal: "unavailable",
+        revocation: "unavailable",
+        renewable: false,
+        revocable: false,
+        evidence: ov.evidence ?? "configured_listener_file",
+        expiresAt: ov.expiresAt ?? "2028-03-08T00:00:00Z",
+        fingerprint: ov.fingerprint ?? leafFp,
+        issuerFingerprint: ov.issuerFingerprint ?? caFp,
+        ...(ov.servesWebListener !== undefined ? { servesWebListener: ov.servesWebListener } : {}),
+      };
+    });
+    return {
+      nodeId: reportedNodeId,
+      certificatesUnavailable: false,
+      certificatesReason: null,
+      certificates,
+      regularKeys: options.keys?.regularKeysUnavailable ? [] : mockRegularKeys.map(item => ({ ...item })),
+      regularKeysUnavailable: options.keys?.regularKeysUnavailable === true,
+      adminKeys: options.keys?.adminKeysUnavailable ? [] : mockAdminKeys.map(item => ({ ...item, actions: [...item.actions] })),
+      adminKeysUnavailable: options.keys?.adminKeysUnavailable === true,
+    };
+  };
   return {
     nodes, primary: nodes[0].id, preview: true,
     sourceCapability: node => nodes.some(item => item.id === node) ? resolveMockSource(node) : null,
@@ -507,8 +680,20 @@ export function mockPrimary(options: {
     },
     picks: (node, list) => {
       if (list === "node.list") return nodes.map(item => item.id);
-      if (list === "node.user.list") return [en.sampleAccount];
+      if (list === "node.user.list") {
+        const names = new Set([en.sampleAccount, ...mockRegularKeys.map(k => k.username)]);
+        return [...names];
+      }
       if (list === "node.user.channels") return [en.sampleChannel];
+      if (list === "node.user.keys") {
+        return mockRegularKeys
+          .filter(k => k.status === "active" && k.selector !== null)
+          .map(k => k.selector!);
+      }
+      if (list === "admin.keys") {
+        return mockAdminKeys.filter(k => k.revocable).map(k => k.key);
+      }
+      if (list === "cert.list") return [];
       const cap = resolveMockSource(node);
       if (!cap?.codex) return [];
       const devCfg = options.developer?.[node];
@@ -536,7 +721,11 @@ export function mockPrimary(options: {
         const cap = resolveMockSource(request.node);
         if (!allowsDeveloperAction(request.action, cap)) throw new Error(en.failed);
       }
-      const action = this.catalogue(request.node).find(entry => entry.id === request.action);
+      const action =
+        this.catalogue(request.node).find(entry => entry.id === request.action)
+        ?? (request.action.startsWith("node.user.") || request.action.startsWith("node.group.")
+          ? this.catalogue(nodes[0].id).find(entry => entry.id === request.action)
+          : undefined);
       if (!nodes.some(node => node.id === request.node) || !action) throw new Error(en.failed);
       // The primary's resolved risk, never the page's: danger always, risky over the overlay.
       const resolved = inputRisk(action, request.inputs);
@@ -587,6 +776,36 @@ export function mockPrimary(options: {
       // A reset link goes only to the person's own chat (RQ-27.2): the answer holds none.
       if (action.id === "node.user.reset") return { summary: en.resetSent(String(request.inputs.channel || en.sampleChannel)) };
       if (action.id === "node.user.invite") return { summary: en.started, once: { [en.inviteLink]: en.sampleInvite } };
+      if (action.id === "node.user.stop" && typeof request.inputs.key === "string") {
+        const username = String(request.inputs.name ?? "");
+        const selector = request.inputs.key;
+        const targetKey = mockRegularKeys.find(
+          item => item.status === "active" && item.username === username && item.selector === selector,
+        );
+        if (!targetKey) throw new Error(en.failed);
+        targetKey.status = "revoked";
+        targetKey.revocable = false;
+        targetKey.selector = null;
+        targetKey.revokedAt = sampleDay;
+        return { ok: true, summary: `API key ${targetKey.name} of ${username} revoked.` };
+      }
+      if (action.id === "cert.list") {
+        return { ok: true, summary: action.label, fields: certListFields(request.node) };
+      }
+      if (action.id === "admin.key.list") {
+        return {
+          ok: true,
+          summary: action.label,
+          fields: { keys: mockAdminKeys.map(item => ({ ...item, actions: [...item.actions] })) },
+        };
+      }
+      if (action.id === "admin.key.revoke") {
+        const name = String(request.inputs.key ?? "");
+        const exists = mockAdminKeys.some(item => item.revocable && item.key === name);
+        if (!exists) throw new Error(en.failed);
+        mockAdminKeys = mockAdminKeys.filter(item => item.key !== name);
+        return { ok: true, summary: `Admin API key ${name} revoked.` };
+      }
       if (action.id === "fleet.tag.set") {
         const target = String(request.inputs.node || request.node);
         const tag = String(request.inputs.tag || "").trim();
@@ -843,6 +1062,10 @@ export function mockPrimary(options: {
       if (action === "host.check") return hostCheckFields(node);
       if (action === "host.root-helper.status") return hostHelperFields(node);
       if (action === "airgap.status") return airgapStatusFields(node);
+      if (action === "cert.list") return certListFields(node);
+      if (action === "admin.key.list") {
+        return { keys: mockAdminKeys.map(item => ({ ...item, actions: [...item.actions] })) };
+      }
       if (action === "searxng.status" || action === "google.status" || action === "images.status" || action === "voice.status" || action === "desktop.status") {
         const prefix = action.split(".")[0] as SidecarId;
         return sidecarCardFields(node, prefix, prefix === "searxng");

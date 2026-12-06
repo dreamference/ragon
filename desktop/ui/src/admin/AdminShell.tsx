@@ -17,6 +17,7 @@ import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
+import { KeysPage } from "./pages/keys/KeysPage";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -62,6 +63,8 @@ export function AdminPage({
       {job.label} · {en[job.state]}</button>) : <p>{en.noJobs}</p>
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
       ? (session.accounts ? <AccountsPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
+    : area === "keys" ? (actions.some(action => action.id === "cert.list")
+      ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
     : area === "backups" ? actions.some(action => action.id === "backup.status")

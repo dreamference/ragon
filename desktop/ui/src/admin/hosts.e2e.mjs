@@ -2201,3 +2201,512 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+function syntheticKeysAdmin() {
+  const MISMATCH_MEMBER = "44444444-4444-4444-8444-444444444444";
+  const OFFLINE_MEMBER = "55555555-5555-4555-8555-555555555555";
+  const UID_ANA = "0123456789abcdef0123456789abcdef";
+  const UID_BO = "fedcba9876543210fedcba9876543210";
+  const KREF_ANA = "11112222333344445555666677778888";
+  const KREF_BO = "9999aaaabbbbccccddddeeeeffff0000";
+  const PLANTED_RAW_KEY = `sk-ragon-${"q".repeat(43)}`;
+  const PLANTED_HASH = "e".repeat(64);
+  const tokens = new Map();
+  let tokenSeq = 0;
+  const runCalls = [];
+
+  const regularKeys = [
+    {
+      selector: `${UID_ANA}:${KREF_ANA}`,
+      accountId: UID_ANA,
+      username: "ana",
+      keyId: KREF_ANA,
+      name: "workstation-cli",
+      created: 1_764_600_000,
+      lastUse: 1_764_800_000,
+      revokedAt: null,
+      status: "active",
+      revocable: true,
+    },
+    {
+      selector: `${UID_BO}:${KREF_BO}`,
+      accountId: UID_BO,
+      username: "bo",
+      keyId: KREF_BO,
+      name: "ci-runner",
+      created: 1_764_700_000,
+      lastUse: null,
+      revokedAt: null,
+      status: "active",
+      revocable: true,
+    },
+  ];
+  let adminKeys = [
+    {
+      id: `${UID_ANA}:ops-audit`,
+      key: "ops-audit",
+      name: "ops-audit",
+      accountId: UID_ANA,
+      username: "ana",
+      actions: ["dashboard.summary", "cert.list"],
+      created: 1_764_750_000,
+      expires: 1_767_000_000,
+      lastUse: 1_764_804_000,
+      revocable: true,
+    },
+  ];
+
+  const primaryFpCa = "a".repeat(64);
+  const primaryFpLeaf = "b".repeat(64);
+  const memberFpCa = "c".repeat(64);
+  const memberFpLeaf = "d".repeat(64);
+
+  const certsForNode = nodeId => {
+    if (nodeId === PRIMARY) {
+      return {
+        nodeId: PRIMARY,
+        certificatesUnavailable: false,
+        certificatesReason: null,
+        certificates: [
+          {
+            nodeId: PRIMARY,
+            service: "model_gate_ca",
+            state: "available",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            evidence: "local_trust_anchor",
+            expiresAt: "2035-12-01T00:00:00Z",
+            fingerprint: primaryFpCa,
+            issuerFingerprint: primaryFpCa,
+          },
+          {
+            nodeId: PRIMARY,
+            service: "model_gate",
+            state: "available",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            evidence: "configured_listener_file",
+            expiresAt: "2026-12-18T12:00:00Z",
+            fingerprint: primaryFpLeaf,
+            issuerFingerprint: primaryFpCa,
+            servesWebListener: true,
+          },
+          {
+            nodeId: PRIMARY,
+            service: "overlay_ca",
+            state: "not_configured",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            reason: "remote_access_not_configured",
+          },
+          {
+            nodeId: PRIMARY,
+            service: "remote_control_plane",
+            state: "not_configured",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            reason: "remote_access_not_configured",
+          },
+          {
+            nodeId: PRIMARY,
+            service: "remote_relay",
+            state: "available",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            evidence: "locally_issued",
+            expiresAt: "2024-05-01T00:00:00Z",
+            fingerprint: "1".repeat(64),
+            issuerFingerprint: primaryFpCa,
+          },
+        ],
+      };
+    }
+    if (nodeId === MEMBER) {
+      return {
+        nodeId: MEMBER,
+        certificatesUnavailable: false,
+        certificatesReason: null,
+        certificates: [
+          {
+            nodeId: MEMBER,
+            service: "model_gate_ca",
+            state: "available",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            evidence: "local_trust_anchor",
+            expiresAt: "2035-12-01T00:00:00Z",
+            fingerprint: memberFpCa,
+            issuerFingerprint: memberFpCa,
+          },
+          {
+            nodeId: MEMBER,
+            service: "model_gate",
+            state: "available",
+            renewal: "unavailable",
+            revocation: "unavailable",
+            renewable: false,
+            revocable: false,
+            evidence: "configured_listener_file",
+            expiresAt: "2028-04-01T00:00:00Z",
+            fingerprint: memberFpLeaf,
+            issuerFingerprint: memberFpCa,
+          },
+        ],
+      };
+    }
+    if (nodeId === MISMATCH_MEMBER) {
+      // Provider reports PRIMARY's UUID when MISMATCH_MEMBER was selected: must fail closed!
+      return {
+        nodeId: PRIMARY,
+        certificatesUnavailable: false,
+        certificatesReason: null,
+        certificates: [
+          {
+            nodeId: PRIMARY,
+            service: "model_gate",
+            state: "available",
+            evidence: "configured_listener_file",
+            expiresAt: "2028-04-01T00:00:00Z",
+            fingerprint: primaryFpLeaf,
+            issuerFingerprint: primaryFpCa,
+          },
+        ],
+      };
+    }
+    return {
+      nodeId: null,
+      certificatesUnavailable: true,
+      certificatesReason: "node_disconnected",
+      certificates: [],
+    };
+  };
+
+  const answer = message => {
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({
+          primary: PRIMARY,
+          nodes: [
+            { id: PRIMARY, name: "Primary", state: "online" },
+            { id: MEMBER, name: "Member", state: "online" },
+            { id: MISMATCH_MEMBER, name: "MismatchNode", state: "online" },
+            { id: OFFLINE_MEMBER, name: "OfflineNode", state: "offline" },
+          ],
+        });
+      case "admin/catalogue":
+        return ok({
+          actions: {
+            "dashboard.summary": { risk: "read" },
+            "cert.list": { risk: "read" },
+            "cert.renew": { risk: "change" },
+            "cert.revoke": { risk: "risky", cuts: true },
+            "admin.key.list": { risk: "read" },
+            "admin.key.revoke": { risk: "change" },
+            "node.user.list": { risk: "read" },
+            "node.user.stop": { risk: "risky" },
+          },
+          messages: {},
+        });
+      case "admin/pick": {
+        if (message.list === "node.list") {
+          return ok({ items: [PRIMARY, MEMBER, MISMATCH_MEMBER, OFFLINE_MEMBER] });
+        }
+        if (message.list === "cert.list") return ok({ items: [] });
+        if (message.list === "node.user.list") return ok({ items: ["ana", "bo"] });
+        if (message.list === "node.user.keys") {
+          return ok({
+            items: regularKeys.filter(k => k.status === "active" && k.selector).map(k => k.selector),
+          });
+        }
+        if (message.list === "admin.keys") {
+          return ok({ items: adminKeys.map(k => k.key) });
+        }
+        return ok({ items: [] });
+      }
+      case "admin/stepUp": {
+        if (!message.password) return { status: 403, body: { error: "bad password" } };
+        const tok = `keys-step-${++tokenSeq}`;
+        tokens.set(tok, `${message.node}:${message.action}:${message.inputsHash}`);
+        return ok({ token: tok, expiresIn: 120 });
+      }
+      case "admin/run": {
+        runCalls.push({ node: message.node, action: message.action, inputs: message.inputs });
+        if (message.action === "dashboard.summary") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: "ok",
+              fields: {
+                nodeId: message.node,
+                up: message.node !== OFFLINE_MEMBER,
+                version: "0.9.10",
+                platform: "Linux",
+                hasSource: false,
+                sources: { codex: false, desktop: false },
+                airgapped: false,
+                model: "qwen3.8-27b-nvfp4-dflash2",
+                serverUp: true,
+                sessions: 1,
+                memory: { usedGb: 72, totalGb: 128, availableGb: 56 },
+                gpu: { name: "NVIDIA GB10", inUse: true },
+                temperatureC: 50,
+                watts: 65,
+                disk: { freeGb: 500, totalGb: 1000 },
+                lastBackup: { state: "ok", when: "2026-12-06", detail: "" },
+                bridges: { signal: false, telegram: false, matrix: false },
+                tags: [],
+                fleetTags: {},
+                history: [],
+                problems: [],
+              },
+            },
+          });
+        }
+        if (message.action === "cert.list") {
+          const certData = certsForNode(message.node);
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: "Certificate and API key inventory ready.",
+              fields: {
+                ...certData,
+                regularKeys: regularKeys.map(item => ({ ...item })),
+                regularKeysUnavailable: false,
+                adminKeys: adminKeys.map(item => ({ ...item, actions: [...item.actions] })),
+                adminKeysUnavailable: false,
+              },
+            },
+          });
+        }
+        if (message.action === "cert.renew" || message.action === "cert.revoke") {
+          const reason =
+            "Certificate renewal and revocation are unavailable pending authoritative provider enforcement.";
+          return ok({
+            ok: false,
+            risk: message.action === "cert.revoke" ? "risky" : "change",
+            result: {
+              ok: false,
+              greyed: true,
+              refused: "cert_lifecycle_unavailable",
+              reason,
+              summary: reason,
+            },
+          });
+        }
+        if (message.action === "node.user.stop") {
+          if (!message.stepUp) {
+            return { status: 428, body: { stepUp: "required", risk: "risky" } };
+          }
+          if (!tokens.has(message.stepUp)) {
+            return { status: 403, body: { error: "bad step-up" } };
+          }
+          tokens.delete(message.stepUp);
+          const { name, key } = message.inputs ?? {};
+          const found = regularKeys.find(
+            item => item.status === "active" && item.username === name && item.selector === key,
+          );
+          if (!found) return { status: 400, body: { ok: false } };
+          found.status = "revoked";
+          found.revocable = false;
+          found.selector = null;
+          found.revokedAt = 1_764_805_000;
+          return ok({
+            ok: true,
+            risk: "risky",
+            result: {
+              ok: true,
+              summary: `API key ${found.name} of ${found.username} revoked.`,
+              fields: { name: found.name, last_use: found.lastUse },
+            },
+          });
+        }
+        if (message.action === "admin.key.revoke") {
+          const keyName = message.inputs?.key;
+          const found = adminKeys.find(item => item.key === keyName);
+          if (!found) return { status: 400, body: { ok: false } };
+          adminKeys = adminKeys.filter(item => item.key !== keyName);
+          return ok({
+            ok: true,
+            risk: "change",
+            result: { ok: true, summary: `Admin API key ${keyName} revoked.` },
+          });
+        }
+        throw new Error(`Unexpected run action ${message.action}`);
+      }
+      default:
+        throw new Error(`Unexpected admin message ${message.type}`);
+    }
+  };
+
+  return {
+    answer,
+    runCalls,
+    MISMATCH_MEMBER,
+    OFFLINE_MEMBER,
+    PLANTED_RAW_KEY,
+    PLANTED_HASH,
+    primaryFpLeaf,
+    memberFpLeaf,
+  };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`T15 Keys & Certificates inventory, expiry warnings, parked cert mutations, key revocation, and node binding in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticKeysAdmin();
+    const wirePayloads = [];
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerKeysAdmin", message => {
+        const out = fixture.answer(message);
+        wirePayloads.push(JSON.stringify(out));
+        return out;
+      });
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          wirePayloads.push(JSON.stringify(body));
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(hostName => {
+        window.ragonWindowType = hostName;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = {
+          async sendMessageFromView(message) {
+            if (message.type === "prefs/read") return { welcomed: true };
+            if (hostName === "web" && message.type === "work/start") return { started: true, served_model: null };
+            if (message.type === "work/send") {
+              const { id } = message.message;
+              if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+              return;
+            }
+            if (message.type === "account/state") {
+              return {
+                reachable: true, accounts: true, signedIn: true, user: "ana",
+                role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+              };
+            }
+            if (hostName === "electron" && message.type.startsWith("admin/")) return window.answerKeysAdmin(message);
+            throw new Error(`Unexpected host message ${message.type}`);
+          },
+        };
+      }, host);
+
+      await page.goto(`${origin}/`);
+      const button = name => page.getByRole("button", { name, exact: true });
+      const nav = page.getByRole("navigation", { name: "Areas" });
+      const dialog = page.getByRole("dialog");
+      const target = page.getByLabel("Target node");
+
+      await button("Admin").click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await nav.getByRole("button", { name: "Keys and certificates", exact: true }).click();
+      await page.getByRole("heading", { name: "Keys and certificates on Primary", exact: true }).waitFor();
+
+      // RQ-56.1: Verified node UUID, service rows, fingerprints, expiry warnings (expired + soon), and disabled mutations.
+      await page.getByText(`Verified node UUID: ${PRIMARY}`).waitFor();
+      await page.getByText(fixture.primaryFpLeaf).waitFor();
+      await page.getByText("1 certificate(s) on this node have expired. Connections that verify certificate validity will fail.").waitFor();
+      await page.getByText("1 certificate(s) on this node expire within 30 days.").waitFor();
+      await page.getByText("Certificate renewal and revocation are unavailable pending authoritative provider enforcement.").waitFor();
+      assert.equal(await page.getByRole("button", { name: "Renew certificate (Node TLS listener (Web & Model Gate))" }).isDisabled(), true);
+      assert.equal(await page.getByRole("button", { name: "Revoke certificate (Node TLS listener (Web & Model Gate))" }).isDisabled(), true);
+
+      // Direct forged `cert.renew` / `cert.revoke` calls return structured `cert_lifecycle_unavailable` refusal.
+      const forgedRenew = await page.evaluate(async ({ hostName, primaryId }) => {
+        const payload = {
+          node: primaryId,
+          action: "cert.renew",
+          inputs: { cert: "model_gate" },
+          nonce: "123e4567-e89b-42d3-a456-426614174991",
+        };
+        if (hostName === "electron") {
+          return window.electronBridge.sendMessageFromView({ type: "admin/run", ...payload });
+        }
+        const reply = await fetch("/api/admin/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        return { status: reply.status, body: await reply.json() };
+      }, { hostName: host, primaryId: PRIMARY });
+      assert.equal(forgedRenew.body.ok, false);
+      assert.equal(forgedRenew.body.result.refused, "cert_lifecycle_unavailable");
+
+      // RQ-56.2: All-users regular API keys + Admin API keys render without any key values.
+      await page.getByText("workstation-cli").waitFor();
+      await page.getByText("ci-runner").waitFor();
+      await page.getByText("ops-audit").waitFor();
+
+      // Switch to Member: Member's certificate fingerprint renders, AND primary's all-users keys remain revocable!
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Keys and certificates on Member", exact: true }).waitFor();
+      await page.getByText(`Verified node UUID: ${MEMBER}`).waitFor();
+      await page.getByText(fixture.memberFpLeaf).waitFor();
+
+      // Revoke bo's regular API key while viewing Member (`node.user.stop` with 428 step-up flow).
+      await page.getByRole("button", { name: "Revoke API key ci-runner (bo)", exact: true }).click();
+      await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
+      await dialog.getByLabel("Enter a sample password").fill("sample-stepup-proof");
+      await dialog.getByRole("button", { name: "Revoke key on Member" }).click();
+      await page.getByText("API key ci-runner of bo revoked.").waitFor();
+      assert.equal(await page.getByRole("button", { name: "Revoke API key ci-runner (bo)" }).count(), 0);
+
+      // Revoke scoped Admin API key `ops-audit` (`admin.key.revoke`).
+      await page.getByRole("button", { name: "Revoke admin key ops-audit (ana)", exact: true }).click();
+      await dialog.getByRole("button", { name: "Revoke admin key on Member" }).click();
+      await page.getByText("Admin API key ops-audit revoked.").waitFor();
+      await page.getByText("No scoped Admin API keys are active.").waitFor();
+
+      // Switching to MismatchNode fails closed on node UUID mismatch while keeping primary regular keys visible.
+      await target.selectOption(fixture.MISMATCH_MEMBER);
+      await page.getByRole("heading", { name: "Keys and certificates on MismatchNode", exact: true }).waitFor();
+      await page.getByText("Certificate inventory unavailable: the reported node UUID did not match the selected node.").waitFor();
+      assert.equal(await page.getByText(fixture.primaryFpLeaf).count(), 0);
+      await page.getByText("workstation-cli").waitFor();
+
+      // Switching to OfflineNode shows disconnected certificate inventory state while keeping primary regular keys visible.
+      await target.selectOption(fixture.OFFLINE_MEMBER);
+      await page.getByRole("heading", { name: "Keys and certificates on OfflineNode", exact: true }).waitFor();
+      await page.getByText("Certificate inventory unavailable: the selected node could not be reached.").waitFor();
+      await page.getByText("workstation-cli").waitFor();
+
+      // Zero key values, key hashes, or PEM material anywhere in DOM or wire answers.
+      const domText = await page.content();
+      for (const blob of [domText, ...wirePayloads]) {
+        assert.equal(blob.includes("sk-ragon-"), false);
+        assert.equal(blob.includes(fixture.PLANTED_RAW_KEY), false);
+        assert.equal(blob.includes(fixture.PLANTED_HASH), false);
+        assert.equal(blob.includes("-----BEGIN"), false);
+      }
+    } finally {
+      await page.close();
+    }
+  });
+}

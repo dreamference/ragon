@@ -1,0 +1,121 @@
+export const keysText = {
+  certsHeading: (node: string) => `TLS certificates · ${node}`,
+  certsIntro:
+    "Configured TLS trust anchors and listener certificates for the selected node. Private key material is never read or transmitted.",
+  boundNodeUuid: (uuid: string) => `Verified node UUID: ${uuid}`,
+  certsLoading: "Loading certificate and API key inventory…",
+  certsEmpty: "No TLS certificates are configured on this node.",
+  certsUnavailableMismatch:
+    "Certificate inventory unavailable: the reported node UUID did not match the selected node.",
+  certsUnavailableIdentity:
+    "Certificate inventory unavailable: this node has no verified node UUID.",
+  certsUnavailableDisconnected:
+    "Certificate inventory unavailable: the selected node could not be reached.",
+  certsUnavailableGeneric: "Certificate inventory is unavailable for this node.",
+
+  expiryBannerExpired: (count: number) =>
+    `${count} certificate(s) on this node have expired. Connections that verify certificate validity will fail.`,
+  expiryBannerSoon: (count: number) =>
+    `${count} certificate(s) on this node expire within 30 days.`,
+  expiredBadge: "Expired",
+  expiringSoonBadge: "Expiring soon",
+  validBadge: "Valid",
+  expiredAlert: (utc: string) => `Expired on ${utc} — clients checking expiry will reject this certificate.`,
+  expiringSoonAlert: (utc: string) => `Expires soon (${utc}) — within the 30-day renewal window.`,
+
+  stateAvailable: "Available",
+  stateNotConfigured: "Not configured",
+  stateUnavailable: "Unavailable",
+
+  lifecycleNote:
+    "Certificate renewal and revocation are unavailable pending authoritative provider enforcement.",
+  renewButton: "Renew certificate",
+  revokeCertButton: "Revoke certificate",
+
+  leafFingerprintLabel: "SHA-256",
+  issuerFingerprintLabel: "Issuer SHA-256",
+  expiresLabel: "Expires (UTC)",
+  evidenceLabel: "Source",
+  webListenerActive: "Active Web HTTPS listener",
+
+  services: {
+    model_gate_ca: "Node CA (Web & Model Gate)",
+    model_gate: "Node TLS listener (Web & Model Gate)",
+    overlay_ca: "Remote overlay CA",
+    remote_control_plane: "Remote control plane",
+    remote_relay: "Remote relay",
+  },
+  evidence: {
+    local_trust_anchor: "Local trust anchor",
+    configured_listener_file: "Configured listener file",
+    locally_issued: "Locally issued",
+    last_verified_push: "Last verified relay push",
+  },
+  reasons: {
+    node_identity_unavailable: "Node UUID is missing or unreadable.",
+    remote_access_not_configured: "Remote access is not configured on this node.",
+    remote_settings_unavailable: "Remote access settings could not be verified.",
+    remote_node_binding_unverified: "Remote access record does not match this node UUID.",
+    control_plane_not_configured: "Control plane is not configured (box-only setup).",
+    certificate_unverified: "Certificate material is missing or could not be verified.",
+    certificate_name_unverified: "Certificate DNS names do not match this node.",
+    public_certificate_binding_unverified: "Public certificate chain does not match the recorded copy.",
+  },
+
+  keysHeading: "API keys",
+  keysPrimaryNote: (primary: string) =>
+    `API keys live in the authoritative primary accounts store (${primary}) and apply across the fleet. Raw key values are never stored or shown here.`,
+  accountsOffNote: "User accounts are switched off on this node.",
+  regularKeysSubheading: "User API keys (all accounts)",
+  regularKeysUnavailable: "The primary API key store is unavailable.",
+  noRegularKeys: "No user API keys exist across any account.",
+  adminKeysSubheading: "Admin API keys",
+  adminKeysUnavailable: "Admin API key rules require a signed-in admin session.",
+  noAdminKeys: "No scoped Admin API keys are active.",
+
+  statusActive: "Active",
+  statusRevoked: "Revoked",
+  createdLabel: "created",
+  lastUseLabel: "last use",
+  expiresKeyLabel: "expires",
+  revokedAtLabel: "revoked",
+  neverUsed: "Never",
+
+  revokeRegularButton: "Revoke key",
+  revokeRegularAria: (name: string, username: string) => `Revoke API key ${name} (${username})`,
+  revokeRegularEffect: (name: string, username: string, primary: string) =>
+    `Revoke API key ${name} of ${username} on ${primary}. Calls using this key stop immediately and ${username} receives a notice.`,
+
+  revokeAdminButton: "Revoke admin key",
+  revokeAdminAria: (name: string, username: string) => `Revoke admin key ${name} (${username})`,
+  revokeAdminEffect: (name: string, node: string) =>
+    `Revoke scoped Admin API key ${name} on ${node}. Automated Admin calls using it stop immediately.`,
+  adminKeyRevokedSummary: (name: string) => `Admin API key ${name} revoked.`,
+
+  certListLabel: "List certificates and API keys",
+  adminKeyListLabel: "List admin API keys",
+  adminKeyRevokeLabel: "Revoke admin API key",
+  adminKeyField: "Admin key name",
+  stopRegularKeyLabel: "Stop account credential",
+  failed: "The action could not be completed.",
+
+  // T39 help texts (never include forbidden credential markers).
+  certListHelp:
+    "Reads verified TLS certificate metadata for the selected node and all-users API key metadata from the primary without reading private keys or exposing key values.",
+  certRenewHelp:
+    "Renews a selected certificate once authoritative provider renewal enforcement is enabled.",
+  certRevokeHelp:
+    "Revokes a selected certificate once authoritative relying-service revocation enforcement is enabled.",
+  certFieldHelp: "The certificate entry selected from the fleet certificate inventory.",
+  adminKeyListHelp:
+    "Lists active scoped Admin API key names, allowed actions, expiry and last use for the signed-in admin.",
+  adminKeyRevokeHelp:
+    "Revokes one scoped Admin API key of the signed-in admin so it can no longer call Admin actions.",
+  adminKeyFieldHelp: "The name of the scoped Admin API key to revoke.",
+  userStopHelp:
+    "Stops one signed-in device, active session or user API key on the primary accounts store and leaves a notice for the account.",
+  userStopNameHelp: "The user account whose device, session or API key will be stopped.",
+  userStopDeviceHelp: "The signed-in device name to sign out across sessions.",
+  userStopKeyHelp: "The opaque account API key reference to revoke on the primary store.",
+  userStopSessionHelp: "The active session identifier to terminate.",
+} as const;

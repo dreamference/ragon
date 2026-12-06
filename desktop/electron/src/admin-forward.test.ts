@@ -536,4 +536,64 @@ describe("the transport (a loopback server with its own certificate)", () => {
     }
     expect(seen).toHaveLength(5);
   });
+
+  it("vets A53 cert.list, key pickers, and key revocations while refusing unpicked or malformed targets", async () => {
+    const member = "323e4567-e89b-42d3-a456-426614174222";
+    const keySelector = "0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210";
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => {
+        seen.push(request);
+        const url = new URL(request.url);
+        if (url.pathname === "/api/admin/pick") {
+          const list = url.searchParams.get("list");
+          if (list === "cert.list") return { status: 200, body: JSON.stringify({ items: [] }) };
+          if (list === "admin.keys") return { status: 200, body: JSON.stringify({ items: ["ops-monitor"] }) };
+          if (list === "node.user.list") return { status: 200, body: JSON.stringify({ items: ["ana"] }) };
+          if (list === "node.user.keys") return { status: 200, body: JSON.stringify({ items: [keySelector] }) };
+        }
+        return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, fields: {} } }) };
+      },
+      async () => CA,
+    );
+
+    const nonce = "1c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f";
+    expect((await forwarder.forward({ type: "admin/run", node: NODE, action: "cert.list", inputs: {}, nonce })).status).toBe(200);
+    expect((await forwarder.forward({ type: "admin/run", node: member, action: "cert.list", inputs: {}, nonce })).status).toBe(200);
+
+    // Populate session pick lists on `member` and `NODE`.
+    await forwarder.forward({ type: "admin/pick", node: NODE, list: "cert.list" });
+    await forwarder.forward({ type: "admin/pick", node: NODE, list: "admin.keys" });
+    await forwarder.forward({ type: "admin/pick", node: member, list: "node.user.list" });
+    await forwarder.forward({ type: "admin/pick", node: member, list: "node.user.keys" });
+
+    // Empty `cert.list` pick refuses `cert.renew` and `cert.revoke`, and unknown key picks fail before HTTPS.
+    const countBeforeBad = seen.length;
+    for (const bad of [
+      { type: "admin/run", node: NODE, action: "cert.list", inputs: { extra: true }, nonce },
+      { type: "admin/run", node: NODE, action: "cert.renew", inputs: { cert: "model_gate" }, nonce },
+      { type: "admin/run", node: NODE, action: "cert.revoke", inputs: { cert: "model_gate" }, nonce },
+      { type: "admin/run", node: NODE, action: "admin.key.revoke", inputs: { key: "other-key" }, nonce },
+      { type: "admin/run", node: member, action: "node.user.stop", inputs: { name: "ana", key: "wrong-selector" }, nonce },
+    ]) {
+      await expect(forwarder.forward(bad)).rejects.toThrow(AdminRefusal);
+    }
+    expect(seen).toHaveLength(countBeforeBad);
+
+    expect((await forwarder.forward({
+      type: "admin/run",
+      node: member,
+      action: "node.user.stop",
+      inputs: { name: "ana", key: keySelector },
+      nonce,
+    })).status).toBe(200);
+    expect((await forwarder.forward({
+      type: "admin/run",
+      node: NODE,
+      action: "admin.key.revoke",
+      inputs: { key: "ops-monitor" },
+      nonce,
+    })).status).toBe(200);
+  });
 });
