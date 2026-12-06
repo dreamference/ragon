@@ -1,0 +1,221 @@
+# The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
+# .vsix, packed by ide/vscode/scripts/package.sh and gated by the extension's tests, the T4 bundle
+# test reading the packed archive.
+#
+# - On pull requests and pushes to main that touch the extension or what it builds from: build and
+#   test, nothing published.
+# - Called by release-build.yml (when build_ide_extension is true) with the release's version: the
+#   same build, its artifact ragon-vscode (the .vsix and its checksum file) collected by
+#   release.yml, signed into SHA256SUMS with every other file and attached to the release.
+#   `ragon ide install` downloads it from there.
+# - Called by release.yml with publish: true once the release is published (or dispatched by hand
+#   with publish: true, version and artifact_run_id after a draft release is published): the Open
+#   VSX upload of that release's .vsix, never a rebuild. Runs in the `release` environment and
+#   reads OVSX_PAT (owner step 1); without it the step says so and uploads nothing.
+#
+# GitHub-hosted runners only: nothing here reaches a self-hosted runner.
+name: IDE extension
+
+on:
+  pull_request:
+    paths:
+      - "ide/vscode/**"
+      - "desktop/shared/**"
+      - "desktop/electron/src/**"
+      - "desktop/ui/src/account.ts"
+      - "ragon-rs/web/policy.json"
+      - "ragon-rs/web/vectors/**"
+      - ".github/workflows/ide-extension.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ide/vscode/**"
+      - "desktop/shared/**"
+      - "desktop/electron/src/**"
+      - "desktop/ui/src/account.ts"
+      - "ragon-rs/web/policy.json"
+      - "ragon-rs/web/vectors/**"
+      - ".github/workflows/ide-extension.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version written into the .vsix (without leading v); required when publish is true"
+        type: string
+        default: ""
+      publish:
+        description: "Upload a published release's ragon-vscode artifact to Open VSX instead of building one"
+        type: boolean
+        default: false
+      artifact_run_id:
+        description: "Actions run ID of the release.yml run whose ragon-vscode artifact to upload when publish is true (after publishing a draft release)"
+        type: string
+        default: ""
+  workflow_call:
+    inputs:
+      version:
+        description: "Version written into the .vsix (the release's, without the leading v); empty: the manifest's"
+        type: string
+        default: ""
+      publish:
+        description: "Upload this run's .vsix to Open VSX instead of building one (release.yml, after the release is published)"
+        type: boolean
+        default: false
+      artifact_run_id:
+        description: "this: the calling release run's ragon-vscode artifact"
+        type: string
+        default: "this"
+    secrets:
+      OVSX_PAT:
+        required: false
+
+# Reading a draft release run's artifact on workflow_dispatch needs actions: read.
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  vsix:
+    if: ${{ !inputs.publish }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ide/vscode
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      # Dev tools only (the bundle test refuses a runtime package); no install scripts run.
+      - run: npm ci --ignore-scripts
+      - name: Typecheck
+        run: npm run typecheck
+      # Packs ragon-vscode-<version>.vsix and runs the whole suite against the packed archive.
+      - name: Package and gate
+        env:
+          RAGON_VERSION: ${{ inputs.version }}
+        run: npm run package
+      - name: Checksum
+        run: |
+          shopt -s nullglob
+          packed=(ragon-vscode-*.vsix)
+          if [[ ${#packed[@]} -ne 1 ]]; then
+            echo "::error::expected one ragon-vscode-*.vsix, found ${#packed[@]}"
+            exit 1
+          fi
+          mkdir -p ../../out/ragon-vscode
+          cp -- "${packed[0]}" ../../out/ragon-vscode/
+          (cd ../../out/ragon-vscode && sha256sum -- *.vsix > ragon-vscode.sha256sums && cat ragon-vscode.sha256sums)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ragon-vscode
+          path: out/ragon-vscode/
+          if-no-files-found: error
+
+  open-vsx:
+    if: ${{ inputs.publish }}
+    # OVSX_PAT lives in the release environment, which only main and release/* may use: a workflow
+    # pushed to any other branch cannot read it and publish an irreversible version to Open VSX.
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The manifest and lockfile for the pinned ovsx, and the release signing keys when verifying
+      # a post-draft workflow_dispatch artifact against the published release's SHA256SUMS.sig.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ide/vscode/package.json
+            ide/vscode/package-lock.json
+            ragon-rs/release-signing.pub
+            ragon-rs/release-key-transition.pub
+            ragon-rs/release-key-transition.pub.sig
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ inputs.artifact_run_id == 'this' }}
+        with:
+          name: ragon-vscode
+          path: ragon-vscode
+      - name: Artifact from a published draft release run
+        if: ${{ inputs.artifact_run_id != 'this' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::publish requires a full non-prerelease version (e.g. 0.9.11), got '$VERSION'"
+            exit 1
+          fi
+          if [[ ! "$ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::artifact_run_id must be the numeric Actions run ID that built release v$VERSION"
+            exit 1
+          fi
+          trusted="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN_ID" \
+            --jq '(.head_repository.full_name == .repository.full_name) and (.event | startswith("pull_request") | not) and (.path == ".github/workflows/release.yml")')"
+          if [[ "$trusted" != "true" ]]; then
+            echo "::error::Run $ARTIFACT_RUN_ID is not a trusted release.yml run of $GITHUB_REPOSITORY"
+            exit 1
+          fi
+          state="$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            --jq '(.isDraft | not) and (.isPrerelease | not)')"
+          if [[ "$state" != "true" ]]; then
+            echo "::error::Release v$VERSION is not a published full release yet; publish the draft first"
+            exit 1
+          fi
+          gh run download "$ARTIFACT_RUN_ID" --repo "$GITHUB_REPOSITORY" -n ragon-vscode -D ragon-vscode
+          mkdir -p release-sums
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -D release-sums \
+            -p SHA256SUMS -p SHA256SUMS.sig
+          trusted_keys="$(mktemp)"
+          grep -v '^#' ragon-rs/release-signing.pub | awk 'NF {print "ragon-release " $1 " " $2}' > "$trusted_keys"
+          if [[ -f ragon-rs/release-key-transition.pub && -f ragon-rs/release-key-transition.pub.sig ]]; then
+            endorsers="$(mktemp)"
+            cp "$trusted_keys" "$endorsers"
+            ssh-keygen -Y verify -f "$endorsers" -I ragon-release -n ragon-release-key \
+              -s ragon-rs/release-key-transition.pub.sig < ragon-rs/release-key-transition.pub
+            grep -v '^#' ragon-rs/release-key-transition.pub | awk 'NF {print "ragon-release " $1 " " $2}' >> "$trusted_keys"
+          fi
+          ssh-keygen -Y verify -f "$trusted_keys" -I ragon-release -n ragon-release \
+            -s release-sums/SHA256SUMS.sig < release-sums/SHA256SUMS
+          expected="$(awk -v name="ragon-vscode-$VERSION.vsix" '$2 == name || $2 == "*" name {print $1}' release-sums/SHA256SUMS)"
+          actual="$(sha256sum "ragon-vscode/ragon-vscode-$VERSION.vsix" | awk '{print $1}')"
+          if [[ -z "$expected" || "$actual" != "$expected" ]]; then
+            echo "::error::ragon-vscode-$VERSION.vsix from run $ARTIFACT_RUN_ID does not match release v$VERSION's signed SHA256SUMS"
+            exit 1
+          fi
+      - name: Check the artifact
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::refusing to upload non-release version '$VERSION' to Open VSX"
+            exit 1
+          fi
+          cd ragon-vscode
+          sha256sum --strict -c ragon-vscode.sha256sums
+          if [[ ! -f "ragon-vscode-$VERSION.vsix" ]]; then
+            echo "::error::this run carries no ragon-vscode-$VERSION.vsix"
+            exit 1
+          fi
+      - run: npm ci --ignore-scripts
+        working-directory: ide/vscode
+      - name: Upload to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -z "$OVSX_PAT" ]]; then
+            echo "::warning::The OVSX_PAT secret is not set (owner step 1): ragon-vscode-$VERSION.vsix was not uploaded to Open VSX. It is on the release."
+            exit 0
+          fi
+          # ovsx reads the token from OVSX_PAT; a version already there is not an error, so the job
+          # can be re-run.
+          cd ide/vscode
+          npx --no-install ovsx publish --packagePath "$GITHUB_WORKSPACE/ragon-vscode/ragon-vscode-$VERSION.vsix" --skip-duplicate
