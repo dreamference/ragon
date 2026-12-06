@@ -4,11 +4,23 @@ Choose the situation that matches yours; each link goes to the section that answ
 
 <div class="grid cards" markdown>
 
+-   **[Apple silicon Mac: memory, Q4 default and image refusal](mac.md#troubleshooting)**
+
+    ---
+
+    <strong class="new-0910">New in 0.9.10</strong> Full support on M5 Max and M5 Pro (64 GB+), Q4 projections and Neural Engine defaults, 32 GiB plain-words refusal, and HTTP 400 image refusal until 0.9.11.
+
+-   **[Windows on AMD Ryzen AI Max: service, driver and memory](windows.md#troubleshooting)**
+
+    ---
+
+    <strong class="new-0910">New in 0.9.10</strong> `ragon-node` Windows service, Smart App Control, 32 GiB plain-words refusal, and HTTP 400 image refusal.
+
 -   **[Linux on AMD Ryzen AI Max: setup and graphics memory](amd-linux.md#troubleshooting)**
 
     ---
 
-    The kernel floor, the firmware memory setting, the groups, and the "reboot needed" message.
+    <strong class="new-0910">New in 0.9.10</strong> The kernel floor, the firmware memory setting, the groups, host-memory checks, and the "reboot needed" message.
 
 -   **[A laptop does not find the DGX Spark](../get-started/installation.md#6-optional-your-laptop-as-a-client)**
 
@@ -52,5 +64,8 @@ On a client:
 ragon node list              # the nodes it found, and which one it uses
 ragon exec "say hi"          # does the model answer?
 ```
+
+!!! note "32 GiB start refusal (<strong class=\"new-0910\">New in 0.9.10</strong>)"
+    Starting `ragon-serve` on a machine with 32 GiB of memory exits immediately with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs. Use a 32 GiB machine as a client connected to a 64 GB+ node.
 
 For problems with the agent itself, see the terminal agent's [Troubleshooting](../terminal/troubleshooting.md).

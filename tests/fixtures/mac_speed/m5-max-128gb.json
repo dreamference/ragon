@@ -1,0 +1,73 @@
+{
+  "machine": "Apple M5 Max, 128 GB unified memory",
+  "chip": "M5 Max",
+  "measured_date": "6 December 2026",
+  "final": false,
+  "splash_version": "1.7.4",
+  "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
+  "rows": [
+    {
+      "row": "S3",
+      "label": "Read a 2K-token prompt",
+      "unit": "tok/s",
+      "ours": 803.2,
+      "splash_default": 1280.0,
+      "mode": "greedy",
+      "reps": 3
+    },
+    {
+      "row": "S4",
+      "label": "First token after a 2K prompt",
+      "unit": "s",
+      "ours": 2.568,
+      "splash_default": 1.6,
+      "mode": "greedy",
+      "reps": 3
+    },
+    {
+      "row": "S6",
+      "label": "Read a 100K-token prompt",
+      "unit": "tok/s",
+      "ours": 676.8,
+      "splash_default": 885.0,
+      "mode": "greedy",
+      "reps": 3
+    },
+    {
+      "row": "S8",
+      "label": "Write a short answer",
+      "unit": "tok/s",
+      "ours": 103.1,
+      "splash_default": 153.5,
+      "mode": "greedy",
+      "reps": 3
+    },
+    {
+      "row": "S8s",
+      "label": "Write a short answer, sampled (server default temperature)",
+      "unit": "tok/s",
+      "ours": null,
+      "splash_default": null,
+      "mode": "sampled",
+      "reps": 3
+    },
+    {
+      "row": "S13",
+      "label": "Four short streams, total write",
+      "unit": "tok/s",
+      "ours": 60.5,
+      "splash_default": 365.0,
+      "mode": "greedy",
+      "reps": 3
+    },
+    {
+      "row": "S13t",
+      "label": "Four short streams, first token",
+      "unit": "s",
+      "ours": null,
+      "splash_default": 0.46,
+      "mode": "greedy",
+      "reps": 3
+    }
+  ]
+}
