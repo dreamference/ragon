@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { ChildProcess, type ChildEvents, type RestartPolicy } from "../../../desktop/shared/server";
+import { STRINGS } from "./strings";
 
 /** Which step of the finder answered: the panel shows it. */
 export type FoundVia = "setting" | "path" | "install";
@@ -32,9 +33,16 @@ export interface FinderInput {
   isFile?: (candidate: string) => boolean;
 }
 
-function fileExists(candidate: string): boolean {
+function runnableFile(candidate: string, platform: NodeJS.Platform = process.platform): boolean {
   try {
-    return fs.statSync(candidate).isFile();
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return false;
+    if (platform !== "win32") {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      // Root passes access(X_OK) on some systems even without an execute bit; require one too.
+      if ((stat.mode & 0o111) === 0) return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -46,26 +54,35 @@ export function installLocations(platform: NodeJS.Platform, env: NodeJS.ProcessE
     const local = env.LOCALAPPDATA;
     const dir = env.RAGON_INSTALL_DIR;
     return [
-      ...(dir ? [path.win32.join(dir, "ragon.exe")] : []),
-      ...(local ? [path.win32.join(local, "Programs", "Ragon", "bin", "ragon.exe")] : []),
+      ...(dir && path.win32.isAbsolute(dir) ? [path.win32.join(dir, "ragon.exe")] : []),
+      ...(local && path.win32.isAbsolute(local) ? [path.win32.join(local, "Programs", "Ragon", "bin", "ragon.exe")] : []),
     ];
   }
-  const places = [path.posix.join(home, ".local", "bin", "ragon")];
-  if (platform === "darwin") places.push("/Applications/Ragon.app/Contents/Resources/ragon", path.posix.join(home, "Applications", "Ragon.app", "Contents", "Resources", "ragon"));
+  const absoluteHome = Boolean(home) && path.posix.isAbsolute(home);
+  const places = absoluteHome ? [path.posix.join(home, ".local", "bin", "ragon")] : [];
+  if (platform === "darwin") {
+    places.push("/Applications/Ragon.app/Contents/Resources/ragon");
+    if (absoluteHome) {
+      places.push(path.posix.join(home, "Applications", "Ragon.app", "Contents", "Resources", "ragon"));
+    }
+  }
   return places;
 }
 
-/** Steps 1 to 3 of §3.2; null is step 4 (nothing found). A setting that names no file does not fall through silently: it is returned as null so the panel can say so. */
+/** Steps 1 to 3 of §3.2; null is step 4 (nothing found). A setting that is not an absolute path or names no executable file does not fall through silently: it is returned as null so the panel can say so. */
 export function findRagon(input: FinderInput = {}): Found | null {
   const env = input.env ?? process.env;
   const platform = input.platform ?? process.platform;
-  const isFile = input.isFile ?? fileExists;
+  const isFile = input.isFile ?? ((candidate) => runnableFile(candidate, platform));
   const windows = platform === "win32";
+  const absolute = windows ? path.win32.isAbsolute : path.posix.isAbsolute;
   const setting = input.setting?.trim();
-  if (setting) return isFile(setting) ? { path: setting, via: "setting" } : null;
+  if (setting) {
+    if (!absolute(setting)) return null;
+    return isFile(setting) ? { path: setting, via: "setting" } : null;
+  }
   const name = windows ? "ragon.exe" : "ragon";
   const join = windows ? path.win32.join : path.posix.join;
-  const absolute = windows ? path.win32.isAbsolute : path.posix.isAbsolute;
   // Only absolute entries: an empty or relative one would be read against the workspace folder.
   for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":").filter(Boolean)) {
     if (!absolute(dir)) continue;
@@ -80,10 +97,20 @@ export function findRagon(input: FinderInput = {}): Found | null {
 }
 
 /** What the panel shows when `findRagon` answers null. */
-export function notInstalled(setting?: string): { message: string; command: string; link: string } {
+export function notInstalled(
+  setting?: string,
+  platform: NodeJS.Platform = process.platform,
+): { message: string; command: string; link: string } {
   const named = setting?.trim();
+  const absolute = platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute;
+  let message: string = STRINGS.notInstalled;
+  if (named) {
+    message = absolute(named)
+      ? `${STRINGS.executableNotRunnable}: ${named}`
+      : `${STRINGS.executableMustBeAbsolute}: ${named}`;
+  }
   return {
-    message: named ? `ragon.executable names no file: ${named}` : "Ragon is not installed on this machine",
+    message,
     command: INSTALL_COMMAND,
     link: RELEASE_PAGE,
   };

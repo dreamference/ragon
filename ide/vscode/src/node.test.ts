@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
+import fs, { readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
 import { APP_SERVER_ARGS, RELEASE_PAGE, childEnvironment, findRagon, installLocations, notInstalled } from "./node";
+import { STRINGS } from "./strings";
 
 const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
 
@@ -117,5 +119,118 @@ describe("the ragon.executable setting (spec 3.2)", () => {
   it("a set setting that names no file ends the search without falling through", () => {
     const found = findRagon({ setting: "/gone/ragon", env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files("/usr/bin/ragon") });
     expect(found).toBeNull();
+    expect(notInstalled("/gone/ragon", "linux").message).toBe(`${STRINGS.executableNotRunnable}: /gone/ragon`);
   });
+  it("rejects relative and ~/... paths without probing cwd or falling through (I2-f2)", () => {
+    for (const bad of ["ragon", "./ragon", "../bin/ragon", "bin/ragon", "~/ragon", "~/.local/bin/ragon"]) {
+      const probed: string[] = [];
+      const found = findRagon({
+        setting: bad,
+        env: { PATH: "/usr/bin" },
+        platform: "linux",
+        home: "/h",
+        isFile: (candidate) => {
+          probed.push(candidate);
+          return true;
+        },
+      });
+      expect(found, bad).toBeNull();
+      expect(probed, bad).toEqual([]);
+      const help = notInstalled(bad, "linux");
+      expect(help.message).toBe(`${STRINGS.executableMustBeAbsolute}: ${bad}`);
+    }
+  });
+  it("rejects relative and ~/... paths on Windows while accepting drive and UNC paths (I2-f2)", () => {
+    for (const bad of ["ragon.exe", ".\\ragon.exe", "..\\ragon.exe", "bin\\ragon.exe", "C:ragon.exe", "~\\ragon.exe", "~/ragon.exe"]) {
+      const probed: string[] = [];
+      const found = findRagon({
+        setting: bad,
+        env: { Path: "C:\\tools" },
+        platform: "win32",
+        isFile: (candidate) => {
+          probed.push(candidate);
+          return true;
+        },
+      });
+      expect(found, bad).toBeNull();
+      expect(probed, bad).toEqual([]);
+      expect(notInstalled(bad, "win32").message).toBe(`${STRINGS.executableMustBeAbsolute}: ${bad}`);
+    }
+    expect(findRagon({ setting: "C:\\Tools\\ragon.exe", platform: "win32", isFile: files("C:\\Tools\\ragon.exe") })).toEqual({
+      path: "C:\\Tools\\ragon.exe",
+      via: "setting",
+    });
+    expect(findRagon({ setting: "\\\\srv\\share\\ragon.exe", platform: "win32", isFile: files("\\\\srv\\share\\ragon.exe") })).toEqual({
+      path: "\\\\srv\\share\\ragon.exe",
+      via: "setting",
+    });
+  });
+  it("never produces relative install locations when HOME or Windows install vars are empty or relative", () => {
+    expect(installLocations("linux", {}, "")).toEqual([]);
+    expect(installLocations("linux", {}, "rel/home")).toEqual([]);
+    expect(installLocations("darwin", {}, "")).toEqual(["/Applications/Ragon.app/Contents/Resources/ragon"]);
+    expect(installLocations("win32", { LOCALAPPDATA: "rel\\AppData", RAGON_INSTALL_DIR: ".\\bin" }, "")).toEqual([]);
+  });
+});
+
+describe("POSIX executable check on candidate binaries (I2-f1)", () => {
+  it.skipIf(process.platform === "win32")(
+    "skips a directory or non-executable file early on PATH and picks a later executable binary",
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-node-xok-"));
+      try {
+        const dirEntry = path.join(root, "dir-entry");
+        const nonExecDir = path.join(root, "nonexec");
+        const execDir = path.join(root, "exec");
+        const home = path.join(root, "home");
+        fs.mkdirSync(path.join(dirEntry, "ragon"), { recursive: true, mode: 0o755 });
+        fs.mkdirSync(nonExecDir, { recursive: true });
+        fs.mkdirSync(execDir, { recursive: true });
+        fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
+
+        const nonExecBin = path.join(nonExecDir, "ragon");
+        const execBin = path.join(execDir, "ragon");
+        fs.writeFileSync(nonExecBin, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+        fs.chmodSync(nonExecBin, 0o644);
+        fs.writeFileSync(execBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        fs.chmodSync(execBin, 0o755);
+
+        expect(findRagon({ env: { PATH: `${dirEntry}:${nonExecDir}:${execDir}` }, home })).toEqual({
+          path: execBin,
+          via: "path",
+        });
+
+        // Falls through a non-executable PATH entry to a symlinked install location too.
+        const linkBin = path.join(home, ".local", "bin", "ragon");
+        fs.symlinkSync(execBin, linkBin);
+        expect(findRagon({ env: { PATH: `${dirEntry}:${nonExecDir}` }, home })).toEqual({
+          path: linkBin,
+          via: "install",
+        });
+
+        // An explicit ragon.executable naming a non-executable file is refused without falling through.
+        expect(findRagon({ setting: nonExecBin, env: { PATH: execDir }, home })).toBeNull();
+        expect(findRagon({ setting: execBin, env: { PATH: "" }, home })).toEqual({
+          path: execBin,
+          via: "setting",
+        });
+
+        // Even a real executable file is refused when passed as a path relative to process.cwd().
+        const relExec = path.relative(process.cwd(), execBin);
+        expect(path.isAbsolute(relExec)).toBe(false);
+        expect(findRagon({ setting: relExec, env: { PATH: "" }, home })).toBeNull();
+
+        // Windows checks isFile() without POSIX execute bits.
+        const winFile = path.join(nonExecDir, "ragon.exe");
+        fs.writeFileSync(winFile, "MZ", { mode: 0o644 });
+        fs.chmodSync(winFile, 0o644);
+        expect(findRagon({ setting: winFile, platform: "win32" })).toEqual({
+          path: winFile,
+          via: "setting",
+        });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
