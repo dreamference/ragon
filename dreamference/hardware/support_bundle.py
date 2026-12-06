@@ -1,9 +1,9 @@
-"""Support bundle collector, fail-closed redactor, and archive verifier (Admin row A44, RQ-22.2).
+"""Support bundle collector, structural/line redactor, and archive verifier (Admin row A44, RQ-22.2).
 
-Packs target-node versions, host checks, sanitized configuration, and bounded diagnostic logs into
-one private `.tar.gz` file on disk for download-only delivery, scrubbing secrets, tokens, keys,
-PEM/SSH blocks, password hashes, credentials, and machine identities, and failing closed when any
-prohibited marker survives redaction or target-node checks fail.
+Packs target-node versions, host checks, structurally scrubbed TOML/JSON configuration, and bounded
+diagnostic logs into one private `.tar.gz` file on disk for download-only delivery, scrubbing
+secrets, tokens, keys, PEM/SSH blocks, password hashes, credentials, and machine identities, and
+failing closed when any prohibited marker or unredacted structured value survives.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -21,8 +22,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -34,6 +36,7 @@ if TYPE_CHECKING:
     from dreamference.config.log_redactor import LogRedactor
 
 SECRET_MARKER: Final[str] = "[secret]"
+KEY_REDACTED: Final[str] = "[key]"
 NUL_CHAR: Final[str] = "\x00"
 NUL_BYTE: Final[bytes] = b"\x00"
 NEWLINE_CHAR: Final[str] = "\n"
@@ -42,23 +45,24 @@ OPEN_BRACE: Final[str] = "{"
 CLOSE_BRACE: Final[str] = "}"
 OPEN_BRACKET: Final[str] = "["
 CLOSE_BRACKET: Final[str] = "]"
+OPEN_PAREN: Final[str] = "("
+CLOSE_PAREN: Final[str] = ")"
 EQUALS_CHAR: Final[str] = "="
 COLON_CHAR: Final[str] = ":"
+DEL_CHAR: Final[str] = "\x7f"
+DEL_ESCAPE: Final[str] = "\\u007f"
 YAML_DASH_ITEM: Final[str] = "-"
 LOGS_ARCHIVE_ROOT: Final[str] = "logs"
-BOT_SUBSTRING: Final[str] = "bot"
-QUOTE_CHARS: Final[frozenset[str]] = frozenset({'"', "'"})
-MAX_EMBEDDED_REDACT_DEPTH: Final[int] = 3
-MAX_CAP_UNESCAPE_PASSES: Final[int] = 6
+JSON_SUFFIX: Final[str] = ".json"
+TOML_SUFFIX: Final[str] = ".toml"
 PARENT_DIR_PART: Final[str] = ".."
-MIN_LITERAL_SECRET_LEN: Final[int] = 4
-MAX_LOG_WALK_DEPTH: Final[int] = 3
 INSTALLED_BIN_REL: Final[str] = ".local/bin"
 RAGON_BIN_REL: Final[str] = "dreamference/ragon/bin"
-SKIP_EXACT_LOG_FILES: Final[frozenset[str]] = frozenset(
-    {"record.json", "admin-jobs-index.json", "admin-keys.json"}
-)
 
+MAX_EMBEDDED_REDACT_DEPTH: Final[int] = 3
+MAX_CAP_UNESCAPE_PASSES: Final[int] = 6
+MIN_LITERAL_SECRET_LEN: Final[int] = 4
+MAX_LOG_WALK_DEPTH: Final[int] = 3
 PRIVATE_MODE: Final[int] = 0o600
 TAR_ENTRY_MODE: Final[int] = 0o600
 MAX_FILE_BYTES: Final[int] = 256 * 1024
@@ -66,29 +70,39 @@ MAX_MEMBER_BYTES: Final[int] = MAX_FILE_BYTES
 MAX_TOTAL_RAW_BYTES: Final[int] = 4 * 1024 * 1024
 MAX_ARCHIVE_BYTES: Final[int] = 16 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES: Final[int] = 128
+RESERVED_HEADER_ENTRIES: Final[int] = 4
+READ_CHUNK_BYTES: Final[int] = 65536
 VERSION_TIMEOUT_SECONDS: Final[int] = 5
+MAX_VERSION_LINE_CHARS: Final[int] = 120
+SAFE_NODE_MAX_CHARS: Final[int] = 64
 GZIP_HEADER_LEN: Final[int] = 2
 GZIP_MAGIC_0: Final[int] = 0x1F
 GZIP_MAGIC_1: Final[int] = 0x8B
-KEY_REDACTED: Final[str] = "[key]"
 JSON_INDENT: Final[int] = 2
 HEX_BASE: Final[int] = 16
 SURROGATE_MIN: Final[int] = 0xD800
 SURROGATE_MAX: Final[int] = 0xDFFF
 IN_USE_SUFFIX_LEN: Final[int] = 2
-IN_USE_SUFFIX: Final[tuple[str, str]] = ("in", "use")
 YAML_LIST_PREFIX_LEN: Final[int] = 2
+TRIPLE_QUOTE_LEN: Final[int] = 3
 
+IN_USE_SUFFIX: Final[tuple[str, str]] = ("in", "use")
+QUOTE_CHARS: Final[frozenset[str]] = frozenset({'"', "'"})
+TRIPLE_QUOTES: Final[tuple[str, str]] = ('"""', "'''")
+OPEN_DELIMS: Final[frozenset[str]] = frozenset({OPEN_BRACKET, OPEN_BRACE, OPEN_PAREN})
+CLOSE_DELIMS: Final[frozenset[str]] = frozenset({CLOSE_BRACKET, CLOSE_BRACE, CLOSE_PAREN})
+TRAILING_CLOSERS: Final[str] = " \t\r\n,;)}]"
+ESCAPED_CTRL_MAP: Final[dict[str, str]] = {"n": "\n", "r": "\r", "t": "\t"}
+
+SKIP_EXACT_LOG_FILES: Final[frozenset[str]] = frozenset(
+    {"record.json", "admin-jobs-index.json", "admin-keys.json"}
+)
 REDACTED_MARKERS: Final[frozenset[str]] = frozenset({SECRET_MARKER, KEY_REDACTED})
 SAFE_SCALAR_LITERALS: Final[frozenset[str]] = frozenset(
-    {"", "true", "false", "null", "~", "[]", "{}"}
+    {"", "true", "false", "null", "none", "~", "[]", "{}"}
 )
 SAFE_METRIC_SUFFIXES: Final[frozenset[str]] = frozenset({"count", "counts"})
 YAML_BLOCK_CHOMPS: Final[frozenset[str]] = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
-ESCAPED_CTRL_MAP: Final[dict[str, str]] = {"n": "\n", "r": "\r", "t": "\t"}
-REDACTION_BRACKET_MARKERS: Final[frozenset[str]] = frozenset(
-    {"[secret]", "[key]", "[host]", "[user]", "[addr]", "[email]"}
-)
 
 SECRET_WORDS: Final[frozenset[str]] = frozenset(
     {
@@ -172,9 +186,7 @@ DENIED_FILE_WORDS: Final[tuple[str, ...]] = (
 DENIED_SUFFIXES: Final[frozenset[str]] = frozenset(
     {".pem", ".key", ".p12", ".pfx", ".kdbx", ".sig", ".db", ".sqlite", ".sqlite3", ".env"}
 )
-
 ALLOWED_LOG_SUFFIXES: Final[frozenset[str]] = frozenset({".log", ".txt", ".jsonl", ".json"})
-
 VERSION_BINARIES: Final[tuple[str, ...]] = (
     "ragon",
     "ragon-code",
@@ -205,6 +217,10 @@ _TELEGRAM_BOT_URL_PATH: Final[re.Pattern[str]] = re.compile(
 _TELEGRAM_BOT_TOKEN: Final[re.Pattern[str]] = re.compile(
     r"\bbot[0-9]{4,20}:(?!\[secret\])[A-Za-z0-9._~+-]{6,}"
 )
+_SENSITIVE_HEADER: Final[re.Pattern[str]] = re.compile(
+    r"(?im)\b(Authorization|Cookie|Set-Cookie|Proxy-Authorization|X-API-Key|X-Auth-Token)"
+    r"[ \t]*:(?![ \t]*\[secret\][ \t]*$)[^\r\n]*"
+)
 _EXTRA_TOKEN_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\bsk-ragon-[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
@@ -213,52 +229,14 @@ _EXTRA_TOKEN_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\$(?:argon2(?:id|i|d)?|2[aby]|scrypt)\$[^\s\"',;]+"),
     re.compile(r"\bpbkdf2_sha256\$[^\s\"',;]+"),
 )
-_SENSITIVE_HEADER: Final[re.Pattern[str]] = re.compile(
-    r"(?im)\b(Authorization|Cookie|Set-Cookie|Proxy-Authorization|X-API-Key|X-Auth-Token)\s*:[^\r\n]*"
-)
+
 _KEY_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))")
 _KEY_WORD_SPLIT: Final[re.Pattern[str]] = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
-_BARE_NUMBER: Final[re.Pattern[str]] = re.compile(
-    r"^[+-]?\d(?:_?\d)*(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?$"
+_BARE_TOML_KEY: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]+$")
+_LEADING_BARE_NUMBER: Final[re.Pattern[str]] = re.compile(
+    r"^[ \t]*[+-]?\d(?:_?\d)*(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?(?:[ \t,;})\]#]|$)"
 )
-_CLI_FLAG: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{2,})([ \t]+|=[ \t]*)"
-    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;#\r\n]+)"
-)
-_JSON_QUOTED_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"(?<!\\)\"((?:[^\"\\\r\n]|\\.)+)\"(\s*:\s*|[ \t]*=[ \t]*)"
-    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|[^\s\"',;#\[\]{}()\r\n]+)"
-)
-_SINGLE_QUOTED_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"(?<!\\)'((?:[^'\\\r\n]|\\.)+)'([ \t]*[:=][ \t]*)"
-    r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|-?\d+(?:\.\d+)?|[^\s\"',;#\[\]{}()\r\n]+)"
-)
-_RUST_DEBUG_SOME: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*Some\()"
-    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^()\s\"',]+)(\))"
-)
-_BRACE_SECRET_OPEN: Final[re.Pattern[str]] = re.compile(
-    r"(?:(?<!\\)\"((?:[^\"\\\r\n]|\\.)+)\"|(?<!\\)'((?:[^'\\\r\n]|\\.)+)'|"
-    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*))"
-    r"[ \t]*[:=][ \t]*(?:[A-Za-z_][A-Za-z0-9_:]*[ \t]*)?\{"
-)
-_BRACE_INNER_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"((?<!\\)\"((?:[^\"\\\r\n]|\\.)+)\"|(?<!\\)'((?:[^'\\\r\n]|\\.)+)'|"
-    r"(?<![\w.\"-])[A-Za-z_][A-Za-z0-9_.-]*)"
-    r"(\s*[:=]\s*)(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;#\[\]{}()\r\n]+)"
-)
-_INLINE_CONTAINER_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)(\[[^\[\]\r\n]+\]|\{[^{}\r\n]+\})"
-)
-_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)"
-    r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-    r"|(?>[^\s\"',;#\[\]{}()\r\n]+))(?![(\[])"
-)
-_QUERY_SECRET: Final[re.Pattern[str]] = re.compile(
-    r"([?&#;])([A-Za-z_][A-Za-z0-9_.-]*)=(\[(?:\"?\[(?:secret|key)\]\"?|'\[(?:secret|key)\]'|"
-    r"[^\[\]&#;\s\"'])+\]|[^&#;\s\"']+)"
-)
+
 _TOML_KEY_SEGMENT_PATTERN: Final[str] = r"(?:[A-Za-z0-9_-]+|\"(?:[^\"\\\r\n]|\\.)*\"|'[^'\r\n]*')"
 _TOML_DOTTED_KEY_PATTERN: Final[str] = (
     rf"{_TOML_KEY_SEGMENT_PATTERN}(?:[ \t]*\.[ \t]*{_TOML_KEY_SEGMENT_PATTERN})*"
@@ -268,18 +246,20 @@ _TOML_HEADER: Final[re.Pattern[str]] = re.compile(
     rf"^[ \t]*(?:\[\[[ \t]*({_TOML_DOTTED_KEY_PATTERN})[ \t]*\]\]"
     rf"|\[[ \t]*({_TOML_DOTTED_KEY_PATTERN})[ \t]*\])[ \t]*(?:#.*)?$"
 )
-_TOML_KEY_VALUE: Final[re.Pattern[str]] = re.compile(
-    rf"(?m)^([ \t]*{_TOML_DOTTED_KEY_PATTERN}[ \t]*=[ \t]*)"
-    r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-    r"|\[[^\[\]]*\]|\{[^{}]*\}|[^\s#,\r\n]+)"
+_TOML_LINE_PREFIX: Final[re.Pattern[str]] = re.compile(
+    rf"^([ \t]*{_TOML_DOTTED_KEY_PATTERN}[ \t]*=[ \t]*)(.*)$"
 )
-_CAPPED_URL_USERINFO: Final[re.Pattern[str]] = re.compile(
-    r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s\"'@]+:[^/\s\"'@]+@"
+
+_KEY_SEGMENT_EXPR: Final[str] = (
+    r"(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[A-Za-z_][A-Za-z0-9_-]*)"
 )
-_CAPPED_KEY_CANDIDATE: Final[re.Pattern[str]] = re.compile(
-    r"(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([A-Za-z_][A-Za-z0-9_.-]*))[ \t]*[:=]"
-    r"|(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{2,})(?:[ \t]|=)"
+_DOTTED_KEY_EXPR: Final[str] = rf"{_KEY_SEGMENT_EXPR}(?:[ \t]*\.[ \t]*{_KEY_SEGMENT_EXPR})*"
+_LINE_SECRET_TRIGGER: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{{2,}})([ \t]+|=[ \t]*)"
+    rf"|(?<![\w.\"'\\-])({_DOTTED_KEY_EXPR})([ \t]*:(?!:)[ \t]*|[ \t]*=[ \t]*)"
+    rf"|(?<![\w.\"'\\-])([A-Za-z_][A-Za-z0-9_-]*)([ \t]*[(\[])"
 )
+
 _YAML_BLOCK_HEADING: Final[re.Pattern[str]] = re.compile(
     r"^([ ]*)(?:\"((?:[^\"\\]|\\.)+)\"|'((?:[^'\\]|\\.)+)'|([A-Za-z_][A-Za-z0-9_.-]*))"
     r"[ \t]*:[ \t]*(?:[|>][-+]?)?[ \t]*(?:#.*)?$"
@@ -294,11 +274,20 @@ _YAML_SUB_MAPPING: Final[re.Pattern[str]] = re.compile(
     r"^((?:\"[^\"]+\"|'[^']+'|[A-Za-z_][A-Za-z0-9_.-]*)[ \t]*:[ \t]*)(.+)$"
 )
 
+_CAPPED_URL_USERINFO: Final[re.Pattern[str]] = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s\"'@]+:[^/\s\"'@]+@"
+)
+_CAPPED_KEY_CANDIDATE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([A-Za-z_][A-Za-z0-9_.-]*))[ \t]*[:=(\[]"
+    r"|(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{2,})(?:[ \t]|=)"
+)
+
 _FORBIDDEN_SURVIVORS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"-----BEGIN [A-Z0-9 _-]+-----"),
     re.compile(r"-----END [A-Z0-9 _-]+-----"),
     re.compile(r"\bsk-ragon-[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\b(?:ragon|rk|adm)_[A-Za-z0-9_-]{16,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"\bhf_[A-Za-z0-9]{24,}"),
@@ -316,6 +305,8 @@ _FORBIDDEN_SURVIVORS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\bbot[0-9]{4,20}:(?!\[secret\])[A-Za-z0-9._~+-]{6,}"),
     re.compile(r"\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b"),
     re.compile(r"(?i)\bAuthorization\s*:\s*(?:Bearer|Basic)\s+(?!\[secret\])\S+"),
+    _SSH_PUBLIC_KEY_LINE,
+    re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://(?![^\s/@]*\[secret\])[^/\s\"'@]+:[^/\s\"'@]+@"),
 )
 
 
@@ -352,13 +343,11 @@ class SupportBundle:
             parts[-1] in SAFE_METRIC_SUFFIXES or tuple(parts[-IN_USE_SUFFIX_LEN:]) == IN_USE_SUFFIX
         )
 
-    @staticmethod
-    def _is_bare_number(raw_value: str) -> bool:
-        return bool(_BARE_NUMBER.fullmatch(raw_value.strip()))
-
     @classmethod
-    def _allows_numeric_count(cls, key: str, raw_value: str) -> bool:
-        return cls._is_count_metric_key(key) and cls._is_bare_number(raw_value)
+    def _allows_numeric_count_prefix(cls, key: str, sep: str, rest: str) -> bool:
+        if sep.endswith(OPEN_BRACKET) or not cls._is_count_metric_key(key):
+            return False
+        return bool(_LEADING_BARE_NUMBER.match(rest))
 
     @staticmethod
     def _unescape_key(raw: str) -> str:
@@ -375,6 +364,103 @@ class SupportBundle:
         return _KEY_ESCAPE.sub(decode_match, raw)
 
     @classmethod
+    def scrub_toml_text(
+        cls,
+        text: str,
+        *,
+        redactor: LogRedactor | None = None,
+        extra_secrets: Sequence[str] = (),
+    ) -> tuple[str, int]:
+        """Parse TOML with `tomllib`, scrub secret keys/tables structurally, and re-emit TOML.
+
+        Unparseable input is replaced with a single `[secret]` line so partial or broken TOML
+        never leaks unparsed values.
+
+        Args:
+            text: Raw UTF-8 TOML text.
+            redactor: Machine-scoped `LogRedactor`; built with `for_machine()` when omitted.
+            extra_secrets: Literal secret values known on this node to scrub and verify absent.
+
+        Returns:
+            tuple[str, int]: `(scrubbed_toml_or_marker, replacement_count)`.
+
+        Raises:
+            SupportBundleError: On NUL bytes or failed post-scrub verification.
+        """
+        if NUL_CHAR in text:
+            raise SupportBundleError("Binary or NUL-containing input refused by bundle redactor.")
+        if text.strip() == SECRET_MARKER:
+            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 0, extra_secrets=extra_secrets)
+        active = redactor if redactor is not None else cls._default_redactor()
+        try:
+            parsed = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 1, extra_secrets=extra_secrets)
+        scrubbed_tree, count = cls._scrub_structured_mapping(
+            tuple(parsed.items()),
+            under_secret=False,
+            redactor=active,
+            extra_secrets=extra_secrets,
+            depth=0,
+            preserve_tables=True,
+        )
+        rendered = cls._dump_toml(scrubbed_tree)
+        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
+            return cls._finalize_redacted_text(
+                f"{SECRET_MARKER}\n", max(count, 1), extra_secrets=extra_secrets
+            )
+        return cls._finalize_redacted_text(rendered, count, extra_secrets=extra_secrets)
+
+    @classmethod
+    def scrub_json_text(
+        cls,
+        text: str,
+        *,
+        redactor: LogRedactor | None = None,
+        extra_secrets: Sequence[str] = (),
+    ) -> tuple[str, int]:
+        """Parse whole JSON, scrub secret keys/containers structurally, and re-emit canonical JSON.
+
+        Unparseable or truncated JSON is replaced with a single `[secret]` line.
+
+        Args:
+            text: Raw UTF-8 JSON document.
+            redactor: Machine-scoped `LogRedactor`; built with `for_machine()` when omitted.
+            extra_secrets: Literal secret values known on this node to scrub and verify absent.
+
+        Returns:
+            tuple[str, int]: `(scrubbed_json_or_marker, replacement_count)`.
+
+        Raises:
+            SupportBundleError: On NUL bytes or failed post-scrub verification.
+        """
+        if NUL_CHAR in text:
+            raise SupportBundleError("Binary or NUL-containing input refused by bundle redactor.")
+        if text.strip() == SECRET_MARKER:
+            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 0, extra_secrets=extra_secrets)
+        active = redactor if redactor is not None else cls._default_redactor()
+        parsed_ok, parsed = cls._decode_whole_json(text)
+        if not parsed_ok:
+            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 1, extra_secrets=extra_secrets)
+        scrubbed_obj, count = cls._scrub_structured_value(
+            parsed,
+            under_secret=False,
+            redactor=active,
+            extra_secrets=extra_secrets,
+            depth=0,
+            preserve_tables=False,
+        )
+        rendered = json.dumps(scrubbed_obj, indent=JSON_INDENT, sort_keys=True, ensure_ascii=False)
+        rendered += NEWLINE_CHAR
+        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
+            rendered = json.dumps(scrubbed_obj, sort_keys=True, ensure_ascii=False) + NEWLINE_CHAR
+        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
+            return cls._finalize_redacted_text(
+                f"{SECRET_MARKER}\n", max(count, 1), extra_secrets=extra_secrets
+            )
+        return cls._finalize_redacted_text(rendered, count, extra_secrets=extra_secrets)
+
+    @classmethod
     def redact_text(
         cls,
         text: str,
@@ -382,7 +468,7 @@ class SupportBundle:
         redactor: LogRedactor | None = None,
         extra_secrets: Sequence[str] = (),
     ) -> tuple[str, int]:
-        """Scrub secrets, keys, credentials, and machine identities from diagnostic text.
+        """Scrub secrets, keys, credentials, and machine identities from free-text or JSONL logs.
 
         Args:
             text: Raw UTF-8 text collected for the bundle.
@@ -398,52 +484,64 @@ class SupportBundle:
         if NUL_CHAR in text:
             raise SupportBundleError("Binary or NUL-containing input refused by bundle redactor.")
         active = redactor if redactor is not None else cls._default_redactor()
-        before_counts = sum(active.counts.values())
+        cleaned, replacements = cls._scrub_free_text_core(
+            text, redactor=active, extra_secrets=extra_secrets, depth=0
+        )
+        return cls._finalize_redacted_text(cleaned, replacements, extra_secrets=extra_secrets)
 
+    @classmethod
+    def _scrub_free_text_core(
+        cls,
+        text: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[str, int]:
         cleaned, replacements = cls._redact_literals_and_tokens(text, extra_secrets=extra_secrets)
-        cleaned, count = cls._redact_structured_pairs(cleaned)
-        replacements += count
-        cleaned = active.redact(cleaned, level="info")
-        replacements += sum(active.counts.values()) - before_counts
-        cleaned, count = cls._redact_structured_pairs(cleaned)
-        replacements += count
+        whole_json_ok, whole_json = cls._decode_whole_json_container(cleaned)
+        if whole_json_ok:
+            scrubbed_obj, json_count = cls._scrub_structured_value(
+                whole_json,
+                under_secret=False,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=False,
+            )
+            if json_count == 0 and replacements == 0:
+                return text, 0
+            pretty = NEWLINE_CHAR in cleaned.strip()
+            rendered = json.dumps(
+                scrubbed_obj,
+                indent=JSON_INDENT if pretty else None,
+                sort_keys=pretty,
+                ensure_ascii=False,
+            )
+            if cleaned.endswith(NEWLINE_CHAR):
+                rendered += NEWLINE_CHAR
+            return rendered, replacements + json_count
 
-        if cls.redactor_hook is not None:
-            cleaned = cls._apply_redactor_hook(cleaned)
-
-        cls.verify_clean(cleaned, extra_secrets=extra_secrets)
+        cleaned, count = cls._redact_free_text_lines(
+            cleaned, redactor=redactor, extra_secrets=extra_secrets, depth=depth
+        )
+        replacements += count
+        before_counts = sum(redactor.counts.values())
+        cleaned = redactor.redact(cleaned, level="info")
+        replacements += sum(redactor.counts.values()) - before_counts
+        cleaned, count = cls._redact_free_text_lines(
+            cleaned, redactor=redactor, extra_secrets=extra_secrets, depth=depth
+        )
+        replacements += count
         return cleaned, replacements
 
     @classmethod
-    def _redact_literals_and_tokens(
-        cls, text: str, *, extra_secrets: Sequence[str]
+    def _finalize_redacted_text(
+        cls, cleaned: str, replacements: int, *, extra_secrets: Sequence[str]
     ) -> tuple[str, int]:
-        replacements = 0
-        cleaned = text
-        for literal in sorted(
-            {item for item in extra_secrets if len(item) >= MIN_LITERAL_SECRET_LEN},
-            key=len,
-            reverse=True,
-        ):
-            if literal in cleaned:
-                cleaned = cleaned.replace(literal, SECRET_MARKER)
-                replacements += 1
-
-        for pattern, marker in (
-            (_PEM_OR_PGP_BLOCK, KEY_REDACTED),
-            (_UNCLOSED_PRIVATE_HEADER, KEY_REDACTED),
-            (_UNOPENED_PRIVATE_FOOTER, KEY_REDACTED),
-            (_SSH_PUBLIC_KEY_LINE, KEY_REDACTED),
-            (_SENSITIVE_HEADER, rf"\1: {SECRET_MARKER}"),
-            (_TELEGRAM_BOT_URL_PATH, f"/bot{SECRET_MARKER}"),
-            (_TELEGRAM_BOT_TOKEN, f"bot{SECRET_MARKER}"),
-        ):
-            cleaned, count = pattern.subn(marker, cleaned)
-            replacements += count
-        for pattern in _EXTRA_TOKEN_PATTERNS:
-            cleaned, count = pattern.subn(SECRET_MARKER, cleaned)
-            replacements += count
-        return cleaned, replacements
+        out = cls._apply_redactor_hook(cleaned) if cls.redactor_hook is not None else cleaned
+        cls.verify_clean(out, extra_secrets=extra_secrets)
+        return out, replacements
 
     @classmethod
     def _apply_redactor_hook(cls, cleaned: str) -> str:
@@ -462,19 +560,77 @@ class SupportBundle:
 
         return LogRedactor.for_machine()
 
+    @staticmethod
+    def _decode_whole_json(text: str) -> tuple[bool, object]:
+        stripped = text.strip()
+        if not stripped:
+            return False, None
+        decoder = json.JSONDecoder(object_pairs_hook=tuple)
+        try:
+            parsed, end = decoder.raw_decode(stripped)
+        except json.JSONDecodeError:
+            return False, None
+        return end == len(stripped), parsed
+
+    @classmethod
+    def _decode_whole_json_container(cls, text: str) -> tuple[bool, object]:
+        stripped = text.strip()
+        if not stripped.startswith((OPEN_BRACE, OPEN_BRACKET)):
+            return False, None
+        return cls._decode_whole_json(stripped)
+
+    @classmethod
+    def _redact_literals_and_tokens(
+        cls, text: str, *, extra_secrets: Sequence[str]
+    ) -> tuple[str, int]:
+        replacements = 0
+        cleaned = text
+        for literal in sorted(
+            {
+                item
+                for item in extra_secrets
+                if len(item) >= MIN_LITERAL_SECRET_LEN and item not in REDACTED_MARKERS
+            },
+            key=len,
+            reverse=True,
+        ):
+            if literal in cleaned:
+                cleaned = cleaned.replace(literal, SECRET_MARKER)
+                replacements += 1
+
+        for pattern, marker in (
+            (_PEM_OR_PGP_BLOCK, KEY_REDACTED),
+            (_UNCLOSED_PRIVATE_HEADER, KEY_REDACTED),
+            (_UNOPENED_PRIVATE_FOOTER, KEY_REDACTED),
+            (_SSH_PUBLIC_KEY_LINE, KEY_REDACTED),
+            (_SENSITIVE_HEADER, rf"\1: {SECRET_MARKER}"),
+            (_TELEGRAM_BOT_URL_PATH, f"/bot{SECRET_MARKER}"),
+            (_TELEGRAM_BOT_TOKEN, f"bot{SECRET_MARKER}"),
+        ):
+            next_text, count = pattern.subn(marker, cleaned)
+            if next_text != cleaned:
+                cleaned = next_text
+                replacements += count
+        for pattern in _EXTRA_TOKEN_PATTERNS:
+            next_text, count = pattern.subn(SECRET_MARKER, cleaned)
+            if next_text != cleaned:
+                cleaned = next_text
+                replacements += count
+        return cleaned, replacements
+
     @classmethod
     def _is_redacted_atom(cls, raw_value: str) -> bool:
         stripped = raw_value.strip()
-        if stripped in REDACTED_MARKERS or stripped in SAFE_SCALAR_LITERALS:
+        if stripped in REDACTED_MARKERS or stripped.lower() in SAFE_SCALAR_LITERALS:
             return True
-        for quote in ('"""', "'''", '"', "'"):
+        for quote in (*TRIPLE_QUOTES, '"', "'"):
             if (
-                len(stripped) >= len(quote) * 2
+                len(stripped) >= len(quote) * JSON_INDENT
                 and stripped.startswith(quote)
                 and stripped.endswith(quote)
             ):
                 inner = stripped[len(quote) : -len(quote)].strip()
-                return inner in REDACTED_MARKERS or inner in SAFE_SCALAR_LITERALS
+                return inner in REDACTED_MARKERS or inner.lower() in SAFE_SCALAR_LITERALS
         if (
             len(stripped) >= JSON_INDENT
             and stripped.startswith(OPEN_BRACKET)
@@ -485,94 +641,71 @@ class SupportBundle:
         return False
 
     @classmethod
-    def _redact_structured_pairs(cls, text: str, *, depth: int = 0) -> tuple[str, int]:
-        total = 0
-        out, count = cls._redact_json_spans(text, depth=depth)
-        total += count
-        out, count = cls._redact_brace_secret_scopes(out)
-        total += count
-        out, count = cls._redact_toml_secret_tables(out)
-        total += count
-        out, count = cls._redact_yaml_secret_blocks(out)
-        total += count
-        out, count = cls._redact_quoted_pairs(out)
-        total += count
-        out, count = cls._redact_containers_and_wrappers(out)
-        total += count
-        out, count = cls._redact_inline_pairs(out)
-        total += count
-        return out, total
+    def _is_already_redacted_rhs(cls, rest: str) -> bool:
+        candidate = rest.strip()
+        if cls._is_redacted_atom(candidate):
+            return True
+        while (
+            candidate and candidate[-1] in TRAILING_CLOSERS and not cls._is_redacted_atom(candidate)
+        ):
+            candidate = candidate[:-1].rstrip()
+        return bool(candidate) and cls._is_redacted_atom(candidate)
 
     @classmethod
-    def _redact_json_spans(cls, text: str, *, depth: int = 0) -> tuple[str, int]:
-        if OPEN_BRACE not in text:
-            return text, 0
-        decoder = json.JSONDecoder(object_pairs_hook=tuple)
-        pieces: list[str] = []
-        cursor = 0
-        replaced = 0
-        pos = text.find(OPEN_BRACE)
-        while pos != -1:
-            try:
-                parsed, end = decoder.raw_decode(text, pos)
-            except json.JSONDecodeError:
-                pos = text.find(OPEN_BRACE, pos + 1)
-                continue
-            scrubbed_obj, count = cls._scrub_json_value(parsed, under_secret=False, depth=depth)
-            if count > 0:
-                pieces.append(text[cursor:pos])
-                pretty = pos == 0 and NEWLINE_CHAR in text[pos:end] and not text[end:].strip()
-                pieces.append(
-                    json.dumps(
-                        scrubbed_obj,
-                        indent=JSON_INDENT if pretty else None,
-                        sort_keys=pretty,
-                        ensure_ascii=False,
-                    )
-                )
-                cursor = end
-                replaced += count
-            pos = text.find(OPEN_BRACE, end)
-        if replaced == 0:
-            return text, 0
-        pieces.append(text[cursor:])
-        return "".join(pieces), replaced
-
-    @classmethod
-    def _scrub_json_value(
-        cls, node: object, *, under_secret: bool, depth: int = 0
+    def _scrub_structured_value(
+        cls,
+        node: object,
+        *,
+        under_secret: bool,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+        preserve_tables: bool,
     ) -> tuple[object, int]:
-        if isinstance(node, tuple):
-            return cls._scrub_json_object(node, under_secret=under_secret, depth=depth)
+        if isinstance(node, (tuple, Mapping)):
+            pairs = node if isinstance(node, tuple) else tuple((str(k), v) for k, v in node.items())
+            return cls._scrub_structured_mapping(
+                pairs,
+                under_secret=under_secret,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=preserve_tables,
+            )
         if isinstance(node, list):
-            return cls._scrub_json_list(node, under_secret=under_secret, depth=depth)
+            return cls._scrub_structured_list(
+                node,
+                under_secret=under_secret,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=preserve_tables,
+            )
         if not under_secret:
-            if isinstance(node, str):
-                return cls._scrub_embedded_string(node, depth=depth)
-            return node, 0
-        if (
+            return (
+                cls._scrub_string_leaf(
+                    node, redactor=redactor, extra_secrets=extra_secrets, depth=depth
+                )
+                if isinstance(node, str)
+                else (node, 0)
+            )
+        is_spared = (
             node is None
             or isinstance(node, bool)
             or (isinstance(node, str) and cls._is_redacted_atom(node))
-        ):
-            return node, 0
-        return SECRET_MARKER, 1
+        )
+        return (node, 0) if is_spared else (SECRET_MARKER, 1)
 
     @classmethod
-    def _scrub_json_list(
-        cls, items: list[object], *, under_secret: bool, depth: int
-    ) -> tuple[list[object], int]:
-        out_list: list[object] = []
-        total = 0
-        for item in items:
-            clean_item, count = cls._scrub_json_value(item, under_secret=under_secret, depth=depth)
-            out_list.append(clean_item)
-            total += count
-        return out_list, total
-
-    @classmethod
-    def _scrub_json_object(
-        cls, pairs: tuple[tuple[str, object], ...], *, under_secret: bool, depth: int
+    def _scrub_structured_mapping(
+        cls,
+        pairs: Sequence[tuple[str, object]],
+        *,
+        under_secret: bool,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+        preserve_tables: bool,
     ) -> tuple[dict[str, object], int]:
         out_dict: dict[str, object] = {}
         total = 0
@@ -584,33 +717,102 @@ class SupportBundle:
                 and not isinstance(val, bool)
             )
             child_secret = False if numeric_metric else (under_secret or cls.secret_key_name(key))
-            clean_val, count = cls._scrub_json_value(val, under_secret=child_secret, depth=depth)
+            if child_secret and not preserve_tables and not isinstance(val, (tuple, Mapping, list)):
+                clean_val, count = cls._scrub_structured_value(
+                    val,
+                    under_secret=True,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=depth,
+                    preserve_tables=preserve_tables,
+                )
+            else:
+                clean_val, count = cls._scrub_structured_value(
+                    val,
+                    under_secret=child_secret,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=depth,
+                    preserve_tables=preserve_tables,
+                )
             out_dict[key] = clean_val
             total += count
         return out_dict, total
 
     @classmethod
-    def _scrub_embedded_string(cls, value: str, *, depth: int) -> tuple[str, int]:
+    def _scrub_structured_list(
+        cls,
+        items: Sequence[object],
+        *,
+        under_secret: bool,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+        preserve_tables: bool,
+    ) -> tuple[object, int]:
+        if under_secret and items and not any(isinstance(item, (tuple, Mapping)) for item in items):
+            if all(isinstance(item, str) and cls._is_redacted_atom(item) for item in items):
+                return list(items), 0
+            return [SECRET_MARKER], 1
+        out_list: list[object] = []
+        total = 0
+        for item in items:
+            clean_item, count = cls._scrub_structured_value(
+                item,
+                under_secret=under_secret,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=preserve_tables,
+            )
+            out_list.append(clean_item)
+            total += count
+        return out_list, total
+
+    @classmethod
+    def _scrub_string_leaf(
+        cls,
+        value: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[str, int]:
         if cls._is_redacted_atom(value):
             return value, 0
         if depth >= MAX_EMBEDDED_REDACT_DEPTH:
-            return (SECRET_MARKER, 1) if cls._capped_string_has_secret(value) else (value, 0)
-        unwrapped = cls._scrub_quoted_json_string(value, depth=depth)
+            if cls._capped_string_has_secret(value, extra_secrets=extra_secrets):
+                return SECRET_MARKER, 1
+            return cls._scrub_plain_identities(
+                value, redactor=redactor, extra_secrets=extra_secrets
+            )
+        unwrapped = cls._scrub_quoted_json_string(
+            value, redactor=redactor, extra_secrets=extra_secrets, depth=depth
+        )
         if unwrapped is not None:
             return unwrapped
-        if (
-            OPEN_BRACE not in value
-            and COLON_CHAR not in value
-            and EQUALS_CHAR not in value
-            and BOT_SUBSTRING not in value
-        ):
-            return value, 0
-        scrubbed, count = cls._redact_literals_and_tokens(value, extra_secrets=())
-        scrubbed_pairs, pair_count = cls._redact_structured_pairs(scrubbed, depth=depth + 1)
-        return scrubbed_pairs, count + pair_count
+        return cls._scrub_free_text_core(
+            value, redactor=redactor, extra_secrets=extra_secrets, depth=depth + 1
+        )
 
     @classmethod
-    def _scrub_quoted_json_string(cls, value: str, *, depth: int) -> tuple[str, int] | None:
+    def _scrub_plain_identities(
+        cls, value: str, *, redactor: LogRedactor, extra_secrets: Sequence[str]
+    ) -> tuple[str, int]:
+        cleaned, count = cls._redact_literals_and_tokens(value, extra_secrets=extra_secrets)
+        before = sum(redactor.counts.values())
+        cleaned = redactor.redact(cleaned, level="info")
+        return cleaned, count + (sum(redactor.counts.values()) - before)
+
+    @classmethod
+    def _scrub_quoted_json_string(
+        cls,
+        value: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[str, int] | None:
         stripped = value.strip()
         if not (stripped.startswith('"') and stripped.endswith('"')):
             return None
@@ -620,19 +822,21 @@ class SupportBundle:
             return None
         if not isinstance(decoded, str):
             return None
-        scrubbed_inner, inner_count = cls._scrub_embedded_string(decoded, depth=depth + 1)
+        scrubbed_inner, inner_count = cls._scrub_string_leaf(
+            decoded, redactor=redactor, extra_secrets=extra_secrets, depth=depth + 1
+        )
         if inner_count == 0:
             return value, 0
         return json.dumps(scrubbed_inner, ensure_ascii=False), inner_count
 
     @classmethod
-    def _capped_string_has_secret(cls, value: str) -> bool:
+    def _capped_string_has_secret(cls, value: str, *, extra_secrets: Sequence[str] = ()) -> bool:
         if cls._is_redacted_atom(value):
             return False
         probe = cls._unescape_capped_probe(value)
-        if cls._has_literal_or_survivor_pattern(value) or cls._has_literal_or_survivor_pattern(
-            probe
-        ):
+        if cls._has_literal_or_survivor_pattern(
+            value, extra_secrets=extra_secrets
+        ) or cls._has_literal_or_survivor_pattern(probe, extra_secrets=extra_secrets):
             return True
         if any(cls._toml_secret_header(line) for line in probe.splitlines()):
             return True
@@ -642,12 +846,14 @@ class SupportBundle:
         )
 
     @classmethod
-    def _has_literal_or_survivor_pattern(cls, candidate: str) -> bool:
+    def _has_literal_or_survivor_pattern(
+        cls, candidate: str, *, extra_secrets: Sequence[str] = ()
+    ) -> bool:
         if any(pattern.search(candidate) for pattern in _FORBIDDEN_SURVIVORS):
             return True
         if _CAPPED_URL_USERINFO.search(candidate) is not None:
             return True
-        return cls._redact_literals_and_tokens(candidate, extra_secrets=())[1] > 0
+        return cls._redact_literals_and_tokens(candidate, extra_secrets=extra_secrets)[1] > 0
 
     @staticmethod
     def _unescape_capped_probe(raw: str) -> str:
@@ -670,99 +876,149 @@ class SupportBundle:
         return current
 
     @classmethod
-    def _redact_brace_secret_scopes(cls, text: str) -> tuple[str, int]:
-        if OPEN_BRACE not in text:
-            return text, 0
-        pieces: list[str] = []
-        cursor = 0
-        replaced = 0
-        search_pos = 0
-        while True:
-            match = _BRACE_SECRET_OPEN.search(text, search_pos)
-            if match is None:
-                break
-            key = match.group(1) or match.group(2) or match.group(3) or ""
-            brace_start = match.end() - 1
-            if not cls.secret_key_name(key):
-                search_pos = brace_start + 1
-                continue
-            scope_end = cls._find_brace_scope_end(text, brace_start)
-            scrubbed_scope, count = cls._scrub_brace_body(text[brace_start:scope_end])
-            if count > 0:
-                pieces.append(text[cursor:brace_start])
-                pieces.append(scrubbed_scope)
-                cursor = scope_end
-                replaced += count
-            search_pos = scope_end
-        if replaced == 0:
-            return text, 0
-        pieces.append(text[cursor:])
-        return "".join(pieces), replaced
+    def _dump_toml(cls, data: Mapping[str, object]) -> str:
+        chunks: list[str] = []
+        cls._emit_toml_table(data, (), chunks, is_root=True)
+        rendered = "".join(chunks).lstrip(NEWLINE_CHAR)
+        return rendered if rendered.endswith(NEWLINE_CHAR) or not rendered else f"{rendered}\n"
 
     @classmethod
-    def _find_brace_scope_end(cls, text: str, start: int) -> int:
-        depth = 0
-        quote: str | None = None
-        escaped = False
-        for idx in range(start, len(text)):
-            ch = text[idx]
-            if quote is not None:
-                quote, escaped = cls._advance_quoted_char(ch, quote, escaped)
-            elif ch in QUOTE_CHARS:
-                quote = ch
-            elif ch == OPEN_BRACE:
-                depth += 1
-            elif ch == CLOSE_BRACE:
-                depth -= 1
-                if depth == 0:
-                    return idx + 1
-        return len(text)
+    def _emit_toml_table(
+        cls,
+        table: Mapping[str, object],
+        path: tuple[str, ...],
+        chunks: list[str],
+        *,
+        is_root: bool,
+    ) -> None:
+        scalars: list[tuple[str, object]] = []
+        subtables: list[tuple[str, Mapping[str, object]]] = []
+        table_arrays: list[tuple[str, list[Mapping[str, object]]]] = []
+        for key in sorted(table.keys()):
+            val = table[key]
+            if isinstance(val, Mapping):
+                subtables.append((key, val))
+            elif cls._is_toml_table_array(val):
+                assert isinstance(val, list)
+                table_arrays.append((key, val))
+            else:
+                scalars.append((key, val))
+
+        if not is_root and (scalars or (not subtables and not table_arrays)):
+            chunks.append(f"\n[{cls._format_toml_path(path)}]\n")
+        for key, val in scalars:
+            chunks.append(f"{cls._format_toml_key(key)} = {cls._format_toml_value(val)}\n")
+        for key, sub in subtables:
+            cls._emit_toml_table(sub, (*path, key), chunks, is_root=False)
+        for key, items in table_arrays:
+            arr_path = (*path, key)
+            for item in items:
+                chunks.append(f"\n[[{cls._format_toml_path(arr_path)}]]\n")
+                cls._emit_toml_array_item(item, arr_path, chunks)
+
+    @classmethod
+    def _emit_toml_array_item(
+        cls, item: Mapping[str, object], path: tuple[str, ...], chunks: list[str]
+    ) -> None:
+        subtables: list[tuple[str, Mapping[str, object]]] = []
+        for key in sorted(item.keys()):
+            val = item[key]
+            if isinstance(val, Mapping):
+                subtables.append((key, val))
+            else:
+                chunks.append(f"{cls._format_toml_key(key)} = {cls._format_toml_value(val)}\n")
+        for key, sub in subtables:
+            cls._emit_toml_table(sub, (*path, key), chunks, is_root=False)
 
     @staticmethod
-    def _advance_quoted_char(ch: str, quote: str, escaped: bool) -> tuple[str | None, bool]:
-        if escaped:
-            return quote, False
-        if ch == BACKSLASH_CHAR:
-            return quote, True
-        if ch == quote:
-            return None, False
-        return quote, False
+    def _is_toml_table_array(val: object) -> bool:
+        return isinstance(val, list) and bool(val) and all(isinstance(x, Mapping) for x in val)
 
     @classmethod
-    def _scrub_brace_body(cls, scope: str) -> tuple[str, int]:
-        replaced = 0
+    def _format_toml_path(cls, path: Sequence[str]) -> str:
+        return ".".join(cls._format_toml_key(part) for part in path)
 
-        def replace_inner(match: re.Match[str]) -> str:
-            nonlocal replaced
-            key_token, sep, rhs = match.group(1), match.group(4), match.group(5)
-            if cls._is_redacted_atom(rhs) or rhs in YAML_BLOCK_CHOMPS:
-                return match.group(0)
-            replaced += 1
-            quote = '"' if rhs.startswith('"') else ("'" if rhs.startswith("'") else '"')
-            return f"{key_token}{sep}{quote}{SECRET_MARKER}{quote}"
-
-        return _BRACE_INNER_PAIR.sub(replace_inner, scope), replaced
+    @staticmethod
+    def _format_toml_key(key: str) -> str:
+        if _BARE_TOML_KEY.fullmatch(key):
+            return key
+        return json.dumps(key, ensure_ascii=False).replace(DEL_CHAR, DEL_ESCAPE)
 
     @classmethod
-    def _redact_toml_secret_tables(cls, text: str) -> tuple[str, int]:
-        if OPEN_BRACKET not in text:
+    def _format_toml_value(cls, val: object) -> str:
+        if isinstance(val, list):
+            return "[" + ", ".join(cls._format_toml_value(item) for item in val) + "]"
+        if isinstance(val, Mapping):
+            return cls._format_toml_inline_table(val)
+        return cls._format_toml_scalar(val)
+
+    @classmethod
+    def _format_toml_inline_table(cls, val: Mapping[object, object]) -> str:
+        if not val:
+            return "{}"
+        pairs = [
+            f"{cls._format_toml_key(str(k))} = {cls._format_toml_value(v)}"
+            for k, v in sorted(val.items(), key=lambda kv: str(kv[0]))
+        ]
+        return "{ " + ", ".join(pairs) + " }"
+
+    @staticmethod
+    def _format_toml_scalar(val: object) -> str:
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        if isinstance(val, int):
+            return str(val)
+        if isinstance(val, float):
+            return SupportBundle._format_toml_float(val)
+        if isinstance(val, str):
+            return json.dumps(val, ensure_ascii=False).replace(DEL_CHAR, DEL_ESCAPE)
+        if isinstance(val, (datetime, date, time)):
+            return val.isoformat()
+        return json.dumps(str(val), ensure_ascii=False)
+
+    @staticmethod
+    def _format_toml_float(val: float) -> str:
+        if math.isnan(val):
+            return "nan"
+        if math.isinf(val):
+            return "inf" if val > 0 else "-inf"
+        return repr(val)
+
+    @classmethod
+    def _redact_structured_pairs(cls, text: str) -> tuple[str, int]:
+        active = cls._default_redactor()
+        return cls._redact_free_text_lines(text, redactor=active, extra_secrets=(), depth=0)
+
+    @classmethod
+    def _redact_free_text_lines(
+        cls,
+        text: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[str, int]:
+        if not text:
             return text, 0
         lines = text.splitlines(keepends=True)
         out: list[str] = []
         replaced = 0
         idx = 0
         while idx < len(lines):
-            header = cls._toml_secret_header(lines[idx])
-            out.append(lines[idx])
-            idx += 1
-            if not header:
-                continue
-            end_idx = cls._toml_section_end(lines, idx)
-            section_text = "".join(lines[idx:end_idx])
-            scrubbed, count = cls._scrub_toml_assignments(section_text)
-            out.append(scrubbed)
+            if cls._toml_secret_header(lines[idx]):
+                idx, chunk, count = cls._consume_toml_secret_section(lines, idx)
+            elif (yaml_indent := cls._yaml_secret_heading_indent(lines[idx])) is not None:
+                idx, chunk, count = cls._consume_yaml_secret_block(lines, idx, yaml_indent)
+            else:
+                idx, chunk, count = cls._scrub_line_with_continuations(
+                    lines,
+                    idx,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=depth,
+                )
+            out.append(chunk)
             replaced += count
-            idx = end_idx
         return ("".join(out) if replaced > 0 else text), replaced
 
     @classmethod
@@ -778,80 +1034,86 @@ class SupportBundle:
         return False
 
     @classmethod
-    def _toml_section_end(cls, lines: Sequence[str], start: int) -> int:
-        idx = start
-        in_triple: str | None = None
+    def _consume_toml_secret_section(
+        cls, lines: Sequence[str], header_idx: int
+    ) -> tuple[int, str, int]:
+        out: list[str] = [lines[header_idx]]
+        replaced = 0
+        idx = header_idx + 1
         while idx < len(lines):
             stripped = lines[idx].strip()
-            if in_triple is not None:
-                if in_triple in stripped:
-                    in_triple = None
-                idx += 1
-                continue
             if not stripped or stripped.startswith("#"):
+                out.append(lines[idx])
                 idx += 1
                 continue
-            if _TOML_HEADER.match(stripped):
+            if _TOML_HEADER.match(stripped) or EQUALS_CHAR not in stripped:
                 break
-            if EQUALS_CHAR not in stripped:
-                break
-            for delim in ('"""', "'''"):
-                if stripped.count(delim) == 1:
-                    in_triple = delim
-            idx += 1
-        return idx
+            idx, scrubbed_entry, count = cls._scrub_toml_section_entry(lines, idx)
+            out.append(scrubbed_entry)
+            replaced += count
+        return idx, "".join(out), replaced
 
     @classmethod
-    def _scrub_toml_assignments(cls, section_text: str) -> tuple[str, int]:
-        replaced = 0
-
-        def replace_entry(match: re.Match[str]) -> str:
-            nonlocal replaced
-            prefix, rhs = match.group(1), match.group(2)
-            if cls._is_redacted_atom(rhs):
-                return match.group(0)
-            replaced += 1
-            return f'{prefix}"{SECRET_MARKER}"'
-
-        return _TOML_KEY_VALUE.sub(replace_entry, section_text), replaced
+    def _scrub_toml_section_entry(
+        cls, lines: Sequence[str], start_idx: int
+    ) -> tuple[int, str, int]:
+        line = lines[start_idx]
+        ending = line[len(line.rstrip("\r\n")) :]
+        body = line[: len(line) - len(ending)]
+        match = _TOML_LINE_PREFIX.match(body)
+        if match is None:
+            return start_idx + 1, line, 0
+        prefix, rhs = match.group(1), match.group(2)
+        depth, triple, _ = cls._advance_delim_state(rhs, 0, None, stop_on_zero=False)
+        end_idx = start_idx + 1
+        if depth == 0 and triple is None and cls._is_already_redacted_rhs(rhs):
+            return end_idx, line, 0
+        while end_idx < len(lines) and (depth > 0 or triple is not None):
+            cont_body = lines[end_idx].rstrip("\r\n")
+            depth, triple, _ = cls._advance_delim_state(
+                cont_body, depth, triple, stop_on_zero=False
+            )
+            ending = lines[end_idx][len(cont_body) :]
+            end_idx += 1
+        return end_idx, f'{prefix}"{SECRET_MARKER}"{ending or NEWLINE_CHAR}', 1
 
     @classmethod
-    def _redact_yaml_secret_blocks(cls, text: str) -> tuple[str, int]:
-        if COLON_CHAR not in text:
-            return text, 0
-        lines = text.splitlines(keepends=True)
-        out: list[str] = []
-        base_indent: int | None = None
+    def _yaml_secret_heading_indent(cls, line: str) -> int | None:
+        body = line.rstrip("\r\n")
+        match = _YAML_BLOCK_HEADING.match(body)
+        if match is None:
+            return None
+        key = match.group(2) or match.group(3) or match.group(4) or ""
+        return len(match.group(1)) if cls.secret_key_name(key) else None
+
+    @classmethod
+    def _consume_yaml_secret_block(
+        cls, lines: Sequence[str], heading_idx: int, base_indent: int
+    ) -> tuple[int, str, int]:
+        out: list[str] = [lines[heading_idx]]
         replaced = 0
-        for line in lines:
-            body = line.rstrip("\r\n")
+        idx = heading_idx + 1
+        while idx < len(lines):
+            body = lines[idx].rstrip("\r\n")
             stripped = body.lstrip(" ")
             if not stripped or stripped.startswith("#"):
-                out.append(line)
+                out.append(lines[idx])
+                idx += 1
                 continue
             indent = len(body) - len(stripped)
-            if base_indent is not None and cls._stays_in_yaml_block(stripped, indent, base_indent):
-                scrubbed_line, count = cls._scrub_yaml_secret_line(line)
-                out.append(scrubbed_line)
-                replaced += count
-                continue
-            base_indent = indent if cls._yaml_secret_heading(body) else None
-            out.append(line)
-        return ("".join(out) if replaced > 0 else text), replaced
+            if not cls._stays_in_yaml_block(stripped, indent, base_indent):
+                break
+            scrubbed_line, count = cls._scrub_yaml_secret_line(lines[idx])
+            out.append(scrubbed_line)
+            replaced += count
+            idx += 1
+        return idx, "".join(out), replaced
 
     @staticmethod
     def _stays_in_yaml_block(stripped: str, indent: int, base_indent: int) -> bool:
         if indent > base_indent:
             return True
         return indent == base_indent and (stripped == YAML_DASH_ITEM or stripped.startswith("- "))
-
-    @classmethod
-    def _yaml_secret_heading(cls, body: str) -> bool:
-        match = _YAML_BLOCK_HEADING.match(body)
-        if match is None:
-            return False
-        key = match.group(2) or match.group(3) or match.group(4) or ""
-        return cls.secret_key_name(key)
 
     @classmethod
     def _scrub_yaml_secret_line(cls, line: str) -> tuple[str, int]:
@@ -880,115 +1142,211 @@ class SupportBundle:
         return "", stripped, False
 
     @classmethod
-    def _redact_quoted_pairs(cls, text: str) -> tuple[str, int]:
-        replaced = 0
+    def _scrub_line_with_continuations(
+        cls,
+        lines: Sequence[str],
+        start_idx: int,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[int, str, int]:
+        line = lines[start_idx]
+        ending = line[len(line.rstrip("\r\n")) :]
+        body = line[: len(line) - len(ending)]
+        prefix_done, tail, json_count = cls._scrub_inline_json_spans(
+            body, redactor=redactor, extra_secrets=extra_secrets, depth=depth
+        )
+        trigger = cls._find_line_secret_trigger(tail)
+        if trigger is None:
+            rebuilt = f"{prefix_done}{tail}{ending}"
+            return start_idx + 1, (rebuilt if json_count > 0 else line), json_count
 
-        def replace_quoted(match: re.Match[str], quote_char: str) -> str:
-            nonlocal replaced
-            key, sep, rhs = match.group(1), match.group(2), match.group(3)
-            if (
-                not cls.secret_key_name(key)
-                or cls._is_redacted_atom(rhs)
-                or cls._allows_numeric_count(key, rhs)
-            ):
-                return match.group(0)
-            replaced += 1
-            return f"{quote_char}{key}{quote_char}{sep}{quote_char}{SECRET_MARKER}{quote_char}"
+        cut_pos, close_char, open_depth, open_triple = trigger
+        kept_head = f"{prefix_done}{tail[:cut_pos]}"
+        if open_depth == 0 and open_triple is None:
+            return start_idx + 1, f"{kept_head}{SECRET_MARKER}{close_char}{ending}", json_count + 1
 
-        out = _JSON_QUOTED_PAIR.sub(lambda m: replace_quoted(m, '"'), text)
-        out = _SINGLE_QUOTED_PAIR.sub(lambda m: replace_quoted(m, "'"), out)
-        return out, replaced
+        next_idx, closing_tail, final_ending, extra_count = cls._consume_open_container(
+            lines,
+            start_idx + 1,
+            delim_state=(open_depth, open_triple),
+            redactor=redactor,
+            extra_secrets=extra_secrets,
+            depth=depth,
+        )
+        effective_ending = final_ending if final_ending else ending
+        return (
+            next_idx,
+            f"{kept_head}{SECRET_MARKER}{close_char}{closing_tail}{effective_ending}",
+            json_count + 1 + extra_count,
+        )
 
     @classmethod
-    def _redact_containers_and_wrappers(cls, text: str) -> tuple[str, int]:
+    def _scrub_inline_json_spans(
+        cls,
+        body: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[str, str, int]:
+        if OPEN_BRACE not in body:
+            return "", body, 0
+        decoder = json.JSONDecoder(object_pairs_hook=tuple)
+        done_parts: list[str] = []
+        cursor = 0
         replaced = 0
-
-        def replace_some(match: re.Match[str]) -> str:
-            nonlocal replaced
-            key, prefix, inner, suffix = (
-                match.group(1),
-                match.group(2),
-                match.group(3),
-                match.group(4),
+        pos = body.find(OPEN_BRACE)
+        while pos != -1:
+            segment_before = body[cursor:pos]
+            if cls._find_line_secret_trigger(segment_before) is not None:
+                return "".join(done_parts), body[cursor:], replaced
+            try:
+                parsed, end = decoder.raw_decode(body, pos)
+            except json.JSONDecodeError:
+                pos = body.find(OPEN_BRACE, pos + 1)
+                continue
+            scrubbed_obj, count = cls._scrub_structured_value(
+                parsed,
+                under_secret=False,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=False,
             )
-            if (
-                not cls.secret_key_name(key)
-                or cls._is_redacted_atom(inner)
-                or cls._allows_numeric_count(key, inner)
-            ):
-                return match.group(0)
-            replaced += 1
-            quote = "'" if inner.startswith("'") else '"'
-            return f"{key}{prefix}{quote}{SECRET_MARKER}{quote}{suffix}"
-
-        def replace_container(match: re.Match[str]) -> str:
-            nonlocal replaced
-            key, sep, container = match.group(1), match.group(2), match.group(3)
-            stripped_container = container.strip()
-            if (
-                stripped_container in REDACTION_BRACKET_MARKERS
-                or not cls.secret_key_name(key)
-                or cls._is_redacted_atom(stripped_container)
-            ):
-                return match.group(0)
-            inner = stripped_container[1:-1].strip()
-            if not inner or cls._is_redacted_atom(inner):
-                return match.group(0)
-            replaced += 1
-            return f'{key}{sep}["{SECRET_MARKER}"]'
-
-        out = _RUST_DEBUG_SOME.sub(replace_some, text)
-        out = _INLINE_CONTAINER_PAIR.sub(replace_container, out)
-        return out, replaced
+            done_parts.append(segment_before)
+            done_parts.append(
+                json.dumps(scrubbed_obj, ensure_ascii=False) if count > 0 else body[pos:end]
+            )
+            replaced += count
+            cursor = end
+            pos = body.find(OPEN_BRACE, cursor)
+        return "".join(done_parts), body[cursor:], replaced
 
     @classmethod
-    def _redact_inline_pairs(cls, text: str) -> tuple[str, int]:
-        replaced = 0
+    def _find_line_secret_trigger(cls, segment: str) -> tuple[int, str, int, str | None] | None:
+        for match in _LINE_SECRET_TRIGGER.finditer(segment):
+            key, sep = cls._extract_trigger_key_and_sep(match)
+            if not cls.secret_key_name(key):
+                continue
+            rest = segment[match.end() :]
+            if cls._allows_numeric_count_prefix(key, sep, rest):
+                continue
+            if cls._is_already_redacted_rhs(rest):
+                continue
+            close_char = (
+                CLOSE_PAREN
+                if sep.endswith(OPEN_PAREN)
+                else (CLOSE_BRACKET if sep.endswith(OPEN_BRACKET) else "")
+            )
+            init_depth = 1 if close_char else 0
+            open_depth, open_triple, _ = cls._advance_delim_state(
+                rest, init_depth, None, stop_on_zero=False
+            )
+            return match.end(), close_char, open_depth, open_triple
+        return None
 
-        def replace_flag(match: re.Match[str]) -> str:
-            nonlocal replaced
-            flag, sep, rhs = match.group(1), match.group(2), match.group(3)
-            if (
-                rhs.startswith("-")
-                or not cls.secret_key_name(flag)
-                or cls._is_redacted_atom(rhs)
-                or cls._allows_numeric_count(flag, rhs)
-            ):
-                return match.group(0)
-            replaced += 1
-            quote = '"' if rhs.startswith('"') else ("'" if rhs.startswith("'") else "")
-            return f"{flag}{sep}{quote}{SECRET_MARKER}{quote}"
+    @staticmethod
+    def _extract_trigger_key_and_sep(match: re.Match[str]) -> tuple[str, str]:
+        if match.group(1) is not None:
+            return match.group(1), match.group(2) or ""
+        if match.group(3) is not None:
+            return match.group(3), match.group(4) or ""
+        return match.group(5) or "", match.group(6) or ""
 
-        def replace_assign(match: re.Match[str]) -> str:
-            nonlocal replaced
-            key, sep, rhs = match.group(1), match.group(2), match.group(3)
-            if (
-                not cls.secret_key_name(key)
-                or cls._is_redacted_atom(rhs)
-                or cls._allows_numeric_count(key, rhs)
-                or rhs in YAML_BLOCK_CHOMPS
-            ):
-                return match.group(0)
-            replaced += 1
-            quote = '"' if rhs.startswith('"') else ("'" if rhs.startswith("'") else "")
-            return f"{key}{sep}{quote}{SECRET_MARKER}{quote}"
+    @classmethod
+    def _consume_open_container(
+        cls,
+        lines: Sequence[str],
+        idx: int,
+        *,
+        delim_state: tuple[int, str | None],
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[int, str, str, int]:
+        cur_depth, cur_triple = delim_state
+        last_ending = ""
+        while idx < len(lines) and (cur_depth > 0 or cur_triple is not None):
+            line = lines[idx]
+            last_ending = line[len(line.rstrip("\r\n")) :]
+            body = line[: len(line) - len(last_ending)]
+            cur_depth, cur_triple, closed_at = cls._advance_delim_state(
+                body, cur_depth, cur_triple, stop_on_zero=True
+            )
+            idx += 1
+            if closed_at is not None:
+                rem = body[closed_at:]
+                if not rem.strip():
+                    return idx, "", last_ending, 0
+                _, scrubbed_rem, rem_count = cls._scrub_line_with_continuations(
+                    [rem],
+                    0,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=depth,
+                )
+                return idx, scrubbed_rem, last_ending, rem_count
+        return idx, "", last_ending, 0
 
-        def replace_query(match: re.Match[str]) -> str:
-            nonlocal replaced
-            prefix, key, rhs = match.group(1), match.group(2), match.group(3)
-            if (
-                not cls.secret_key_name(key)
-                or cls._is_redacted_atom(rhs)
-                or cls._allows_numeric_count(key, rhs)
-            ):
-                return match.group(0)
-            replaced += 1
-            return f"{prefix}{key}={SECRET_MARKER}"
+    @classmethod
+    def _advance_delim_state(
+        cls,
+        segment: str,
+        depth: int,
+        triple: str | None,
+        *,
+        stop_on_zero: bool,
+    ) -> tuple[int, str | None, int | None]:
+        cur_depth = depth
+        cur_triple = triple
+        quote: str | None = None
+        idx = 0
+        length = len(segment)
+        while idx < length:
+            if cur_triple is not None:
+                pos = segment.find(cur_triple, idx)
+                if pos == -1:
+                    return cur_depth, cur_triple, None
+                idx = pos + TRIPLE_QUOTE_LEN
+                cur_triple = None
+                if stop_on_zero and cur_depth == 0:
+                    return 0, None, idx
+                continue
+            if quote is not None:
+                idx, quote = cls._step_single_line_quote(segment, idx, quote)
+                continue
+            cur_depth, cur_triple, quote, step = cls._step_unquoted_delim(segment, idx, cur_depth)
+            idx += step
+            if stop_on_zero and cur_depth == 0 and cur_triple is None:
+                return 0, None, idx
+        return cur_depth, cur_triple, None
 
-        out = _CLI_FLAG.sub(replace_flag, text)
-        out = _ASSIGNMENT.sub(replace_assign, out)
-        out = _QUERY_SECRET.sub(replace_query, out)
-        return out, replaced
+    @staticmethod
+    def _step_single_line_quote(segment: str, idx: int, quote: str) -> tuple[int, str | None]:
+        ch = segment[idx]
+        if ch == BACKSLASH_CHAR:
+            return idx + JSON_INDENT, quote
+        if ch == quote:
+            return idx + 1, None
+        return idx + 1, quote
+
+    @staticmethod
+    def _step_unquoted_delim(
+        segment: str, idx: int, cur_depth: int
+    ) -> tuple[int, str | None, str | None, int]:
+        for delim in TRIPLE_QUOTES:
+            if segment.startswith(delim, idx):
+                return cur_depth, delim, None, TRIPLE_QUOTE_LEN
+        ch = segment[idx]
+        if ch in QUOTE_CHARS:
+            return cur_depth, None, ch, 1
+        if ch in OPEN_DELIMS:
+            return cur_depth + 1, None, None, 1
+        if ch in CLOSE_DELIMS:
+            return max(0, cur_depth - 1), None, None, 1
+        return cur_depth, None, None, 1
 
     @classmethod
     def verify_clean(cls, text: str, *, extra_secrets: Sequence[str] = ()) -> None:
@@ -1004,13 +1362,35 @@ class SupportBundle:
         if NUL_CHAR in text:
             raise SupportBundleError("NUL byte detected in scrubbed bundle entry.")
         for literal in extra_secrets:
-            if len(literal) >= MIN_LITERAL_SECRET_LEN and literal in text:
+            if (
+                len(literal) >= MIN_LITERAL_SECRET_LEN
+                and literal not in REDACTED_MARKERS
+                and literal in text
+            ):
                 raise SupportBundleError("Known secret survived support bundle redaction.")
         for pattern in _FORBIDDEN_SURVIVORS:
             if pattern.search(text):
                 raise SupportBundleError("Secret pattern survived support bundle redaction.")
-        _, pending_structured = cls._redact_structured_pairs(text)
-        if pending_structured > 0:
+        active = cls._default_redactor()
+        whole_json_ok, whole_json = cls._decode_whole_json_container(text)
+        if whole_json_ok:
+            _, pending_json = cls._scrub_structured_value(
+                whole_json,
+                under_secret=False,
+                redactor=active,
+                extra_secrets=extra_secrets,
+                depth=0,
+                preserve_tables=False,
+            )
+            if pending_json > 0:
+                raise SupportBundleError(
+                    "Structured secret value survived support bundle redaction."
+                )
+            return
+        _, pending_lines = cls._redact_free_text_lines(
+            text, redactor=active, extra_secrets=extra_secrets, depth=0
+        )
+        if pending_lines > 0:
             raise SupportBundleError("Structured secret value survived support bundle redaction.")
 
     @classmethod
@@ -1050,12 +1430,13 @@ class SupportBundle:
         if not members or len(members) > MAX_ARCHIVE_ENTRIES:
             raise SupportBundleError("Support bundle member count out of bounds.")
         total = 0
+        active = cls._default_redactor()
         for member in members:
             cls._verify_member_header(member)
             if member.size < 0 or member.size > MAX_MEMBER_BYTES:
                 raise SupportBundleError("Support bundle member size exceeds cap.")
             total += member.size
-            if total > MAX_TOTAL_RAW_BYTES * 2:
+            if total > MAX_TOTAL_RAW_BYTES * JSON_INDENT:
                 raise SupportBundleError("Support bundle uncompressed size exceeds cap.")
             extracted = archive.extractfile(member)
             if extracted is None:
@@ -1064,8 +1445,53 @@ class SupportBundle:
             if len(raw_member) > MAX_MEMBER_BYTES or len(raw_member) != member.size:
                 raise SupportBundleError("Support bundle member size exceeds cap.")
             text = raw_member.decode("utf-8")
+            cls._verify_member_grammar(
+                member.name, text, redactor=active, extra_secrets=extra_secrets
+            )
             cls.verify_clean(text, extra_secrets=extra_secrets)
         return len(members)
+
+    @classmethod
+    def _verify_member_grammar(
+        cls,
+        member_name: str,
+        text: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+    ) -> None:
+        if text.strip() == SECRET_MARKER:
+            return
+        lower_name = member_name.lower()
+        if lower_name.endswith(TOML_SUFFIX):
+            try:
+                parsed_toml = tomllib.loads(text)
+            except tomllib.TOMLDecodeError as exc:
+                raise SupportBundleError("TOML bundle member failed grammar verification.") from exc
+            _, pending = cls._scrub_structured_mapping(
+                tuple(parsed_toml.items()),
+                under_secret=False,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=0,
+                preserve_tables=True,
+            )
+            if pending > 0:
+                raise SupportBundleError("Secret survived in TOML bundle member.")
+        elif lower_name.endswith(JSON_SUFFIX):
+            ok, parsed_json = cls._decode_whole_json(text)
+            if not ok:
+                raise SupportBundleError("JSON bundle member failed grammar verification.")
+            _, pending = cls._scrub_structured_value(
+                parsed_json,
+                under_secret=False,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=0,
+                preserve_tables=False,
+            )
+            if pending > 0:
+                raise SupportBundleError("Secret survived in JSON bundle member.")
 
     @classmethod
     def _verify_member_header(cls, member: tarfile.TarInfo) -> None:
@@ -1073,6 +1499,7 @@ class SupportBundle:
         if (
             not member.isfile()
             or not parts
+            or BACKSLASH_CHAR in member.name
             or member.name.startswith("/")
             or PARENT_DIR_PART in parts
             or member.uid != 0
@@ -1146,7 +1573,7 @@ class SupportBundle:
             destination.unlink(missing_ok=True)
             raise
 
-        safe_node = re.sub(r"[^A-Za-z0-9._-]", "_", own_node)[:64] or "node"
+        safe_node = re.sub(r"[^A-Za-z0-9._-]", "_", own_node)[:SAFE_NODE_MAX_CHARS] or "node"
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         return {
             "node": own_node,
@@ -1157,13 +1584,11 @@ class SupportBundle:
             "redactedCount": redacted_count,
         }
 
-    @staticmethod
-    def _read_node_id(base_home: Path) -> str:
+    @classmethod
+    def _read_node_id(cls, base_home: Path) -> str:
         path = base_home / ".config" / "dreamference" / "node-id"
-        try:
-            return path.read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
+        raw = cls._tail_utf8_if_safe(path, SAFE_NODE_MAX_CHARS * MIN_LITERAL_SECRET_LEN)
+        return raw.strip() if raw is not None else ""
 
     @classmethod
     def _collect_entries(
@@ -1178,36 +1603,42 @@ class SupportBundle:
         entries: list[tuple[str, str]] = []
         redacted_total = 0
 
-        versions_raw = (
-            json.dumps(cls._collect_versions(node_id, base_home), indent=2, sort_keys=True) + "\n"
-        )
-        versions_clean, count = cls.redact_text(
+        versions_raw = json.dumps(cls._collect_versions(node_id, base_home), sort_keys=True)
+        versions_clean, count = cls.scrub_json_text(
             versions_raw, redactor=redactor, extra_secrets=extra_secrets
         )
         entries.append(("versions.json", versions_clean))
         redacted_total += count
 
-        checks_raw = json.dumps(cls._collect_host_checks(), indent=2, sort_keys=True) + "\n"
-        checks_clean, count = cls.redact_text(
+        checks_raw = json.dumps(cls._collect_host_checks(), sort_keys=True)
+        checks_clean, count = cls.scrub_json_text(
             checks_raw, redactor=redactor, extra_secrets=extra_secrets
         )
         entries.append(("host-checks.json", checks_clean))
         redacted_total += count
 
-        for rel_name, cfg_path in (
-            ("config/config.toml", base_home / ".config" / "dreamference" / "config.toml"),
-            (
-                "config/node-advertise.json",
-                base_home / ".config" / "dreamference" / "node-advertise.json",
-            ),
-        ):
-            raw_cfg = cls._tail_utf8_if_safe(cfg_path, MAX_FILE_BYTES)
-            if raw_cfg is not None:
-                scrubbed, count = cls.redact_text(
-                    raw_cfg, redactor=redactor, extra_secrets=extra_secrets
-                )
-                entries.append((rel_name, scrubbed))
-                redacted_total += count
+        cfg_dir = base_home / ".config" / "dreamference"
+        toml_entry = cls._collect_grammar_file(
+            cfg_dir / "config.toml",
+            MAX_FILE_BYTES,
+            is_toml=True,
+            redactor=redactor,
+            extra_secrets=extra_secrets,
+        )
+        if toml_entry is not None:
+            entries.append(("config/config.toml", toml_entry[0]))
+            redacted_total += toml_entry[1]
+
+        adv_entry = cls._collect_grammar_file(
+            cfg_dir / "node-advertise.json",
+            MAX_FILE_BYTES,
+            is_toml=False,
+            redactor=redactor,
+            extra_secrets=extra_secrets,
+        )
+        if adv_entry is not None:
+            entries.append(("config/node-advertise.json", adv_entry[0]))
+            redacted_total += adv_entry[1]
 
         log_entries, log_redacted = cls._collect_logs(
             base_home,
@@ -1218,6 +1649,32 @@ class SupportBundle:
         entries.extend(log_entries)
         redacted_total += log_redacted
         return entries, redacted_total
+
+    @classmethod
+    def _collect_grammar_file(
+        cls,
+        path: Path,
+        max_bytes: int,
+        *,
+        is_toml: bool,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+    ) -> tuple[str, int] | None:
+        loaded = cls._read_tail_bytes(path, max_bytes)
+        if loaded is None:
+            return None
+        raw_bytes, truncated = loaded
+        if NUL_BYTE in raw_bytes or not raw_bytes.strip():
+            return None
+        if truncated:
+            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 1, extra_secrets=extra_secrets)
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 1, extra_secrets=extra_secrets)
+        if is_toml:
+            return cls.scrub_toml_text(text, redactor=redactor, extra_secrets=extra_secrets)
+        return cls.scrub_json_text(text, redactor=redactor, extra_secrets=extra_secrets)
 
     @classmethod
     def _collect_versions(cls, node_id: str, base_home: Path) -> dict[str, object]:
@@ -1256,7 +1713,9 @@ class SupportBundle:
         except (OSError, subprocess.SubprocessError):
             return "present"
         first = (completed.stdout or completed.stderr or "").strip().splitlines()
-        return first[0][:120] if first and completed.returncode == 0 else "present"
+        return (
+            first[0][:MAX_VERSION_LINE_CHARS] if first and completed.returncode == 0 else "present"
+        )
 
     @staticmethod
     def _collect_host_checks() -> Mapping[str, object]:
@@ -1287,22 +1746,57 @@ class SupportBundle:
 
         for prefix, root in roots:
             for file_path, arc_rel in cls._iter_safe_log_files(root, excluded):
-                if len(collected) >= MAX_ARCHIVE_ENTRIES - 4 or budget >= MAX_TOTAL_RAW_BYTES:
+                if (
+                    len(collected) >= MAX_ARCHIVE_ENTRIES - RESERVED_HEADER_ENTRIES
+                    or budget >= MAX_TOTAL_RAW_BYTES
+                ):
                     return collected, redacted
                 cap = min(MAX_FILE_BYTES, MAX_TOTAL_RAW_BYTES - budget)
-                raw = cls._tail_utf8_if_safe(file_path, cap)
-                if raw is None or not raw.strip():
-                    continue
-                budget += len(raw.encode("utf-8"))
-                scrubbed, count = cls.redact_text(
-                    raw, redactor=redactor, extra_secrets=extra_secrets
+                entry = cls._collect_single_log(
+                    file_path,
+                    cap,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
                 )
-                scrubbed = cls._trim_to_member_cap(scrubbed)
-                if not scrubbed.strip():
+                if entry is None:
                     continue
+                scrubbed, count, raw_used = entry
+                budget += raw_used
                 collected.append((f"logs/{prefix}/{arc_rel}", scrubbed))
                 redacted += count
         return collected, redacted
+
+    @classmethod
+    def _collect_single_log(
+        cls,
+        file_path: Path,
+        cap: int,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+    ) -> tuple[str, int, int] | None:
+        if file_path.suffix.lower() == JSON_SUFFIX:
+            json_entry = cls._collect_grammar_file(
+                file_path,
+                cap,
+                is_toml=False,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+            )
+            if json_entry is None:
+                return None
+            scrubbed, count = json_entry
+            return scrubbed, count, len(scrubbed.encode("utf-8"))
+
+        raw = cls._tail_utf8_if_safe(file_path, cap)
+        if raw is None or not raw.strip():
+            return None
+        raw_used = len(raw.encode("utf-8"))
+        scrubbed, count = cls.redact_text(raw, redactor=redactor, extra_secrets=extra_secrets)
+        scrubbed = cls._trim_to_member_cap(scrubbed)
+        if not scrubbed.strip():
+            return None
+        return scrubbed, count, raw_used
 
     @classmethod
     def _iter_safe_log_files(cls, root: Path, excluded: Path) -> list[tuple[Path, str]]:
@@ -1420,7 +1914,7 @@ class SupportBundle:
             chunks: list[bytes] = []
             remaining = max_bytes + 1
             while remaining > 0:
-                piece = os.read(fd, min(65536, remaining))
+                piece = os.read(fd, min(READ_CHUNK_BYTES, remaining))
                 if not piece:
                     break
                 chunks.append(piece)

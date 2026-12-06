@@ -7,6 +7,7 @@ import io
 import json
 import subprocess
 import tarfile
+import tomllib
 from pathlib import Path
 from typing import Final
 
@@ -84,6 +85,19 @@ PLANTED_SECRETS: Final[tuple[str, ...]] = (
     "SampleTomlPaddedAuthTableTok998877",
     "SampleTomlPaddedDottedSecretsTok998877",
     "SampleFourLevelEscapedJsonTok99887766",
+    "SampleS1ParenSuffixTok998877",
+    "SampleS1IndexSuffixTok998877",
+    "SampleS2TomlMultilineApiKey998877",
+    "SampleS2TomlAdminTokens998877",
+    "SampleO4TomlQuotedDotted998877",
+    "SampleS2WholeJsonArrayTok998877",
+    "SampleS2BrokenJsonFileTok998877",
+    "SampleS2LogMultilineListTok998877",
+    "SampleS2PrettyFragmentTok998877",
+    "SampleO3RustOkTok998877",
+    "SampleO3ApiKeyWrapTok998877",
+    "SampleO3BoxNewTok998877",
+    "SampleO3VecMacroTok998877",
 )
 OVERSIZED_TAIL_SENTINEL: Final[str] = "OVERSIZED_LOG_TAIL_SENTINEL_OK"
 
@@ -135,10 +149,14 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         'value = "SampleTomlMarkerSecretTableTok998877"\n'
         "\n[key]\n"
         'path = "SampleTomlMarkerKeyTableTok998877"\n'
-        "\n[ auth ]\n"
+        "\n[ credentials ]\n"
         'value = "SampleTomlPaddedAuthTableTok998877"\n'
         "\n[ server . secrets ]\n"
-        'v = "SampleTomlPaddedDottedSecretsTok998877"\n',
+        'v = "SampleTomlPaddedDottedSecretsTok998877"\n'
+        "\n[server]\n"
+        'api_keys = [\n  "SampleS2TomlMultilineApiKey998877",\n]\n'
+        'admin_tokens = [\n  "SampleS2TomlAdminTokens998877",\n]\n'
+        '"auth".value = "SampleO4TomlQuotedDotted998877"\n',
         encoding="utf-8",
     )
 
@@ -208,6 +226,13 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         )
         + "\n"
         + 'Config { token: Some("SampleRustOptionSomeTok99887766"), session_count: Some(3) }\n'
+        + "clientSecret=SampleS1ParenSuffixTok998877(x)\n"
+        + "sessionToken: SampleS1IndexSuffixTok998877[0]\n"
+        + 'tokens = [\n  "SampleS2LogMultilineListTok998877",\n]\n'
+        + 'token: Ok("SampleO3RustOkTok998877")\n'
+        + 'api_key: ApiKey("SampleO3ApiKeyWrapTok998877")\n'
+        + 'token: Box::new("SampleO3BoxNewTok998877")\n'
+        + 'token = vec!["SampleO3VecMacroTok998877"]\n'
         + "raw_forge=SampleForgeMirrorSecret998877\n"
         "-----BEGIN RSA PRIVATE KEY-----\n"
         "SamplePrivateRsaBodyLine9988776655\n"
@@ -218,6 +243,18 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         encoding="utf-8",
     )
     _write_oversized_mid_secret_log(state_logs / "oversized.log")
+    (state_logs / "service-status.json").write_text(
+        '{\n  "api_keys": [\n    "SampleS2WholeJsonArrayTok998877"\n  ],\n  "session_count": 6\n}\n',
+        encoding="utf-8",
+    )
+    (state_logs / "broken-status.json").write_text(
+        '{\n  "tokens": [\n    "SampleS2BrokenJsonFileTok998877"\n',
+        encoding="utf-8",
+    )
+    (state_logs / "pretty-cut.log").write_text(
+        '"tokens": [\n  "SampleS2PrettyFragmentTok998877"\n',
+        encoding="utf-8",
+    )
 
     # Prohibited files that must never enter the archive at all.
     (state_root / "admin-keys.json").write_text(
@@ -292,6 +329,9 @@ def _assert_archive_scrubbed_and_anonymous(
         assert "config/config.toml" in names
         assert "logs/state/logs/server.log" in names
         assert "logs/state/logs/oversized.log" in names
+        assert "logs/state/logs/service-status.json" in names
+        assert "logs/state/logs/broken-status.json" in names
+        assert "logs/state/logs/pretty-cut.log" in names
         for forbidden_file in (
             "id_ed25519",
             "server.key",
@@ -319,7 +359,7 @@ def _assert_archive_scrubbed_and_anonymous(
     assert OVERSIZED_TAIL_SENTINEL in joined_archive
     assert "session_count = 4" in joined_archive
     assert "sessions_in_use = 2" in joined_archive
-    assert 'Config { token: Some("[secret]"), session_count: Some(3) }' in joined_archive
+    assert "Config { token: [secret]" in joined_archive
     SupportBundle.verify_archive(archive_path)
     for forbidden_marker in (
         "UNTOUCHED_SSH_KEY_FILE",
@@ -740,12 +780,16 @@ def test_t37_build_for_job_scrubs_marker_and_padded_toml_secret_tables(
         "SampleE2ETomlKeyTableTok2",
         "SampleE2ETomlPaddedAuthTok3",
         "SampleE2ETomlPaddedServerSecretsTok4",
+        "SampleE2ETomlS2AdminTokensTok5",
+        "SampleE2ETomlO4QuotedDottedTok6",
     )
     (cfg_dir / "config.toml").write_text(
         f'[secret]\nvalue = "{planted_toml_tokens[0]}"\n\n'
         f'[key]\npath = "{planted_toml_tokens[1]}"\n\n'
         f'[ auth ]\nvalue = "{planted_toml_tokens[2]}"\n\n'
-        f'[ server . secrets ]\nv = "{planted_toml_tokens[3]}"\n',
+        f'[ server . secrets ]\nv = "{planted_toml_tokens[3]}"\n\n'
+        f'[server]\nadmin_tokens = [\n  "{planted_toml_tokens[4]}",\n]\n'
+        f'"auth".value = "{planted_toml_tokens[5]}"\n',
         encoding="utf-8",
     )
 
@@ -759,73 +803,184 @@ def test_t37_build_for_job_scrubs_marker_and_padded_toml_secret_tables(
         assert extracted is not None
         scrubbed_toml = extracted.read().decode("utf-8")
 
+    parsed_scrubbed = tomllib.loads(scrubbed_toml)
+    assert parsed_scrubbed["server"]["admin_tokens"] == ["[secret]"]
     for tok in planted_toml_tokens:
         assert tok not in scrubbed_toml
 
+    # Unparseable config.toml ships as a single [secret] line and never leaks raw text.
+    (cfg_dir / "config.toml").write_text(
+        'broken = [\n  "SampleBrokenTomlSecretTok9988"\n', encoding="utf-8"
+    )
+    broken_out = tmp_path / "out" / "broken-bundle.tar.gz"
+    SupportBundle.build_for_job(broken_out, expected_node=NODE_A, home=node_home)
+    SupportBundle.verify_archive(broken_out)
+    with tarfile.open(broken_out, mode="r:gz") as archive:
+        broken_member = archive.extractfile("config/config.toml")
+        assert broken_member is not None
+        assert broken_member.read().decode("utf-8") == "[secret]\n"
 
-def test_t37_r3_n1_n2_redact_text_idempotence_and_unmangled_some() -> None:
-    """R3/N1/N2: TOML marker/padded headers, 4+-level escaped JSON, and `Some(...)` converge."""
-    deep_four = json.dumps(
-        {
-            "msg": json.dumps(
-                {"msg": json.dumps({"msg": json.dumps({"token": "SampleDeep4JsonTok9988"})})}
-            )
-        }
+    # Tampered archive with unredacted S2 TOML or broken JSON is rejected by verify_archive.
+    tampered_toml = tmp_path / "tampered-toml.tar.gz"
+    _build_single_member_archive(
+        tampered_toml, "config/config.toml", '[server]\napi_keys = [\n  "UnredactedS2Toml",\n]\n'
     )
-    deep_five = json.dumps(
-        {
-            "msg": json.dumps(
-                {
-                    "msg": json.dumps(
-                        {
-                            "msg": json.dumps(
-                                {"msg": json.dumps({"token": "SampleDeep5JsonTok9988"})}
-                            )
-                        }
-                    )
-                }
-            )
-        }
+    with pytest.raises(SupportBundleError):
+        SupportBundle.verify_archive(tampered_toml)
+
+    tampered_json = tmp_path / "tampered-json.tar.gz"
+    _build_single_member_archive(
+        tampered_json, "logs/state/broken.json", '{\n  "tokens": [\n    "UnredactedBrokenJson"\n'
     )
-    deep_escaped_key = json.dumps(
-        {
-            "msg": json.dumps(
-                {
-                    "msg": json.dumps(
-                        {
-                            "msg": json.dumps(
-                                '{"msg": "{\\"access\\\\u0054oken\\": \\"SampleDeepEscKeyTok9988\\"}"}'
-                            )
-                        }
-                    )
-                }
-            )
-        }
-    )
-    cases: tuple[tuple[str, str], ...] = (
-        ('[secret]\nvalue = "SampleIdempSecretHdrTok"\n', "SampleIdempSecretHdrTok"),
-        (
-            '[auth]\n[secret]\nvalue = "SampleIdempChainedSecretTok"\n',
-            "SampleIdempChainedSecretTok",
+    with pytest.raises(SupportBundleError):
+        SupportBundle.verify_archive(tampered_json)
+
+
+ROUND3_TABLE_CASES: Final[tuple[tuple[str, str, str, bool], ...]] = (
+    ("S1_paren_suffix", "clientSecret=SampleTblS1Paren(x)", "SampleTblS1Paren", False),
+    ("S1_index_suffix", "sessionToken: SampleTblS1Index[0]", "SampleTblS1Index", False),
+    (
+        "S2_toml_nonsecret_table_array",
+        '[server]\napi_keys = [\n  "SampleTblS2TomlArr",\n]\n',
+        "SampleTblS2TomlArr",
+        True,
+    ),
+    (
+        "S2_inline_multiline_array",
+        'api_keys = ["SampleTblS2Inline1",\n "SampleTblS2Inline2"]\n',
+        "SampleTblS2Inline1",
+        True,
+    ),
+    (
+        "S2_toplevel_multiline_tokens",
+        'tokens = [\n  "SampleTblS2TopArr"\n]\n',
+        "SampleTblS2TopArr",
+        True,
+    ),
+    ("S2_yaml_flow_array", 'tokens: [\n  "SampleTblS2YamlArr",\n]\n', "SampleTblS2YamlArr", False),
+    (
+        "S2_pyrepr_multiline_dict",
+        "{'tokens': [\n  'SampleTblS2PyRepr',\n]}",
+        "SampleTblS2PyRepr",
+        False,
+    ),
+    (
+        "S2_pretty_json_fragment",
+        '"tokens": [\n  "SampleTblS2PrettyFrag"',
+        "SampleTblS2PrettyFrag",
+        False,
+    ),
+    ("O3_rust_ok", 'token: Ok("SampleTblO3Ok")', "SampleTblO3Ok", False),
+    ("O3_apikey_wrapper", 'api_key: ApiKey("SampleTblO3Wrap")', "SampleTblO3Wrap", False),
+    ("O3_standalone_ctor", 'logged ApiKey("SampleTblO3Ctor")', "SampleTblO3Ctor", False),
+    ("O3_box_new", 'token: Box::new("SampleTblO3Box")', "SampleTblO3Box", False),
+    ("O3_vec_macro", 'token = vec!["SampleTblO3Vec"]', "SampleTblO3Vec", False),
+    ("O3_indexed_key", 'secrets["gh"] = "SampleTblO3Idx"', "SampleTblO3Idx", False),
+    (
+        "O4_toml_quoted_dotted",
+        '[server]\n"auth".value = "SampleTblO4Dotted"\n',
+        "SampleTblO4Dotted",
+        True,
+    ),
+    ("O5_marker_prefix_colon", "token: [host]SampleTblO5Colon", "SampleTblO5Colon", False),
+    ("O5_marker_prefix_query", "GET /x?sid=[host]SampleTblO5Query", "SampleTblO5Query", False),
+    ("R1_count_string_json", '{"secret_count": "SampleTblR1JsonStr"}', "SampleTblR1JsonStr", False),
+    (
+        "R1_count_nested_json",
+        '{"tokens_in_use": {"v": "SampleTblR1Nested"}}',
+        "SampleTblR1Nested",
+        False,
+    ),
+    ("R1_count_assign_str", "secret_count=SampleTblR1Assign", "SampleTblR1Assign", False),
+    ("R2_query_first_param", "GET /invite?token=SampleTblR2Q1&a=1", "SampleTblR2Q1", False),
+    ("R2_query_second_param", "GET /cb?a=1&access_token=SampleTblR2Q2", "SampleTblR2Q2", False),
+    ("R2_matrix_param", "GET /app;jsessionid=SampleTblR2Matrix", "SampleTblR2Matrix", False),
+    ("R3_marker_secret_hdr", '[secret]\nvalue = "SampleTblR3Secret"\n', "SampleTblR3Secret", True),
+    ("R3_marker_key_hdr", '[key]\npath = "SampleTblR3Key"\n', "SampleTblR3Key", True),
+    (
+        "R3_chained_secret_hdr",
+        '[auth]\n[secret]\nvalue = "SampleTblR3Chain"\n',
+        "SampleTblR3Chain",
+        True,
+    ),
+    ("R3_padded_auth_hdr", '[ auth ]\nvalue = "SampleTblR3PadAuth"\n', "SampleTblR3PadAuth", True),
+    (
+        "R3_padded_array_hdr",
+        '[[ secret ]]\nv = "SampleTblR3PadArr"\n',
+        "SampleTblR3PadArr",
+        True,
+    ),
+    (
+        "R3_padded_dotted_hdr",
+        '[ server . secrets ]\nv = "SampleTblR3PadDot"\n',
+        "SampleTblR3PadDot",
+        True,
+    ),
+    ("R3_single_quoted_hdr", "['auth']\nv = \"SampleTblR3SQuote\"\n", "SampleTblR3SQuote", True),
+    ("R3_double_quoted_hdr", '["auth"]\nv = "SampleTblR3DQuote"\n', "SampleTblR3DQuote", True),
+    (
+        "N1_five_level_escaped_json",
+        json.dumps(
+            {
+                "msg": json.dumps(
+                    {
+                        "msg": json.dumps(
+                            {"msg": json.dumps({"msg": json.dumps({"token": "SampleTblN1Deep5"})})}
+                        )
+                    }
+                )
+            }
         ),
-        ('[ auth ]\nvalue = "SampleIdempPaddedAuthTok"\n', "SampleIdempPaddedAuthTok"),
-        ('[ server . secrets ]\nv = "SampleIdempPaddedDottedTok"\n', "SampleIdempPaddedDottedTok"),
-        ('[[ secret ]]\nv = "SampleIdempPaddedArrayTok"\n', "SampleIdempPaddedArrayTok"),
-        ("['auth']\nv = \"SampleIdempSingleQuotedTok\"\n", "SampleIdempSingleQuotedTok"),
-        ('["auth"]\nv = "SampleIdempDoubleQuotedTok"\n', "SampleIdempDoubleQuotedTok"),
-        (deep_four, "SampleDeep4JsonTok9988"),
-        (deep_five, "SampleDeep5JsonTok9988"),
-        (deep_escaped_key, "SampleDeepEscKeyTok9988"),
-        ('token: Some("SampleIdempSomeTok")', "SampleIdempSomeTok"),
-    )
-    for raw_input, secret_token in cases:
-        first_pass, first_count = SupportBundle.redact_text(raw_input)
-        assert first_count >= 1
-        assert secret_token not in first_pass
-        assert SupportBundle.redact_text(first_pass) == (first_pass, 0)
-        SupportBundle.verify_clean(first_pass)
+        "SampleTblN1Deep5",
+        False,
+    ),
+    (
+        "N1_double_dumped_escaped_key",
+        json.dumps(
+            {
+                "msg": json.dumps(
+                    {
+                        "msg": json.dumps(
+                            {
+                                "msg": json.dumps(
+                                    '{"msg": "{\\"access\\\\u0054oken\\": \\"SampleTblN1EscKey\\"}"}'
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+        ),
+        "SampleTblN1EscKey",
+        False,
+    ),
+    ("N2_rust_option_some", 'token: Some("SampleTblN2Some")', "SampleTblN2Some", False),
+)
 
-    some_scrubbed, some_count = SupportBundle.redact_text('token: Some("SampleCleanSomeTok")')
-    assert some_count == 1
-    assert some_scrubbed == 'token: Some("[secret]")'
-    assert SupportBundle.redact_text(some_scrubbed) == (some_scrubbed, 0)
+
+@pytest.mark.parametrize(
+    ("case_id", "raw_input", "secret_token", "is_valid_toml"),
+    ROUND3_TABLE_CASES,
+    ids=[row[0] for row in ROUND3_TABLE_CASES],
+)
+def test_t37_table_driven_s1_s2_o3_r1_r2_r3_n1_n2(
+    case_id: str, raw_input: str, secret_token: str, is_valid_toml: bool
+) -> None:
+    """Table-driven verification across S1, S2, O3-O5, R1-R3, and N1-N2 shapes."""
+    assert case_id
+    with pytest.raises(SupportBundleError):
+        SupportBundle.verify_clean(raw_input)
+
+    first_pass, first_count = SupportBundle.redact_text(raw_input)
+    assert first_count >= 1
+    assert secret_token not in first_pass
+    SupportBundle.verify_clean(first_pass)
+    assert SupportBundle.redact_text(first_pass) == (first_pass, 0)
+
+    if is_valid_toml:
+        toml_first, toml_count = SupportBundle.scrub_toml_text(raw_input)
+        assert toml_count >= 1
+        assert secret_token not in toml_first
+        tomllib.loads(toml_first)
+        SupportBundle.verify_clean(toml_first)
+        assert SupportBundle.scrub_toml_text(toml_first) == (toml_first, 0)
