@@ -237,7 +237,9 @@ impl NavigationGate for ConfigNavigationGate {
         target: &ValidatedUrl,
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
-        self.origin_gate.evaluate_call(target, call).into_tool_result()
+        self.origin_gate
+            .evaluate_call(target, call)
+            .into_tool_result()
     }
 }
 
@@ -385,6 +387,53 @@ impl BrowserRuntime {
     }
 }
 
+/// How long an action window stays open for the page's own requests (§7.1: within 3 s).
+pub const ACTION_WINDOW: Duration = Duration::from_secs(3);
+/// How long a quiet action window waits before it closes early.
+pub const ACTION_WINDOW_QUIET: Duration = Duration::from_millis(300);
+const MAX_HELD_REQUESTS: usize = 64;
+
+/// A request paused before it left the browser, waiting for the submit/purchase/send/delete/grant
+/// gate or the navigation gate (`BU17`, §7.1).
+#[derive(Clone, Debug)]
+pub struct HeldRequest {
+    event: Value,
+    pub session_id: String,
+    pub request_id: String,
+    pub method: String,
+    pub url: String,
+    pub resource_type: String,
+    pub is_redirect: bool,
+    mutation_approved: bool,
+}
+
+impl HeldRequest {
+    /// `true` when the mutation gate must answer before the request may leave.
+    pub fn is_mutating(&self) -> bool {
+        crate::triggers::is_mutating(&self.method, &self.url)
+    }
+
+    pub fn is_document(&self) -> bool {
+        self.resource_type == "Document"
+    }
+}
+
+/// The `Fetch.enable` patterns: documents always; during an action window also the page's own
+/// XHR, `fetch()` and beacon requests (`BU17`, §7.1).
+fn fetch_patterns(widened: bool) -> Value {
+    let types: &[&str] = if widened {
+        &["Document", "XHR", "Fetch", "Ping"]
+    } else {
+        &["Document"]
+    };
+    json!({
+        "patterns": types
+            .iter()
+            .map(|t| json!({"urlPattern": "*", "resourceType": t, "requestStage": "Request"}))
+            .collect::<Vec<_>>()
+    })
+}
+
 /// Active per-call interception state while a navigation or settle loop runs (`BU16`).
 struct NavigationIntercept<'a, 'b, G: NavigationGate, W: Write> {
     gate: &'a G,
@@ -403,6 +452,10 @@ pub struct BrowserSession {
     active_tab: Option<usize>,
     snapshots: Snapshots,
     command_timeout: Duration,
+    /// Session of the open action window, if any (`BU17`, §7.1).
+    window: Option<String>,
+    /// Requests held paused inside the action window until the gates answer.
+    held: Vec<HeldRequest>,
 }
 
 impl BrowserSession {
@@ -424,6 +477,8 @@ impl BrowserSession {
             active_tab: None,
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
+            window: None,
+            held: Vec::new(),
         }
     }
 
@@ -439,6 +494,8 @@ impl BrowserSession {
             active_tab: None,
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
+            window: None,
+            held: Vec::new(),
         }
     }
 
@@ -632,22 +689,55 @@ impl BrowserSession {
         intercept: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
     ) -> Option<(String, &'static str, Value)> {
         let ev_sid = event.get("sessionId").and_then(Value::as_str)?;
-        let tab = self.tabs.iter().find(|t| t.session_id == ev_sid)?;
         let params = &event["params"];
         let paused_id = params["requestId"].as_str()?.to_owned();
+        let fail = || {
+            Some((
+                ev_sid.to_owned(),
+                "Fetch.failRequest",
+                json!({"requestId": paused_id, "errorReason": "BlockedByClient"}),
+            ))
+        };
+        // A request paused on a session this server does not own fails closed, never hangs.
+        let Some(tab) = self.tabs.iter().find(|t| t.session_id == ev_sid) else {
+            return fail();
+        };
+        let tab_main_frame = tab.main_frame_id.clone();
         let raw_url = params["request"]["url"].as_str().unwrap_or_default();
+        let method = params["request"]["method"].as_str().unwrap_or("GET");
+        let resource_type = params["type"]
+            .as_str()
+            .or_else(|| params["resourceType"].as_str())
+            .unwrap_or("Document");
+        let windowed = self.window.as_deref() == Some(ev_sid);
+        if resource_type != "Document" {
+            // Subresources only reach here inside an action window. Safe reads continue; an
+            // unsafe request is held for the mutation gate; outside a window it is refused.
+            if !crate::triggers::is_mutating(method, raw_url) {
+                return Some((
+                    ev_sid.to_owned(),
+                    "Fetch.continueRequest",
+                    json!({"requestId": paused_id}),
+                ));
+            }
+            if windowed && self.hold_request(event, resource_type) {
+                return None;
+            }
+            return fail();
+        }
+        if intercept.is_none() && windowed {
+            if self.hold_request(event, resource_type) {
+                return None;
+            }
+            return fail();
+        }
         let is_redirect = params
             .get("redirectedRequestId")
             .is_some_and(|v| !v.is_null());
         let frame_id = params["frameId"].as_str();
-        let tab_main_frame = tab.main_frame_id.clone();
 
         let Some(ctx) = intercept.as_deref_mut() else {
-            return Some((
-                ev_sid.to_owned(),
-                "Fetch.failRequest",
-                json!({"requestId": paused_id, "errorReason": "BlockedByClient"}),
-            ));
+            return fail();
         };
 
         let is_main_frame = ctx
@@ -719,6 +809,241 @@ impl BrowserSession {
         }
     }
 
+    fn hold_request(&mut self, event: &Value, resource_type: &str) -> bool {
+        if self.held.len() >= MAX_HELD_REQUESTS {
+            return false;
+        }
+        let params = &event["params"];
+        let (Some(session_id), Some(request_id)) = (
+            event.get("sessionId").and_then(Value::as_str),
+            params["requestId"].as_str(),
+        ) else {
+            return false;
+        };
+        self.held.push(HeldRequest {
+            event: event.clone(),
+            session_id: session_id.to_owned(),
+            request_id: request_id.to_owned(),
+            method: params["request"]["method"]
+                .as_str()
+                .unwrap_or("GET")
+                .to_owned(),
+            url: params["request"]["url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            resource_type: resource_type.to_owned(),
+            is_redirect: params
+                .get("redirectedRequestId")
+                .is_some_and(|v| !v.is_null()),
+            mutation_approved: false,
+        });
+        true
+    }
+
+    fn reply_paused(&mut self, session_id: &str, request_id: &str, allow: bool) {
+        let (method, params) = if allow {
+            ("Fetch.continueRequest", json!({"requestId": request_id}))
+        } else {
+            (
+                "Fetch.failRequest",
+                json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
+            )
+        };
+        let deadline = self.deadline();
+        if let Some(runtime) = self.runtime.as_mut() {
+            let _ = runtime
+                .devtools()
+                .send(method, params, Some(session_id), deadline);
+        }
+    }
+
+    /// Open the action window on `session_id`: widen request interception to the page's own
+    /// XHR, `fetch()` and beacon requests so an unsafe one is paused before it leaves (§7.1).
+    pub fn arm_request_window(&mut self, session_id: &str) -> io::Result<()> {
+        if !self.tabs.iter().any(|t| t.session_id == session_id) {
+            return Err(io::Error::other("no such browser tab"));
+        }
+        self.finish_request_window();
+        self.send_command("Fetch.enable", fetch_patterns(true), Some(session_id))?;
+        self.window = Some(session_id.to_owned());
+        Ok(())
+    }
+
+    /// Close the action window: every request still held is refused (fail closed) and the
+    /// interception returns to documents only. Safe to call when no window is open.
+    pub fn finish_request_window(&mut self) {
+        let Some(session_id) = self.window.take() else {
+            return;
+        };
+        for held in std::mem::take(&mut self.held) {
+            self.reply_paused(&held.session_id, &held.request_id, false);
+        }
+        let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session_id));
+    }
+
+    pub fn request_window_open(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Read the pipe for the page's own requests after an action, up to `max`, closing early
+    /// after `quiet` with nothing loading. Unsafe requests are held; safe ones continue.
+    pub fn pump_request_window(&mut self, session_id: &str, max: Duration, quiet: Duration) {
+        let start = Instant::now();
+        let mut last_activity = start;
+        let mut events = Vec::new();
+        let mut no_intercept: Option<
+            &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
+        > = None;
+        loop {
+            let now = Instant::now();
+            if now.duration_since(start) >= max {
+                break;
+            }
+            let loading = self
+                .tabs
+                .iter()
+                .find(|t| t.session_id == session_id)
+                .is_some_and(|t| t.document_loading);
+            if now.duration_since(last_activity) >= quiet && !loading && self.held.is_empty() {
+                break;
+            }
+            let slice_end = (now + Duration::from_millis(25)).min(start + max);
+            let message = {
+                let Some(runtime) = self.runtime.as_mut() else {
+                    break;
+                };
+                match runtime.devtools().receive(slice_end) {
+                    Ok(msg) => msg,
+                    Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
+                    Err(_) => break,
+                }
+            };
+            last_activity = Instant::now();
+            if message.get("id").is_some() {
+                continue;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
+                if let Some((ev_sid, cmd_method, cmd_params)) =
+                    self.decide_paused_request(&message, &mut no_intercept)
+                {
+                    let cmd_deadline = self.deadline();
+                    if let Some(runtime) = self.runtime.as_mut() {
+                        let _ = runtime.devtools().send(
+                            cmd_method,
+                            cmd_params,
+                            Some(&ev_sid),
+                            cmd_deadline,
+                        );
+                    }
+                }
+                continue;
+            }
+            events.push(message);
+        }
+        for event in events {
+            self.handle_event(event);
+        }
+    }
+
+    /// Remove and return the held requests the mutation gate must answer.
+    pub fn take_mutating_held(&mut self) -> Vec<HeldRequest> {
+        let (mutating, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|h| h.is_mutating() && !h.mutation_approved);
+        self.held = rest;
+        mutating
+    }
+
+    /// Answer one request taken with [`Self::take_mutating_held`]. An approved subresource
+    /// continues at once; an approved document stays held for the navigation gate's origin
+    /// check; a denied request is cancelled before any byte leaves.
+    pub fn answer_held(&mut self, mut held: HeldRequest, allow: bool) {
+        if !allow {
+            self.reply_paused(&held.session_id, &held.request_id, false);
+        } else if held.is_document() {
+            held.mutation_approved = true;
+            self.held.push(held);
+        } else {
+            self.reply_paused(&held.session_id, &held.request_id, true);
+        }
+    }
+
+    fn resolve_held_documents<G: NavigationGate, W: Write>(
+        &mut self,
+        intercept: &mut NavigationIntercept<'_, '_, G, W>,
+    ) {
+        let mut opt = Some(intercept);
+        for held in std::mem::take(&mut self.held) {
+            if held.is_mutating() && !held.mutation_approved {
+                self.reply_paused(&held.session_id, &held.request_id, false);
+                continue;
+            }
+            if let Some((ev_sid, cmd_method, cmd_params)) =
+                self.decide_paused_request(&held.event, &mut opt)
+            {
+                let cmd_deadline = self.deadline();
+                if let Some(runtime) = self.runtime.as_mut() {
+                    let _ = runtime.devtools().send(
+                        cmd_method,
+                        cmd_params,
+                        Some(&ev_sid),
+                        cmd_deadline,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Settle after an acting tool, resolving every held navigation through `gate` (origin
+    /// policy, redirects), close the action window, and capture a fresh snapshot (`BU9`, `BU17`).
+    pub fn settle_after_action<G: NavigationGate, W: Write>(
+        &mut self,
+        gate: &G,
+        call: &Call<'_, W>,
+        wait_settle: bool,
+        pre_origin: Option<String>,
+    ) -> Result<(String, String, Snapshot), ToolOutput> {
+        let tab_index = self
+            .active_tab
+            .ok_or_else(|| ToolOutput::error(no_open_tab().to_string()))?;
+        let session_id = self
+            .tabs
+            .get(tab_index)
+            .ok_or_else(|| ToolOutput::error(no_open_tab().to_string()))?
+            .session_id
+            .clone();
+        let mut intercept = NavigationIntercept {
+            gate,
+            call,
+            navigating_session_id: Some(session_id.clone()),
+            current_permitted_origin: pre_origin,
+            initial_file_url: None,
+            main_frame_denied: None,
+        };
+        self.resolve_held_documents(&mut intercept);
+        if wait_settle {
+            self.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
+        } else {
+            let mut opt = Some(&mut intercept);
+            self.drain_pending_events_inner(&mut opt);
+        }
+        self.resolve_held_documents(&mut intercept);
+        self.finish_request_window();
+        if let Some(denied) = intercept.main_frame_denied.take() {
+            self.reset_active_tab_to_blank();
+            return Err(denied);
+        }
+        self.capture_tab_snapshot(tab_index, None)
+            .map_err(|err| ToolOutput::error(err.to_string()))
+    }
+
+    fn wait_for_document_settle(&mut self, session_id: &str) {
+        let mut none: Option<&mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>> =
+            None;
+        self.settle_loop(session_id, &mut none);
+    }
+
     fn drain_pending_events(&mut self) {
         let mut no_intercept: Option<
             &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
@@ -773,8 +1098,16 @@ impl BrowserSession {
         intercept: &mut NavigationIntercept<'_, '_, G, W>,
     ) {
         let mut opt = Some(intercept);
+        self.settle_loop(session_id, &mut opt);
+    }
+
+    fn settle_loop<G: NavigationGate, W: Write>(
+        &mut self,
+        session_id: &str,
+        opt: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
+    ) {
         let settle_deadline = Instant::now() + Duration::from_millis(250);
-        self.drain_pending_events_inner(&mut opt);
+        self.drain_pending_events_inner(opt);
         while Instant::now() < settle_deadline {
             let loading = self
                 .tabs
@@ -798,7 +1131,7 @@ impl BrowserSession {
             if message.get("id").is_none() {
                 if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
                     if let Some((ev_sid, cmd_method, cmd_params)) =
-                        self.decide_paused_request(&message, &mut opt)
+                        self.decide_paused_request(&message, opt)
                     {
                         let cmd_deadline = self.deadline();
                         if let Some(runtime) = self.runtime.as_mut() {
@@ -1064,18 +1397,7 @@ impl BrowserSession {
                     "maxTotalBufferSize": 0,
                 }),
             ),
-            (
-                "Fetch.enable",
-                json!({
-                    "patterns": [
-                        {
-                            "urlPattern": "*",
-                            "resourceType": "Document",
-                            "requestStage": "Request",
-                        }
-                    ]
-                }),
-            ),
+            ("Fetch.enable", fetch_patterns(false)),
         ] {
             if let Err(err) = self.send_command(domain_method, params, Some(&session_id)) {
                 self.tabs.pop();
@@ -3275,13 +3597,15 @@ mod tests {
             PipeWriter,
         ) {
             let (runtime, recorded, closed, browser_closed, last_shot, injector, _) =
-                Self::spawn_with_redirects(
-                    pages_by_url,
-                    HashMap::new(),
-                    HashMap::new(),
-                    attached,
-                );
-            (runtime, recorded, closed, browser_closed, last_shot, injector)
+                Self::spawn_with_redirects(pages_by_url, HashMap::new(), HashMap::new(), attached);
+            (
+                runtime,
+                recorded,
+                closed,
+                browser_closed,
+                last_shot,
+                injector,
+            )
         }
 
         fn spawn_with_redirects(
@@ -3389,23 +3713,23 @@ mod tests {
         }
 
         fn commit_page(&mut self, sid: &str, final_url: &str, writer: &mut PipeWriter) -> Value {
-            let (title, nodes) =
-                self.pages_by_url
-                    .get(final_url)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        (
-                            format!("Title for {final_url}"),
-                            vec![json!({
-                                "nodeId": "root",
-                                "frameId": "main-frame",
-                                "ignored": false,
-                                "role": {"value": "RootWebArea"},
-                                "name": {"value": format!("Title for {final_url}")},
-                                "childIds": [],
-                            })],
-                        )
-                    });
+            let (title, nodes) = self
+                .pages_by_url
+                .get(final_url)
+                .cloned()
+                .unwrap_or_else(|| {
+                    (
+                        format!("Title for {final_url}"),
+                        vec![json!({
+                            "nodeId": "root",
+                            "frameId": "main-frame",
+                            "ignored": false,
+                            "role": {"value": "RootWebArea"},
+                            "name": {"value": format!("Title for {final_url}")},
+                            "childIds": [],
+                        })],
+                    )
+                });
             let tab = self.tabs.get_mut(sid).unwrap();
             tab.history.truncate(tab.current_index + 1);
             let loader_id = format!("loader-{}-{}", tab.target_id, tab.history.len());
@@ -3480,13 +3804,8 @@ mod tests {
                     let _ = self.commit_page(&pending.session_id, &final_url, writer);
                     pending.is_subframe = true;
                 }
-                let sub_req = self.emit_paused(
-                    writer,
-                    &pending.session_id,
-                    &sub_url,
-                    "subframe-1",
-                    None,
-                );
+                let sub_req =
+                    self.emit_paused(writer, &pending.session_id, &sub_url, "subframe-1", None);
                 pending.current_url = sub_url;
                 pending.current_req_id = sub_req;
                 self.pending_redirect = Some(pending);
@@ -3627,10 +3946,7 @@ mod tests {
                 }
                 (
                     Some(sid),
-                    "Page.enable"
-                    | "Runtime.enable"
-                    | "Log.enable"
-                    | "Network.enable"
+                    "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable"
                     | "Fetch.enable",
                 ) => json!({"id": id, "sessionId": sid, "result": {}}),
                 (Some(sid), "Fetch.continueRequest") => {
@@ -5432,28 +5748,31 @@ mod tests {
             .unwrap();
         });
 
-        let send_open =
-            |writer: &mut UnixStream, id: u64, turn_id: &str, thread_id: &str, url: &str| {
-                writeln!(
-                    writer,
-                    "{}",
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "method": "tools/call",
-                        "params": {
-                            "name": "browser_open",
-                            "arguments": {"url": url},
-                            "_meta": {
-                                "threadId": thread_id,
-                                "x-codex-turn-metadata": {"thread_id": thread_id, "turn_id": turn_id}
-                            }
+        let send_open = |writer: &mut UnixStream,
+                         id: u64,
+                         turn_id: &str,
+                         thread_id: &str,
+                         url: &str| {
+            writeln!(
+                writer,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": url},
+                        "_meta": {
+                            "threadId": thread_id,
+                            "x-codex-turn-metadata": {"thread_id": thread_id, "turn_id": turn_id}
                         }
-                    })
-                )
-                .unwrap();
-                writer.flush().unwrap();
-            };
+                    }
+                })
+            )
+            .unwrap();
+            writer.flush().unwrap();
+        };
 
         let read_msg = |reader: &mut BufReader<UnixStream>| -> Value {
             let mut line = String::new();
@@ -5534,10 +5853,9 @@ mod tests {
         // and allows `https://turn-scoped.example` without eliciting!
         let _turn3 = FakeTurnOwner::start(&channel, "turn-live-3");
         let (runtime2, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
-        let gate2 =
-            ConfigNavigationGate::with_airgap_reader(home.clone(), reqs, |_| {
-                ragon_airgapped::Level::Off
-            });
+        let gate2 = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
         let dispatcher2 = Arc::new(BrowserDispatcher::with_session_and_gate(
             home.clone(),
             BrowserSession::with_runtime(runtime2),

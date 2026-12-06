@@ -108,6 +108,12 @@ pub trait ActionGate: Send + Sync {
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput>;
 
+    /// Called when an acting tool is done with `session_id`, on every path including errors,
+    /// so a gate can close whatever it opened in [`Self::before_action`].
+    fn action_finished(&self, session: &Mutex<BrowserSession>, session_id: &str) {
+        let _ = (session, session_id);
+    }
+
     /// Inspect or resolve any paused DevTools network/download/upload events after input dispatch.
     fn after_action<W: Write>(
         &self,
@@ -119,6 +125,29 @@ pub trait ActionGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         let _ = (session, session_id, page_url, action, call);
         Ok(())
+    }
+}
+
+/// Runs [`ActionGate::action_finished`] when an acting tool returns by any path.
+struct ActionScope<'a, A: ActionGate> {
+    gate: &'a A,
+    session: &'a Mutex<BrowserSession>,
+    session_id: String,
+}
+
+impl<'a, A: ActionGate> ActionScope<'a, A> {
+    fn new(gate: &'a A, session: &'a Mutex<BrowserSession>, session_id: &str) -> Self {
+        Self {
+            gate,
+            session,
+            session_id: session_id.to_owned(),
+        }
+    }
+}
+
+impl<A: ActionGate> Drop for ActionScope<'_, A> {
+    fn drop(&mut self) {
+        self.gate.action_finished(self.session, &self.session_id);
     }
 }
 
@@ -282,6 +311,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         ) {
             return denied;
         }
+        let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -385,6 +415,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         ) {
             return denied;
         }
+        let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -511,6 +542,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         ) {
             return denied;
         }
+        let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -606,6 +638,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         ) {
             return denied;
         }
+        let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -689,6 +722,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         ) {
             return denied;
         }
+        let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -803,11 +837,16 @@ impl<A: ActionGate> ActDispatcher<A> {
 
         let captured = {
             let mut session = read_dispatcher.session().lock().unwrap();
-            session.settle_and_capture_active_snapshot(wait_settle, None)
+            session.settle_after_action(
+                read_dispatcher.gate(),
+                call,
+                wait_settle,
+                pre_origin.clone(),
+            )
         };
         let (final_url, title, snap) = match captured {
             Ok(triple) => triple,
-            Err(err) => return ToolOutput::error(err.to_string()),
+            Err(output) => return output,
         };
 
         if final_url != pre_url {
@@ -3082,6 +3121,8 @@ mod tests {
         recorded: RecordedCalls,
         option_owner: HashMap<u32, (u32, bool, Vec<u32>)>,
         next_loader_seq: u64,
+        /// Requests the page starts when a backend node is clicked: (method, url, type).
+        click_requests: HashMap<u32, Vec<(String, String, String)>>,
     }
 
     impl ActMockState {
@@ -3100,6 +3141,7 @@ mod tests {
                 recorded: Arc::clone(&recorded),
                 option_owner: HashMap::new(),
                 next_loader_seq: 1,
+                click_requests: HashMap::new(),
             }));
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
@@ -3237,7 +3279,11 @@ mod tests {
                 (None, "Target.activateTarget" | "Target.closeTarget") => {
                     json!({"id": id, "result": {"success": true}})
                 }
-                (Some(sid), "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable") => {
+                (
+                    Some(sid),
+                    "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable"
+                    | "Fetch.enable",
+                ) => {
                     json!({"id": id, "sessionId": sid, "result": {}})
                 }
                 (Some(sid), "Page.navigate") => {
@@ -3350,6 +3396,24 @@ mod tests {
                             .current_page
                             .as_ref()
                             .and_then(|p| p.click_navigations.get(&clicked_bid).cloned());
+                        if let Some(requests) = self.click_requests.get(&clicked_bid).cloned() {
+                            for (i, (method, url, kind)) in requests.iter().enumerate() {
+                                let _ = write!(
+                                    writer,
+                                    "{}\0",
+                                    json!({
+                                        "method": "Fetch.requestPaused",
+                                        "sessionId": self.session_id,
+                                        "params": {
+                                            "requestId": format!("req-{clicked_bid}-{i}"),
+                                            "frameId": "main-frame",
+                                            "resourceType": kind,
+                                            "request": {"url": url, "method": method},
+                                        },
+                                    })
+                                );
+                            }
+                        }
                         if let Some(url) = nav_url {
                             self.navigate_to(&url, writer);
                         } else if let Some((sel_id, multiple, _)) =
@@ -5060,5 +5124,540 @@ mod tests {
         );
 
         assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    // ---- BU17: submit, purchase, send, delete and grant triggers with request pausing ----
+
+    type MutationFixture = (
+        Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        Arc<ActDispatcher<crate::mutations::MutationGate>>,
+        Arc<Mutex<ActMockState>>,
+        RecordedCalls,
+        tempfile::TempDir,
+        String,
+        FakeTurnOwner,
+    );
+
+    fn mutation_fixture() -> MutationFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let turn = FakeTurnOwner::start(&channel, "turn-1");
+        let mut root = ax_root("Notes");
+        root["childIds"] = json!(["10", "11", "12", "13", "14", "15"]);
+        let mut pwd_ax = ax_labeled(11, "textbox", "Current password", true, &[]);
+        pwd_ax["properties"] = json!([
+            {"name": "focusable", "value": {"value": true}},
+            {"name": "editable", "value": {"type": "token", "value": "plaintext"}},
+            {"name": "protected", "value": {"value": true}},
+        ]);
+        let ax_nodes = vec![
+            root,
+            ax_labeled(10, "textbox", "Note", true, &[]),
+            pwd_ax,
+            ax_labeled(12, "button", "Save", false, &[]),
+            ax_labeled(13, "button", "Next", false, &[]),
+            ax_labeled(14, "button", "Buy now", false, &[]),
+            ax_labeled(15, "button", "Sign in with Example", false, &[]),
+        ];
+        let form = dom_el(
+            5,
+            "form",
+            &[("action", "/note"), ("method", "post")],
+            vec![
+                dom_el(10, "input", &[("type", "text"), ("name", "note")], vec![]),
+                dom_el(
+                    11,
+                    "input",
+                    &[("type", "password"), ("name", "current_password")],
+                    vec![],
+                ),
+                dom_el(12, "button", &[], vec![dom_text("Save")]),
+            ],
+        );
+        let mut field_values = HashMap::new();
+        field_values.insert(10, "hello".to_owned());
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/notes".to_owned(),
+            title: "Notes".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes,
+            dom_root: dom_doc(vec![
+                form,
+                dom_el(13, "button", &[("type", "button")], vec![dom_text("Next")]),
+                dom_el(
+                    14,
+                    "button",
+                    &[("type", "button")],
+                    vec![dom_text("Buy now")],
+                ),
+                dom_el(
+                    15,
+                    "button",
+                    &[("type", "button")],
+                    vec![dom_text("Sign in with Example")],
+                ),
+            ]),
+            focused_id: None,
+            field_values,
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+        let (runtime, state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::with_action_gate(
+            crate::mutations::MutationGate::with_airgap_reader(
+                dir.path().to_path_buf(),
+                dir.path().join("req.toml"),
+                |_| ragon_airgapped::Level::Off,
+            ),
+        ));
+        run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/notes"}),
+        );
+        (read_disp, act_disp, state, recorded, dir, channel, turn)
+    }
+
+    fn ref_of(
+        read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
+        channel: &str,
+        needle: &str,
+    ) -> String {
+        let snap = run_single_tool(
+            Arc::clone(read_disp),
+            Arc::clone(act_disp),
+            channel,
+            "turn-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        let text = snap["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        text.lines()
+            .find(|l| l.contains(needle))
+            .and_then(|l| l.split("[ref=").nth(1))
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_else(|| panic!("no ref for {needle} in {text}"))
+            .to_owned()
+    }
+
+    /// Tool calls over one bidirectional stream (one server, one approval store); `next` gets
+    /// the results so far and returns the next `(tool, args)`, or `None` to stop. `answer` maps
+    /// each elicitation message to a `decision`. Returns the results and every prompt message.
+    fn call_sequence(
+        read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
+        channel: &str,
+        turn_id: &str,
+        mut next: impl FnMut(&[Value]) -> Option<(&'static str, Value)>,
+        answer: impl Fn(&str) -> &'static str,
+    ) -> (Vec<Value>, Vec<String>) {
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(client_read);
+        let rd = Arc::clone(read_disp);
+        let ad = Arc::clone(act_disp);
+        let ch = channel.to_owned();
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(ch),
+                Duration::from_secs(5),
+                move |name, a, call| {
+                    rd.dispatch_read_tool(name, a, call)
+                        .or_else(|| ad.dispatch_act_tool(&rd, name, a, call))
+                        .unwrap()
+                },
+            )
+            .unwrap();
+        });
+        let mut prompts = Vec::new();
+        let mut results: Vec<Value> = Vec::new();
+        let mut call_id = 10;
+        while let Some((tool, args)) = next(&results) {
+            call_id += 1;
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": call_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool,
+                        "arguments": args,
+                        "_meta": {
+                            "threadId": "thr-act",
+                            "x-codex-turn-metadata": {"thread_id": "thr-act", "turn_id": turn_id}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["method"] == "elicitation/create" {
+                    let message = msg["params"]["message"].as_str().unwrap().to_owned();
+                    let decision = answer(&message);
+                    prompts.push(message);
+                    writeln!(
+                        client_write,
+                        "{}",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {"action": "accept", "content": {"decision": decision}}
+                        })
+                    )
+                    .unwrap();
+                } else if msg.get("result").is_some() {
+                    results.push(msg);
+                    break;
+                }
+            }
+        }
+        drop(client_write);
+        drop(reader);
+        server.join().unwrap();
+        (results, prompts)
+    }
+
+    /// One tool call over a bidirectional stream (see [`call_sequence`]).
+    fn call_with_answers(
+        read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
+        channel: &str,
+        turn_id: &str,
+        tool: &'static str,
+        args: Value,
+        answer: impl Fn(&str) -> &'static str,
+    ) -> (Value, Vec<String>) {
+        let mut args = Some(args);
+        let (mut results, prompts) = call_sequence(
+            read_disp,
+            act_disp,
+            channel,
+            turn_id,
+            |_| args.take().map(|a| (tool, a)),
+            answer,
+        );
+        (results.remove(0), prompts)
+    }
+
+    fn calls(recorded: &RecordedCalls, method: &str) -> Vec<Value> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m, _)| m == method)
+            .map(|(_, _, p)| p.clone())
+            .collect()
+    }
+
+    #[test]
+    fn approved_submit_click_asks_once_with_masked_fields_and_the_page_request_continues() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_requests.insert(
+            12,
+            vec![(
+                "POST".to_owned(),
+                "http://127.0.0.1:8080/note".to_owned(),
+                "XHR".to_owned(),
+            )],
+        );
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": save, "element": "Save"}),
+            |_| "once",
+        );
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        assert!(prompts[0].starts_with("submit on http://127.0.0.1:8080: POST "));
+        assert!(prompts[0].contains("(via browser_click)"));
+        assert!(prompts[0].contains("note=hello"));
+        assert!(prompts[0].contains("current_password=[masked]"));
+        let cont = calls(&recorded, "Fetch.continueRequest");
+        assert!(
+            cont.iter().any(|p| p["requestId"] == "req-12-0"),
+            "{cont:?}"
+        );
+        assert!(calls(&recorded, "Fetch.failRequest").is_empty());
+        assert_eq!(calls(&recorded, "Input.dispatchMouseEvent").len(), 3);
+        // The window closed: interception is back to documents only.
+        let enables = calls(&recorded, "Fetch.enable");
+        assert_eq!(
+            enables.last().unwrap()["patterns"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn denied_submit_sends_no_input_and_never_lets_the_request_leave() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_requests.insert(
+            12,
+            vec![(
+                "POST".to_owned(),
+                "http://127.0.0.1:8080/note".to_owned(),
+                "XHR".to_owned(),
+            )],
+        );
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": save, "element": "Save"}),
+            |_| "deny",
+        );
+        assert_eq!(result["result"]["isError"], true);
+        assert_eq!(
+            result["result"]["content"][0]["text"],
+            DENIED_BY_USER_MESSAGE
+        );
+        assert_eq!(prompts.len(), 1);
+        assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+        assert!(calls(&recorded, "Fetch.continueRequest").is_empty());
+    }
+
+    #[test]
+    fn page_post_after_an_unclassified_click_is_paused_and_a_denial_cancels_it() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_requests.insert(
+            13,
+            vec![
+                (
+                    "GET".to_owned(),
+                    "http://127.0.0.1:8080/poll".to_owned(),
+                    "XHR".to_owned(),
+                ),
+                (
+                    "POST".to_owned(),
+                    "http://127.0.0.1:8080/track".to_owned(),
+                    "Fetch".to_owned(),
+                ),
+            ],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "deny",
+        );
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        assert!(
+            prompts[0]
+                .starts_with("submit on http://127.0.0.1:8080: POST http://127.0.0.1:8080/track")
+        );
+        assert_eq!(result["result"]["isError"], true);
+        assert_eq!(
+            result["result"]["content"][0]["text"],
+            DENIED_BY_USER_MESSAGE
+        );
+        let failed = calls(&recorded, "Fetch.failRequest");
+        assert!(
+            failed
+                .iter()
+                .any(|p| p["requestId"] == "req-13-1" && p["errorReason"] == "BlockedByClient")
+        );
+        let cont = calls(&recorded, "Fetch.continueRequest");
+        assert!(
+            cont.iter().any(|p| p["requestId"] == "req-13-0"),
+            "safe GET continues"
+        );
+        assert!(!cont.iter().any(|p| p["requestId"] == "req-13-1"));
+    }
+
+    #[test]
+    fn policy_deny_blocks_purchase_without_asking_and_before_any_input() {
+        let (rd, ad, _state, recorded, dir, channel, _turn) = mutation_fixture();
+        std::fs::create_dir_all(dir.path().join("browser")).unwrap();
+        std::fs::write(
+            dir.path().join("browser/policy.toml"),
+            "purchase = 'deny'\n",
+        )
+        .unwrap();
+        let buy = ref_of(&rd, &ad, &channel, "button \"Buy now\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": buy, "element": "Buy now"}),
+            |_| "once",
+        );
+        assert!(prompts.is_empty());
+        assert_eq!(result["result"]["isError"], true);
+        assert_eq!(
+            result["result"]["content"][0]["text"],
+            crate::mutations::BLOCKED_BY_POLICY_MESSAGE
+        );
+        assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+    }
+
+    #[test]
+    fn a_purchase_is_labelled_and_never_offers_a_remembered_choice() {
+        let (rd, ad, _state, recorded, _dir, channel, _turn) = mutation_fixture();
+        let buy = ref_of(&rd, &ad, &channel, "button \"Buy now\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": buy, "element": "Buy now"}),
+            |_| "once",
+        );
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        assert_eq!(prompts.len(), 1);
+        assert!(
+            prompts[0].starts_with("purchase on http://127.0.0.1:8080: "),
+            "{}",
+            prompts[0]
+        );
+        assert_eq!(calls(&recorded, "Input.dispatchMouseEvent").len(), 3);
+    }
+
+    #[test]
+    fn a_grant_redirect_hop_to_another_origin_asks_again_and_its_denial_cancels_the_hop() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        {
+            let mut st = state.lock().unwrap();
+            st.click_requests.insert(
+                15,
+                vec![(
+                    "GET".to_owned(),
+                    "https://idp.example/oauth/authorize?client_id=my-app&response_type=code"
+                        .to_owned(),
+                    "Document".to_owned(),
+                )],
+            );
+        }
+        let grant = ref_of(&rd, &ad, &channel, "button \"Sign in with Example\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": grant, "element": "Sign in with Example"}),
+            |message| {
+                if message.starts_with("grant access") {
+                    "once"
+                } else {
+                    "deny"
+                }
+            },
+        );
+        // 1: the click itself is a grant trigger on the page's origin; 2: the authorization
+        // endpoint is another origin and asks again; 3: the navigation gate's internet prompt.
+        assert!(prompts.len() >= 2, "{prompts:?}");
+        assert!(
+            prompts[0].starts_with("grant access on http://127.0.0.1:8080"),
+            "{}",
+            prompts[0]
+        );
+        assert!(
+            prompts[1].starts_with("grant access to my-app on https://idp.example: GET https://idp.example/oauth/authorize"),
+            "{}",
+            prompts[1]
+        );
+        assert_eq!(result["result"]["isError"], true);
+        assert!(
+            calls(&recorded, "Fetch.continueRequest")
+                .iter()
+                .all(|p| p["requestId"] != "req-15-0")
+        );
+    }
+
+    #[test]
+    fn a_thread_answer_covers_the_same_category_and_origin_without_asking_again() {
+        let (rd, ad, state, _recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_requests.insert(
+            12,
+            vec![(
+                "POST".to_owned(),
+                "http://127.0.0.1:8080/note".to_owned(),
+                "XHR".to_owned(),
+            )],
+        );
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let ref_in = |result: &Value| -> String {
+            result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .find(|l| l.contains("button \"Save\""))
+                .and_then(|l| l.split("[ref=").nth(1))
+                .and_then(|s| s.split(']').next())
+                .unwrap()
+                .to_owned()
+        };
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            |results| {
+                step += 1;
+                match step {
+                    1 => Some(("browser_click", json!({"ref": save, "element": "Save"}))),
+                    2 => Some((
+                        "browser_click",
+                        json!({"ref": ref_in(&results[0]), "element": "Save"}),
+                    )),
+                    _ => None,
+                }
+            },
+            |_| "thread",
+        );
+        assert_eq!(results[0]["result"]["isError"], false, "{}", results[0]);
+        assert_eq!(results[1]["result"]["isError"], false, "{}", results[1]);
+        // Only the first click asked; the thread answer covered the second.
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
     }
 }
