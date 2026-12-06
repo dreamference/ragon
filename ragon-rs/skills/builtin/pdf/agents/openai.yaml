@@ -1,0 +1,4 @@
+interface:
+  display_name: "PDF files"
+  short_description: "Read, fill, merge, split and create PDF files"
+  default_prompt: "Use $pdf to read the PDF I give you or make the PDF I describe, and check its pages."
