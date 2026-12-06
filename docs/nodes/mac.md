@@ -11,6 +11,7 @@ Mac server we measured.
   Neural Engine helps with reading long prompts.
 - The node uses the same services as a DGX Spark node: the terminal agent, the web page, accounts and the monitor.
 - It needs **64 GB or more of unified memory**; the full tier is 128 GB.
+- **Image input** on a Mac arrives in 0.9.11. In 0.9.10 a Mac node answers a request that contains an image with a clear refusal (HTTP 400, "images are not supported on the Metal backend"); text requests are unaffected.
 - Other machines connect to a Mac node the same way as to any node: [Connect from another computer](connect.md).
 
 ## Where it is slower today

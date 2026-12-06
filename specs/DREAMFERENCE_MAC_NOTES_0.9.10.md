@@ -13,6 +13,7 @@ Version 0.9.10, draft started 2026-12-06 by the docs job `rel10-mac-docs-full`. 
 **Ragon 0.9.10 runs the model on an Apple silicon Mac (M5 Max and M5 Pro), supported like the DGX Spark.** It works on a Mac mini, Mac Studio or MacBook Pro with 64 GB or more of unified memory. We measured it against Splash, the fastest competing Mac server, and publish the numbers as they are, below. Page: `docs/nodes/mac.md`.
 
 - **What runs:** the model server on the Mac's GPU through Metal, with the drafter, the Neural Engine helping with long prompts, and the same services as a DGX Spark node.
+- **Images:** image input on a Mac arrives in 0.9.11. In 0.9.10 a Mac node answers a request with an image with a clear refusal (HTTP 400, "images are not supported on the Metal backend").
 - **Where it is slower:** the tables show it; where Ragon is slower than Splash, the line under the table says so. Every number is greedy (temperature 0); the sampled short-answer row is a marked slot until it is measured.
 - {{TBD opt-in fixed-sampling setting (gates row 49): name and one line}}
 
