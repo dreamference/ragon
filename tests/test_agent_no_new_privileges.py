@@ -90,6 +90,7 @@ def test_night_shift_launch_starts_the_agent_directly(monkeypatch, tmp_path):
     run = object.__new__(NightShiftTaskRun)
     run.unit_counter = 0
     run.task_id = "t13"
+    run.attempt = None
     run.settings = types.SimpleNamespace(task_memory="1G")
     run.model_host = None
     run.airgapped = False
