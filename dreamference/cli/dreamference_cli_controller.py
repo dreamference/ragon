@@ -622,9 +622,11 @@ class DreamferenceCLIController:
             bool: True when the default engine is ragon-serve and SGLang serves the model too.
         """
         from dreamference.hardware import ModelMatrixRegistry
+        from dreamference.hardware.gpu_platform import PLATFORM_STRIX_HALO_LINUX, current_platform
         from dreamference.hardware.model_matrix_registry import ENGINE_RAGON, ENGINE_SGLANG
 
-        if explicit:
+        # SGLang's recipes and image are GB10-only.
+        if explicit or current_platform() == PLATFORM_STRIX_HALO_LINUX:
             return False
         engines = ModelMatrixRegistry.engines(model)
         running = engine or (engines[0] if engines else None)

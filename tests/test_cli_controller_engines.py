@@ -344,3 +344,9 @@ def test_kv_cache_probe():
     assert C._inspect_probe_kv_cache(s, "http://h") == "Unknown"
     s.get.side_effect = ConnectionError
     assert C._inspect_probe_kv_cache(s, "http://h") == "Unknown"
+
+
+def test_no_fall_back_to_sglang_on_a_strix_halo_linux_node(monkeypatch):
+    assert C._may_fall_back("qwen3.8-27b-nvfp4-dflash2", None, False) is True
+    monkeypatch.setenv("DREAMFERENCE_PLATFORM", "strix-halo-linux")
+    assert C._may_fall_back("qwen3.8-27b-nvfp4-dflash2", None, False) is False
