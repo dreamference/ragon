@@ -723,6 +723,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             prepared,
             environment.ragon.clone(),
             model_host,
+            Some(server.app_server.socket().to_path_buf()),
             runner_gate,
         )
     };
@@ -772,6 +773,7 @@ fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
     model_host: Option<String>,
+    app_server_socket: Option<PathBuf>,
     gate: RunnerGate,
 ) -> GatedScheduler {
     let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
@@ -784,7 +786,11 @@ fn spawn_gated_scheduler(
                 ready = (gate.check)() => ready,
             };
             if ready && let Some(runner) = executable_runner_beside(&ragon) {
-                return Some(prepared.start_with_runner_path(runner, model_host));
+                return Some(prepared.start_with_runner_and_socket(
+                    runner,
+                    model_host,
+                    app_server_socket,
+                ));
             }
             tokio::select! {
                 () = wait_for_stop(&mut stop_rx) => return None,
