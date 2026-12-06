@@ -60,6 +60,7 @@ export function restartDelay(policy: RestartPolicy, attempt: number): number {
 
 export class ChildProcess {
   private child: ChildProcessWithoutNullStreams | null = null;
+  private generation = 0;
   private stopped = true;
   private attempts = 0;
   private startedAt = 0;
@@ -68,7 +69,12 @@ export class ChildProcess {
   constructor(
     private readonly spec: SpawnSpec,
     private readonly events: ChildEvents,
-    private readonly options: { restart?: RestartPolicy; launcher?: Launcher; now?: () => number } = {},
+    private readonly options: {
+      restart?: RestartPolicy;
+      launcher?: Launcher;
+      now?: () => number;
+      spawn?: typeof spawn;
+    } = {},
   ) {}
 
   get running(): boolean {
@@ -83,12 +89,17 @@ export class ChildProcess {
   start(): void {
     if (this.child) return;
     this.stopped = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     this.spawnNow();
   }
 
   private spawnNow(): void {
+    const generation = ++this.generation;
     const launch = (this.options.launcher ?? ((file, args) => ({ file, args, shell: false })))(this.spec.file, this.spec.args);
-    const child = spawn(launch.file, launch.args, {
+    const child = (this.options.spawn ?? spawn)(launch.file, launch.args, {
       env: this.spec.env ?? process.env,
       cwd: this.spec.cwd,
       stdio: ["pipe", "pipe", "pipe"],
@@ -97,17 +108,22 @@ export class ChildProcess {
     });
     this.child = child;
     this.startedAt = (this.options.now ?? Date.now)();
+    // Guard by generation (bumped only on spawn and stop, never on natural exit) so trailing
+    // lines flushed between `exit` and stdio `close` still arrive, while stopped or replaced
+    // children stay silent.
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
-      if (this.child === child && line.trim() !== "") this.events.line(line);
+      if (this.generation === generation && line.trim() !== "") this.events.line(line);
     });
     readline.createInterface({ input: child.stderr }).on("line", (line) => {
-      if (this.child === child) this.events.stderr(line);
+      if (this.generation === generation) this.events.stderr(line);
     });
     // A child going down closes its input before it exits: a write then fails with EPIPE, which unheard would crash the host.
     child.stdin.on("error", () => undefined);
     child.once("exit", (code) => this.gone(child, code));
     child.once("error", (error) => {
-      this.events.stderr(`could not start ${this.spec.file}: ${error.message}`);
+      if (this.generation === generation) {
+        this.events.stderr(`could not start ${this.spec.file}: ${error.message}`);
+      }
       this.gone(child, null);
     });
   }
@@ -141,6 +157,7 @@ export class ChildProcess {
   /** Kills the child and cancels a pending restart; `exit` is reported once. */
   stop(): void {
     this.stopped = true;
+    this.generation += 1;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;

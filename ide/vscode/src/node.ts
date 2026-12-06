@@ -21,7 +21,8 @@ export type Found = { path: string; via: FoundVia };
 
 /** The release page: the only link the panel offers when nothing is found (§3.2 step 4). */
 export const RELEASE_PAGE = "https://github.com/dreamference/ragon/releases";
-export const INSTALL_COMMAND = "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash";
+export const INSTALL_COMMAND = STRINGS.installCommandPosix;
+export const WINDOWS_INSTALL_COMMAND = STRINGS.installCommandWindows;
 
 export interface FinderInput {
   /** The value of `ragon.executable`, "" or undefined when unset. */
@@ -111,7 +112,7 @@ export function notInstalled(
   }
   return {
     message,
-    command: INSTALL_COMMAND,
+    command: platform === "win32" ? WINDOWS_INSTALL_COMMAND : INSTALL_COMMAND,
     link: RELEASE_PAGE,
   };
 }

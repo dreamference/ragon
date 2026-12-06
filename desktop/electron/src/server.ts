@@ -37,6 +37,7 @@ export type ServerObserver = (message: unknown, kind: "serverRequest" | "notific
 
 export class AppServer {
   private child: ChildProcess | null = null;
+  private generation = 0;
   private readonly pending = new Set<string>();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
@@ -60,11 +61,18 @@ export class AppServer {
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
+    const generation = ++this.generation;
     const child = new ChildProcess(
       { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
       {
-        line: (line) => this.incoming(line),
-        stderr: (line) => this.events.deliver({ channel: "work://stderr", payload: line }),
+        line: (line) => {
+          if (this.generation === generation) this.incoming(line);
+        },
+        stderr: (line) => {
+          if (this.generation === generation) {
+            this.events.deliver({ channel: "work://stderr", payload: line });
+          }
+        },
         exit: (code) => this.exited(code),
       },
       { launcher: (file, args) => command(file, args) },
@@ -265,6 +273,7 @@ export class AppServer {
 
   /** Kills the server and removes its busy marker; the next `start` starts a fresh one. */
   stop(): void {
+    this.generation += 1;
     const child = this.child;
     if (!child) return;
     child.stop();
