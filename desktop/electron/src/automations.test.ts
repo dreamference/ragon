@@ -365,6 +365,32 @@ describe("run records may only name what Ragon created (apply, discard, diff sha
     expect(gitCmd(t.repo, ["branch", "--list", branch])).toBe("");
   });
 
+  it("refuses a record whose run_id or automation_id was edited (R1/R2)", async () => {
+    const t = await rig("run-9");
+    const wt = path.join(t.root, "my-feature-wt");
+    gitCmd(t.repo, ["worktree", "add", "-q", wt, "-b", "my-feature", "HEAD"]);
+    gitCmd(t.repo, ["branch", "automation/fix-v/run-9"]);
+    // run_id replaced by an absolute path inside runs/run-9.json
+    t.save({ run_id: wt, worktree: wt });
+    const base = "/api/automations/runs/run-9";
+    for (const [m, p] of [["GET", "/diff"], ["POST", "/apply"], ["POST", "/discard"]] as const) {
+      await expect(t.call(m, base + p, m === "POST" ? {} : undefined)).rejects.toThrow();
+    }
+    expect(fs.existsSync(wt)).toBe(true);
+    // a record in a foreign folder claiming another automation's id, or a slash id
+    const foreignRuns = path.join(t.codexHome, "ragon-automations", "foreign-b", "runs");
+    fs.mkdirSync(foreignRuns, { recursive: true });
+    for (const claimed of ["fix-v", "nested/slash"]) {
+      const rec = { run_id: "run-9", automation_id: claimed, scheduled_at_ms: 1, state: "done", machine: "box-a", worktree: null, branch: `automation/${claimed}/run-9`, findings: true, read: false, archived: false, pinned: false };
+      fs.writeFileSync(path.join(foreignRuns, "run-9.json"), JSON.stringify(rec), "utf8");
+      fs.rmSync(path.join(t.codexHome, "ragon-automations", "fix-v", "runs", "run-9.json"), { force: true });
+      for (const [m, p] of [["GET", "/diff"], ["POST", "/apply"], ["POST", "/discard"]] as const) {
+        await expect(t.call(m, base + p, m === "POST" ? {} : undefined)).rejects.toThrow();
+      }
+      expect(gitCmd(t.repo, ["branch", "--list", "automation/fix-v/run-9"])).not.toBe("");
+    }
+  });
+
   it("checks Night records against the task's own branch and never passes a non-hex base to git", async () => {
     const t = await rig("run-5");
     gitCmd(t.repo, ["branch", "night/t1"]);

@@ -678,6 +678,9 @@ export function listLocalRuns(codexHome: string, afterMs?: number | null): Local
       try {
         const rec = JSON.parse(fs.readFileSync(path.join(runsDir, file), "utf8")) as LocalRunRecord;
         if (!rec || typeof rec.run_id !== "string" || typeof rec.automation_id !== "string") continue;
+        // A record must name the folder and file it sits in; an edited one is skipped.
+        if (!ID_RE.test(rec.run_id) || !ID_RE.test(rec.automation_id)) continue;
+        if (rec.automation_id !== id || file !== `${rec.run_id}.json`) continue;
         if (afterMs !== undefined && afterMs !== null && stampOfRun(rec) <= afterMs) continue;
         runs.push(rec);
       } catch {
@@ -798,6 +801,8 @@ async function validateRunPaths(codexHome: string, record: LocalRunRecord, linke
   const refuse = (what: string): never => {
     throw new ApiError(409, `not touched: the run's ${what} is not one Ragon created`);
   };
+  if (typeof record.run_id !== "string" || !ID_RE.test(record.run_id)) return refuse("id");
+  if (typeof record.automation_id !== "string" || !ID_RE.test(record.automation_id)) return refuse("automation id");
   if (record.worktree) {
     let sub: string;
     if (record.night_task_id) {
