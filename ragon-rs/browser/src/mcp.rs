@@ -24,6 +24,7 @@ const MAX_IN_FLIGHT_CALLS: usize = 16;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolOutput {
     pub text: String,
+    pub image_png: Option<String>,
     pub is_error: bool,
 }
 
@@ -31,6 +32,15 @@ impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            image_png: None,
+            is_error: false,
+        }
+    }
+
+    pub fn image_png(data: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            image_png: Some(data.into()),
             is_error: false,
         }
     }
@@ -38,6 +48,7 @@ impl ToolOutput {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            image_png: None,
             is_error: true,
         }
     }
@@ -46,10 +57,22 @@ impl ToolOutput {
         Self::error(outcome.denial_message().unwrap_or(NEEDS_APPROVAL_MESSAGE))
     }
 
-    fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
+        let mut content = Vec::with_capacity(2);
+        if let Some(data) = &self.image_png {
+            content.push(json!({
+                "type": "image",
+                "data": data,
+                "mimeType": "image/png",
+            }));
+        }
+        content.push(json!({
+            "type": "text",
+            "text": self.text,
+        }));
         json!({
             "isError": self.is_error,
-            "content": [{"type": "text", "text": self.text}],
+            "content": content,
         })
     }
 }
@@ -150,7 +173,24 @@ fn serve_stdio() -> io::Result<()> {
     let requirements = system_requirements_file();
     let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
     enabled()?;
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let dispatcher =
+            crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+        return run_with_feature_and_elicitor(
+            io::BufReader::new(io::stdin()),
+            io::stdout(),
+            std::env::var(turn::CHANNEL_ENV).ok(),
+            DEFAULT_TIMEOUT,
+            enabled,
+            |name, arguments, call| {
+                dispatcher
+                    .dispatch_read_tool(name, arguments, call)
+                    .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")))
+            },
+        );
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     return run_with_feature_and_elicitor(
         io::BufReader::new(io::stdin()),
         io::stdout(),

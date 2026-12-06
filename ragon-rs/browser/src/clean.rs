@@ -464,7 +464,7 @@ fn profile_in_use() -> io::Error {
     )
 }
 
-fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
+pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
     let path = std::path::absolute(path)?;
     let mut directory = File::from(open("/", DIRECTORY, FileMode::empty())?);
     require_trusted_directory(&directory.metadata()?)?;
@@ -569,7 +569,7 @@ fn write_preferences(dir: &File, preferences: &Value) -> io::Result<()> {
     Ok(())
 }
 
-fn owned_dir(
+pub(crate) fn owned_dir(
     parent: &File,
     name: &str,
     create: bool,
