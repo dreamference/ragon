@@ -39,11 +39,16 @@ NUL_BYTE: Final[bytes] = b"\x00"
 NEWLINE_CHAR: Final[str] = "\n"
 BACKSLASH_CHAR: Final[str] = "\\"
 OPEN_BRACE: Final[str] = "{"
+CLOSE_BRACE: Final[str] = "}"
 OPEN_BRACKET: Final[str] = "["
+CLOSE_BRACKET: Final[str] = "]"
 EQUALS_CHAR: Final[str] = "="
 COLON_CHAR: Final[str] = ":"
 YAML_DASH_ITEM: Final[str] = "-"
 LOGS_ARCHIVE_ROOT: Final[str] = "logs"
+BOT_SUBSTRING: Final[str] = "bot"
+QUOTE_CHARS: Final[frozenset[str]] = frozenset({'"', "'"})
+MAX_EMBEDDED_REDACT_DEPTH: Final[int] = 3
 PARENT_DIR_PART: Final[str] = ".."
 MIN_LITERAL_SECRET_LEN: Final[int] = 4
 MAX_LOG_WALK_DEPTH: Final[int] = 3
@@ -101,8 +106,13 @@ SECRET_WORDS: Final[frozenset[str]] = frozenset(
         "credential",
         "credentials",
         "session",
+        "sessions",
         "sid",
         "jsessionid",
+        "signature",
+        "signatures",
+        "passcode",
+        "passcodes",
         "auth",
         "authorization",
         "apikey",
@@ -206,25 +216,46 @@ _SENSITIVE_HEADER: Final[re.Pattern[str]] = re.compile(
 )
 _KEY_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))")
 _KEY_WORD_SPLIT: Final[re.Pattern[str]] = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
+_BARE_NUMBER: Final[re.Pattern[str]] = re.compile(
+    r"^[+-]?\d(?:_?\d)*(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?$"
+)
 _CLI_FLAG: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{2,})([ \t]+|=[ \t]*)"
     r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;#\r\n]+)"
 )
 _JSON_QUOTED_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"\"((?:[^\"\\\r\n]|\\.)+)\"(\s*:\s*)(\"(?:[^\"\\]|\\.)*\"|-?\d+(?:\.\d+)?)"
+    r"(?<!\\)\"((?:[^\"\\\r\n]|\\.)+)\"(\s*:\s*|[ \t]*=[ \t]*)"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|[^\s\"',;#\[\]{}()\r\n]+)"
 )
 _SINGLE_QUOTED_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"'((?:[^'\\\r\n]|\\.)+)'([ \t]*:[ \t]*)('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|-?\d+(?:\.\d+)?)"
+    r"(?<!\\)'((?:[^'\\\r\n]|\\.)+)'([ \t]*[:=][ \t]*)"
+    r"('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|-?\d+(?:\.\d+)?|[^\s\"',;#\[\]{}()\r\n]+)"
+)
+_RUST_DEBUG_SOME: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*Some\()"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^()\s\"',]+)(\))"
+)
+_BRACE_SECRET_OPEN: Final[re.Pattern[str]] = re.compile(
+    r"(?:(?<!\\)\"((?:[^\"\\\r\n]|\\.)+)\"|(?<!\\)'((?:[^'\\\r\n]|\\.)+)'|"
+    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*))"
+    r"[ \t]*[:=][ \t]*(?:[A-Za-z_][A-Za-z0-9_:]*[ \t]*)?\{"
+)
+_BRACE_INNER_PAIR: Final[re.Pattern[str]] = re.compile(
+    r"((?<!\\)\"((?:[^\"\\\r\n]|\\.)+)\"|(?<!\\)'((?:[^'\\\r\n]|\\.)+)'|"
+    r"(?<![\w.\"-])[A-Za-z_][A-Za-z0-9_.-]*)"
+    r"(\s*[:=]\s*)(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;#\[\]{}()\r\n]+)"
 )
 _INLINE_CONTAINER_PAIR: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.\"-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)(\[[^\[\]\r\n]+\]|\{[^{}\r\n]+\})"
+    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)(\[[^\[\]\r\n]+\]|\{[^{}\r\n]+\})"
 )
 _ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
-    r"(?<![\w.\"-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)"
-    r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;#\[\]{}\r\n]+)"
+    r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)"
+    r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
+    r"|[^\s\"',;#\[\]{}()\r\n]+)(?![(\[])"
 )
 _QUERY_SECRET: Final[re.Pattern[str]] = re.compile(
-    r"([?&#;])([A-Za-z_][A-Za-z0-9_.-]*)=([^&#;\s\"']+)"
+    r"([?&#;])([A-Za-z_][A-Za-z0-9_.-]*)=(\[(?:\"?\[(?:secret|key)\]\"?|'\[(?:secret|key)\]'|"
+    r"[^\[\]&#;\s\"'])+\]|[^&#;\s\"']+)"
 )
 _TOML_HEADER: Final[re.Pattern[str]] = re.compile(
     r"^[ \t]*\[\[?([A-Za-z0-9_.\"-]+(?:\s*\.\s*[A-Za-z0-9_.\"-]+)*)\]\]?[ \t]*(?:#.*)?$"
@@ -291,14 +322,28 @@ class SupportBundle:
         cleaned = cls._unescape_key(name).strip().lstrip("-")
         if not cleaned:
             return False
-        parts = [part.lower() for part in _KEY_WORD_SPLIT.findall(cleaned)]
-        if parts and (
-            parts[-1] in SAFE_METRIC_SUFFIXES or tuple(parts[-IN_USE_SUFFIX_LEN:]) == IN_USE_SUFFIX
-        ):
-            return False
         if cleaned.lower() in SECRET_WORDS:
             return True
+        parts = [part.lower() for part in _KEY_WORD_SPLIT.findall(cleaned)]
         return any(part in SECRET_WORDS for part in parts)
+
+    @classmethod
+    def _is_count_metric_key(cls, name: str) -> bool:
+        cleaned = cls._unescape_key(name).strip().lstrip("-")
+        parts = [part.lower() for part in _KEY_WORD_SPLIT.findall(cleaned)]
+        if not parts or not cls.secret_key_name(name):
+            return False
+        return (
+            parts[-1] in SAFE_METRIC_SUFFIXES or tuple(parts[-IN_USE_SUFFIX_LEN:]) == IN_USE_SUFFIX
+        )
+
+    @staticmethod
+    def _is_bare_number(raw_value: str) -> bool:
+        return bool(_BARE_NUMBER.fullmatch(raw_value.strip()))
+
+    @classmethod
+    def _allows_numeric_count(cls, key: str, raw_value: str) -> bool:
+        return cls._is_count_metric_key(key) and cls._is_bare_number(raw_value)
 
     @staticmethod
     def _unescape_key(raw: str) -> str:
@@ -402,36 +447,49 @@ class SupportBundle:
 
         return LogRedactor.for_machine()
 
-    @staticmethod
-    def _is_redacted_atom(raw_value: str) -> bool:
+    @classmethod
+    def _is_redacted_atom(cls, raw_value: str) -> bool:
         stripped = raw_value.strip()
+        if stripped in REDACTED_MARKERS or stripped in SAFE_SCALAR_LITERALS:
+            return True
         for quote in ('"""', "'''", '"', "'"):
             if (
                 len(stripped) >= len(quote) * 2
                 and stripped.startswith(quote)
                 and stripped.endswith(quote)
             ):
-                stripped = stripped[len(quote) : -len(quote)].strip()
-                break
-        return stripped in REDACTED_MARKERS or stripped in SAFE_SCALAR_LITERALS
+                inner = stripped[len(quote) : -len(quote)].strip()
+                return inner in REDACTED_MARKERS or inner in SAFE_SCALAR_LITERALS
+        if (
+            len(stripped) >= JSON_INDENT
+            and stripped.startswith(OPEN_BRACKET)
+            and stripped.endswith(CLOSE_BRACKET)
+        ):
+            items = [part.strip() for part in stripped[1:-1].split(",") if part.strip()]
+            return bool(items) and all(cls._is_redacted_atom(item) for item in items)
+        return False
 
     @classmethod
-    def _redact_structured_pairs(cls, text: str) -> tuple[str, int]:
+    def _redact_structured_pairs(cls, text: str, *, depth: int = 0) -> tuple[str, int]:
         total = 0
-        out, count = cls._redact_json_spans(text)
+        out, count = cls._redact_json_spans(text, depth=depth)
+        total += count
+        out, count = cls._redact_brace_secret_scopes(out)
         total += count
         out, count = cls._redact_toml_secret_tables(out)
         total += count
         out, count = cls._redact_yaml_secret_blocks(out)
         total += count
-        out, count = cls._redact_quoted_and_containers(out)
+        out, count = cls._redact_quoted_pairs(out)
+        total += count
+        out, count = cls._redact_containers_and_wrappers(out)
         total += count
         out, count = cls._redact_inline_pairs(out)
         total += count
         return out, total
 
     @classmethod
-    def _redact_json_spans(cls, text: str) -> tuple[str, int]:
+    def _redact_json_spans(cls, text: str, *, depth: int = 0) -> tuple[str, int]:
         if OPEN_BRACE not in text:
             return text, 0
         decoder = json.JSONDecoder(object_pairs_hook=tuple)
@@ -445,7 +503,7 @@ class SupportBundle:
             except json.JSONDecodeError:
                 pos = text.find(OPEN_BRACE, pos + 1)
                 continue
-            scrubbed_obj, count = cls._scrub_json_value(parsed, under_secret=False)
+            scrubbed_obj, count = cls._scrub_json_value(parsed, under_secret=False, depth=depth)
             if count > 0:
                 pieces.append(text[cursor:pos])
                 pretty = pos == 0 and NEWLINE_CHAR in text[pos:end] and not text[end:].strip()
@@ -466,29 +524,142 @@ class SupportBundle:
         return "".join(pieces), replaced
 
     @classmethod
-    def _scrub_json_value(cls, node: object, *, under_secret: bool) -> tuple[object, int]:
+    def _scrub_json_value(
+        cls, node: object, *, under_secret: bool, depth: int = 0
+    ) -> tuple[object, int]:
         if isinstance(node, tuple):
-            out_dict: dict[str, object] = {}
-            total = 0
-            for key, val in node:
-                child_secret = under_secret or cls.secret_key_name(key)
-                clean_val, count = cls._scrub_json_value(val, under_secret=child_secret)
-                out_dict[key] = clean_val
-                total += count
-            return out_dict, total
+            return cls._scrub_json_object(node, under_secret=under_secret, depth=depth)
         if isinstance(node, list):
-            out_list: list[object] = []
-            total = 0
-            for item in node:
-                clean_item, count = cls._scrub_json_value(item, under_secret=under_secret)
-                out_list.append(clean_item)
-                total += count
-            return out_list, total
-        if not under_secret or node is None or isinstance(node, bool):
+            return cls._scrub_json_list(node, under_secret=under_secret, depth=depth)
+        if not under_secret:
+            if isinstance(node, str) and depth < MAX_EMBEDDED_REDACT_DEPTH:
+                return cls._scrub_embedded_string(node, depth=depth)
             return node, 0
-        if isinstance(node, str) and cls._is_redacted_atom(node):
+        if (
+            node is None
+            or isinstance(node, bool)
+            or (isinstance(node, str) and cls._is_redacted_atom(node))
+        ):
             return node, 0
         return SECRET_MARKER, 1
+
+    @classmethod
+    def _scrub_json_list(
+        cls, items: list[object], *, under_secret: bool, depth: int
+    ) -> tuple[list[object], int]:
+        out_list: list[object] = []
+        total = 0
+        for item in items:
+            clean_item, count = cls._scrub_json_value(item, under_secret=under_secret, depth=depth)
+            out_list.append(clean_item)
+            total += count
+        return out_list, total
+
+    @classmethod
+    def _scrub_json_object(
+        cls, pairs: tuple[tuple[str, object], ...], *, under_secret: bool, depth: int
+    ) -> tuple[dict[str, object], int]:
+        out_dict: dict[str, object] = {}
+        total = 0
+        for key, val in pairs:
+            numeric_metric = (
+                not under_secret
+                and cls._is_count_metric_key(key)
+                and isinstance(val, (int, float))
+                and not isinstance(val, bool)
+            )
+            child_secret = False if numeric_metric else (under_secret or cls.secret_key_name(key))
+            clean_val, count = cls._scrub_json_value(val, under_secret=child_secret, depth=depth)
+            out_dict[key] = clean_val
+            total += count
+        return out_dict, total
+
+    @classmethod
+    def _scrub_embedded_string(cls, value: str, *, depth: int) -> tuple[str, int]:
+        if (
+            OPEN_BRACE not in value
+            and COLON_CHAR not in value
+            and EQUALS_CHAR not in value
+            and BOT_SUBSTRING not in value
+        ):
+            return value, 0
+        scrubbed, count = cls._redact_literals_and_tokens(value, extra_secrets=())
+        scrubbed_pairs, pair_count = cls._redact_structured_pairs(scrubbed, depth=depth + 1)
+        return scrubbed_pairs, count + pair_count
+
+    @classmethod
+    def _redact_brace_secret_scopes(cls, text: str) -> tuple[str, int]:
+        if OPEN_BRACE not in text:
+            return text, 0
+        pieces: list[str] = []
+        cursor = 0
+        replaced = 0
+        search_pos = 0
+        while True:
+            match = _BRACE_SECRET_OPEN.search(text, search_pos)
+            if match is None:
+                break
+            key = match.group(1) or match.group(2) or match.group(3) or ""
+            brace_start = match.end() - 1
+            if not cls.secret_key_name(key):
+                search_pos = brace_start + 1
+                continue
+            scope_end = cls._find_brace_scope_end(text, brace_start)
+            scrubbed_scope, count = cls._scrub_brace_body(text[brace_start:scope_end])
+            if count > 0:
+                pieces.append(text[cursor:brace_start])
+                pieces.append(scrubbed_scope)
+                cursor = scope_end
+                replaced += count
+            search_pos = scope_end
+        if replaced == 0:
+            return text, 0
+        pieces.append(text[cursor:])
+        return "".join(pieces), replaced
+
+    @classmethod
+    def _find_brace_scope_end(cls, text: str, start: int) -> int:
+        depth = 0
+        quote: str | None = None
+        escaped = False
+        for idx in range(start, len(text)):
+            ch = text[idx]
+            if quote is not None:
+                quote, escaped = cls._advance_quoted_char(ch, quote, escaped)
+            elif ch in QUOTE_CHARS:
+                quote = ch
+            elif ch == OPEN_BRACE:
+                depth += 1
+            elif ch == CLOSE_BRACE:
+                depth -= 1
+                if depth == 0:
+                    return idx + 1
+        return len(text)
+
+    @staticmethod
+    def _advance_quoted_char(ch: str, quote: str, escaped: bool) -> tuple[str | None, bool]:
+        if escaped:
+            return quote, False
+        if ch == BACKSLASH_CHAR:
+            return quote, True
+        if ch == quote:
+            return None, False
+        return quote, False
+
+    @classmethod
+    def _scrub_brace_body(cls, scope: str) -> tuple[str, int]:
+        replaced = 0
+
+        def replace_inner(match: re.Match[str]) -> str:
+            nonlocal replaced
+            key_token, sep, rhs = match.group(1), match.group(4), match.group(5)
+            if cls._is_redacted_atom(rhs) or rhs in YAML_BLOCK_CHOMPS:
+                return match.group(0)
+            replaced += 1
+            quote = '"' if rhs.startswith('"') else ("'" if rhs.startswith("'") else '"')
+            return f"{key_token}{sep}{quote}{SECRET_MARKER}{quote}"
+
+        return _BRACE_INNER_PAIR.sub(replace_inner, scope), replaced
 
     @classmethod
     def _redact_toml_secret_tables(cls, text: str) -> tuple[str, int]:
@@ -626,31 +797,64 @@ class SupportBundle:
         return "", stripped, False
 
     @classmethod
-    def _redact_quoted_and_containers(cls, text: str) -> tuple[str, int]:
+    def _redact_quoted_pairs(cls, text: str) -> tuple[str, int]:
         replaced = 0
 
         def replace_quoted(match: re.Match[str], quote_char: str) -> str:
             nonlocal replaced
             key, sep, rhs = match.group(1), match.group(2), match.group(3)
-            if not cls.secret_key_name(key) or cls._is_redacted_atom(rhs):
+            if (
+                not cls.secret_key_name(key)
+                or cls._is_redacted_atom(rhs)
+                or cls._allows_numeric_count(key, rhs)
+            ):
                 return match.group(0)
             replaced += 1
             return f"{quote_char}{key}{quote_char}{sep}{quote_char}{SECRET_MARKER}{quote_char}"
 
+        out = _JSON_QUOTED_PAIR.sub(lambda m: replace_quoted(m, '"'), text)
+        out = _SINGLE_QUOTED_PAIR.sub(lambda m: replace_quoted(m, "'"), out)
+        return out, replaced
+
+    @classmethod
+    def _redact_containers_and_wrappers(cls, text: str) -> tuple[str, int]:
+        replaced = 0
+
+        def replace_some(match: re.Match[str]) -> str:
+            nonlocal replaced
+            key, prefix, inner, suffix = (
+                match.group(1),
+                match.group(2),
+                match.group(3),
+                match.group(4),
+            )
+            if (
+                not cls.secret_key_name(key)
+                or cls._is_redacted_atom(inner)
+                or cls._allows_numeric_count(key, inner)
+            ):
+                return match.group(0)
+            replaced += 1
+            quote = "'" if inner.startswith("'") else '"'
+            return f"{key}{prefix}{quote}{SECRET_MARKER}{quote}{suffix}"
+
         def replace_container(match: re.Match[str]) -> str:
             nonlocal replaced
             key, sep, container = match.group(1), match.group(2), match.group(3)
-            inner = container[1:-1].strip()
-            if not cls.secret_key_name(key) or not inner or cls._is_redacted_atom(inner):
+            stripped_container = container.strip()
+            if (
+                stripped_container in REDACTION_BRACKET_MARKERS
+                or not cls.secret_key_name(key)
+                or cls._is_redacted_atom(stripped_container)
+            ):
                 return match.group(0)
-            items = [part.strip() for part in inner.split(",") if part.strip()]
-            if items and all(cls._is_redacted_atom(item) for item in items):
+            inner = stripped_container[1:-1].strip()
+            if not inner or cls._is_redacted_atom(inner):
                 return match.group(0)
             replaced += 1
             return f'{key}{sep}["{SECRET_MARKER}"]'
 
-        out = _JSON_QUOTED_PAIR.sub(lambda m: replace_quoted(m, '"'), text)
-        out = _SINGLE_QUOTED_PAIR.sub(lambda m: replace_quoted(m, "'"), out)
+        out = _RUST_DEBUG_SOME.sub(replace_some, text)
         out = _INLINE_CONTAINER_PAIR.sub(replace_container, out)
         return out, replaced
 
@@ -661,7 +865,12 @@ class SupportBundle:
         def replace_flag(match: re.Match[str]) -> str:
             nonlocal replaced
             flag, sep, rhs = match.group(1), match.group(2), match.group(3)
-            if rhs.startswith("-") or not cls.secret_key_name(flag) or cls._is_redacted_atom(rhs):
+            if (
+                rhs.startswith("-")
+                or not cls.secret_key_name(flag)
+                or cls._is_redacted_atom(rhs)
+                or cls._allows_numeric_count(flag, rhs)
+            ):
                 return match.group(0)
             replaced += 1
             quote = '"' if rhs.startswith('"') else ("'" if rhs.startswith("'") else "")
@@ -673,6 +882,7 @@ class SupportBundle:
             if (
                 not cls.secret_key_name(key)
                 or cls._is_redacted_atom(rhs)
+                or cls._allows_numeric_count(key, rhs)
                 or rhs in YAML_BLOCK_CHOMPS
             ):
                 return match.group(0)
@@ -683,7 +893,11 @@ class SupportBundle:
         def replace_query(match: re.Match[str]) -> str:
             nonlocal replaced
             prefix, key, rhs = match.group(1), match.group(2), match.group(3)
-            if not cls.secret_key_name(key) or cls._is_redacted_atom(rhs):
+            if (
+                not cls.secret_key_name(key)
+                or cls._is_redacted_atom(rhs)
+                or cls._allows_numeric_count(key, rhs)
+            ):
                 return match.group(0)
             replaced += 1
             return f"{prefix}{key}={SECRET_MARKER}"

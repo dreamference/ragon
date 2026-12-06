@@ -14,6 +14,7 @@ import pytest
 
 from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
+from dreamference.config.log_redactor import LogRedactor
 from dreamference.forge.forge_phone import ForgePhone
 from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.hardware.support_bundle import MAX_FILE_BYTES, SupportBundle
@@ -67,6 +68,17 @@ PLANTED_SECRETS: Final[tuple[str, ...]] = (
     "SampleMidCutSecretHead99887766",
     "SampleMidCutSecretTail99887766",
     "SampleMidCutPemFragment99887766",
+    "SampleSecretCountStringTok99887766",
+    "SampleApiKeyCountStringTok99887766",
+    "SampleTokensInUseNestedTok99887766",
+    "SampleSecretCountAssignTok99887766",
+    "SampleInviteQueryRawTok99887766",
+    "SampleInviteLoggedTok99887766",
+    "SampleAccessQuerySecondTok99887766",
+    "SampleSessionQueryTok99887766",
+    "SampleJsessionMatrixTok99887766",
+    "SampleEscapedEmbeddedJsonTok99887766",
+    "SampleRustOptionSomeTok99887766",
 )
 OVERSIZED_TAIL_SENTINEL: Final[str] = "OVERSIZED_LOG_TAIL_SENTINEL_OK"
 
@@ -151,7 +163,19 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         "secrets:\n"
         "  - SampleYamlSecretsListOne99887766\n"
         '  - "SampleYamlSecretsListTwo99887766"\n'
-        "raw_forge=SampleForgeMirrorSecret998877\n"
+        'count_secrets={"secret_count":"SampleSecretCountStringTok99887766",'
+        '"apiKeyCount":"SampleApiKeyCountStringTok99887766",'
+        '"tokens_in_use":{"v":"SampleTokensInUseNestedTok99887766"},'
+        '"session_count":4}\n'
+        "secret_count=SampleSecretCountAssignTok99887766\n"
+        "GET /invite?token=SampleInviteQueryRawTok99887766&a=1\n"
+        "GET /cb?a=1&access_token=SampleAccessQuerySecondTok99887766&session=SampleSessionQueryTok99887766\n"
+        "GET /app;jsessionid=SampleJsessionMatrixTok99887766\n"
+        + LogRedactor.for_machine().redact("GET /invite?token=SampleInviteLoggedTok99887766")
+        + "\n"
+        + '{"msg":"{\\"accessToken\\":\\"SampleEscapedEmbeddedJsonTok99887766\\"}"}\n'
+        + 'Config { token: Some("SampleRustOptionSomeTok99887766"), session_count: Some(3) }\n'
+        + "raw_forge=SampleForgeMirrorSecret998877\n"
         "-----BEGIN RSA PRIVATE KEY-----\n"
         "SamplePrivateRsaBodyLine9988776655\n"
         "-----END RSA PRIVATE KEY-----\n"
@@ -488,6 +512,12 @@ def test_t37_verify_clean_rejects_surviving_secret_shapes(tmp_path: Path) -> Non
         "secrets:\n  - UnredactedYamlListItem\n",
         '[auth]\nprovider_val = "UnredactedTomlAuthVal"\n',
         "https://api.telegram.org/bot123456789:UnredactedTelegramBotTok/getUpdates",
+        '{"secret_count": "UnredactedSecretCountStr"}',
+        '{"apiKeyCount": "UnredactedApiKeyCountStr"}',
+        '{"tokens_in_use": {"v": "UnredactedTokensInUseNested"}}',
+        "secret_count=UnredactedSecretCountAssign",
+        '{"msg": "{\\"accessToken\\": \\"UnredactedEmbeddedJsonTok\\"}"}',
+        'token: Some("UnredactedRustSomeTok")',
     )
     for idx, unredacted in enumerate(unredacted_cases):
         with pytest.raises(SupportBundleError):
@@ -550,7 +580,7 @@ def test_t37_verify_clean_rejects_surviving_secret_shapes(tmp_path: Path) -> Non
 
 
 def test_t37_secret_key_name_camel_escaped_and_safe_counts() -> None:
-    """`secret_key_name` matches camelCase, escaped keys, and session/sid/pw while sparing counts."""
+    """`secret_key_name` matches secret words; numeric counts are spared only by value type."""
     for secret_name in (
         "keyHash",
         "accessToken",
@@ -561,15 +591,17 @@ def test_t37_secret_key_name_camel_escaped_and_safe_counts() -> None:
         "session",
         "sid",
         "pw",
+        "secret_count",
+        "apiKeyCount",
+        "tokens_in_use",
+        "session_count",
+        "sessions_in_use",
         r"access\u0054oken",
         r"client\_secret",
         "--access-token",
     ):
         assert SupportBundle.secret_key_name(secret_name) is True
     for safe_name in (
-        "session_count",
-        "sessionCount",
-        "sessions_in_use",
         "redactedCount",
         "entryCount",
         "nodeId",
@@ -577,3 +609,61 @@ def test_t37_secret_key_name_camel_escaped_and_safe_counts() -> None:
         "model_alias",
     ):
         assert SupportBundle.secret_key_name(safe_name) is False
+
+    # R1: numeric count values stay untouched; string or nested values under count/in_use redact.
+    SupportBundle.verify_clean(
+        '{"session_count": 4, "apiKeyCount": 2.5, "tokens_in_use": 0}\n'
+        "session_count = 4\nsessions_in_use = 2\n"
+    )
+    r1_scrubbed, r1_count = SupportBundle.redact_text(
+        '{"secret_count":"SampleR1TokA","apiKeyCount":"SampleR1TokB",'
+        '"tokens_in_use":{"v":"SampleR1TokC"},"session_count":9}\n'
+        'secret_count=SampleR1TokD\napiKeyCount="42"\n'
+    )
+    assert r1_count >= 5
+    for tok in ("SampleR1TokA", "SampleR1TokB", "SampleR1TokC", "SampleR1TokD", '"42"'):
+        assert tok not in r1_scrubbed
+    assert '"session_count": 9' in r1_scrubbed
+
+    # R2: idempotent on own markers and on LogRedactor-produced `?token=[secret]`.
+    already_clean = "GET /invite?token=[secret]"
+    assert SupportBundle.redact_text(already_clean) == (already_clean, 0)
+    SupportBundle.verify_clean(already_clean)
+    SupportBundle.verify_clean('GET /invite?token=["[secret]"]')
+    assert SupportBundle._redact_structured_pairs('GET /invite?token=["[secret]"]') == (
+        'GET /invite?token=["[secret]"]',
+        0,
+    )
+    bracketed_clean, _ = SupportBundle.redact_text('GET /invite?token=["[secret]"]')
+    assert SupportBundle.redact_text(bracketed_clean) == (bracketed_clean, 0)
+
+    for query_line in (
+        "GET /invite?token=SampleQ1Tok9988&a=1",
+        "GET /x?a=1&access_token=SampleQ2Tok9988",
+        "GET /x?api_key=SampleQ3Tok9988&key=SampleQ4Tok9988&session=SampleQ5Tok9988",
+        "GET /x;jsessionid=SampleQ6Tok9988",
+        LogRedactor.for_machine().redact("GET /invite?token=SampleQ7Tok9988"),
+        '{"msg":"{\\"accessToken\\":\\"SampleEmbeddedTok9988\\"}"}',
+        'State { token: Some("SampleRustSome9988"), auth: Auth { value: "SampleRustStruct9988" } }',
+        '{"token": {"value": "SampleTruncatedNested9988"',
+        "{'token': {'value': 'SamplePyReprNested9988'}}",
+    ):
+        first_pass, _ = SupportBundle.redact_text(query_line)
+        second_pass, second_count = SupportBundle.redact_text(first_pass)
+        assert second_pass == first_pass
+        assert second_count == 0
+        for marker in (
+            "SampleQ1Tok9988",
+            "SampleQ2Tok9988",
+            "SampleQ3Tok9988",
+            "SampleQ4Tok9988",
+            "SampleQ5Tok9988",
+            "SampleQ6Tok9988",
+            "SampleQ7Tok9988",
+            "SampleEmbeddedTok9988",
+            "SampleRustSome9988",
+            "SampleRustStruct9988",
+            "SampleTruncatedNested9988",
+            "SamplePyReprNested9988",
+        ):
+            assert marker not in first_pass
