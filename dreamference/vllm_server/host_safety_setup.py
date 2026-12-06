@@ -34,6 +34,7 @@ import shutil
 import signal
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -101,6 +102,24 @@ SWAP_TYPE_NAME: Final[str] = "swap"
 # carry its file and type.
 FSTAB_MIN_FIELDS: Final[int] = 4
 FSTAB_TYPE_FIELDS: Final[int] = 3
+MANUAL_HELPER_INSTALL: Final[str] = "sudo ragon-admin host root-helper install"
+MANUAL_HELPER_REMOVE: Final[str] = "sudo ragon-admin host root-helper remove"
+MANUAL_HOST_SETUP: Final[str] = "ragon-admin host setup"
+CHECK_STATE_OK: Final[str] = "ok"
+CHECK_STATE_WARN: Final[str] = "warn"
+CHECK_STATE_FAIL: Final[str] = "fail"
+SANDBOX_CHECK_ID: Final[str] = "sandbox"
+ALLOWED_HELPER_VERBS: Final[frozenset[str]] = frozenset(
+    {
+        "sysstat",
+        "earlyoom",
+        "swap",
+        "sysctl",
+        "docker-group",
+        "bubblewrap",
+        "bwrap-profile",
+    }
+)
 
 
 class HostSafetySetup:
@@ -131,6 +150,327 @@ class HostSafetySetup:
             if step is not None:
                 found.append(step)
         return found
+
+    @classmethod
+    def root_helper_summary(cls) -> dict[str, object]:
+        """Return safe root-helper status metadata for Admin without running root commands.
+
+        Returns:
+            dict[str, object]: Installation, safety, passwordless probe state, verbs, and manual
+            install/remove commands.
+        """
+        from dreamference.vllm_server.host_root_helper import HostRootHelper
+
+        try:
+            raw = HostRootHelper.status()
+        except Exception:  # noqa: BLE001 — unreadable helper status degrades fail-closed
+            raw = {}
+        verbs_raw = raw.get("verbs")
+        verbs = (
+            [str(verb) for verb in verbs_raw if isinstance(verb, str)]
+            if isinstance(verbs_raw, list)
+            else []
+        )
+        return {
+            "installed": raw.get("installed") is True,
+            "safe": raw.get("safe") is True,
+            "current": raw.get("current") is True,
+            "works": raw.get("works") is True,
+            "path": str(raw.get("path") or HostRootHelper.helper_path),
+            "verbs": verbs,
+            "manualInstall": MANUAL_HELPER_INSTALL,
+            "manualRemove": MANUAL_HELPER_REMOVE,
+        }
+
+    @classmethod
+    def checks(cls, helper_status: Mapping[str, object] | None = None) -> dict[str, object]:
+        """Evaluate every host check and return structured ok/warn/fail items with plain fixes.
+
+        Args:
+            helper_status: Optional pre-read `root_helper_summary()` mapping.
+
+        Returns:
+            dict[str, object]: `ok`, `checks`, and `rootHelper` for the selected node.
+        """
+        helper_info = (
+            dict(helper_status) if helper_status is not None else cls.root_helper_summary()
+        )
+        sysctl_by_name = {step["name"]: step for step in cls._sysctl_steps()}
+        min_free_name = f"set vm.min_free_kbytes={MIN_FREE_KBYTES}"
+        watermark_name = f"set vm.watermark_scale_factor={WATERMARK_SCALE_FACTOR}"
+
+        specs: list[tuple[str, str, str, dict[str, Any] | None, str]] = [
+            (
+                "sysstat",
+                "System activity recorder (sysstat)",
+                "fail",
+                cls._sysstat_step(),
+                "sar is installed to record host load and memory history.",
+            ),
+            (
+                "earlyoom",
+                "Out-of-memory guard (earlyoom)",
+                "fail",
+                cls._oom_step(),
+                "earlyoom is armed with host-safety memory thresholds.",
+            ),
+            (
+                "swap",
+                "Swap space",
+                "fail",
+                cls._swap_step(),
+                f"Swap space meets the {MIN_SWAP_GB:.0f} GB floor.",
+            ),
+            (
+                "sysctl.min_free_kbytes",
+                "Emergency free memory (vm.min_free_kbytes)",
+                "fail",
+                sysctl_by_name.get(min_free_name),
+                f"vm.min_free_kbytes meets the {MIN_FREE_KBYTES} kB reserve.",
+            ),
+            (
+                "sysctl.watermark_scale_factor",
+                "Background reclaim watermark (vm.watermark_scale_factor)",
+                "fail",
+                sysctl_by_name.get(watermark_name),
+                f"vm.watermark_scale_factor meets {WATERMARK_SCALE_FACTOR}.",
+            ),
+            (
+                "container",
+                "Container runtime (Docker)",
+                "fail",
+                cls._container_step(),
+                "Docker and GPU container runtime access are ready.",
+            ),
+        ]
+        if current_platform() == PLATFORM_STRIX_HALO_LINUX:
+            specs.append(
+                (
+                    "strix_halo",
+                    "Strix Halo kernel and KFD SVM",
+                    "fail",
+                    cls._strix_halo_step(),
+                    "Kernel floor and KFD shared virtual memory are active.",
+                )
+            )
+        items = [cls._format_check(spec, helper_info) for spec in specs]
+        items.append(cls._sandbox_check_item(helper_info))
+        items.append(
+            cls._format_check(
+                (
+                    "wifi_power_save",
+                    "Wi-Fi multicast power saving",
+                    "warn",
+                    cls._wifi_step(),
+                    "Wi-Fi power saving will not drop LAN mDNS discovery.",
+                ),
+                helper_info,
+            )
+        )
+        items.append(
+            cls._format_check(
+                (
+                    "network_retry",
+                    "Network reconnect retry limit",
+                    "warn",
+                    cls._network_retry_step(),
+                    "Network profiles keep retrying after router outages.",
+                ),
+                helper_info,
+            )
+        )
+        ok = not any(item["state"] == CHECK_STATE_FAIL for item in items)
+        return {"ok": ok, "checks": items, "rootHelper": helper_info}
+
+    @classmethod
+    def _sandbox_check_item(cls, helper_info: Mapping[str, object]) -> dict[str, object]:
+        step = cls._sandbox_step()
+        if step is not None:
+            return cls._format_check(
+                ("sandbox", "Command sandbox (bubblewrap)", "fail", step, ""),
+                helper_info,
+            )
+        if cls.sandbox_works() is None:
+            return {
+                "id": "sandbox",
+                "title": "Command sandbox (bubblewrap)",
+                "name": "Command sandbox (bubblewrap)",
+                "state": "warn",
+                "explanation": (
+                    "bubblewrap is installed, and user-systemd sandbox probing is unavailable in "
+                    "this session."
+                ),
+                "fix": None,
+            }
+        return {
+            "id": "sandbox",
+            "title": "Command sandbox (bubblewrap)",
+            "name": "Command sandbox (bubblewrap)",
+            "state": "ok",
+            "explanation": "bubblewrap creates unprivileged sandboxes from a clean login.",
+            "fix": None,
+        }
+
+    @classmethod
+    def _format_check(
+        cls,
+        spec: tuple[str, str, str, dict[str, Any] | None, str],
+        helper_info: Mapping[str, object],
+    ) -> dict[str, object]:
+        check_id, title, problem_state, step, ok_text = spec
+        if step is None:
+            return {
+                "id": check_id,
+                "title": title,
+                "name": title,
+                "state": "ok",
+                "explanation": ok_text,
+                "fix": None,
+            }
+        why = str(step.get("why") or "").strip()
+        explanation = (why[0].upper() + why[1:] if why else title).rstrip(".") + "."
+        return {
+            "id": check_id,
+            "title": title,
+            "name": str(step.get("name") or title),
+            "state": problem_state,
+            "explanation": explanation,
+            "fix": cls._fix_for_step(step, helper_info),
+        }
+
+    @classmethod
+    def _fix_for_step(
+        cls,
+        step: Mapping[str, Any],
+        helper_info: Mapping[str, object],
+    ) -> dict[str, object]:
+        manual = step.get("manual")
+        if isinstance(manual, str) and manual.strip():
+            return {"kind": "manual", "action": None, "verbs": [], "manual": manual, "commands": []}
+        commands = [
+            cls.command_line(cmd) for cmd in step.get("commands", []) if isinstance(cmd, list)
+        ]
+        helper_calls = [
+            [str(part) for part in verb]
+            for verb in step.get("helper", [])
+            if isinstance(verb, list) and verb
+        ]
+        verbs = [" ".join(verb) for verb in helper_calls]
+        if helper_calls and cls._helper_supports(helper_calls, helper_info):
+            return {
+                "kind": "action",
+                "action": "host.setup",
+                "verbs": verbs,
+                "manual": MANUAL_HOST_SETUP,
+                "commands": commands,
+            }
+        if helper_calls:
+            return {
+                "kind": "manual",
+                "action": "host.root-helper.install",
+                "verbs": verbs,
+                "manual": MANUAL_HELPER_INSTALL,
+                "commands": commands,
+            }
+        return {
+            "kind": "manual",
+            "action": None,
+            "verbs": [],
+            "manual": MANUAL_HOST_SETUP,
+            "commands": commands,
+        }
+
+    @staticmethod
+    def _helper_supports(
+        helper_calls: list[list[str]],
+        helper_info: Mapping[str, object],
+    ) -> bool:
+        if helper_info.get("safe") is not True or helper_info.get("works") is not True:
+            return False
+        raw_verbs = helper_info.get("verbs")
+        installed_verbs = (
+            {verb.split(" ", 1)[0] for verb in raw_verbs if isinstance(verb, str)}
+            if isinstance(raw_verbs, list)
+            else set()
+        )
+        return all(
+            call[0] in ALLOWED_HELPER_VERBS and call[0] in installed_verbs for call in helper_calls
+        )
+
+    @classmethod
+    def setup_admin(cls) -> dict[str, object]:
+        """Apply automated fixes exclusively through the verified node root helper (`host.setup`).
+
+        Never invokes interactive sudo or raw shell commands even if passwordless sudo exists;
+        steps without a supported root-helper verb return `skipped` or `manual`.
+
+        Returns:
+            dict[str, object]: `ok`, per-step `steps` outcomes, refreshed `checks`, and `rootHelper`.
+        """
+        from dreamference.vllm_server.host_root_helper import HostRootHelper
+
+        before_steps = cls.steps()
+        helper_info = cls.root_helper_summary()
+        outcomes: list[dict[str, object]] = []
+        hangup = cls._ignore_hangup()
+        try:
+            for step in before_steps:
+                outcomes.append(
+                    cls._apply_admin_step(step, helper_info, HostRootHelper.helper_path)
+                )
+        finally:
+            cls._restore_hangup(hangup)
+        after = cls.checks()
+        cls._clear_sandbox_turnoff_if_fixed(after)
+        return {
+            "ok": after["ok"],
+            "steps": outcomes,
+            "checks": after["checks"],
+            "rootHelper": after["rootHelper"],
+        }
+
+    @classmethod
+    def _apply_admin_step(
+        cls,
+        step: Mapping[str, Any],
+        helper_info: Mapping[str, object],
+        helper_path: str,
+    ) -> dict[str, object]:
+        name = str(step.get("name") or "host check")
+        manual = step.get("manual")
+        if isinstance(manual, str) and manual.strip():
+            return {"name": name, "outcome": "manual", "manual": manual}
+        helper_calls = [
+            [str(part) for part in verb]
+            for verb in step.get("helper", [])
+            if isinstance(verb, list) and verb
+        ]
+        if not helper_calls:
+            return {"name": name, "outcome": "manual", "manual": MANUAL_HOST_SETUP}
+        if not cls._helper_supports(helper_calls, helper_info):
+            return {"name": name, "outcome": "skipped", "manual": MANUAL_HELPER_INSTALL}
+        for verb in helper_calls:
+            if not cls._run_as_root([helper_path, *verb], MODE_SUDO_NONINTERACTIVE):
+                return {"name": name, "outcome": "skipped", "manual": MANUAL_HOST_SETUP}
+        return {"name": name, "outcome": "done", "manual": None}
+
+    @staticmethod
+    def _clear_sandbox_turnoff_if_fixed(after: Mapping[str, object]) -> None:
+        raw_checks = after.get("checks")
+        if not isinstance(raw_checks, list):
+            return
+        sandbox_ok = any(
+            isinstance(item, Mapping)
+            and item.get("id") == SANDBOX_CHECK_ID
+            and item.get("state") == CHECK_STATE_OK
+            for item in raw_checks
+        )
+        if not sandbox_ok:
+            return
+        from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
+
+        if SandboxPrerequisite.turned_off():
+            SandboxPrerequisite._forget()
 
     @classmethod
     def check(cls) -> bool:

@@ -17,6 +17,8 @@ from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.hardware.model_spec import ModelSpec
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader
+from dreamference.hardware.support_bundle import SupportBundle
+from dreamference.hardware.support_bundle_error import SupportBundleError
 
 MODEL_MATRIX = ModelMatrixRegistry.MATRIX
 
@@ -170,6 +172,8 @@ __all__ = [
     "ModelMatrixRegistry",
     "ModelSpec",
     "ReleaseAssetDownloader",
+    "SupportBundle",
+    "SupportBundleError",
     "check_model_compatibility",
     "check_speculative_compatibility",
     "detect_gb10_hardware",

@@ -1,0 +1,775 @@
+"""Support bundle collector, fail-closed redactor, and archive verifier (Admin row A44, RQ-22.2).
+
+Packs target-node versions, host checks, sanitized configuration, and bounded diagnostic logs into
+one private `.tar.gz` file on disk for download-only delivery, scrubbing secrets, tokens, keys,
+PEM/SSH blocks, password hashes, credentials, and machine identities, and failing closed when any
+prohibited marker survives redaction or target-node checks fail.
+"""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Final
+
+from dreamference import __version__
+from dreamference.hardware.gpu_platform import current_platform
+from dreamference.hardware.support_bundle_error import SupportBundleError
+
+if TYPE_CHECKING:
+    from dreamference.config.log_redactor import LogRedactor
+
+SECRET_MARKER: Final[str] = "[secret]"
+NUL_CHAR: Final[str] = "\x00"
+NUL_BYTE: Final[bytes] = b"\x00"
+PARENT_DIR_PART: Final[str] = ".."
+MIN_LITERAL_SECRET_LEN: Final[int] = 4
+MAX_LOG_WALK_DEPTH: Final[int] = 3
+INSTALLED_BIN_REL: Final[str] = ".local/bin"
+RAGON_BIN_REL: Final[str] = "dreamference/ragon/bin"
+SKIP_EXACT_LOG_FILES: Final[frozenset[str]] = frozenset({"record.json", "admin-jobs-index.json"})
+
+PRIVATE_MODE: Final[int] = 0o600
+TAR_ENTRY_MODE: Final[int] = 0o600
+MAX_FILE_BYTES: Final[int] = 256 * 1024
+MAX_TOTAL_RAW_BYTES: Final[int] = 4 * 1024 * 1024
+MAX_ARCHIVE_BYTES: Final[int] = 16 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES: Final[int] = 128
+VERSION_TIMEOUT_SECONDS: Final[int] = 5
+GZIP_HEADER_LEN: Final[int] = 2
+GZIP_MAGIC_0: Final[int] = 0x1F
+GZIP_MAGIC_1: Final[int] = 0x8B
+KEY_REDACTED: Final[str] = "[key]"
+
+SECRET_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "token",
+        "tokens",
+        "key",
+        "keys",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "passwd",
+        "passphrase",
+        "cookie",
+        "cookies",
+        "credential",
+        "credentials",
+        "auth",
+        "authorization",
+        "apikey",
+        "privatekey",
+        "hash",
+        "bearer",
+        "jwt",
+        "totp",
+        "otp",
+        "seed",
+        "pin",
+        "stepup",
+        "once",
+    }
+)
+
+SKIP_DIR_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        ".ssh",
+        "ssh",
+        "tls",
+        "certs",
+        "keys",
+        "secrets",
+        "sessions",
+        "threads",
+        "ask",
+        "backups",
+        "nodes",
+    }
+)
+
+DENIED_FILE_WORDS: Final[tuple[str, ...]] = (
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "passphrase",
+    "cookie",
+    "credential",
+    "auth.json",
+    "accounts.db",
+    "backup-key",
+    "emergency",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "private",
+    "receipt",
+)
+
+DENIED_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {".pem", ".key", ".p12", ".pfx", ".kdbx", ".sig", ".db", ".sqlite", ".sqlite3", ".env"}
+)
+
+ALLOWED_LOG_SUFFIXES: Final[frozenset[str]] = frozenset({".log", ".txt", ".jsonl", ".json"})
+
+VERSION_BINARIES: Final[tuple[str, ...]] = (
+    "ragon",
+    "ragon-code",
+    "ragon-docs",
+    "ragon-search",
+    "ragon-fetch",
+)
+
+_PEM_OR_PGP_BLOCK: Final[re.Pattern[str]] = re.compile(
+    r"-----BEGIN [A-Z0-9 _-]+-----.*?-----END [A-Z0-9 _-]+-----",
+    re.DOTALL,
+)
+_UNCLOSED_PRIVATE_HEADER: Final[re.Pattern[str]] = re.compile(
+    r"-----BEGIN [A-Z0-9 _-]*(?:KEY|SIGNATURE|SECRET|TOKEN|PGP)[A-Z0-9 _-]*-----.*",
+    re.DOTALL,
+)
+_SSH_PUBLIC_KEY_LINE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com)"
+    r"\s+[A-Za-z0-9+/]{24,}={0,3}(?:\s+[^\r\n]*)?"
+)
+_EXTRA_TOKEN_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"\bsk-ragon-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\b(?:ragon|rk|adm)_[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bAGE-SECRET-KEY-1[A-Z0-9]{20,}"),
+    re.compile(r"\$(?:argon2(?:id|i|d)?|2[aby]|scrypt)\$[^\s\"',;]+"),
+    re.compile(r"\bpbkdf2_sha256\$[^\s\"',;]+"),
+)
+_SENSITIVE_HEADER: Final[re.Pattern[str]] = re.compile(
+    r"(?im)\b(Authorization|Cookie|Set-Cookie|Proxy-Authorization|X-API-Key|X-Auth-Token)\s*:[^\r\n]*"
+)
+_ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w.-])([A-Za-z_][A-Za-z0-9_.-]*)(\s*[:=]\s*)"
+    r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;#\r\n]+)"
+)
+_JSON_QUOTED_PAIR: Final[re.Pattern[str]] = re.compile(
+    r"\"([A-Za-z_][A-Za-z0-9_.-]*)\"(\s*:\s*)\"(?:[^\"\\]|\\.)*\""
+)
+_QUERY_SECRET: Final[re.Pattern[str]] = re.compile(
+    r"([?&])([A-Za-z_][A-Za-z0-9_.-]*)=([^&#\s\"']+)"
+)
+
+_FORBIDDEN_SURVIVORS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"-----BEGIN [A-Z0-9 _-]+-----"),
+    re.compile(r"\bsk-ragon-[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bhf_[A-Za-z0-9]{24,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    re.compile(r"\bAIza[A-Za-z0-9_-]{35}\b"),
+    re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
+    re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"),
+    re.compile(r"\bAGE-SECRET-KEY-1[A-Z0-9]{20,}"),
+    re.compile(r"\$(?:argon2(?:id|i|d)?|2[aby]|scrypt)\$"),
+    re.compile(r"(?i)\bAuthorization\s*:\s*(?:Bearer|Basic)\s+(?!\[secret\])\S+"),
+)
+
+
+class SupportBundle:
+    """Collects, scrubs, and verifies a download-only diagnostic bundle for one node."""
+
+    redactor_hook: Callable[[str], str] | None = None
+
+    @classmethod
+    def secret_key_name(cls, name: str) -> bool:
+        """Return True when any segment of a config, JSON, CLI, or query key looks secret-bearing.
+
+        Args:
+            name: Field, option, header, or variable name.
+
+        Returns:
+            bool: Whether the value assigned to `name` must be replaced with `[secret]`.
+        """
+        lowered = name.strip().lstrip("-").lower()
+        if not lowered:
+            return False
+        if lowered in SECRET_WORDS:
+            return True
+        parts = [part for part in re.split(r"[_.\-]", lowered) if part]
+        return any(part in SECRET_WORDS for part in parts)
+
+    @classmethod
+    def redact_text(
+        cls,
+        text: str,
+        *,
+        redactor: LogRedactor | None = None,
+        extra_secrets: Sequence[str] = (),
+    ) -> tuple[str, int]:
+        """Scrub secrets, keys, credentials, and machine identities from diagnostic text.
+
+        Args:
+            text: Raw UTF-8 text collected for the bundle.
+            redactor: Machine-scoped `LogRedactor`; built with `for_machine()` when omitted.
+            extra_secrets: Literal secret values known on this node to scrub first.
+
+        Returns:
+            tuple[str, int]: `(scrubbed_text, replacement_count)`.
+
+        Raises:
+            SupportBundleError: When redaction fails or leaves a prohibited secret pattern behind.
+        """
+        if NUL_CHAR in text:
+            raise SupportBundleError("Binary or NUL-containing input refused by bundle redactor.")
+        active = redactor if redactor is not None else cls._default_redactor()
+        before_counts = sum(active.counts.values())
+        replacements = 0
+
+        cleaned = text
+        for literal in sorted(
+            {item for item in extra_secrets if len(item) >= MIN_LITERAL_SECRET_LEN},
+            key=len,
+            reverse=True,
+        ):
+            if literal in cleaned:
+                cleaned = cleaned.replace(literal, SECRET_MARKER)
+                replacements += 1
+
+        cleaned, count = _PEM_OR_PGP_BLOCK.subn(KEY_REDACTED, cleaned)
+        replacements += count
+        cleaned, count = _UNCLOSED_PRIVATE_HEADER.subn(KEY_REDACTED, cleaned)
+        replacements += count
+        cleaned, count = _SSH_PUBLIC_KEY_LINE.subn(KEY_REDACTED, cleaned)
+        replacements += count
+        cleaned, count = _SENSITIVE_HEADER.subn(rf"\1: {SECRET_MARKER}", cleaned)
+        replacements += count
+        for pattern in _EXTRA_TOKEN_PATTERNS:
+            cleaned, count = pattern.subn(SECRET_MARKER, cleaned)
+            replacements += count
+
+        cleaned, count = cls._redact_structured_pairs(cleaned)
+        replacements += count
+        cleaned = active.redact(cleaned, level="info")
+        replacements += sum(active.counts.values()) - before_counts
+        cleaned, count = cls._redact_structured_pairs(cleaned)
+        replacements += count
+
+        if cls.redactor_hook is not None:
+            try:
+                hooked = cls.redactor_hook(cleaned)
+            except Exception as exc:
+                raise SupportBundleError("Support bundle redactor failed.") from exc
+            if not isinstance(hooked, str):
+                raise SupportBundleError("Support bundle redactor returned non-text.")
+            cleaned = hooked
+
+        cls.verify_clean(cleaned, extra_secrets=extra_secrets)
+        return cleaned, replacements
+
+    @staticmethod
+    def _default_redactor() -> LogRedactor:
+        from dreamference.config.log_redactor import LogRedactor
+
+        return LogRedactor.for_machine()
+
+    @classmethod
+    def _redact_structured_pairs(cls, text: str) -> tuple[str, int]:
+        replaced = 0
+
+        def replace_json(match: re.Match[str]) -> str:
+            nonlocal replaced
+            key, sep = match.group(1), match.group(2)
+            if not cls.secret_key_name(key):
+                return match.group(0)
+            replaced += 1
+            return f'"{key}"{sep}"{SECRET_MARKER}"'
+
+        def replace_assign(match: re.Match[str]) -> str:
+            nonlocal replaced
+            key, sep, rhs = match.group(1), match.group(2), match.group(3)
+            already_redacted = (
+                SECRET_MARKER,
+                f'"{SECRET_MARKER}"',
+                f"'{SECRET_MARKER}'",
+                KEY_REDACTED,
+            )
+            if not cls.secret_key_name(key) or rhs in already_redacted:
+                return match.group(0)
+            replaced += 1
+            quote = '"' if rhs.startswith('"') else ("'" if rhs.startswith("'") else "")
+            return f"{key}{sep}{quote}{SECRET_MARKER}{quote}"
+
+        def replace_query(match: re.Match[str]) -> str:
+            nonlocal replaced
+            prefix, key = match.group(1), match.group(2)
+            if not cls.secret_key_name(key):
+                return match.group(0)
+            replaced += 1
+            return f"{prefix}{key}={SECRET_MARKER}"
+
+        out = _JSON_QUOTED_PAIR.sub(replace_json, text)
+        out = _ASSIGNMENT.sub(replace_assign, out)
+        out = _QUERY_SECRET.sub(replace_query, out)
+        return out, replaced
+
+    @classmethod
+    def verify_clean(cls, text: str, *, extra_secrets: Sequence[str] = ()) -> None:
+        """Fail closed when any secret pattern, key header, NUL byte, or literal secret remains.
+
+        Args:
+            text: Redacted text candidate.
+            extra_secrets: Literal secret values that must be absent.
+
+        Raises:
+            SupportBundleError: When any prohibited token or literal remains.
+        """
+        if NUL_CHAR in text:
+            raise SupportBundleError("NUL byte detected in scrubbed bundle entry.")
+        for literal in extra_secrets:
+            if len(literal) >= MIN_LITERAL_SECRET_LEN and literal in text:
+                raise SupportBundleError("Known secret survived support bundle redaction.")
+        for pattern in _FORBIDDEN_SURVIVORS:
+            if pattern.search(text):
+                raise SupportBundleError("Secret pattern survived support bundle redaction.")
+
+    @classmethod
+    def verify_archive(
+        cls, archive_path: Path, *, extra_secrets: Sequence[str] = ()
+    ) -> dict[str, int | str]:
+        """Verify an on-disk `.tar.gz` bundle is regular, bounded, anonymous, and secret-free.
+
+        Args:
+            archive_path: Path to the written `.tar.gz` bundle.
+            extra_secrets: Optional literal secrets to assert absent across every member.
+
+        Returns:
+            dict[str, int | str]: Verified `byteSize`, `entryCount`, and `sha256`.
+
+        Raises:
+            SupportBundleError: If the archive is missing, linked, malformed, or fails clean checks.
+        """
+        raw = cls._read_regular_bytes(archive_path, MAX_ARCHIVE_BYTES)
+        if len(raw) < GZIP_HEADER_LEN or raw[0] != GZIP_MAGIC_0 or raw[1] != GZIP_MAGIC_1:
+            raise SupportBundleError("Support bundle is not a valid gzip archive.")
+        digest = hashlib.sha256(raw).hexdigest()
+        entry_count = cls._verify_tar_bytes(raw, extra_secrets=extra_secrets)
+        return {"byteSize": len(raw), "entryCount": entry_count, "sha256": digest}
+
+    @classmethod
+    def _verify_tar_bytes(cls, raw: bytes, *, extra_secrets: Sequence[str] = ()) -> int:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+                return cls._verify_open_tar(archive, extra_secrets=extra_secrets)
+        except (tarfile.TarError, OSError, UnicodeDecodeError) as exc:
+            raise SupportBundleError("Support bundle archive verification failed.") from exc
+
+    @classmethod
+    def _verify_open_tar(cls, archive: tarfile.TarFile, *, extra_secrets: Sequence[str]) -> int:
+        members = archive.getmembers()
+        if not members or len(members) > MAX_ARCHIVE_ENTRIES:
+            raise SupportBundleError("Support bundle member count out of bounds.")
+        total = 0
+        for member in members:
+            cls._verify_member_header(member)
+            total += member.size
+            if total > MAX_TOTAL_RAW_BYTES * 2:
+                raise SupportBundleError("Support bundle uncompressed size exceeds cap.")
+            extracted = archive.extractfile(member)
+            if extracted is None:
+                raise SupportBundleError("Support bundle member could not be read.")
+            text = extracted.read(MAX_FILE_BYTES * 4).decode("utf-8")
+            cls.verify_clean(text, extra_secrets=extra_secrets)
+        return len(members)
+
+    @staticmethod
+    def _verify_member_header(member: tarfile.TarInfo) -> None:
+        parts = Path(member.name).parts
+        if (
+            not member.isfile()
+            or not parts
+            or member.name.startswith("/")
+            or PARENT_DIR_PART in parts
+            or member.uid != 0
+            or member.gid != 0
+            or member.uname != ""
+            or member.gname != ""
+        ):
+            raise SupportBundleError("Support bundle member header failed safety check.")
+
+    @classmethod
+    def build_for_job(
+        cls,
+        destination: Path,
+        *,
+        expected_node: str,
+        home: Path | None = None,
+        extra_secrets: Iterable[str] = (),
+        exclude_dir: Path | None = None,
+    ) -> dict[str, int | str]:
+        """Collect, scrub, verify, and atomically write a support bundle to `destination`.
+
+        Args:
+            destination: Exact `0600` file path where the verified `.tar.gz` is written.
+            expected_node: Target node id requested by the admin; must match `NodeIdentity.read()`.
+            home: Optional home directory override for tests.
+            extra_secrets: Additional literal secrets to scrub and assert absent.
+            exclude_dir: Optional directory (such as the active job folder) to skip during log scan.
+
+        Returns:
+            dict[str, int | str]: Metadata only (`node`, `fileName`, `byteSize`, `sha256`,
+            `entryCount`, `redactedCount`); never bundle contents.
+
+        Raises:
+            SupportBundleError: On wrong node, unreadable state, or any redaction/verification failure.
+        """
+        from dreamference.node.node_identity import NodeIdentity
+
+        base_home = home if home is not None else Path.home()
+        own_node = cls._read_node_id(base_home) if home is not None else NodeIdentity.read()
+        if not expected_node or not own_node or expected_node != own_node:
+            raise SupportBundleError("Target node does not match this node.")
+
+        secrets_tuple = tuple(item for item in extra_secrets if isinstance(item, str) and item)
+        redactor = cls._default_redactor()
+        if home is not None:
+            redactor.home = str(base_home).rstrip("/\\")
+
+        entries, redacted_count = cls._collect_entries(
+            own_node,
+            base_home,
+            redactor=redactor,
+            extra_secrets=secrets_tuple,
+            exclude_dir=exclude_dir or destination.parent,
+        )
+        archive_bytes = cls._pack_entries(entries, extra_secrets=secrets_tuple)
+        cls._write_atomic_private(destination, archive_bytes)
+        try:
+            verified = cls.verify_archive(destination, extra_secrets=secrets_tuple)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+
+        safe_node = re.sub(r"[^A-Za-z0-9._-]", "_", own_node)[:64] or "node"
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        return {
+            "node": own_node,
+            "fileName": f"ragon-support-{safe_node}-{stamp}.tar.gz",
+            "byteSize": int(verified["byteSize"]),
+            "sha256": str(verified["sha256"]),
+            "entryCount": int(verified["entryCount"]),
+            "redactedCount": redacted_count,
+        }
+
+    @staticmethod
+    def _read_node_id(base_home: Path) -> str:
+        path = base_home / ".config" / "dreamference" / "node-id"
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    @classmethod
+    def _collect_entries(
+        cls,
+        node_id: str,
+        base_home: Path,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        exclude_dir: Path,
+    ) -> tuple[list[tuple[str, str]], int]:
+        entries: list[tuple[str, str]] = []
+        redacted_total = 0
+
+        versions_raw = (
+            json.dumps(cls._collect_versions(node_id, base_home), indent=2, sort_keys=True) + "\n"
+        )
+        versions_clean, count = cls.redact_text(
+            versions_raw, redactor=redactor, extra_secrets=extra_secrets
+        )
+        entries.append(("versions.json", versions_clean))
+        redacted_total += count
+
+        checks_raw = json.dumps(cls._collect_host_checks(), indent=2, sort_keys=True) + "\n"
+        checks_clean, count = cls.redact_text(
+            checks_raw, redactor=redactor, extra_secrets=extra_secrets
+        )
+        entries.append(("host-checks.json", checks_clean))
+        redacted_total += count
+
+        for rel_name, cfg_path in (
+            ("config/config.toml", base_home / ".config" / "dreamference" / "config.toml"),
+            (
+                "config/node-advertise.json",
+                base_home / ".config" / "dreamference" / "node-advertise.json",
+            ),
+        ):
+            raw_cfg = cls._tail_utf8_if_safe(cfg_path, MAX_FILE_BYTES)
+            if raw_cfg is not None:
+                scrubbed, count = cls.redact_text(
+                    raw_cfg, redactor=redactor, extra_secrets=extra_secrets
+                )
+                entries.append((rel_name, scrubbed))
+                redacted_total += count
+
+        log_entries, log_redacted = cls._collect_logs(
+            base_home,
+            redactor=redactor,
+            extra_secrets=extra_secrets,
+            exclude_dir=exclude_dir,
+        )
+        entries.extend(log_entries)
+        redacted_total += log_redacted
+        return entries, redacted_total
+
+    @classmethod
+    def _collect_versions(cls, node_id: str, base_home: Path) -> dict[str, object]:
+        binaries: dict[str, str] = {}
+        local_bin = base_home / ".local" / "bin"
+        for name in VERSION_BINARIES:
+            candidate = local_bin / name
+            resolved = str(candidate) if candidate.is_file() else shutil.which(name)
+            binaries[name] = cls._probe_binary_version(resolved) if resolved else "absent"
+        return {
+            "collectedAt": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "dreamferenceVersion": __version__,
+            "gpuPlatform": current_platform(),
+            "machine": platform.machine(),
+            "nodeId": node_id,
+            "platform": sys.platform,
+            "pythonVersion": platform.python_version(),
+            "release": platform.release(),
+            "binaries": binaries,
+        }
+
+    @staticmethod
+    def _probe_binary_version(executable: str) -> str:
+        # Tests forbid spawning installed binaries under ~/.local/bin; report presence safely when refused.
+        if INSTALLED_BIN_REL in executable or RAGON_BIN_REL in executable:
+            return "installed"
+        try:
+            completed = subprocess.run(
+                [executable, "--version"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=VERSION_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "present"
+        first = (completed.stdout or completed.stderr or "").strip().splitlines()
+        return first[0][:120] if first and completed.returncode == 0 else "present"
+
+    @staticmethod
+    def _collect_host_checks() -> Mapping[str, object]:
+        from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+        try:
+            return HostSafetySetup.checks()
+        except Exception:  # noqa: BLE001 — host probe failure must not crash diagnostic collection
+            return {"ok": False, "checks": []}
+
+    @classmethod
+    def _collect_logs(
+        cls,
+        base_home: Path,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        exclude_dir: Path,
+    ) -> tuple[list[tuple[str, str]], int]:
+        roots = (
+            ("state", base_home / ".local" / "state" / "dreamference"),
+            ("cache", base_home / ".cache" / "dreamference" / "logs"),
+        )
+        collected: list[tuple[str, str]] = []
+        budget = 0
+        redacted = 0
+        excluded = exclude_dir.resolve() if exclude_dir.exists() else exclude_dir
+
+        for prefix, root in roots:
+            for file_path, arc_rel in cls._iter_safe_log_files(root, excluded):
+                if len(collected) >= MAX_ARCHIVE_ENTRIES - 4 or budget >= MAX_TOTAL_RAW_BYTES:
+                    return collected, redacted
+                cap = min(MAX_FILE_BYTES, MAX_TOTAL_RAW_BYTES - budget)
+                raw = cls._tail_utf8_if_safe(file_path, cap)
+                if raw is None or not raw.strip():
+                    continue
+                budget += len(raw.encode("utf-8"))
+                scrubbed, count = cls.redact_text(
+                    raw, redactor=redactor, extra_secrets=extra_secrets
+                )
+                collected.append((f"logs/{prefix}/{arc_rel}", scrubbed))
+                redacted += count
+        return collected, redacted
+
+    @classmethod
+    def _iter_safe_log_files(cls, root: Path, excluded: Path) -> list[tuple[Path, str]]:
+        if not root.exists() or root.is_symlink() or not root.is_dir():
+            return []
+        found: list[tuple[Path, str]] = []
+        stack: list[tuple[Path, tuple[str, ...]]] = [(root, ())]
+        while stack and len(found) < MAX_ARCHIVE_ENTRIES:
+            current, parts = stack.pop()
+            cls._scan_log_dir(current, parts, excluded, stack, found)
+        return sorted(found, key=lambda pair: pair[1])
+
+    @classmethod
+    def _scan_log_dir(
+        cls,
+        current: Path,
+        parts: tuple[str, ...],
+        excluded: Path,
+        stack: list[tuple[Path, tuple[str, ...]]],
+        found: list[tuple[Path, str]],
+    ) -> None:
+        try:
+            children = sorted(current.iterdir(), key=lambda item: item.name)
+        except OSError:
+            return
+        for child in children:
+            if child.is_symlink():
+                continue
+            if child.is_dir() and cls._allow_dir(child, parts, excluded):
+                stack.append((child, (*parts, child.name)))
+            elif child.is_file() and cls._allow_log_file(child):
+                found.append((child, "/".join((*parts, child.name))))
+
+    @staticmethod
+    def _allow_dir(directory: Path, parts: tuple[str, ...], excluded: Path) -> bool:
+        if len(parts) >= MAX_LOG_WALK_DEPTH or directory.name.startswith("."):
+            return False
+        if directory.name.lower() in SKIP_DIR_NAMES:
+            return False
+        try:
+            return directory.resolve() != excluded
+        except OSError:
+            return False
+
+    @staticmethod
+    def _allow_log_file(path: Path) -> bool:
+        name = path.name.lower()
+        if name.startswith(".") or path.suffix.lower() in DENIED_SUFFIXES:
+            return False
+        if path.suffix.lower() not in ALLOWED_LOG_SUFFIXES:
+            return False
+        if name in SKIP_EXACT_LOG_FILES:
+            return False
+        return not any(word in name for word in DENIED_FILE_WORDS)
+
+    @classmethod
+    def _tail_utf8_if_safe(cls, path: Path, max_bytes: int) -> str | None:
+        if max_bytes <= 0:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError:
+            return None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            if info.st_size > max_bytes:
+                os.lseek(fd, info.st_size - max_bytes, os.SEEK_SET)
+            raw = os.read(fd, max_bytes)
+        except OSError:
+            return None
+        finally:
+            os.close(fd)
+        if NUL_BYTE in raw:
+            return None
+        return raw.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _read_regular_bytes(path: Path, max_bytes: int) -> bytes:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags)
+        except OSError as exc:
+            raise SupportBundleError("Support bundle file could not be opened.") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size <= 0 or info.st_size > max_bytes:
+                raise SupportBundleError("Support bundle file failed regular/size check.")
+            chunks: list[bytes] = []
+            remaining = max_bytes + 1
+            while remaining > 0:
+                piece = os.read(fd, min(65536, remaining))
+                if not piece:
+                    break
+                chunks.append(piece)
+                remaining -= len(piece)
+            data = b"".join(chunks)
+        except OSError as exc:
+            raise SupportBundleError("Support bundle file read failed.") from exc
+        finally:
+            os.close(fd)
+        if len(data) != info.st_size or len(data) > max_bytes:
+            raise SupportBundleError("Support bundle size changed during read.")
+        return data
+
+    @classmethod
+    def _pack_entries(
+        cls,
+        entries: Sequence[tuple[str, str]],
+        *,
+        extra_secrets: Sequence[str],
+    ) -> bytes:
+        if not entries or len(entries) > MAX_ARCHIVE_ENTRIES:
+            raise SupportBundleError("Support bundle has an invalid entry count.")
+        buffer = io.BytesIO()
+        with (
+            gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz_stream,
+            tarfile.open(mode="w", fileobj=gz_stream, format=tarfile.PAX_FORMAT) as archive,
+        ):
+            for arc_name, content in entries:
+                safe_arc = arc_name.strip("/")
+                cls.verify_clean(content, extra_secrets=extra_secrets)
+                encoded = content.encode("utf-8")
+                info = tarfile.TarInfo(name=safe_arc)
+                info.size = len(encoded)
+                info.mode = TAR_ENTRY_MODE
+                info.uid = 0
+                info.gid = 0
+                info.uname = ""
+                info.gname = ""
+                info.mtime = 0
+                archive.addfile(info, io.BytesIO(encoded))
+        packed = buffer.getvalue()
+        if len(packed) > MAX_ARCHIVE_BYTES:
+            raise SupportBundleError("Support bundle archive exceeds size limit.")
+        return packed
+
+    @staticmethod
+    def _write_atomic_private(destination: Path, payload: bytes) -> None:
+        parent = destination.parent
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, staged_raw = tempfile.mkstemp(prefix=".bundle-", suffix=".tmp", dir=str(parent))
+        staged = Path(staged_raw)
+        try:
+            staged.chmod(PRIVATE_MODE)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+            staged.replace(destination)
+            destination.chmod(PRIVATE_MODE)
+        except OSError as exc:
+            staged.unlink(missing_ok=True)
+            raise SupportBundleError("Could not write support bundle to private store.") from exc

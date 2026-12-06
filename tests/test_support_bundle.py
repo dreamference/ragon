@@ -1,0 +1,385 @@
+"""T37 support bundle tests: planted secrets scrubbed, fail-closed gates, and download-only delivery."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import subprocess
+import tarfile
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.runner import AdminRunner
+from dreamference.forge.forge_phone import ForgePhone
+from dreamference.forge.forge_settings import ForgeSettings
+from dreamference.hardware.support_bundle import SupportBundle
+from dreamference.hardware.support_bundle_error import SupportBundleError
+from dreamference.node.node_identity import NodeIdentity
+
+NODE_A: Final[str] = "node-alpha"
+NODE_B: Final[str] = "node-beta"
+ADMIN_ANA: Final[dict[str, str]] = {"id": "u-ana", "username": "ana"}
+ADMIN_BOB: Final[dict[str, str]] = {"id": "u-bob", "username": "bob"}
+REQ_KEY_1: Final[str] = "a" * 64
+REQ_KEY_2: Final[str] = "b" * 64
+
+PLANTED_SECRETS: Final[tuple[str, ...]] = (
+    "sk-ragon-SampleRagonKeyValue9876543210",
+    "sk-proj-SampleOpenAiSecretKey1234567890",
+    "ghp_SampleGitHubPatToken1234567890abcdef",
+    "hf_SampleHuggingFaceToken1234567890abcdef",
+    "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzYW1wbGUtdXNlciJ9.c2FtcGxlLXNpZ25hdHVyZQ",
+    "AGE-SECRET-KEY-1SAMPLESECRETKEYVALUE1234567890ABCDEF",
+    "$argon2id$v=19$m=65536,t=3,p=4$c2FtcGxlc2FsdA$c2FtcGxlaGFzaHZhbHVl",
+    "$2b$12$SampleBcryptHashValue12345678901234567890123456",
+    "SampleBearerSecret9988776655",
+    "SampleCookieSecret9988776655",
+    "SampleHeaderApiKey9988776655",
+    "SampleTomlApiKey9988776655",
+    "SampleBotTokenLiteral99887766",
+    "SamplePassphraseLiteral998877",
+    "SampleUrlPass998877",
+    "SampleQueryToken998877",
+    "SampleForgeMirrorSecret998877",
+    "SamplePrivateRsaBodyLine9988776655",
+    "SampleOpenSshBodyLine9988776655",
+)
+
+
+class FakeSystemd:
+    """In-memory systemd stand-in so `AdminJobs.start` never invokes a real unit manager."""
+
+    def __init__(self) -> None:
+        """Track started unit names in memory."""
+        self.active: set[str] = set()
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Patch `AdminJobs.systemctl` onto this fake."""
+
+        def fake_systemctl(_cls: object, arguments: list[str]) -> subprocess.CompletedProcess[str]:
+            verb = arguments[0]
+            unit = arguments[-1]
+            if verb == "start":
+                self.active.add(unit)
+            elif verb == "stop":
+                self.active.discard(unit)
+            elif verb == "is-active":
+                out = "active\n" if unit in self.active else "inactive\n"
+                return subprocess.CompletedProcess(arguments, 0, out, "")
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+
+        monkeypatch.setattr(AdminJobs, "systemctl", classmethod(fake_systemctl))
+
+
+def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    cfg_dir = home / ".config" / "dreamference"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "node-id").write_text(f"{NODE_A}\n", encoding="utf-8")
+    (cfg_dir / "node-advertise.json").write_text(
+        json.dumps({"name": "Alpha", "auth": "primary", "primary": None}) + "\n",
+        encoding="utf-8",
+    )
+    (cfg_dir / "config.toml").write_text(
+        'model_alias = "qwen3.8-27b-nvfp4-dflash2"\n'
+        'api_key = "SampleTomlApiKey9988776655"\n'
+        'bot_token = "SampleBotTokenLiteral99887766"\n'
+        'passphrase = "SamplePassphraseLiteral998877"\n',
+        encoding="utf-8",
+    )
+
+    state_logs = home / ".local" / "state" / "dreamference" / "logs"
+    state_logs.mkdir(parents=True, exist_ok=True)
+    sentinel_line = "DIAGNOSTIC_LOG_SENTINEL_MARKER_OK"
+    (state_logs / "server.log").write_text(
+        f"2026-12-06T01:00:00Z INFO {sentinel_line}\n"
+        "auth=sk-ragon-SampleRagonKeyValue9876543210\n"
+        "openai=sk-proj-SampleOpenAiSecretKey1234567890\n"
+        "gh=ghp_SampleGitHubPatToken1234567890abcdef\n"
+        "hf=hf_SampleHuggingFaceToken1234567890abcdef\n"
+        "jwt=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzYW1wbGUtdXNlciJ9.c2FtcGxlLXNpZ25hdHVyZQ\n"
+        "age=AGE-SECRET-KEY-1SAMPLESECRETKEYVALUE1234567890ABCDEF\n"
+        "hash1=$argon2id$v=19$m=65536,t=3,p=4$c2FtcGxlc2FsdA$c2FtcGxlaGFzaHZhbHVl\n"
+        "hash2=$2b$12$SampleBcryptHashValue12345678901234567890123456\n"
+        "Authorization: Bearer SampleBearerSecret9988776655\n"
+        "Cookie: session=SampleCookieSecret9988776655\n"
+        "X-API-Key: SampleHeaderApiKey9988776655\n"
+        "url=https://sample_user:SampleUrlPass998877@forge.example/repo?access_token=SampleQueryToken998877\n"
+        "raw_forge=SampleForgeMirrorSecret998877\n"
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "SamplePrivateRsaBodyLine9988776655\n"
+        "-----END RSA PRIVATE KEY-----\n"
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        "SampleOpenSshBodyLine9988776655\n"
+        "-----END OPENSSH PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+
+    # Prohibited files that must never enter the archive at all.
+    ssh_dir = home / ".ssh"
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    (ssh_dir / "id_ed25519").write_text("UNTOUCHED_SSH_KEY_FILE\n", encoding="utf-8")
+    tls_dir = home / ".local" / "state" / "dreamference" / "tls"
+    tls_dir.mkdir(parents=True, exist_ok=True)
+    (tls_dir / "server.key").write_text("UNTOUCHED_TLS_KEY_FILE\n", encoding="utf-8")
+    (home / ".local" / "state" / "dreamference" / "accounts.db").write_text(
+        "UNTOUCHED_ACCOUNTS_DB\n", encoding="utf-8"
+    )
+    (cfg_dir / "auth.json").write_text('{"secret":"UNTOUCHED_AUTH_JSON"}\n', encoding="utf-8")
+
+    monkeypatch.setattr(
+        ForgeSettings,
+        "read_secret",
+        classmethod(
+            lambda cls, name: "SampleForgeMirrorSecret998877" if name == "mirror-token" else ""
+        ),
+    )
+    phone_token = home / ".local" / "state" / "dreamference" / "forge-phone-token"
+    phone_token.write_text("", encoding="utf-8")
+    monkeypatch.setattr(ForgePhone, "token_path", classmethod(lambda cls: phone_token))
+    return sentinel_line
+
+
+def _assert_archive_scrubbed_and_anonymous(
+    archive_path: Path, bundle_meta: dict[str, object], sentinel_line: str
+) -> None:
+    assert archive_path.is_file()
+    raw_bytes = archive_path.read_bytes()
+    assert hashlib.sha256(raw_bytes).hexdigest() == bundle_meta["sha256"]
+    assert len(raw_bytes) == bundle_meta["byteSize"]
+
+    with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz") as archive:
+        names = archive.getnames()
+        assert "versions.json" in names
+        assert "host-checks.json" in names
+        assert "config/config.toml" in names
+        assert "logs/state/logs/server.log" in names
+        for forbidden_file in ("id_ed25519", "server.key", "accounts.db", "auth.json"):
+            assert not any(forbidden_file in name for name in names)
+
+        combined_members: list[str] = []
+        for member in archive.getmembers():
+            assert member.uid == 0
+            assert member.gid == 0
+            assert member.uname == ""
+            assert member.gname == ""
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            content = extracted.read().decode("utf-8")
+            combined_members.append(content)
+            for secret in PLANTED_SECRETS:
+                assert secret not in content
+
+    joined_archive = "\n".join(combined_members)
+    assert sentinel_line in joined_archive
+    for forbidden_marker in (
+        "UNTOUCHED_SSH_KEY_FILE",
+        "UNTOUCHED_TLS_KEY_FILE",
+        "UNTOUCHED_ACCOUNTS_DB",
+        "UNTOUCHED_AUTH_JSON",
+    ):
+        assert forbidden_marker not in joined_archive
+
+
+def test_t37_planted_secrets_absent_and_bundle_offered_as_download_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T37: planted secrets are scrubbed everywhere and bundle contents never enter JSON/logs."""
+    home = Path.home()
+    systemd = FakeSystemd()
+    systemd.install(monkeypatch)
+    sentinel_line = _seed_node_with_planted_secrets(home, monkeypatch)
+
+    inline = AdminRunner.run(
+        {"action": "diag.bundle", "inputs": {"node": NODE_A}},
+        platform="linux",
+        airgapped=False,
+    )
+    assert inline["ok"] is False
+    assert inline.get("refused") == "not_long"
+
+    started = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NODE_A,
+            "action": "diag.bundle",
+            "inputs": {"node": NODE_A},
+            "admin": ADMIN_ANA,
+            "requestKey": REQ_KEY_1,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert started["ok"] is True
+    job_id = str(started["job"])
+
+    assert AdminRunner.execute_job(job_id) == 0
+    systemd.active.discard(AdminJobs.unit_name(job_id))
+
+    record = AdminJobs.read(job_id)
+    assert record is not None
+    assert record["state"] == "done"
+    status_reply = AdminRunner.run({"op": "job.status", "job": job_id})
+    list_reply = AdminRunner.run({"op": "job.list", "node": NODE_A})
+    log_reply = AdminRunner.run({"op": "job.log", "job": job_id, "from": 0})
+    bundle_meta = AdminRunner.run(
+        {"op": "job.bundle", "job": job_id, "node": NODE_A, "admin": ADMIN_ANA}
+    )
+    assert bundle_meta["ok"] is True
+    assert "bytes" not in bundle_meta
+    assert "data" not in bundle_meta
+    assert "dataBase64" not in bundle_meta
+    assert status_reply["record"]["result"]["fields"]["downloadOnly"] is True
+
+    serialized_surfaces = [
+        json.dumps(started),
+        json.dumps(record),
+        json.dumps(status_reply),
+        json.dumps(list_reply),
+        json.dumps(log_reply),
+        json.dumps(bundle_meta),
+        AdminJobs.read_log(job_id)[0],
+    ]
+    for surface in serialized_surfaces:
+        assert sentinel_line not in surface
+        for secret in PLANTED_SECRETS:
+            assert secret not in surface
+
+    _assert_archive_scrubbed_and_anonymous(
+        AdminJobs.bundle_path(job_id), bundle_meta, sentinel_line
+    )
+
+
+def test_t37_fail_closed_on_wrong_node_unowned_job_and_redaction_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T37 fail-closed: wrong node, unowned job, redaction failure, and tampered archive refuse."""
+    home = Path.home()
+    systemd = FakeSystemd()
+    systemd.install(monkeypatch)
+    _seed_node_with_planted_secrets(home, monkeypatch)
+
+    # Wrong node at job start refuses without creating a job.
+    wrong_start = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NODE_A,
+            "action": "diag.bundle",
+            "inputs": {"node": NODE_B},
+            "admin": ADMIN_ANA,
+            "requestKey": "c" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert wrong_start["ok"] is False
+    assert wrong_start.get("refused") in ("inputs", "wrong_node")
+
+    # Start a valid job owned by Ana.
+    started = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NODE_A,
+            "action": "diag.bundle",
+            "inputs": {"node": NODE_A},
+            "admin": ADMIN_ANA,
+            "requestKey": REQ_KEY_1,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert started["ok"] is True
+    job_id = str(started["job"])
+
+    # Before execution finishes, download verification refuses with not_ready.
+    premature = AdminRunner.run(
+        {"op": "job.bundle", "job": job_id, "node": NODE_A, "admin": ADMIN_ANA}
+    )
+    assert premature["ok"] is False
+    assert premature.get("refused") == "not_ready"
+
+    assert AdminRunner.execute_job(job_id) == 0
+    systemd.active.discard(AdminJobs.unit_name(job_id))
+
+    # Wrong node at download verification refuses.
+    wrong_node_dl = AdminRunner.run(
+        {"op": "job.bundle", "job": job_id, "node": NODE_B, "admin": ADMIN_ANA}
+    )
+    assert wrong_node_dl["ok"] is False
+    assert wrong_node_dl.get("refused") == "wrong_node"
+
+    # Another admin (Bob) requesting Ana's bundle is refused as unowned_job.
+    unowned_dl = AdminRunner.run(
+        {"op": "job.bundle", "job": job_id, "node": NODE_A, "admin": ADMIN_BOB}
+    )
+    assert unowned_dl["ok"] is False
+    assert unowned_dl.get("refused") == "unowned_job"
+
+    # Tampering with the on-disk archive causes digest check to fail closed.
+    bundle_file = AdminJobs.bundle_path(job_id)
+    original = bundle_file.read_bytes()
+    bundle_file.write_bytes(original + b"tampered")
+    tampered_dl = AdminRunner.run(
+        {"op": "job.bundle", "job": job_id, "node": NODE_A, "admin": ADMIN_ANA}
+    )
+    assert tampered_dl["ok"] is False
+    assert tampered_dl.get("refused") == "failed"
+    bundle_file.write_bytes(original)
+    assert (
+        AdminRunner.run({"op": "job.bundle", "job": job_id, "node": NODE_A, "admin": ADMIN_ANA})[
+            "ok"
+        ]
+        is True
+    )
+
+    # Redaction failure fails closed, deletes any partial archive, and marks the job failed.
+    monkeypatch.setattr(
+        SupportBundle,
+        "redactor_hook",
+        staticmethod(lambda _text: "leaked sk-ragon-UnredactedSurvivorSecret123456"),
+    )
+    failed_start = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": NODE_A,
+            "action": "diag.bundle",
+            "inputs": {"node": NODE_A},
+            "admin": ADMIN_ANA,
+            "requestKey": REQ_KEY_2,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    failed_job = str(failed_start["job"])
+    assert AdminRunner.execute_job(failed_job) == 1
+    systemd.active.discard(AdminJobs.unit_name(failed_job))
+    assert not AdminJobs.bundle_path(failed_job).exists()
+    failed_record = AdminJobs.read(failed_job)
+    assert failed_record is not None and failed_record["state"] == "failed"
+    assert "UnredactedSurvivorSecret123456" not in json.dumps(failed_record)
+    assert "UnredactedSurvivorSecret123456" not in AdminJobs.read_log(failed_job)[0]
+
+    failed_dl = AdminRunner.run(
+        {"op": "job.bundle", "job": failed_job, "node": NODE_A, "admin": ADMIN_ANA}
+    )
+    assert failed_dl["ok"] is False
+    assert failed_dl.get("refused") == "failed"
+
+
+def test_t37_verify_clean_rejects_surviving_secret_shapes() -> None:
+    """Direct unit checks on `SupportBundle.verify_clean` and `redact_text`."""
+    with pytest.raises(SupportBundleError):
+        SupportBundle.verify_clean("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")
+    with pytest.raises(SupportBundleError):
+        SupportBundle.verify_clean("Bearer survivor: sk-ragon-SurvivorToken987654321")
+    scrubbed, count = SupportBundle.redact_text(
+        'password_hash = "$argon2id$v=19$m=65536$abc$def"\n'
+        'client_secret: "SampleClientSecret12345"\n'
+    )
+    assert count >= 2
+    assert "SampleClientSecret12345" not in scrubbed
+    assert "$argon2id$" not in scrubbed
