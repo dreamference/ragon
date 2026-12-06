@@ -1,5 +1,15 @@
-import { beforeEach, describe, expect, test } from "vitest";
-import { registered, reset, TabInputTextDiff, TabInputTextMultiDiff, Uri } from "../test/mocks/vscode";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+  registered,
+  reset,
+  TabInputTextDiff,
+  TabInputTextMultiDiff,
+  Uri,
+  type FakeTextDocument,
+} from "../test/mocks/vscode";
 import {
   applyForwardChange,
   applyReverseChange,
@@ -58,9 +68,18 @@ class MemoryFs implements FileSystemReader {
   }
 }
 
+const tempDirs: string[] = [];
+
 beforeEach(() => {
   reset();
-  registered.workspaceFolders.push({ uri: Uri.file("/workspace"), name: "workspace", index: 0 });
+  registered.workspaceFolders = [{ uri: Uri.file("/workspace"), name: "workspace", index: 0 }];
+});
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 describe("unified diff engine (forward and reverse)", () => {
@@ -139,6 +158,50 @@ describe("unified diff engine (forward and reverse)", () => {
       ok: true,
       content: "",
     });
+  });
+
+  test("requires a unique match for line-number-free context hunks in reverse (N4) mode", async () => {
+    const uniqueAfter = "def alpha():\n    return 2\n\ndef beta():\n    return 9\n";
+    const chunk = "@@\n-    return 1\n+    return 2\n";
+    expect(applyUnifiedDiffReverse(uniqueAfter, chunk)).toEqual({
+      ok: true,
+      content: "def alpha():\n    return 1\n\ndef beta():\n    return 9\n",
+    });
+
+    // Duplicated context block in reverse mode must fail rather than revert the wrong occurrence
+    const duplicatedAfter = "def alpha():\n    return 2\n\ndef beta():\n    return 2\n";
+    expect(applyUnifiedDiffReverse(duplicatedAfter, chunk)).toEqual({
+      ok: false,
+      reason: "ambiguous context hunk in reverse mode",
+    });
+
+    const anchoredDuplicated = "@@ def alpha():\n-    return 1\n+    return 2\n";
+    expect(applyUnifiedDiffReverse(duplicatedAfter, anchoredDuplicated)).toEqual({
+      ok: false,
+      reason: "ambiguous context hunk in reverse mode",
+    });
+
+    const memFs = new MemoryFs({ "/workspace/src/dup.py": duplicatedAfter });
+    const manager = new DiffManager({ fs: memFs, workspaceRoots: () => ["/workspace"] });
+    manager.upsertItem({
+      id: "i-dup",
+      threadId: "t1",
+      turnId: "u-dup",
+      cwd: "/workspace",
+      status: "completed",
+      changes: [{ path: "src/dup.py", kind: { type: "update" }, diff: chunk }],
+    });
+
+    const undoRes = await manager.undoTurnChanges("t1", "u-dup");
+    expect(undoRes.applied).toEqual([]);
+    expect(undoRes.editApplied).toBe(false);
+    expect(registered.appliedEdits).toHaveLength(0);
+    expect(undoRes.skipped).toEqual([
+      { path: "src/dup.py", reason: "ambiguous context hunk in reverse mode" },
+    ]);
+    expect(undoRes.note).toBe(
+      "Skipped src/dup.py because its reverse context hunk matched multiple locations.",
+    );
   });
 });
 
@@ -429,5 +492,145 @@ describe("N4 WorkspaceEdit undo and security boundaries", () => {
     expect(resolveWorkspaceFile(".git/hooks/pre-commit", ["/workspace"], "/workspace", memFs)).toBeNull();
     expect(resolveWorkspaceFile("escape-link.txt", ["/workspace"], "/workspace", memFs)).toBeNull();
     expect(resolveWorkspaceFile("dangling-link.txt", ["/workspace"], "/workspace", memFs)).toBeNull();
+  });
+
+  test("P1, P1b, P1c: refuses in-workspace symlinks to .git, .GIT case variants, and N4 symlink writes on real fs", async () => {
+    const rawTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-i7-f1-"));
+    tempDirs.push(rawTmp);
+    const root = fs.realpathSync(rawTmp);
+
+    fs.mkdirSync(path.join(root, ".git", "hooks"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".git", "config"), "[core]\n\tbare = false\n");
+    fs.symlinkSync(".git", path.join(root, "gitlink"));
+    fs.symlinkSync(path.join(root, ".git", "config"), path.join(root, "cfg"));
+    fs.symlinkSync(path.join(root, ".git", "hooks"), path.join(root, "hookslink"));
+
+    fs.mkdirSync(path.join(root, "sub", ".GIT"), { recursive: true });
+    fs.writeFileSync(path.join(root, "sub", ".GIT", "config"), "[core]\n");
+    fs.symlinkSync(path.join(root, "sub", ".GIT"), path.join(root, "uppergit"));
+
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.writeFileSync(path.join(root, "src", "real.ts"), "export const x = 2;\n");
+    fs.symlinkSync(path.join(root, "src", "real.ts"), path.join(root, "alias.ts"));
+    fs.symlinkSync(path.join(root, "src"), path.join(root, "dirlink"));
+
+    // P1: symlinks inside workspace pointing to .git directory, .git file, or .git ancestor for new file
+    expect(resolveWorkspaceFile(".git/config", [root])).toBeNull();
+    expect(resolveWorkspaceFile("gitlink/config", [root])).toBeNull();
+    expect(resolveWorkspaceFile("cfg", [root])).toBeNull();
+    expect(resolveWorkspaceFile("hookslink/pre-commit", [root])).toBeNull();
+    expect(resolveWorkspaceFile("config", [root], path.join(root, "gitlink"))).toBeNull();
+
+    // P1b: case-variant .GIT / .Git paths and symlinks into .GIT
+    expect(resolveWorkspaceFile(".GIT/config", [root])).toBeNull();
+    expect(resolveWorkspaceFile("sub/.Git/hooks/post-checkout", [root])).toBeNull();
+    expect(resolveWorkspaceFile("uppergit/config", [root])).toBeNull();
+
+    // P1c: N4 undo refuses writing into .git through symlink `cfg`
+    const diff = new DiffManager({ workspaceRoots: () => [root] });
+    diff.upsertItem({
+      id: "i1",
+      threadId: "t",
+      turnId: "u",
+      cwd: root,
+      status: "completed",
+      changes: [
+        {
+          path: "cfg",
+          kind: { type: "update" },
+          diff: "@@ -1,2 +1,2 @@\n [core]\n-\tfsmonitor = touch /tmp/pwned\n+\tbare = false\n",
+        },
+      ],
+    });
+    const r = await diff.undoTurnChanges("t", "u");
+    expect(r.applied).toEqual([]);
+    expect(r.editApplied).toBe(false);
+    expect(registered.appliedEdits).toHaveLength(0);
+    expect(r.skipped).toEqual([{ path: "cfg", reason: "path is a symbolic link" }]);
+    expect(r.note).toBe("Skipped cfg because it is a symbolic link.");
+
+    // Also refuses N4 undo through in-workspace file or directory symlinks pointing to regular files
+    diff.upsertItem({
+      id: "i2",
+      threadId: "t",
+      turnId: "u2",
+      cwd: root,
+      status: "completed",
+      changes: [
+        {
+          path: "alias.ts",
+          kind: { type: "update" },
+          diff: "@@ -1 +1 @@\n-export const x = 1;\n+export const x = 2;\n",
+        },
+        {
+          path: "dirlink/real.ts",
+          kind: { type: "update" },
+          diff: "@@ -1 +1 @@\n-export const x = 1;\n+export const x = 2;\n",
+        },
+      ],
+    });
+    const r2 = await diff.undoTurnChanges("t", "u2");
+    expect(r2.applied).toEqual([]);
+    expect(r2.editApplied).toBe(false);
+    expect(registered.appliedEdits).toHaveLength(0);
+    expect(r2.skipped).toEqual([
+      { path: "dirlink/real.ts", reason: "path is a symbolic link" },
+      { path: "alias.ts", reason: "path is a symbolic link" },
+    ]);
+    expect(r2.note).toBe("Skipped dirlink/real.ts, alias.ts because they are symbolic links.");
+  });
+
+  test("undoSkippedNote accurately describes unsaved buffer edits, refused paths, and mixed skip reasons", async () => {
+    const memFs = new MemoryFs({
+      "/workspace/src/dirty.ts": "const d = 2;\n",
+      "/workspace/src/modified.ts": "const m = 999;\n",
+    });
+    const dirtyDoc: FakeTextDocument = {
+      uri: Uri.file("/workspace/src/dirty.ts"),
+      isDirty: true,
+      getText: () => "const d = 2; // dirty\n",
+    };
+    registered.textDocuments.push(dirtyDoc);
+
+    const manager = new DiffManager({ fs: memFs, workspaceRoots: () => ["/workspace"] });
+    manager.upsertItem({
+      id: "i-dirty-only",
+      threadId: "t1",
+      turnId: "u-dirty",
+      cwd: "/workspace",
+      status: "completed",
+      changes: [{ path: "src/dirty.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-const d = 1;\n+const d = 2;\n" }],
+    });
+    const dirtyRes = await manager.undoTurnChanges("t1", "u-dirty");
+    expect(dirtyRes.note).toBe("Skipped src/dirty.ts because it has unsaved editor edits.");
+
+    manager.upsertItem({
+      id: "i-refused",
+      threadId: "t1",
+      turnId: "u-refused",
+      cwd: "/workspace",
+      status: "completed",
+      changes: [{ path: ".GIT/config", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-a\n+b\n" }],
+    });
+    const refusedRes = await manager.undoTurnChanges("t1", "u-refused");
+    expect(refusedRes.note).toBe(
+      "Skipped .GIT/config because its path was refused (path targets .git internals).",
+    );
+
+    manager.upsertItem({
+      id: "i-mixed",
+      threadId: "t1",
+      turnId: "u-mixed",
+      cwd: "/workspace",
+      status: "completed",
+      changes: [
+        { path: "src/dirty.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-const d = 1;\n+const d = 2;\n" },
+        { path: "src/modified.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-const m = 1;\n+const m = 2;\n" },
+      ],
+    });
+    const mixedRes = await manager.undoTurnChanges("t1", "u-mixed");
+    expect(mixedRes.note).toBe(
+      "Skipped src/modified.ts (modified since this turn), src/dirty.ts (has unsaved editor edits).",
+    );
   });
 });

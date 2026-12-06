@@ -45,13 +45,16 @@ export type CommandApprovalDecision =
 
 export type ApprovalSource = "panel" | "diff";
 
-export interface PendingFileApprovalView {
-  kind: "fileChange";
-  surface: "panelAndDiff";
+export interface ApprovalIdentity {
   requestId: RequestId;
   threadId: string;
   turnId: string;
   itemId: string;
+}
+
+export interface PendingFileApprovalView extends ApprovalIdentity {
+  kind: "fileChange";
+  surface: "panelAndDiff";
   reason: string | null;
   grantRoot: string | null;
   files: string[];
@@ -60,13 +63,9 @@ export interface PendingFileApprovalView {
   dirtyMessage: string | null;
 }
 
-export interface PendingCommandApprovalView {
+export interface PendingCommandApprovalView extends ApprovalIdentity {
   kind: "commandExecution";
   surface: "panel";
-  requestId: RequestId;
-  threadId: string;
-  turnId: string;
-  itemId: string;
   approvalId: string | null;
   command: string;
   cwd: string;
@@ -81,9 +80,10 @@ export type PanelApprovalEvent =
       type: "approval/resolved";
       requestId: RequestId;
       threadId: string;
+      turnId: string;
       itemId: string;
       decision: FileChangeDecision | CommandApprovalDecision | null;
-      source: ApprovalSource | "server";
+      source: ApprovalSource | "server" | "reset";
     }
   | {
       type: "diff/fallback";
@@ -123,7 +123,12 @@ export type AnswerApprovalResult =
     }
   | {
       won: false;
-      reason: "alreadyResolved" | "invalidDecision" | "ambiguousApproval";
+      reason:
+        | "alreadyResolved"
+        | "invalidDecision"
+        | "ambiguousApproval"
+        | "identityMismatch"
+        | "sendFailed";
     }
   | {
       won: false;
@@ -168,6 +173,26 @@ function requestKey(id: RequestId): string {
 
 function itemKey(threadId: string, itemId: string): string {
   return `${JSON.stringify(threadId)}:${JSON.stringify(itemId)}`;
+}
+
+function turnItemKey(threadId: string, turnId: string, itemId: string): string {
+  return `${JSON.stringify(threadId)}:${JSON.stringify(turnId)}:${JSON.stringify(itemId)}`;
+}
+
+export function isApprovalIdentity(value: unknown): value is ApprovalIdentity {
+  if (!isObject(value)) return false;
+  const validId =
+    typeof value.requestId === "string" ||
+    (typeof value.requestId === "number" && Number.isFinite(value.requestId));
+  return (
+    validId &&
+    typeof value.threadId === "string" &&
+    value.threadId.length > 0 &&
+    typeof value.turnId === "string" &&
+    value.turnId.length > 0 &&
+    typeof value.itemId === "string" &&
+    value.itemId.length > 0
+  );
 }
 
 export function isFileChangeDecision(value: unknown): value is FileChangeDecision {
@@ -234,7 +259,9 @@ function parseStatus(raw: unknown): PatchApplyStatus {
  */
 export class ApprovalCoordinator {
   private readonly pendingFiles = new Map<string, PendingFileApprovalEntry>();
+  private readonly inFlightFiles = new Map<string, PendingFileApprovalEntry>();
   private readonly pendingCommands = new Map<string, PendingCommandApprovalEntry>();
+  private readonly inFlightCommands = new Map<string, PendingCommandApprovalEntry>();
   private readonly approvedFileItems = new Set<string>();
   private readonly knownCommands = new Map<string, { command: string; cwd: string }>();
 
@@ -338,20 +365,31 @@ export class ApprovalCoordinator {
 
   /**
    * Answers a pending `item/fileChange/requestApproval` from either the panel or the diff title bar.
-   * Synchronous removal before sending guarantees the first answer wins and closes the other surface.
+   * Requires exact `(requestId, threadId, turnId, itemId)` identity match; synchronous claim before
+   * sending guarantees the first answer wins, and rolls back cleanly if `sendResponse` fails.
    */
   async answerFileChange(
-    requestId: RequestId,
+    target: ApprovalIdentity,
     decision: FileChangeDecision,
     source: ApprovalSource,
   ): Promise<AnswerApprovalResult> {
     if (!isFileChangeDecision(decision)) {
       return { won: false, reason: "invalidDecision" };
     }
-    const key = requestKey(requestId);
+    if (!isApprovalIdentity(target)) {
+      return { won: false, reason: "identityMismatch" };
+    }
+    const key = requestKey(target.requestId);
     const entry = this.pendingFiles.get(key);
     if (!entry) {
       return { won: false, reason: "alreadyResolved" };
+    }
+    if (
+      entry.threadId !== target.threadId ||
+      entry.turnId !== target.turnId ||
+      entry.itemId !== target.itemId
+    ) {
+      return { won: false, reason: "identityMismatch" };
     }
 
     if (decision === "accept" || decision === "acceptForSession") {
@@ -377,49 +415,107 @@ export class ApprovalCoordinator {
 
     // Atomic claim: pop synchronously so any racing answer sees `alreadyResolved`.
     this.pendingFiles.delete(key);
-    if (decision === "accept" || decision === "acceptForSession") {
-      this.approvedFileItems.add(itemKey(entry.threadId, entry.itemId));
+    this.inFlightFiles.set(key, entry);
+    const iKey = turnItemKey(entry.threadId, entry.turnId, entry.itemId);
+    const addedApproved =
+      (decision === "accept" || decision === "acceptForSession") && !this.approvedFileItems.has(iKey);
+    if (addedApproved) {
+      this.approvedFileItems.add(iKey);
     }
 
+    try {
+      await this.host.sendResponse({ id: entry.requestId, result: { decision } });
+    } catch {
+      const stillInFlight = this.inFlightFiles.delete(key);
+      if (stillInFlight) {
+        if (!this.pendingFiles.has(key)) {
+          this.pendingFiles.set(key, entry);
+        }
+        if (addedApproved) {
+          this.approvedFileItems.delete(iKey);
+        }
+        await this.syncContextKeys();
+        this.host.notifyPanel?.({
+          type: "approval/updated",
+          approval: this.buildFileApprovalView(entry),
+        });
+      }
+      return { won: false, reason: "sendFailed" };
+    }
+
+    const wasInFlight = this.inFlightFiles.delete(key);
     await this.syncContextKeys();
-    await this.host.sendResponse({ id: entry.requestId, result: { decision } });
-    await this.diff.closeApprovalDiffTabs(entry.threadId, entry.itemId);
-    this.host.notifyPanel?.({
-      type: "approval/resolved",
-      requestId: entry.requestId,
-      threadId: entry.threadId,
-      itemId: entry.itemId,
-      decision,
-      source,
-    });
+    await this.diff.closeApprovalDiffTabs(entry.threadId, entry.itemId, entry.turnId);
+    if (wasInFlight) {
+      this.host.notifyPanel?.({
+        type: "approval/resolved",
+        requestId: entry.requestId,
+        threadId: entry.threadId,
+        turnId: entry.turnId,
+        itemId: entry.itemId,
+        decision,
+        source,
+      });
+    }
 
     return { won: true, requestId: entry.requestId, decision, source };
   }
 
   /** Answers a pending `item/commandExecution/requestApproval` from the panel (never from diff view). */
   async answerCommandExecution(
-    requestId: RequestId,
+    target: ApprovalIdentity,
     decision: CommandApprovalDecision,
   ): Promise<AnswerApprovalResult> {
     if (!isCommandApprovalDecision(decision)) {
       return { won: false, reason: "invalidDecision" };
     }
-    const key = requestKey(requestId);
+    if (!isApprovalIdentity(target)) {
+      return { won: false, reason: "identityMismatch" };
+    }
+    const key = requestKey(target.requestId);
     const entry = this.pendingCommands.get(key);
     if (!entry) {
       return { won: false, reason: "alreadyResolved" };
     }
+    if (
+      entry.threadId !== target.threadId ||
+      entry.turnId !== target.turnId ||
+      entry.itemId !== target.itemId
+    ) {
+      return { won: false, reason: "identityMismatch" };
+    }
 
     this.pendingCommands.delete(key);
-    await this.host.sendResponse({ id: entry.requestId, result: { decision } });
-    this.host.notifyPanel?.({
-      type: "approval/resolved",
-      requestId: entry.requestId,
-      threadId: entry.threadId,
-      itemId: entry.itemId,
-      decision,
-      source: "panel",
-    });
+    this.inFlightCommands.set(key, entry);
+
+    try {
+      await this.host.sendResponse({ id: entry.requestId, result: { decision } });
+    } catch {
+      const stillInFlight = this.inFlightCommands.delete(key);
+      if (stillInFlight) {
+        if (!this.pendingCommands.has(key)) {
+          this.pendingCommands.set(key, entry);
+        }
+        this.host.notifyPanel?.({
+          type: "approval/pending",
+          approval: this.buildCommandApprovalView(entry),
+        });
+      }
+      return { won: false, reason: "sendFailed" };
+    }
+
+    const wasInFlight = this.inFlightCommands.delete(key);
+    if (wasInFlight) {
+      this.host.notifyPanel?.({
+        type: "approval/resolved",
+        requestId: entry.requestId,
+        threadId: entry.threadId,
+        turnId: entry.turnId,
+        itemId: entry.itemId,
+        decision,
+        source: "panel",
+      });
+    }
 
     return { won: true, requestId: entry.requestId, decision, source: "panel" };
   }
@@ -442,14 +538,32 @@ export class ApprovalCoordinator {
   async acceptFromDiff(uri?: vscode.Uri): Promise<AnswerApprovalResult> {
     const resolved = this.resolveDiffApprovalTarget(uri);
     if (!resolved.ok) return { won: false, reason: resolved.reason };
-    return await this.answerFileChange(resolved.entry.requestId, "accept", "diff");
+    return await this.answerFileChange(
+      {
+        requestId: resolved.entry.requestId,
+        threadId: resolved.entry.threadId,
+        turnId: resolved.entry.turnId,
+        itemId: resolved.entry.itemId,
+      },
+      "accept",
+      "diff",
+    );
   }
 
   /** Editor title-bar **Decline** command handler. */
   async declineFromDiff(uri?: vscode.Uri): Promise<AnswerApprovalResult> {
     const resolved = this.resolveDiffApprovalTarget(uri);
     if (!resolved.ok) return { won: false, reason: resolved.reason };
-    return await this.answerFileChange(resolved.entry.requestId, "decline", "diff");
+    return await this.answerFileChange(
+      {
+        requestId: resolved.entry.requestId,
+        threadId: resolved.entry.threadId,
+        turnId: resolved.entry.turnId,
+        itemId: resolved.entry.itemId,
+      },
+      "decline",
+      "diff",
+    );
   }
 
   /** `"Review changes"`: sends `review/start` with target `uncommittedChanges` (§5). */
@@ -488,18 +602,47 @@ export class ApprovalCoordinator {
     });
   }
 
-  /** Resets in-flight approvals when the `ragon app-server` child exits or restarts. */
+  /** Resets in-flight approvals, notifies the panel, and closes approval diff tabs when the child exits or restarts. */
   async reset(): Promise<void> {
+    const clearedFiles = [...this.pendingFiles.values(), ...this.inFlightFiles.values()];
+    const clearedCommands = [...this.pendingCommands.values(), ...this.inFlightCommands.values()];
     this.pendingFiles.clear();
+    this.inFlightFiles.clear();
     this.pendingCommands.clear();
+    this.inFlightCommands.clear();
     this.approvedFileItems.clear();
     this.knownCommands.clear();
+    await this.diff.closeAllApprovalDiffTabs();
     await this.syncContextKeys();
+    for (const entry of clearedFiles) {
+      this.host.notifyPanel?.({
+        type: "approval/resolved",
+        requestId: entry.requestId,
+        threadId: entry.threadId,
+        turnId: entry.turnId,
+        itemId: entry.itemId,
+        decision: null,
+        source: "reset",
+      });
+    }
+    for (const entry of clearedCommands) {
+      this.host.notifyPanel?.({
+        type: "approval/resolved",
+        requestId: entry.requestId,
+        threadId: entry.threadId,
+        turnId: entry.turnId,
+        itemId: entry.itemId,
+        decision: null,
+        source: "reset",
+      });
+    }
   }
 
   dispose(): void {
     this.pendingFiles.clear();
+    this.inFlightFiles.clear();
     this.pendingCommands.clear();
+    this.inFlightCommands.clear();
     this.approvedFileItems.clear();
     this.knownCommands.clear();
   }
@@ -580,9 +723,9 @@ export class ApprovalCoordinator {
 
   private onCommandRequestApproval(reqId: RequestId, params: Record<string, unknown>): void {
     const threadId = asString(params.threadId);
-    const turnId = asString(params.turnId) ?? "";
+    const turnId = asString(params.turnId);
     const itemId = asString(params.itemId);
-    if (!threadId || !itemId) return;
+    if (!threadId || !turnId || !itemId) return;
 
     const known = this.knownCommands.get(itemKey(threadId, itemId));
     const available = Array.isArray(params.availableDecisions)
@@ -610,15 +753,17 @@ export class ApprovalCoordinator {
 
   private async onServerRequestResolved(reqId: RequestId): Promise<void> {
     const key = requestKey(reqId);
-    const fileEntry = this.pendingFiles.get(key);
+    const fileEntry = this.pendingFiles.get(key) ?? this.inFlightFiles.get(key);
     if (fileEntry) {
       this.pendingFiles.delete(key);
+      this.inFlightFiles.delete(key);
       await this.syncContextKeys();
-      await this.diff.closeApprovalDiffTabs(fileEntry.threadId, fileEntry.itemId);
+      await this.diff.closeApprovalDiffTabs(fileEntry.threadId, fileEntry.itemId, fileEntry.turnId);
       this.host.notifyPanel?.({
         type: "approval/resolved",
         requestId: fileEntry.requestId,
         threadId: fileEntry.threadId,
+        turnId: fileEntry.turnId,
         itemId: fileEntry.itemId,
         decision: null,
         source: "server",
@@ -626,13 +771,15 @@ export class ApprovalCoordinator {
       return;
     }
 
-    const cmdEntry = this.pendingCommands.get(key);
+    const cmdEntry = this.pendingCommands.get(key) ?? this.inFlightCommands.get(key);
     if (cmdEntry) {
       this.pendingCommands.delete(key);
+      this.inFlightCommands.delete(key);
       this.host.notifyPanel?.({
         type: "approval/resolved",
         requestId: cmdEntry.requestId,
         threadId: cmdEntry.threadId,
+        turnId: cmdEntry.turnId,
         itemId: cmdEntry.itemId,
         decision: null,
         source: "server",
@@ -644,9 +791,9 @@ export class ApprovalCoordinator {
     const record = this.onItemLifecycle(params, "completed");
     if (!record) return;
 
-    await this.diff.closeApprovalDiffTabs(record.threadId, record.id);
+    await this.diff.closeApprovalDiffTabs(record.threadId, record.id, record.turnId);
 
-    const iKey = itemKey(record.threadId, record.id);
+    const iKey = turnItemKey(record.threadId, record.turnId, record.id);
     const wasApproved = this.approvedFileItems.delete(iKey);
     if (record.status !== "completed" || wasApproved) {
       return;
@@ -799,47 +946,71 @@ export class ApprovalCoordinator {
       return { ok: false, reason: "alreadyResolved" };
     }
 
-    const findByProposal = (candidate: vscode.Uri | undefined): PendingFileApprovalEntry | null => {
+    const findByProposal = (
+      candidate: vscode.Uri | undefined,
+    ): PendingFileApprovalEntry | "ambiguous" | null => {
       if (!candidate || candidate.scheme !== PROPOSED_SCHEME) return null;
       const proposal = this.diff.resolveProposalFromUri(candidate);
       if (!proposal) return null;
+      let found: PendingFileApprovalEntry | null = null;
       for (const entry of this.pendingFiles.values()) {
-        if (entry.threadId === proposal.threadId && entry.itemId === proposal.itemId) {
-          return entry;
+        if (
+          entry.threadId === proposal.threadId &&
+          entry.turnId === proposal.turnId &&
+          entry.itemId === proposal.itemId
+        ) {
+          if (found !== null) return "ambiguous";
+          found = entry;
         }
       }
-      return null;
+      return found;
     };
 
-    if (uri && uri.scheme === PROPOSED_SCHEME) {
+    if (uri !== undefined) {
+      if (!(uri instanceof vscode.Uri) || uri.scheme !== PROPOSED_SCHEME) {
+        return { ok: false, reason: "ambiguousApproval" };
+      }
+      const proposal = this.diff.resolveProposalFromUri(uri);
+      if (!proposal) {
+        return { ok: false, reason: "ambiguousApproval" };
+      }
       const exact = findByProposal(uri);
+      if (exact === "ambiguous") {
+        return { ok: false, reason: "ambiguousApproval" };
+      }
       return exact ? { ok: true, entry: exact } : { ok: false, reason: "alreadyResolved" };
     }
 
-    const activeGroup = vscode.window.tabGroups.activeTabGroup ?? vscode.window.tabGroups.all[0];
-    const activeTab = activeGroup?.activeTab ?? activeGroup?.tabs.at(-1);
+    const activeTab = vscode.window.tabGroups.activeTabGroup?.activeTab;
     const activeInput = activeTab?.input as
       | { uri?: vscode.Uri; modified?: vscode.Uri; textDiffs?: { modified?: vscode.Uri }[] }
       | undefined;
     if (activeInput) {
-      const candidates: (PendingFileApprovalEntry | null)[] = [
-        findByProposal(activeInput.modified),
-        findByProposal(activeInput.uri),
-        ...(Array.isArray(activeInput.textDiffs) ? activeInput.textDiffs.map((d) => findByProposal(d.modified)) : []),
-      ];
-      const matched = candidates.filter((entry): entry is PendingFileApprovalEntry => entry !== null);
-      const uniqueKeys = new Set(matched.map((entry) => entry.key));
-      if (uniqueKeys.size > 1) {
+      if (Array.isArray(activeInput.textDiffs)) {
+        if (activeInput.textDiffs.length === 0) {
+          return { ok: false, reason: "ambiguousApproval" };
+        }
+        const multiMatched = activeInput.textDiffs.map((d) => findByProposal(d.modified));
+        if (multiMatched.some((entry) => entry === null || entry === "ambiguous")) {
+          return { ok: false, reason: "ambiguousApproval" };
+        }
+        const validEntries = multiMatched as PendingFileApprovalEntry[];
+        const uniqueKeys = new Set(validEntries.map((entry) => entry.key));
+        if (uniqueKeys.size !== 1) {
+          return { ok: false, reason: "ambiguousApproval" };
+        }
+        return { ok: true, entry: validEntries[0] };
+      }
+
+      const singleMatched = findByProposal(activeInput.modified) ?? findByProposal(activeInput.uri);
+      if (singleMatched === "ambiguous") {
         return { ok: false, reason: "ambiguousApproval" };
       }
-      if (matched.length > 0) {
-        return { ok: true, entry: matched[0] };
+      if (singleMatched) {
+        return { ok: true, entry: singleMatched };
       }
     }
 
-    if (this.pendingFiles.size === 1) {
-      return { ok: true, entry: [...this.pendingFiles.values()][0] };
-    }
     return { ok: false, reason: "ambiguousApproval" };
   }
 
@@ -852,7 +1023,16 @@ export class ApprovalCoordinator {
         break;
       }
     }
-    const diffActive = hasPending && this.diff.hasOpenApprovalDiffTabs();
+    const diffActive =
+      hasPending &&
+      this.diff.hasOpenApprovalDiffTabs((proposal) =>
+        [...this.pendingFiles.values()].some(
+          (entry) =>
+            entry.threadId === proposal.threadId &&
+            entry.turnId === proposal.turnId &&
+            entry.itemId === proposal.itemId,
+        ),
+      );
     await vscode.commands.executeCommand("setContext", "ragon.approvalPending", hasPending);
     await vscode.commands.executeCommand("setContext", "ragon.approvalDirtyBlocked", hasPending && anyDirty);
     await vscode.commands.executeCommand("setContext", "ragon.diffActive", diffActive);

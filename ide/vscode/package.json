@@ -78,23 +78,23 @@
       "editor/title": [
         {
           "command": "ragon.diff.accept",
-          "when": "ragon.approvalPending && (resourceScheme == ragon-proposed || (isInDiffEditor && ragon.diffActive) || (activeEditor == multiDiffEditor && ragon.diffActive))",
+          "when": "ragon.approvalPending && ragon.diffActive && resourceScheme == ragon-proposed",
           "group": "navigation@1"
         },
         {
           "command": "ragon.diff.decline",
-          "when": "ragon.approvalPending && (resourceScheme == ragon-proposed || (isInDiffEditor && ragon.diffActive) || (activeEditor == multiDiffEditor && ragon.diffActive))",
+          "when": "ragon.approvalPending && ragon.diffActive && resourceScheme == ragon-proposed",
           "group": "navigation@2"
         }
       ],
       "commandPalette": [
         {
           "command": "ragon.diff.accept",
-          "when": "ragon.approvalPending"
+          "when": "false"
         },
         {
           "command": "ragon.diff.decline",
-          "when": "ragon.approvalPending"
+          "when": "false"
         }
       ]
     },

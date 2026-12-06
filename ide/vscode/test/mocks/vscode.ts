@@ -226,13 +226,13 @@ export const registered = {
   closedTabs: [] as FakeTab[],
   warningResponder: undefined as ((message: string, items: string[]) => string | undefined | Promise<string | undefined>) | undefined,
   applyEditHandler: undefined as ((edit: WorkspaceEdit) => boolean | Promise<boolean>) | undefined,
-  workspaceFolders: [] as { uri: Uri; name: string; index: number }[],
+  workspaceFolders: undefined as { uri: Uri; name?: string; index?: number }[] | undefined,
   textDocuments: [] as FakeTextDocument[],
   tabGroups: [] as FakeTabGroup[],
 };
 
 export const workspace = {
-  get workspaceFolders() {
+  get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
   get textDocuments() {
@@ -371,7 +371,7 @@ export function reset(): void {
   registered.closedTabs.length = 0;
   registered.warningResponder = undefined;
   registered.applyEditHandler = undefined;
-  registered.workspaceFolders.length = 0;
+  registered.workspaceFolders = undefined;
   registered.textDocuments.length = 0;
   registered.tabGroups.length = 0;
   didChangeDocEmitter.dispose();

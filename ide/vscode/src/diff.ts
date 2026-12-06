@@ -173,7 +173,7 @@ export const nodeFileSystemReader: FileSystemReader = {
 };
 
 const MAX_VIRTUAL_ENTRIES = 512;
-const GIT_INTERNALS = /(^|[\\/])\.git([\\/]|$)/;
+const GIT_INTERNALS = /(^|[\\/])\.git([\\/]|$)/i;
 const PREAMBLE_LINE =
   /^(?:diff --git |index |new file mode |deleted file mode |old mode |new mode |similarity index |dissimilarity index |rename from |rename to |copy from |copy to |--- |\+\+\+ )/;
 const NUMBERED_HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/;
@@ -448,7 +448,11 @@ function findSubsequence(
   return -1;
 }
 
-function applyParsedHunks(baseText: string, hunks: readonly ParsedHunk[]): PatchOutcome {
+function applyParsedHunks(
+  baseText: string,
+  hunks: readonly ParsedHunk[],
+  options: { requireUniqueContextMatch?: boolean } = {},
+): PatchOutcome {
   const base = splitText(baseText);
   const out: string[] = [];
   let cursor = 0;
@@ -462,15 +466,23 @@ function applyParsedHunks(baseText: string, hunks: readonly ParsedHunk[]): Patch
         return { ok: false, reason: "hunk range does not fit file" };
       }
     } else {
+      const oldLines = hunk.ops.filter((op) => op.kind !== "add").map((op) => op.text);
       let searchStart = cursor;
       if (hunk.changeContext !== null) {
         const ctxIdx = base.lines.indexOf(hunk.changeContext, cursor);
         if (ctxIdx < 0) {
           return { ok: false, reason: `context anchor not found: ${hunk.changeContext}` };
         }
+        if (
+          options.requireUniqueContextMatch &&
+          oldLines.length === 0 &&
+          !hunk.isEndOfFile &&
+          base.lines.indexOf(hunk.changeContext, ctxIdx + 1) >= 0
+        ) {
+          return { ok: false, reason: "ambiguous context hunk in reverse mode" };
+        }
         searchStart = hunk.ops.length > 0 && hunk.ops[0].text === hunk.changeContext ? ctxIdx : ctxIdx + 1;
       }
-      const oldLines = hunk.ops.filter((op) => op.kind !== "add").map((op) => op.text);
       if (oldLines.length === 0 && hunk.changeContext === null && !hunk.isEndOfFile && base.lines.length > 0) {
         return { ok: false, reason: "ambiguous unanchored insertion chunk" };
       }
@@ -482,6 +494,14 @@ function applyParsedHunks(baseText: string, hunks: readonly ParsedHunk[]): Patch
       );
       if (targetIndex < 0) {
         return { ok: false, reason: "chunk lines do not match file" };
+      }
+      if (
+        options.requireUniqueContextMatch &&
+        !hunk.isEndOfFile &&
+        oldLines.length > 0 &&
+        findSubsequence(base.lines, oldLines, targetIndex + 1, false) >= 0
+      ) {
+        return { ok: false, reason: "ambiguous context hunk in reverse mode" };
       }
     }
 
@@ -555,6 +575,7 @@ export function applyUnifiedDiffReverse(afterText: string, diffText: string): Pa
   return applyParsedHunks(
     afterText,
     parsed.hunks.map((hunk) => invertHunk(hunk)),
+    { requireUniqueContextMatch: true },
   );
 }
 
@@ -638,9 +659,30 @@ export function fullTextRange(text: string): vscode.Range {
   return new vscode.Range(0, 0, endLine, endChar);
 }
 
+function hasWorkspaceSymlinkSegment(
+  rootPath: string,
+  targetPath: string,
+  fsReader: FileSystemReader,
+): boolean {
+  const rel = path.relative(rootPath, targetPath);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return false;
+  }
+  let walk = rootPath;
+  for (const segment of rel.split(path.sep)) {
+    if (!segment) continue;
+    walk = path.join(walk, segment);
+    if (fsReader.isSymlink(walk)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Resolves `rawPath` safely inside `roots`: refuses null bytes, `.git` internals, relative escapes,
- * and symlinks (including dangling symlinks) pointing outside the workspace root.
+ * Resolves `rawPath` safely inside `roots`: refuses null bytes, `.git` internals (case-insensitively,
+ * including through symlinks), relative escapes, and symlinks (including dangling symlinks) pointing
+ * outside the workspace root.
  */
 export function resolveWorkspaceFile(
   rawPath: string,
@@ -667,10 +709,6 @@ export function resolveWorkspaceFile(
   }
 
   const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseDir, rawPath);
-  if (GIT_INTERNALS.test(candidate)) {
-    return null;
-  }
-
   const matchingRoot = normalizedRoots.find((root) => {
     const rel = path.relative(root, candidate);
     return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
@@ -679,10 +717,18 @@ export function resolveWorkspaceFile(
     return null;
   }
 
+  const lexicalRel = path.relative(matchingRoot, candidate);
+  if (GIT_INTERNALS.test(candidate) || GIT_INTERNALS.test(lexicalRel)) {
+    return null;
+  }
+
   const realRoot = fsReader.realpath(matchingRoot) ?? matchingRoot;
-  const relativeSegments = path.relative(matchingRoot, candidate).split(path.sep);
+  const relativeSegments = lexicalRel.split(path.sep);
   let walkPath = matchingRoot;
   for (const segment of relativeSegments) {
+    if (GIT_INTERNALS.test(segment)) {
+      return null;
+    }
     walkPath = path.join(walkPath, segment);
     if (fsReader.isSymlink(walkPath)) {
       const targetReal = fsReader.realpath(walkPath);
@@ -690,7 +736,12 @@ export function resolveWorkspaceFile(
         return null;
       }
       const realRel = path.relative(realRoot, targetReal);
-      if (realRel === "" || realRel.startsWith("..") || path.isAbsolute(realRel)) {
+      if (
+        realRel === "" ||
+        realRel.startsWith("..") ||
+        path.isAbsolute(realRel) ||
+        GIT_INTERNALS.test(realRel)
+      ) {
         return null;
       }
     }
@@ -701,7 +752,16 @@ export function resolveWorkspaceFile(
     const realAncestor = fsReader.realpath(ancestor);
     if (realAncestor !== null) {
       const realRel = path.relative(realRoot, realAncestor);
-      if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+      if (
+        (ancestor === candidate && realRel === "") ||
+        realRel.startsWith("..") ||
+        path.isAbsolute(realRel) ||
+        GIT_INTERNALS.test(realRel)
+      ) {
+        return null;
+      }
+      const tailRel = path.relative(ancestor, candidate);
+      if (tailRel && GIT_INTERNALS.test(tailRel)) {
         return null;
       }
       break;
@@ -711,7 +771,7 @@ export function resolveWorkspaceFile(
     ancestor = parent;
   }
 
-  const displayPath = path.relative(matchingRoot, candidate).split(path.sep).join("/");
+  const displayPath = lexicalRel.split(path.sep).join("/");
   return { fsPath: candidate, displayPath, rootPath: matchingRoot };
 }
 
@@ -1090,32 +1150,47 @@ export class DiffManager {
     await vscode.commands.executeCommand("vscode.changes", STRINGS.turnDiffTitle(tuples.length), tuples);
   }
 
-  /** Closes any open diff editor tabs showing `ragon-proposed:` documents for `(threadId, itemId)`. */
-  async closeApprovalDiffTabs(threadId: string, itemId: string): Promise<number> {
+  /** Closes any open diff editor tabs showing `ragon-proposed:` documents for `(threadId, itemId[, turnId])`. */
+  async closeApprovalDiffTabs(threadId: string, itemId: string, turnId?: string): Promise<number> {
     const matchesProposal = (uri: unknown): boolean => {
       if (!(uri instanceof vscode.Uri) || uri.scheme !== PROPOSED_SCHEME) return false;
       const resolved = this.resolveProposalFromUri(uri);
-      return resolved !== null && resolved.threadId === threadId && resolved.itemId === itemId;
+      return (
+        resolved !== null &&
+        resolved.threadId === threadId &&
+        resolved.itemId === itemId &&
+        (turnId === undefined || resolved.turnId === turnId)
+      );
     };
 
-    const tabsToClose: vscode.Tab[] = [];
-    for (const group of vscode.window.tabGroups.all) {
-      for (const tab of group.tabs) {
-        const input = tab.input as
-          | { uri?: unknown; original?: unknown; modified?: unknown; textDiffs?: { original?: unknown; modified?: unknown }[] }
-          | undefined;
-        if (!input) continue;
-        if (matchesProposal(input.uri) || matchesProposal(input.original) || matchesProposal(input.modified)) {
-          tabsToClose.push(tab);
-          continue;
-        }
-        if (
-          Array.isArray(input.textDiffs) &&
-          input.textDiffs.some((entry) => matchesProposal(entry.original) || matchesProposal(entry.modified))
-        ) {
-          tabsToClose.push(tab);
-        }
+    const tabsToClose = this.collectTabsMatching(matchesProposal);
+    const slotPrefix = `${itemStorageKey(threadId, itemId)}:`;
+    for (const [slot, entry] of this.proposedBySlot.entries()) {
+      if (
+        slot.startsWith(slotPrefix) &&
+        (turnId === undefined || entry.proposal?.turnId === turnId)
+      ) {
+        entry.proposal = undefined;
+        this.proposedBySlot.delete(slot);
       }
+    }
+    if (tabsToClose.length > 0) {
+      await vscode.window.tabGroups.close(tabsToClose);
+    }
+    return tabsToClose.length;
+  }
+
+  /** Closes all tracked `ragon-proposed:` approval diff tabs and invalidates active proposal bindings on `reset()`. */
+  async closeAllApprovalDiffTabs(): Promise<number> {
+    const matchesAnyProposal = (uri: unknown): boolean => {
+      if (!(uri instanceof vscode.Uri) || uri.scheme !== PROPOSED_SCHEME) return false;
+      return this.resolveProposalFromUri(uri) !== null;
+    };
+
+    const tabsToClose = this.collectTabsMatching(matchesAnyProposal);
+    this.proposedBySlot.clear();
+    for (const entry of this.entries.values()) {
+      entry.proposal = undefined;
     }
     if (tabsToClose.length > 0) {
       await vscode.window.tabGroups.close(tabsToClose);
@@ -1125,15 +1200,24 @@ export class DiffManager {
 
   /**
    * N4 `"Undo turn's changes"`: reverse-applies a turn's completed `fileChange` diffs as one
-   * `vscode.WorkspaceEdit`, skipping files modified since (or with unsaved editor edits) with a clear note.
-   * Never calls `thread/revert`.
+   * `vscode.WorkspaceEdit`, skipping files modified since, holding unsaved editor edits, or
+   * traversing symbolic links with a clear note. Never calls `thread/revert`.
    */
   async undoTurnChanges(threadId: string, turnId: string): Promise<UndoTurnResult> {
     const plan = this.computeTurnReversePlan(threadId, turnId, true);
     const edit = new vscode.WorkspaceEdit();
     const applied: string[] = [];
+    const skipped: UndoSkippedFile[] = [...plan.skipped];
 
     for (const step of plan.reversible) {
+      if (
+        hasWorkspaceSymlinkSegment(step.rootPath, step.currentFsPath, this.fsReader) ||
+        hasWorkspaceSymlinkSegment(step.rootPath, step.beforeFsPath, this.fsReader)
+      ) {
+        skipped.push({ path: step.displayPath, reason: "path is a symbolic link" });
+        continue;
+      }
+
       const currentUri = vscode.Uri.file(step.currentFsPath);
       const beforeUri = vscode.Uri.file(step.beforeFsPath);
 
@@ -1172,13 +1256,12 @@ export class DiffManager {
       editApplied = await vscode.workspace.applyEdit(edit);
     }
 
-    const note =
-      plan.skipped.length > 0 ? STRINGS.undoSkippedNote(plan.skipped.map((entry) => entry.path)) : null;
+    const note = skipped.length > 0 ? STRINGS.undoSkippedNote(skipped) : null;
     if (note !== null) {
       await vscode.window.showWarningMessage(note);
     }
 
-    return { applied, skipped: plan.skipped, note, editApplied };
+    return { applied, skipped, note, editApplied };
   }
 
   dispose(): void {
@@ -1195,29 +1278,39 @@ export class DiffManager {
     return this.fsReader.realpath(filePath);
   }
 
-  hasOpenApprovalDiffTabs(): boolean {
+  hasOpenApprovalDiffTabs(
+    predicate?: (proposal: { threadId: string; turnId: string; itemId: string; fsPath: string }) => boolean,
+  ): boolean {
+    const matchesUri = (u: unknown): boolean => {
+      if (!(u instanceof vscode.Uri) || u.scheme !== PROPOSED_SCHEME) return false;
+      const resolved = this.resolveProposalFromUri(u);
+      if (resolved === null) return false;
+      return predicate ? predicate(resolved) : true;
+    };
+    return this.collectTabsMatching(matchesUri).length > 0;
+  }
+
+  private collectTabsMatching(matchesUri: (uri: unknown) => boolean): vscode.Tab[] {
+    const matched: vscode.Tab[] = [];
     for (const group of vscode.window.tabGroups.all) {
       for (const tab of group.tabs) {
         const input = tab.input as
           | { uri?: unknown; original?: unknown; modified?: unknown; textDiffs?: { original?: unknown; modified?: unknown }[] }
           | undefined;
         if (!input) continue;
-        const candidates: unknown[] = [
-          input.uri,
-          input.original,
-          input.modified,
-          ...(Array.isArray(input.textDiffs) ? input.textDiffs.flatMap((d) => [d.original, d.modified]) : []),
-        ];
+        if (matchesUri(input.uri) || matchesUri(input.original) || matchesUri(input.modified)) {
+          matched.push(tab);
+          continue;
+        }
         if (
-          candidates.some(
-            (u) => u instanceof vscode.Uri && u.scheme === PROPOSED_SCHEME && this.resolveProposalFromUri(u) !== null,
-          )
+          Array.isArray(input.textDiffs) &&
+          input.textDiffs.some((entry) => matchesUri(entry.original) || matchesUri(entry.modified))
         ) {
-          return true;
+          matched.push(tab);
         }
       }
     }
-    return false;
+    return matched;
   }
 
   private allocateEntry(
@@ -1306,13 +1399,69 @@ export class DiffManager {
     });
   }
 
+  private diagnoseRefusedPathReason(rawPath: string, threadId: string, explicitCwd?: string | null): string {
+    if (!rawPath || rawPath.includes("\0")) {
+      return "path is outside the workspace";
+    }
+    if (GIT_INTERNALS.test(rawPath)) {
+      return "path targets .git internals";
+    }
+    const roots = this.workspaceRoots()
+      .filter((r) => Boolean(r) && path.isAbsolute(r))
+      .map((r) => path.resolve(r));
+    if (roots.length === 0) {
+      return "path is outside the workspace";
+    }
+    const cwd = explicitCwd ?? this.threadCwds.get(threadId) ?? null;
+    let baseDir = roots[0];
+    if (cwd && !cwd.includes("\0") && path.isAbsolute(cwd)) {
+      const resolvedCwd = path.resolve(cwd);
+      const underRoot = roots.some((root) => {
+        const rel = path.relative(root, resolvedCwd);
+        return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+      });
+      if (underRoot) baseDir = resolvedCwd;
+    }
+    const candidate = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseDir, rawPath);
+    if (GIT_INTERNALS.test(candidate)) {
+      return "path targets .git internals";
+    }
+    const matchingRoot = roots.find((root) => {
+      const rel = path.relative(root, candidate);
+      return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+    });
+    if (!matchingRoot) {
+      return "path is outside the workspace";
+    }
+    if (hasWorkspaceSymlinkSegment(matchingRoot, candidate, this.fsReader)) {
+      return "path is a symbolic link";
+    }
+    const realRoot = this.fsReader.realpath(matchingRoot) ?? matchingRoot;
+    let ancestor = candidate;
+    while (ancestor.length >= matchingRoot.length) {
+      const realAncestor = this.fsReader.realpath(ancestor);
+      if (realAncestor !== null) {
+        const realRel = path.relative(realRoot, realAncestor);
+        if (GIT_INTERNALS.test(realRel)) {
+          return "path targets .git internals";
+        }
+        break;
+      }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) break;
+      ancestor = parent;
+    }
+    return "path is outside the workspace";
+  }
+
   private computeTurnReversePlan(
     threadId: string,
     turnId: string,
-    skipDirtyBuffers: boolean,
+    forUndo: boolean,
   ): {
     reversible: {
       displayPath: string;
+      rootPath: string;
       currentFsPath: string;
       beforeFsPath: string;
       currentContent: string | null;
@@ -1323,7 +1472,7 @@ export class DiffManager {
   } {
     const completed = this.turnItems(threadId, turnId).filter((item) => item.status === "completed");
     const dirtyFsPaths = new Set<string>();
-    if (skipDirtyBuffers) {
+    if (forUndo) {
       for (const doc of vscode.workspace.textDocuments) {
         if (doc.isDirty && doc.uri.scheme === "file") {
           const resolvedDoc = path.resolve(doc.uri.fsPath);
@@ -1335,6 +1484,7 @@ export class DiffManager {
     }
 
     interface SimFileState {
+      rootPath: string;
       initialFsPath: string;
       initialContent: string | null;
       simContent: string | null;
@@ -1350,16 +1500,23 @@ export class DiffManager {
     const getOrInitState = (resolved: ResolvedWorkspaceFile): SimFileState => {
       const existing = byCurrentPath.get(resolved.fsPath);
       if (existing) return existing;
-      const diskContent = this.fsReader.readText(resolved.fsPath);
-      const realResolved = this.fsReader.realpath(resolved.fsPath);
+      const isSymlink =
+        forUndo && hasWorkspaceSymlinkSegment(resolved.rootPath, resolved.fsPath, this.fsReader);
+      const diskContent = isSymlink ? null : this.fsReader.readText(resolved.fsPath);
+      const realResolved = isSymlink ? null : this.fsReader.realpath(resolved.fsPath);
       const isDirty =
         dirtyFsPaths.has(resolved.fsPath) || (realResolved !== null && dirtyFsPaths.has(realResolved));
       const state: SimFileState = {
+        rootPath: resolved.rootPath,
         initialFsPath: resolved.fsPath,
         initialContent: diskContent,
         simContent: diskContent,
         displayPath: resolved.displayPath,
-        failedReason: isDirty ? "file has unsaved editor edits" : null,
+        failedReason: isSymlink
+          ? "path is a symbolic link"
+          : isDirty
+            ? "file has unsaved editor edits"
+            : null,
       };
       byCurrentPath.set(resolved.fsPath, state);
       return state;
@@ -1374,11 +1531,15 @@ export class DiffManager {
         const resolvedAfter = moveDest ? this.resolveFile(moveDest, threadId, item.cwd) : resolvedSource;
 
         if (!resolvedSource || !resolvedAfter) {
-          const badLabel = change.path || "<invalid>";
+          const badRaw = !resolvedSource ? change.path : (moveDest ?? change.path);
+          const badLabel = badRaw || "<invalid>";
           if (!failedPaths.has(badLabel)) {
             failedPaths.add(badLabel);
             rawDiffByPath.set(badLabel, change.diff);
-            skipped.push({ path: badLabel, reason: "path is outside the workspace" });
+            skipped.push({
+              path: badLabel,
+              reason: this.diagnoseRefusedPathReason(badRaw, threadId, item.cwd),
+            });
           }
           continue;
         }
@@ -1422,6 +1583,7 @@ export class DiffManager {
         if (moveDest && resolvedSource.fsPath !== resolvedAfter.fsPath) {
           byCurrentPath.delete(resolvedAfter.fsPath);
           byCurrentPath.set(resolvedSource.fsPath, {
+            rootPath: resolvedSource.rootPath,
             initialFsPath: afterState.initialFsPath,
             initialContent: afterState.initialContent,
             simContent: nextContent,
@@ -1436,6 +1598,7 @@ export class DiffManager {
 
     const reversible: {
       displayPath: string;
+      rootPath: string;
       currentFsPath: string;
       beforeFsPath: string;
       currentContent: string | null;
@@ -1449,6 +1612,7 @@ export class DiffManager {
       }
       reversible.push({
         displayPath: state.displayPath,
+        rootPath: state.rootPath,
         currentFsPath: state.initialFsPath,
         beforeFsPath,
         currentContent: state.initialContent,

@@ -66,9 +66,13 @@ function createHarness(initialFiles: Record<string, string> = { "/workspace/src/
   const panelEvents: PanelApprovalEvent[] = [];
   const subscriptions: Disposable[] = [];
   let activeThread: string | null = "t1";
+  let sendResponseError: Error | null = null;
 
   const host: ApprovalHost = {
-    sendResponse(response) {
+    async sendResponse(response) {
+      if (sendResponseError) {
+        throw sendResponseError;
+      }
       sentResponses.push(response);
     },
     async requestServer(method, params) {
@@ -100,12 +104,15 @@ function createHarness(initialFiles: Record<string, string> = { "/workspace/src/
     setActiveThread(id: string | null) {
       activeThread = id;
     },
+    setSendResponseError(err: Error | null) {
+      sendResponseError = err;
+    },
   };
 }
 
 beforeEach(() => {
   reset();
-  registered.workspaceFolders.push({ uri: Uri.file("/workspace"), name: "workspace", index: 0 });
+  registered.workspaceFolders = [{ uri: Uri.file("/workspace"), name: "workspace", index: 0 }];
 });
 
 describe("manifest contributions and registration entry point", () => {
@@ -128,9 +135,16 @@ describe("manifest contributions and registration entry point", () => {
     const titleMenu = manifest.contributes.menus["editor/title"] as { command: string; when: string }[];
     expect(titleMenu.map((m) => m.command)).toEqual([ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND]);
     for (const item of titleMenu) {
-      expect(item.when).toContain("ragon.approvalPending");
-      expect(item.when).toContain(PROPOSED_SCHEME);
+      expect(item.when).toBe(
+        `ragon.approvalPending && ragon.diffActive && resourceScheme == ${PROPOSED_SCHEME}`,
+      );
     }
+
+    const paletteMenu = manifest.contributes.menus.commandPalette as { command: string; when: string }[];
+    expect(paletteMenu).toEqual([
+      { command: ACCEPT_DIFF_COMMAND, when: "false" },
+      { command: DECLINE_DIFF_COMMAND, when: "false" },
+    ]);
 
     const h = createHarness();
     expect(registered.contentProviders.has("ragon-proposed")).toBe(true);
@@ -177,7 +191,11 @@ describe("T5 file-change approvals, first-answer-wins race, and command approval
       expect(registered.contextKeys.get("ragon.diffActive")).toBe(true);
       expect(registered.tabGroups[0].tabs).toHaveLength(1);
 
-      const res = await h.approvals.answerFileChange(0, decision, "panel");
+      const res = await h.approvals.answerFileChange(
+        { requestId: 0, threadId: "t1", turnId: "u1", itemId: "f1" },
+        decision,
+        "panel",
+      );
       expect(res).toEqual({ won: true, requestId: 0, decision, source: "panel" });
       expect(h.sentResponses).toEqual([{ id: 0, result: { decision } }]);
       // Diff tab closed and context cleared
@@ -217,7 +235,11 @@ describe("T5 file-change approvals, first-answer-wins race, and command approval
     // Concurrent race: diff title-bar Decline fires first, panel Accept fires immediately after
     const [fromDiff, fromPanel] = await Promise.all([
       registered.commands.get(DECLINE_DIFF_COMMAND)!(opened.rightUri),
-      h.approvals.answerFileChange("req-race-1", "accept", "panel"),
+      h.approvals.answerFileChange(
+        { requestId: "req-race-1", threadId: "t1", turnId: "u1", itemId: "f-race" },
+        "accept",
+        "panel",
+      ),
     ]);
 
     expect(fromDiff).toEqual({ won: true, requestId: "req-race-1", decision: "decline", source: "diff" });
@@ -227,6 +249,7 @@ describe("T5 file-change approvals, first-answer-wins race, and command approval
       type: "approval/resolved",
       requestId: "req-race-1",
       threadId: "t1",
+      turnId: "u1",
       itemId: "f-race",
       decision: "decline",
       source: "diff",
@@ -323,7 +346,10 @@ describe("T5 file-change approvals, first-answer-wins race, and command approval
       }),
     ]);
 
-    const answered = await h.approvals.answerCommandExecution(77, "acceptForSession");
+    const answered = await h.approvals.answerCommandExecution(
+      { requestId: 77, threadId: "t1", turnId: "u1", itemId: "cmd-1" },
+      "acceptForSession",
+    );
     expect(answered).toEqual({
       won: true,
       requestId: 77,
@@ -331,6 +357,255 @@ describe("T5 file-change approvals, first-answer-wins race, and command approval
       source: "panel",
     });
     expect(h.sentResponses).toEqual([{ id: 77, result: { decision: "acceptForSession" } }]);
+  });
+
+  test("P2: diff Accept/Decline refuses unrelated diff tabs, URI-less palette invocations, and mismatched turnIds", async () => {
+    const h = createHarness({
+      "/workspace/src/main.ts": "const v = 1;\n",
+      "/workspace/src/unrelated.ts": "const other = 1;\n",
+    });
+    await h.approvals.handleServerMessage({
+      method: "item/started",
+      params: {
+        threadId: "t",
+        turnId: "u",
+        item: {
+          type: "fileChange",
+          id: "i9",
+          status: "inProgress",
+          changes: [
+            { path: "src/main.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n" },
+          ],
+        },
+      },
+    });
+    await h.approvals.handleServerMessage({
+      id: 7,
+      method: "item/fileChange/requestApproval",
+      params: { threadId: "t", turnId: "u", itemId: "i9" },
+    });
+
+    // Command-palette / URI-less invocation with no active proposal tab is refused even with 1 pending approval
+    expect(await h.approvals.acceptFromDiff()).toEqual({ won: false, reason: "ambiguousApproval" });
+    expect(await h.approvals.declineFromDiff()).toEqual({ won: false, reason: "ambiguousApproval" });
+
+    // Open proposal tab in group 0, and an unrelated git <-> file diff tab as active tab in group 0 / group 1
+    const proposalDiff = await h.approvals.openFileDiff("t", "i9");
+    expect(proposalDiff.opened).toBe(true);
+    if (!proposalDiff.opened) return;
+
+    const other = Uri.file("/workspace/src/unrelated.ts");
+    const gitDiffTab = {
+      label: "unrelated.ts (Working Tree)",
+      input: new TabInputTextDiff(Uri.from({ scheme: "git", path: other.path }), other),
+    };
+    registered.tabGroups[0].tabs.push(gitDiffTab);
+    registered.tabGroups[0].activeTab = gitDiffTab;
+
+    // P2: invoking with unrelated `file:` URI or with no URI while git diff tab is active must NOT answer id 7
+    expect(await h.approvals.acceptFromDiff(other)).toEqual({ won: false, reason: "ambiguousApproval" });
+    expect(await h.approvals.declineFromDiff(other)).toEqual({ won: false, reason: "ambiguousApproval" });
+    expect(await h.approvals.acceptFromDiff()).toEqual({ won: false, reason: "ambiguousApproval" });
+    expect(h.sentResponses).toHaveLength(0);
+
+    // Mismatched turnId on the same (threadId, itemId) must also be refused by findByProposal
+    await h.approvals.handleServerMessage({
+      method: "serverRequest/resolved",
+      params: { threadId: "t", requestId: 7 },
+    });
+    const staleTurnUri = h.diff.proposedUriFor("t", "i9", "src/main.ts")!;
+    await h.approvals.handleServerMessage({
+      id: 8,
+      method: "item/fileChange/requestApproval",
+      params: { threadId: "t", turnId: "u-next", itemId: "i9" },
+    });
+    expect(await h.approvals.acceptFromDiff(staleTurnUri)).toEqual({ won: false, reason: "alreadyResolved" });
+    expect(h.sentResponses).toHaveLength(0);
+  });
+
+  test("P3: binds answers to (requestId, threadId, turnId, itemId) and cleans up panel + diff tabs on reset()", async () => {
+    const h = createHarness({ "/workspace/src/main.ts": "const v = 1;\n" });
+    await h.approvals.handleServerMessage({
+      method: "item/started",
+      params: {
+        threadId: "t",
+        turnId: "u",
+        item: {
+          type: "fileChange",
+          id: "old",
+          status: "inProgress",
+          changes: [
+            { path: "src/main.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n" },
+          ],
+        },
+      },
+    });
+    await h.approvals.handleServerMessage({
+      id: 0,
+      method: "item/fileChange/requestApproval",
+      params: { threadId: "t", turnId: "u", itemId: "old" },
+    });
+    await h.approvals.handleServerMessage({
+      id: 1,
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "t", turnId: "u", itemId: "cmd-old", command: "echo hi", cwd: "/workspace" },
+    });
+
+    const openedOld = await h.approvals.openFileDiff("t", "old");
+    expect(openedOld.opened).toBe(true);
+    if (!openedOld.opened) return;
+    expect(registered.tabGroups[0].tabs).toHaveLength(1);
+
+    h.panelEvents.length = 0;
+    await h.approvals.reset();
+
+    // reset() closed open approval diff tabs, cleared context keys, invalidated proposal URI, and resolved panel cards
+    expect(registered.tabGroups[0].tabs).toHaveLength(0);
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(false);
+    expect(registered.contextKeys.get("ragon.diffActive")).toBe(false);
+    expect(h.diff.resolveProposalFromUri(openedOld.rightUri)).toBeNull();
+    expect(h.panelEvents).toEqual([
+      {
+        type: "approval/resolved",
+        requestId: 0,
+        threadId: "t",
+        turnId: "u",
+        itemId: "old",
+        decision: null,
+        source: "reset",
+      },
+      {
+        type: "approval/resolved",
+        requestId: 1,
+        threadId: "t",
+        turnId: "u",
+        itemId: "cmd-old",
+        decision: null,
+        source: "reset",
+      },
+    ]);
+
+    // New child process starts request ids back at 0 and 1 for different turn/items
+    await h.approvals.handleServerMessage({
+      id: 0,
+      method: "item/fileChange/requestApproval",
+      params: { threadId: "t", turnId: "u2", itemId: "new" },
+    });
+    await h.approvals.handleServerMessage({
+      id: 1,
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "t", turnId: "u2", itemId: "cmd-new", command: "rm -rf build", cwd: "/workspace" },
+    });
+
+    // Stale panel cards (or malformed bare-id calls) fail with identityMismatch and leave the new requests intact
+    expect(
+      await h.approvals.answerFileChange(
+        { requestId: 0, threadId: "t", turnId: "u", itemId: "old" },
+        "accept",
+        "panel",
+      ),
+    ).toEqual({ won: false, reason: "identityMismatch" });
+    expect(await h.approvals.answerFileChange(0 as never, "accept", "panel")).toEqual({
+      won: false,
+      reason: "identityMismatch",
+    });
+    expect(
+      await h.approvals.answerCommandExecution(
+        { requestId: 1, threadId: "t", turnId: "u", itemId: "cmd-old" },
+        "accept",
+      ),
+    ).toEqual({ won: false, reason: "identityMismatch" });
+    expect(h.sentResponses).toHaveLength(0);
+    expect(h.approvals.pendingFileApprovals().map((p) => p.itemId)).toEqual(["new"]);
+    expect(h.approvals.pendingCommandApprovals().map((p) => p.itemId)).toEqual(["cmd-new"]);
+
+    // Genuine cards for the new items succeed
+    expect(
+      await h.approvals.answerFileChange(
+        { requestId: 0, threadId: "t", turnId: "u2", itemId: "new" },
+        "accept",
+        "panel",
+      ),
+    ).toEqual({ won: true, requestId: 0, decision: "accept", source: "panel" });
+    expect(
+      await h.approvals.answerCommandExecution(
+        { requestId: 1, threadId: "t", turnId: "u2", itemId: "cmd-new" },
+        "decline",
+      ),
+    ).toEqual({ won: true, requestId: 1, decision: "decline", source: "panel" });
+    expect(h.sentResponses).toEqual([
+      { id: 0, result: { decision: "accept" } },
+      { id: 1, result: { decision: "decline" } },
+    ]);
+  });
+
+  test("rolls back pending entries, approvedFileItems, diff tabs, and panel state when host.sendResponse fails", async () => {
+    const h = createHarness({ "/workspace/src/main.ts": "const v = 1;\n" });
+    await h.approvals.handleServerMessage({
+      method: "item/started",
+      params: {
+        threadId: "t1",
+        turnId: "u1",
+        item: {
+          type: "fileChange",
+          id: "f-err",
+          status: "inProgress",
+          changes: [
+            { path: "src/main.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n" },
+          ],
+        },
+      },
+    });
+    await h.approvals.handleServerMessage({
+      id: 90,
+      method: "item/fileChange/requestApproval",
+      params: { threadId: "t1", turnId: "u1", itemId: "f-err" },
+    });
+    await h.approvals.handleServerMessage({
+      id: 91,
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "t1", turnId: "u1", itemId: "c-err", command: "ls", cwd: "/workspace" },
+    });
+    await h.approvals.openFileDiff("t1", "f-err");
+    expect(registered.tabGroups[0].tabs).toHaveLength(1);
+
+    h.setSendResponseError(new Error("broken child pipe"));
+    h.panelEvents.length = 0;
+
+    const failedFile = await h.approvals.answerFileChange(
+      { requestId: 90, threadId: "t1", turnId: "u1", itemId: "f-err" },
+      "accept",
+      "panel",
+    );
+    expect(failedFile).toEqual({ won: false, reason: "sendFailed" });
+    expect(h.approvals.pendingFileApprovals().map((p) => p.requestId)).toEqual([90]);
+    expect(registered.tabGroups[0].tabs).toHaveLength(1);
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(true);
+    expect(registered.contextKeys.get("ragon.diffActive")).toBe(true);
+    expect(h.panelEvents).toContainEqual(expect.objectContaining({ type: "approval/updated" }));
+
+    const failedCmd = await h.approvals.answerCommandExecution(
+      { requestId: 91, threadId: "t1", turnId: "u1", itemId: "c-err" },
+      "accept",
+    );
+    expect(failedCmd).toEqual({ won: false, reason: "sendFailed" });
+    expect(h.approvals.pendingCommandApprovals().map((p) => p.requestId)).toEqual([91]);
+
+    // Retry succeeds once sendResponse recovers
+    h.setSendResponseError(null);
+    const retriedFile = await h.approvals.answerFileChange(
+      { requestId: 90, threadId: "t1", turnId: "u1", itemId: "f-err" },
+      "accept",
+      "panel",
+    );
+    expect(retriedFile).toEqual({ won: true, requestId: 90, decision: "accept", source: "panel" });
+    expect(registered.tabGroups[0].tabs).toHaveLength(0);
+    expect(
+      await h.approvals.answerCommandExecution(
+        { requestId: 91, threadId: "t1", turnId: "u1", itemId: "c-err" },
+        "accept",
+      ),
+    ).toEqual({ won: true, requestId: 91, decision: "accept", source: "panel" });
   });
 });
 
@@ -373,15 +648,25 @@ describe("T5 dirty-buffer guard (pre-approval block and post-apply Compare warni
       dirtyMessage: "Save or revert src/main.ts first",
     });
 
+    await h.approvals.openFileDiff("t1", "f-dirty");
+
     // Both panel accept/acceptForSession and diff title-bar Accept are blocked; approval stays pending
-    const blockedPanel = await h.approvals.answerFileChange(501, "accept", "panel");
+    const blockedPanel = await h.approvals.answerFileChange(
+      { requestId: 501, threadId: "t1", turnId: "u1", itemId: "f-dirty" },
+      "accept",
+      "panel",
+    );
     expect(blockedPanel).toEqual({
       won: false,
       reason: "dirtyBuffer",
       dirtyFiles: ["src/main.ts"],
       message: "Save or revert src/main.ts first",
     });
-    const blockedSession = await h.approvals.answerFileChange(501, "acceptForSession", "panel");
+    const blockedSession = await h.approvals.answerFileChange(
+      { requestId: 501, threadId: "t1", turnId: "u1", itemId: "f-dirty" },
+      "acceptForSession",
+      "panel",
+    );
     expect(blockedSession.won).toBe(false);
     const blockedDiff = await h.approvals.acceptFromDiff();
     expect(blockedDiff).toEqual({
@@ -438,6 +723,8 @@ describe("T5 dirty-buffer guard (pre-approval block and post-apply Compare warni
       method: "item/fileChange/requestApproval",
       params: { threadId: "t1", turnId: "u1", itemId: "f-dec", startedAtMs: 1 },
     });
+
+    await h.approvals.openFileDiff("t1", "f-dec");
 
     // Document becomes dirty mid-flight
     doc.isDirty = true;
