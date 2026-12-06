@@ -9,6 +9,7 @@ import {
   formatViewResponse,
   isAutomationThreadSource,
   isAutomationTool,
+  isPhoneBridgeThreadCwd,
   mutationRequest,
   parseAutomationCall,
   resolvedAutomationPermissions,
@@ -25,6 +26,15 @@ describe("automation_update tool client logic", () => {
       success: true,
       contentItems: [{ type: "inputText", text: "ok" }],
     });
+  });
+
+  it("recognises a phone bridge's Ask folder, so a window never answers automation_update there", () => {
+    expect(isPhoneBridgeThreadCwd("/home/u/.ragon/ask/chat-0123456789abcdef")).toBe(true);
+    expect(isPhoneBridgeThreadCwd("/home/u/.ragon/ask/chat-0123456789abcdef/")).toBe(true);
+    expect(isPhoneBridgeThreadCwd("C:\\Users\\u\\.ragon\\ask\\chat-0123456789abcdef")).toBe(true);
+    expect(isPhoneBridgeThreadCwd("/home/u/.ragon/ask/q-0123456789abcdef")).toBe(false);
+    expect(isPhoneBridgeThreadCwd("/home/u/work/chat-0123456789abcdef")).toBe(false);
+    expect(isPhoneBridgeThreadCwd(null)).toBe(false);
   });
 
   it("parses create keeping PAUSED, custom model, worktree mode and unknown keys (#36256, #24007, row 28)", () => {

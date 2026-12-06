@@ -240,6 +240,25 @@ describe("desktop automations bridge", () => {
         ).toThrow(/sidecar/);
       }
 
+      // A local write never names another machine as the sidecar owner (409), on POST and PATCH.
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "POST", "/api/automations", {
+          id: "foreign-owner",
+          kind: "cron",
+          name: "Foreign",
+          status: "PAUSED",
+          prompt: "x",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/repo"],
+          sidecar: { node: "some-other-machine" },
+        }),
+      ).toThrow(/owned by some-other-machine/);
+      expect(() =>
+        localAutomationsRequest(codexHome, home, "PATCH", "/api/automations/safe-post", {
+          sidecar: { node: "some-other-machine" },
+        }),
+      ).toThrow(/owned by some-other-machine/);
+
       // Store lock uses `$CODEX_HOME/ragon-automations/.lock` (regular file), never `.desktop-write.lock`.
       const lockFile = path.join(codexHome, "ragon-automations", ".lock");
       expect(fs.existsSync(lockFile)).toBe(true);

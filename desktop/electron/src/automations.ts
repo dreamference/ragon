@@ -739,6 +739,14 @@ function viewItem(item: LoadedItem, machine: string, nextDue: Record<string, num
   };
 }
 
+/** A local write never names another machine as the owner (mirrors `validate_local_sidecar_owner`). */
+function refuseForeignSidecarNode(sidecar: JsonObject, machine: string): void {
+  const node = sidecar.node;
+  if (node === undefined) return;
+  if (typeof node !== "string" || !node) throw new HttpStatusError(400, "sidecar: node must name this machine");
+  if (node !== machine) throw new HttpStatusError(409, `owned by ${node}`);
+}
+
 class HttpStatusError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -821,6 +829,7 @@ export function localAutomationsRequest(
       const sanitized = sanitizeSidecarInput(body.sidecar);
       if (sanitized.error) throw new HttpStatusError(400, sanitized.error);
       sidecar = sanitized.sidecar;
+      refuseForeignSidecarNode(sidecar, machine);
     }
     if (typeof sidecar.node !== "string" || !sidecar.node.trim()) sidecar.node = machine;
     const sidecarErr = validateSidecar(sidecar);
@@ -922,6 +931,7 @@ export function localAutomationsRequest(
           if (!isObject(body.sidecar)) throw new HttpStatusError(400, "sidecar must be an object");
           const sanitized = sanitizeSidecarInput(body.sidecar);
           if (sanitized.error) throw new HttpStatusError(400, sanitized.error);
+          refuseForeignSidecarNode(sanitized.sidecar, machine);
           mergedSidecar = { ...current.sidecar, ...sanitized.sidecar };
         }
 
