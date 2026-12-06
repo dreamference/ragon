@@ -817,10 +817,12 @@ class VLLMServerManager:
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)
-        if ragon_sessions:
-            recipe = self.with_ragon_sessions(recipe, ragon_sessions)
+        # The platform cuts the registry's recipe, as start_server's check did; cutting the already
+        # reduced one again keeps the recipe's pool per session and drops 3 sessions to 1.
         if RagonServeLaunchBuilder.is_ragon(recipe):
             recipe = self.with_platform_plan(recipe) or recipe
+        if ragon_sessions:
+            recipe = self.with_ragon_sessions(recipe, ragon_sessions)
 
         def resolved(value: _T | None, key: str, fallback: _T) -> _T:
             """Explicit caller argument wins; otherwise the model recipe; otherwise the module default."""
