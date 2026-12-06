@@ -49,6 +49,7 @@ LOGS_ARCHIVE_ROOT: Final[str] = "logs"
 BOT_SUBSTRING: Final[str] = "bot"
 QUOTE_CHARS: Final[frozenset[str]] = frozenset({'"', "'"})
 MAX_EMBEDDED_REDACT_DEPTH: Final[int] = 3
+MAX_CAP_UNESCAPE_PASSES: Final[int] = 6
 PARENT_DIR_PART: Final[str] = ".."
 MIN_LITERAL_SECRET_LEN: Final[int] = 4
 MAX_LOG_WALK_DEPTH: Final[int] = 3
@@ -84,6 +85,7 @@ SAFE_SCALAR_LITERALS: Final[frozenset[str]] = frozenset(
 )
 SAFE_METRIC_SUFFIXES: Final[frozenset[str]] = frozenset({"count", "counts"})
 YAML_BLOCK_CHOMPS: Final[frozenset[str]] = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
+ESCAPED_CTRL_MAP: Final[dict[str, str]] = {"n": "\n", "r": "\r", "t": "\t"}
 REDACTION_BRACKET_MARKERS: Final[frozenset[str]] = frozenset(
     {"[secret]", "[key]", "[host]", "[user]", "[addr]", "[email]"}
 )
@@ -251,19 +253,32 @@ _INLINE_CONTAINER_PAIR: Final[re.Pattern[str]] = re.compile(
 _ASSIGNMENT: Final[re.Pattern[str]] = re.compile(
     r"(?<![\w.\"'?&#;-])([A-Za-z_][A-Za-z0-9_.-]*)([ \t]*[:=][ \t]*)"
     r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-    r"|[^\s\"',;#\[\]{}()\r\n]+)(?![(\[])"
+    r"|(?>[^\s\"',;#\[\]{}()\r\n]+))(?![(\[])"
 )
 _QUERY_SECRET: Final[re.Pattern[str]] = re.compile(
     r"([?&#;])([A-Za-z_][A-Za-z0-9_.-]*)=(\[(?:\"?\[(?:secret|key)\]\"?|'\[(?:secret|key)\]'|"
     r"[^\[\]&#;\s\"'])+\]|[^&#;\s\"']+)"
 )
+_TOML_KEY_SEGMENT_PATTERN: Final[str] = r"(?:[A-Za-z0-9_-]+|\"(?:[^\"\\\r\n]|\\.)*\"|'[^'\r\n]*')"
+_TOML_DOTTED_KEY_PATTERN: Final[str] = (
+    rf"{_TOML_KEY_SEGMENT_PATTERN}(?:[ \t]*\.[ \t]*{_TOML_KEY_SEGMENT_PATTERN})*"
+)
+_TOML_KEY_SEGMENT: Final[re.Pattern[str]] = re.compile(_TOML_KEY_SEGMENT_PATTERN)
 _TOML_HEADER: Final[re.Pattern[str]] = re.compile(
-    r"^[ \t]*\[\[?([A-Za-z0-9_.\"-]+(?:\s*\.\s*[A-Za-z0-9_.\"-]+)*)\]\]?[ \t]*(?:#.*)?$"
+    rf"^[ \t]*(?:\[\[[ \t]*({_TOML_DOTTED_KEY_PATTERN})[ \t]*\]\]"
+    rf"|\[[ \t]*({_TOML_DOTTED_KEY_PATTERN})[ \t]*\])[ \t]*(?:#.*)?$"
 )
 _TOML_KEY_VALUE: Final[re.Pattern[str]] = re.compile(
-    r"(?m)^([ \t]*(?:[A-Za-z0-9_-]+|\"[^\"]+\"|'[^']+')\s*=\s*)"
+    rf"(?m)^([ \t]*{_TOML_DOTTED_KEY_PATTERN}[ \t]*=[ \t]*)"
     r"(\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?'''|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|\[[^\[\]]*\]|\{[^{}]*\}|[^\s#,\r\n]+)"
+)
+_CAPPED_URL_USERINFO: Final[re.Pattern[str]] = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s\"'@]+:[^/\s\"'@]+@"
+)
+_CAPPED_KEY_CANDIDATE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([A-Za-z_][A-Za-z0-9_.-]*))[ \t]*[:=]"
+    r"|(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{2,})(?:[ \t]|=)"
 )
 _YAML_BLOCK_HEADING: Final[re.Pattern[str]] = re.compile(
     r"^([ ]*)(?:\"((?:[^\"\\]|\\.)+)\"|'((?:[^'\\]|\\.)+)'|([A-Za-z_][A-Za-z0-9_.-]*))"
@@ -532,7 +547,7 @@ class SupportBundle:
         if isinstance(node, list):
             return cls._scrub_json_list(node, under_secret=under_secret, depth=depth)
         if not under_secret:
-            if isinstance(node, str) and depth < MAX_EMBEDDED_REDACT_DEPTH:
+            if isinstance(node, str):
                 return cls._scrub_embedded_string(node, depth=depth)
             return node, 0
         if (
@@ -576,6 +591,13 @@ class SupportBundle:
 
     @classmethod
     def _scrub_embedded_string(cls, value: str, *, depth: int) -> tuple[str, int]:
+        if cls._is_redacted_atom(value):
+            return value, 0
+        if depth >= MAX_EMBEDDED_REDACT_DEPTH:
+            return (SECRET_MARKER, 1) if cls._capped_string_has_secret(value) else (value, 0)
+        unwrapped = cls._scrub_quoted_json_string(value, depth=depth)
+        if unwrapped is not None:
+            return unwrapped
         if (
             OPEN_BRACE not in value
             and COLON_CHAR not in value
@@ -586,6 +608,66 @@ class SupportBundle:
         scrubbed, count = cls._redact_literals_and_tokens(value, extra_secrets=())
         scrubbed_pairs, pair_count = cls._redact_structured_pairs(scrubbed, depth=depth + 1)
         return scrubbed_pairs, count + pair_count
+
+    @classmethod
+    def _scrub_quoted_json_string(cls, value: str, *, depth: int) -> tuple[str, int] | None:
+        stripped = value.strip()
+        if not (stripped.startswith('"') and stripped.endswith('"')):
+            return None
+        try:
+            decoded = json.loads(stripped)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(decoded, str):
+            return None
+        scrubbed_inner, inner_count = cls._scrub_embedded_string(decoded, depth=depth + 1)
+        if inner_count == 0:
+            return value, 0
+        return json.dumps(scrubbed_inner, ensure_ascii=False), inner_count
+
+    @classmethod
+    def _capped_string_has_secret(cls, value: str) -> bool:
+        if cls._is_redacted_atom(value):
+            return False
+        probe = cls._unescape_capped_probe(value)
+        if cls._has_literal_or_survivor_pattern(value) or cls._has_literal_or_survivor_pattern(
+            probe
+        ):
+            return True
+        if any(cls._toml_secret_header(line) for line in probe.splitlines()):
+            return True
+        return any(
+            cls.secret_key_name(match.group(match.lastindex or 0))
+            for match in _CAPPED_KEY_CANDIDATE.finditer(probe)
+        )
+
+    @classmethod
+    def _has_literal_or_survivor_pattern(cls, candidate: str) -> bool:
+        if any(pattern.search(candidate) for pattern in _FORBIDDEN_SURVIVORS):
+            return True
+        if _CAPPED_URL_USERINFO.search(candidate) is not None:
+            return True
+        return cls._redact_literals_and_tokens(candidate, extra_secrets=())[1] > 0
+
+    @staticmethod
+    def _unescape_capped_probe(raw: str) -> str:
+        def decode_match(match: re.Match[str]) -> str:
+            hex_digits = match.group(1)
+            if hex_digits is None:
+                ch = match.group(2) or ""
+                return ESCAPED_CTRL_MAP.get(ch, ch)
+            code = int(hex_digits, HEX_BASE)
+            return "" if SURROGATE_MIN <= code <= SURROGATE_MAX else chr(code)
+
+        current = raw
+        for _ in range(MAX_CAP_UNESCAPE_PASSES):
+            if BACKSLASH_CHAR not in current:
+                break
+            decoded = _KEY_ESCAPE.sub(decode_match, current)
+            if decoded == current:
+                break
+            current = decoded
+        return current
 
     @classmethod
     def _redact_brace_secret_scopes(cls, text: str) -> tuple[str, int]:
@@ -685,14 +767,15 @@ class SupportBundle:
 
     @classmethod
     def _toml_secret_header(cls, line: str) -> bool:
-        stripped = line.strip()
-        if stripped in REDACTION_BRACKET_MARKERS:
-            return False
-        match = _TOML_HEADER.match(stripped)
+        match = _TOML_HEADER.match(line.strip())
         if match is None:
             return False
-        segments = [seg.strip().strip("\"'") for seg in match.group(1).split(".")]
-        return any(cls.secret_key_name(seg) for seg in segments if seg)
+        dotted_key = match.group(1) or match.group(2) or ""
+        for raw_seg in _TOML_KEY_SEGMENT.findall(dotted_key):
+            seg = raw_seg[1:-1] if raw_seg and raw_seg[0] in QUOTE_CHARS else raw_seg
+            if seg and cls.secret_key_name(seg):
+                return True
+        return False
 
     @classmethod
     def _toml_section_end(cls, lines: Sequence[str], start: int) -> int:
@@ -708,7 +791,7 @@ class SupportBundle:
             if not stripped or stripped.startswith("#"):
                 idx += 1
                 continue
-            if _TOML_HEADER.match(stripped) and stripped not in REDACTION_BRACKET_MARKERS:
+            if _TOML_HEADER.match(stripped):
                 break
             if EQUALS_CHAR not in stripped:
                 break
