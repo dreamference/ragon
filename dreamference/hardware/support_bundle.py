@@ -61,6 +61,7 @@ RAGON_BIN_REL: Final[str] = "dreamference/ragon/bin"
 
 MAX_EMBEDDED_REDACT_DEPTH: Final[int] = 3
 MAX_CAP_UNESCAPE_PASSES: Final[int] = 6
+MAX_CONTAINER_CONT_LINES: Final[int] = 64
 MIN_LITERAL_SECRET_LEN: Final[int] = 4
 MAX_LOG_WALK_DEPTH: Final[int] = 3
 PRIVATE_MODE: Final[int] = 0o600
@@ -230,11 +231,12 @@ _EXTRA_TOKEN_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\bpbkdf2_sha256\$[^\s\"',;]+"),
 )
 
-_KEY_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|(.))")
+_KEY_ESCAPE: Final[re.Pattern[str]] = re.compile(r"\\+(?:u\{?([0-9a-fA-F]{4})\}?|([nrt])|(.))")
 _KEY_WORD_SPLIT: Final[re.Pattern[str]] = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 _BARE_TOML_KEY: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]+$")
 _LEADING_BARE_NUMBER: Final[re.Pattern[str]] = re.compile(
-    r"^[ \t]*[+-]?\d(?:_?\d)*(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?(?:[ \t,;})\]#]|$)"
+    r"^[ \t]*(?:[+-]?\d(?:_?\d)*(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?|[+-]?(?:inf|nan))"
+    r"(?:[ \t,;})\]#]|$)"
 )
 
 _TOML_KEY_SEGMENT_PATTERN: Final[str] = r"(?:[A-Za-z0-9_-]+|\"(?:[^\"\\\r\n]|\\.)*\"|'[^'\r\n]*')"
@@ -250,14 +252,17 @@ _TOML_LINE_PREFIX: Final[re.Pattern[str]] = re.compile(
     rf"^([ \t]*{_TOML_DOTTED_KEY_PATTERN}[ \t]*=[ \t]*)(.*)$"
 )
 
-_KEY_SEGMENT_EXPR: Final[str] = (
-    r"(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[A-Za-z_][A-Za-z0-9_-]*)"
+_ESCAPED_DQ_KEY: Final[str] = r"\\*\"[^\"\r\n]+?\""
+_ESCAPED_SQ_KEY: Final[str] = r"\\*'[^'\r\n]+?'"
+_UNQUOTED_KEY: Final[str] = (
+    r"(?:(?:\\[nrt])+[A-Za-z_][A-Za-z0-9_-]*|(?<![\w-])[A-Za-z_][A-Za-z0-9_-]*)"
 )
+_KEY_SEGMENT_EXPR: Final[str] = rf"(?:{_ESCAPED_DQ_KEY}|{_ESCAPED_SQ_KEY}|{_UNQUOTED_KEY})"
 _DOTTED_KEY_EXPR: Final[str] = rf"{_KEY_SEGMENT_EXPR}(?:[ \t]*\.[ \t]*{_KEY_SEGMENT_EXPR})*"
 _LINE_SECRET_TRIGGER: Final[re.Pattern[str]] = re.compile(
     rf"(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{{2,}})([ \t]+|=[ \t]*)"
-    rf"|(?<![\w.\"'\\-])({_DOTTED_KEY_EXPR})([ \t]*:(?!:)[ \t]*|[ \t]*=[ \t]*)"
-    rf"|(?<![\w.\"'\\-])([A-Za-z_][A-Za-z0-9_-]*)([ \t]*[(\[])"
+    rf"|({_DOTTED_KEY_EXPR})([ \t]*:(?!:)[ \t]*|[ \t]*=[ \t]*)"
+    rf"|({_UNQUOTED_KEY})([ \t]*[(\[])"
 )
 
 _YAML_BLOCK_HEADING: Final[re.Pattern[str]] = re.compile(
@@ -278,7 +283,7 @@ _CAPPED_URL_USERINFO: Final[re.Pattern[str]] = re.compile(
     r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s\"'@]+:[^/\s\"'@]+@"
 )
 _CAPPED_KEY_CANDIDATE: Final[re.Pattern[str]] = re.compile(
-    r"(?:\"([^\"\r\n]+)\"|'([^'\r\n]+)'|([A-Za-z_][A-Za-z0-9_.-]*))[ \t]*[:=(\[]"
+    r"(?:\\*\"([^\"\r\n]+?)\"|\\*'([^'\r\n]+?)'|([A-Za-z_][A-Za-z0-9_.-]*))[ \t]*[:=(\[]"
     r"|(?<![\w.-])(--[A-Za-z][A-Za-z0-9_.-]*|-[A-Za-z]{2,})(?:[ \t]|=)"
 )
 
@@ -325,7 +330,7 @@ class SupportBundle:
         Returns:
             bool: Whether the value assigned to `name` must be replaced with `[secret]`.
         """
-        cleaned = cls._unescape_key(name).strip().lstrip("-")
+        cleaned = cls._unescape_key(name).strip().strip("\"'\\").lstrip("-")
         if not cleaned:
             return False
         if cleaned.lower() in SECRET_WORDS:
@@ -335,7 +340,7 @@ class SupportBundle:
 
     @classmethod
     def _is_count_metric_key(cls, name: str) -> bool:
-        cleaned = cls._unescape_key(name).strip().lstrip("-")
+        cleaned = cls._unescape_key(name).strip().strip("\"'\\").lstrip("-")
         parts = [part.lower() for part in _KEY_WORD_SPLIT.findall(cleaned)]
         if not parts or not cls.secret_key_name(name):
             return False
@@ -356,12 +361,15 @@ class SupportBundle:
 
         def decode_match(match: re.Match[str]) -> str:
             hex_digits = match.group(1)
-            if hex_digits is None:
-                return match.group(2) or ""
-            code = int(hex_digits, HEX_BASE)
-            return "" if SURROGATE_MIN <= code <= SURROGATE_MAX else chr(code)
+            if hex_digits is not None:
+                code = int(hex_digits, HEX_BASE)
+                return "" if SURROGATE_MIN <= code <= SURROGATE_MAX else chr(code)
+            ctrl = match.group(2)
+            if ctrl is not None:
+                return ESCAPED_CTRL_MAP.get(ctrl, ctrl)
+            return match.group(3) or ""
 
-        return _KEY_ESCAPE.sub(decode_match, raw)
+        return _KEY_ESCAPE.sub(decode_match, raw).rstrip(BACKSLASH_CHAR)
 
     @classmethod
     def scrub_toml_text(
@@ -389,27 +397,37 @@ class SupportBundle:
         """
         if NUL_CHAR in text:
             raise SupportBundleError("Binary or NUL-containing input refused by bundle redactor.")
-        if text.strip() == SECRET_MARKER:
-            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 0, extra_secrets=extra_secrets)
         active = redactor if redactor is not None else cls._default_redactor()
+        if text.strip() == SECRET_MARKER:
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n", 0, is_toml=True, redactor=active, extra_secrets=extra_secrets
+            )
         try:
             parsed = tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
-            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 1, extra_secrets=extra_secrets)
-        scrubbed_tree, count = cls._scrub_structured_mapping(
-            tuple(parsed.items()),
-            under_secret=False,
-            redactor=active,
-            extra_secrets=extra_secrets,
-            depth=0,
-            preserve_tables=True,
-        )
-        rendered = cls._dump_toml(scrubbed_tree)
-        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
-            return cls._finalize_redacted_text(
-                f"{SECRET_MARKER}\n", max(count, 1), extra_secrets=extra_secrets
+            scrubbed_tree, count = cls._scrub_structured_mapping(
+                tuple(parsed.items()),
+                under_secret=False,
+                redactor=active,
+                extra_secrets=extra_secrets,
+                depth=0,
+                preserve_tables=True,
             )
-        return cls._finalize_redacted_text(rendered, count, extra_secrets=extra_secrets)
+            rendered = cls._dump_toml(scrubbed_tree)
+        except (tomllib.TOMLDecodeError, RecursionError, ValueError):
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n", 1, is_toml=True, redactor=active, extra_secrets=extra_secrets
+            )
+        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n",
+                max(count, 1),
+                is_toml=True,
+                redactor=active,
+                extra_secrets=extra_secrets,
+            )
+        return cls._finalize_grammar_text(
+            rendered, count, is_toml=True, redactor=active, extra_secrets=extra_secrets
+        )
 
     @classmethod
     def scrub_json_text(
@@ -436,29 +454,47 @@ class SupportBundle:
         """
         if NUL_CHAR in text:
             raise SupportBundleError("Binary or NUL-containing input refused by bundle redactor.")
-        if text.strip() == SECRET_MARKER:
-            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 0, extra_secrets=extra_secrets)
         active = redactor if redactor is not None else cls._default_redactor()
+        if text.strip() == SECRET_MARKER:
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n", 0, is_toml=False, redactor=active, extra_secrets=extra_secrets
+            )
         parsed_ok, parsed = cls._decode_whole_json(text)
         if not parsed_ok:
-            return cls._finalize_redacted_text(f"{SECRET_MARKER}\n", 1, extra_secrets=extra_secrets)
-        scrubbed_obj, count = cls._scrub_structured_value(
-            parsed,
-            under_secret=False,
-            redactor=active,
-            extra_secrets=extra_secrets,
-            depth=0,
-            preserve_tables=False,
-        )
-        rendered = json.dumps(scrubbed_obj, indent=JSON_INDENT, sort_keys=True, ensure_ascii=False)
-        rendered += NEWLINE_CHAR
-        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
-            rendered = json.dumps(scrubbed_obj, sort_keys=True, ensure_ascii=False) + NEWLINE_CHAR
-        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
-            return cls._finalize_redacted_text(
-                f"{SECRET_MARKER}\n", max(count, 1), extra_secrets=extra_secrets
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n", 1, is_toml=False, redactor=active, extra_secrets=extra_secrets
             )
-        return cls._finalize_redacted_text(rendered, count, extra_secrets=extra_secrets)
+        try:
+            scrubbed_obj, count = cls._scrub_structured_value(
+                parsed,
+                under_secret=False,
+                redactor=active,
+                extra_secrets=extra_secrets,
+                depth=0,
+                preserve_tables=False,
+            )
+            rendered = json.dumps(
+                scrubbed_obj, indent=JSON_INDENT, sort_keys=True, ensure_ascii=False
+            )
+            rendered += NEWLINE_CHAR
+            if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
+                rendered = json.dumps(scrubbed_obj, sort_keys=True, ensure_ascii=False)
+                rendered += NEWLINE_CHAR
+        except (RecursionError, ValueError):
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n", 1, is_toml=False, redactor=active, extra_secrets=extra_secrets
+            )
+        if len(rendered.encode("utf-8")) > MAX_MEMBER_BYTES:
+            return cls._finalize_grammar_text(
+                f"{SECRET_MARKER}\n",
+                max(count, 1),
+                is_toml=False,
+                redactor=active,
+                extra_secrets=extra_secrets,
+            )
+        return cls._finalize_grammar_text(
+            rendered, count, is_toml=False, redactor=active, extra_secrets=extra_secrets
+        )
 
     @classmethod
     def redact_text(
@@ -501,26 +537,14 @@ class SupportBundle:
         cleaned, replacements = cls._redact_literals_and_tokens(text, extra_secrets=extra_secrets)
         whole_json_ok, whole_json = cls._decode_whole_json_container(cleaned)
         if whole_json_ok:
-            scrubbed_obj, json_count = cls._scrub_structured_value(
+            return cls._render_scrubbed_json_container(
+                (text, cleaned),
                 whole_json,
-                under_secret=False,
+                replacements=replacements,
                 redactor=redactor,
                 extra_secrets=extra_secrets,
                 depth=depth,
-                preserve_tables=False,
             )
-            if json_count == 0 and replacements == 0:
-                return text, 0
-            pretty = NEWLINE_CHAR in cleaned.strip()
-            rendered = json.dumps(
-                scrubbed_obj,
-                indent=JSON_INDENT if pretty else None,
-                sort_keys=pretty,
-                ensure_ascii=False,
-            )
-            if cleaned.endswith(NEWLINE_CHAR):
-                rendered += NEWLINE_CHAR
-            return rendered, replacements + json_count
 
         cleaned, count = cls._redact_free_text_lines(
             cleaned, redactor=redactor, extra_secrets=extra_secrets, depth=depth
@@ -534,6 +558,58 @@ class SupportBundle:
         )
         replacements += count
         return cleaned, replacements
+
+    @classmethod
+    def _render_scrubbed_json_container(
+        cls,
+        texts: tuple[str, str],
+        whole_json: object,
+        *,
+        replacements: int,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+        depth: int,
+    ) -> tuple[str, int]:
+        original, cleaned = texts
+        try:
+            scrubbed_obj, json_count = cls._scrub_structured_value(
+                whole_json,
+                under_secret=False,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=False,
+            )
+            if json_count == 0 and replacements == 0:
+                return original, 0
+            pretty = NEWLINE_CHAR in cleaned.strip()
+            rendered = json.dumps(
+                scrubbed_obj,
+                indent=JSON_INDENT if pretty else None,
+                sort_keys=pretty,
+                ensure_ascii=False,
+            )
+        except (RecursionError, ValueError):
+            suffix = NEWLINE_CHAR if cleaned.endswith(NEWLINE_CHAR) else ""
+            return f"{SECRET_MARKER}{suffix}", replacements + 1
+        if cleaned.endswith(NEWLINE_CHAR):
+            rendered += NEWLINE_CHAR
+        return rendered, replacements + json_count
+
+    @classmethod
+    def _finalize_grammar_text(
+        cls,
+        cleaned: str,
+        replacements: int,
+        *,
+        is_toml: bool,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+    ) -> tuple[str, int]:
+        out = cls._apply_redactor_hook(cleaned) if cls.redactor_hook is not None else cleaned
+        name = f"entry{TOML_SUFFIX}" if is_toml else f"entry{JSON_SUFFIX}"
+        cls._verify_entry_by_name(name, out, redactor=redactor, extra_secrets=extra_secrets)
+        return out, replacements
 
     @classmethod
     def _finalize_redacted_text(
@@ -568,7 +644,7 @@ class SupportBundle:
         decoder = json.JSONDecoder(object_pairs_hook=tuple)
         try:
             parsed, end = decoder.raw_decode(stripped)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError, ValueError):
             return False, None
         return end == len(stripped), parsed
 
@@ -576,6 +652,8 @@ class SupportBundle:
     def _decode_whole_json_container(cls, text: str) -> tuple[bool, object]:
         stripped = text.strip()
         if not stripped.startswith((OPEN_BRACE, OPEN_BRACKET)):
+            return False, None
+        if OPEN_BRACE in stripped and len(stripped) > MAX_CAP_UNESCAPE_PASSES * READ_CHUNK_BYTES:
             return False, None
         return cls._decode_whole_json(stripped)
 
@@ -717,26 +795,19 @@ class SupportBundle:
                 and not isinstance(val, bool)
             )
             child_secret = False if numeric_metric else (under_secret or cls.secret_key_name(key))
-            if child_secret and not preserve_tables and not isinstance(val, (tuple, Mapping, list)):
-                clean_val, count = cls._scrub_structured_value(
-                    val,
-                    under_secret=True,
-                    redactor=redactor,
-                    extra_secrets=extra_secrets,
-                    depth=depth,
-                    preserve_tables=preserve_tables,
-                )
-            else:
-                clean_val, count = cls._scrub_structured_value(
-                    val,
-                    under_secret=child_secret,
-                    redactor=redactor,
-                    extra_secrets=extra_secrets,
-                    depth=depth,
-                    preserve_tables=preserve_tables,
-                )
-            out_dict[key] = clean_val
-            total += count
+            clean_key, key_count = cls._scrub_plain_identities(
+                key, redactor=redactor, extra_secrets=extra_secrets
+            )
+            clean_val, count = cls._scrub_structured_value(
+                val,
+                under_secret=child_secret,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+                depth=depth,
+                preserve_tables=preserve_tables,
+            )
+            out_dict[clean_key] = clean_val
+            total += count + key_count
         return out_dict, total
 
     @classmethod
@@ -818,7 +889,7 @@ class SupportBundle:
             return None
         try:
             decoded = json.loads(stripped)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError, ValueError):
             return None
         if not isinstance(decoded, str):
             return None
@@ -921,14 +992,23 @@ class SupportBundle:
         cls, item: Mapping[str, object], path: tuple[str, ...], chunks: list[str]
     ) -> None:
         subtables: list[tuple[str, Mapping[str, object]]] = []
+        table_arrays: list[tuple[str, list[Mapping[str, object]]]] = []
         for key in sorted(item.keys()):
             val = item[key]
             if isinstance(val, Mapping):
                 subtables.append((key, val))
+            elif cls._is_toml_table_array(val):
+                assert isinstance(val, list)
+                table_arrays.append((key, val))
             else:
                 chunks.append(f"{cls._format_toml_key(key)} = {cls._format_toml_value(val)}\n")
         for key, sub in subtables:
             cls._emit_toml_table(sub, (*path, key), chunks, is_root=False)
+        for key, items in table_arrays:
+            arr_path = (*path, key)
+            for sub_item in items:
+                chunks.append(f"\n[[{cls._format_toml_path(arr_path)}]]\n")
+                cls._emit_toml_array_item(sub_item, arr_path, chunks)
 
     @staticmethod
     def _is_toml_table_array(val: object) -> bool:
@@ -1068,13 +1148,17 @@ class SupportBundle:
         end_idx = start_idx + 1
         if depth == 0 and triple is None and cls._is_already_redacted_rhs(rhs):
             return end_idx, line, 0
-        while end_idx < len(lines) and (depth > 0 or triple is not None):
+        limit_idx = min(len(lines), start_idx + 1 + MAX_CONTAINER_CONT_LINES)
+        while end_idx < limit_idx and (depth > 0 or triple is not None):
             cont_body = lines[end_idx].rstrip("\r\n")
             depth, triple, _ = cls._advance_delim_state(
                 cont_body, depth, triple, stop_on_zero=False
             )
             ending = lines[end_idx][len(cont_body) :]
             end_idx += 1
+        if (depth > 0 or triple is not None) and limit_idx < len(lines):
+            orig_ending = line[len(body) :] or NEWLINE_CHAR
+            return start_idx + 1, f'{prefix}"{SECRET_MARKER}"{orig_ending}', 1
         return end_idx, f'{prefix}"{SECRET_MARKER}"{ending or NEWLINE_CHAR}', 1
 
     @classmethod
@@ -1207,18 +1291,28 @@ class SupportBundle:
             except json.JSONDecodeError:
                 pos = body.find(OPEN_BRACE, pos + 1)
                 continue
-            scrubbed_obj, count = cls._scrub_structured_value(
-                parsed,
-                under_secret=False,
-                redactor=redactor,
-                extra_secrets=extra_secrets,
-                depth=depth,
-                preserve_tables=False,
-            )
+            except (RecursionError, ValueError):
+                done_parts.append(segment_before)
+                done_parts.append(SECRET_MARKER)
+                return "".join(done_parts), "", replaced + 1
+            try:
+                scrubbed_obj, count = cls._scrub_structured_value(
+                    parsed,
+                    under_secret=False,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=depth,
+                    preserve_tables=False,
+                )
+                rendered_span = (
+                    json.dumps(scrubbed_obj, ensure_ascii=False) if count > 0 else body[pos:end]
+                )
+            except (RecursionError, ValueError):
+                done_parts.append(segment_before)
+                done_parts.append(SECRET_MARKER)
+                return "".join(done_parts), "", replaced + 1
             done_parts.append(segment_before)
-            done_parts.append(
-                json.dumps(scrubbed_obj, ensure_ascii=False) if count > 0 else body[pos:end]
-            )
+            done_parts.append(rendered_span)
             replaced += count
             cursor = end
             pos = body.find(OPEN_BRACE, cursor)
@@ -1267,8 +1361,10 @@ class SupportBundle:
         depth: int,
     ) -> tuple[int, str, str, int]:
         cur_depth, cur_triple = delim_state
+        start_cont = idx
+        limit_idx = min(len(lines), start_cont + MAX_CONTAINER_CONT_LINES)
         last_ending = ""
-        while idx < len(lines) and (cur_depth > 0 or cur_triple is not None):
+        while idx < limit_idx and (cur_depth > 0 or cur_triple is not None):
             line = lines[idx]
             last_ending = line[len(line.rstrip("\r\n")) :]
             body = line[: len(line) - len(last_ending)]
@@ -1288,6 +1384,8 @@ class SupportBundle:
                     depth=depth,
                 )
                 return idx, scrubbed_rem, last_ending, rem_count
+        if (cur_depth > 0 or cur_triple is not None) and limit_idx < len(lines):
+            return start_cont, "", "", 0
         return idx, "", last_ending, 0
 
     @classmethod
@@ -1349,16 +1447,7 @@ class SupportBundle:
         return cur_depth, None, None, 1
 
     @classmethod
-    def verify_clean(cls, text: str, *, extra_secrets: Sequence[str] = ()) -> None:
-        """Fail closed when any secret pattern, key header, NUL byte, or literal secret remains.
-
-        Args:
-            text: Redacted text candidate.
-            extra_secrets: Literal secret values that must be absent.
-
-        Raises:
-            SupportBundleError: When any prohibited token, structured secret, or literal remains.
-        """
+    def _verify_common_survivors(cls, text: str, *, extra_secrets: Sequence[str] = ()) -> None:
         if NUL_CHAR in text:
             raise SupportBundleError("NUL byte detected in scrubbed bundle entry.")
         for literal in extra_secrets:
@@ -1371,17 +1460,35 @@ class SupportBundle:
         for pattern in _FORBIDDEN_SURVIVORS:
             if pattern.search(text):
                 raise SupportBundleError("Secret pattern survived support bundle redaction.")
+
+    @classmethod
+    def verify_clean(cls, text: str, *, extra_secrets: Sequence[str] = ()) -> None:
+        """Fail closed when any secret pattern, key header, NUL byte, or literal secret remains.
+
+        Args:
+            text: Redacted text candidate.
+            extra_secrets: Literal secret values that must be absent.
+
+        Raises:
+            SupportBundleError: When any prohibited token, structured secret, or literal remains.
+        """
+        cls._verify_common_survivors(text, extra_secrets=extra_secrets)
         active = cls._default_redactor()
         whole_json_ok, whole_json = cls._decode_whole_json_container(text)
         if whole_json_ok:
-            _, pending_json = cls._scrub_structured_value(
-                whole_json,
-                under_secret=False,
-                redactor=active,
-                extra_secrets=extra_secrets,
-                depth=0,
-                preserve_tables=False,
-            )
+            try:
+                _, pending_json = cls._scrub_structured_value(
+                    whole_json,
+                    under_secret=False,
+                    redactor=active,
+                    extra_secrets=extra_secrets,
+                    depth=0,
+                    preserve_tables=False,
+                )
+            except (RecursionError, ValueError) as exc:
+                raise SupportBundleError(
+                    "JSON candidate exceeded structural verification limits."
+                ) from exc
             if pending_json > 0:
                 raise SupportBundleError(
                     "Structured secret value survived support bundle redaction."
@@ -1445,14 +1552,13 @@ class SupportBundle:
             if len(raw_member) > MAX_MEMBER_BYTES or len(raw_member) != member.size:
                 raise SupportBundleError("Support bundle member size exceeds cap.")
             text = raw_member.decode("utf-8")
-            cls._verify_member_grammar(
+            cls._verify_entry_by_name(
                 member.name, text, redactor=active, extra_secrets=extra_secrets
             )
-            cls.verify_clean(text, extra_secrets=extra_secrets)
         return len(members)
 
     @classmethod
-    def _verify_member_grammar(
+    def _verify_entry_by_name(
         cls,
         member_name: str,
         text: str,
@@ -1460,36 +1566,56 @@ class SupportBundle:
         redactor: LogRedactor,
         extra_secrets: Sequence[str],
     ) -> None:
+        cls._verify_common_survivors(text, extra_secrets=extra_secrets)
+        lower_name = member_name.lower()
+        if lower_name.endswith((TOML_SUFFIX, JSON_SUFFIX)):
+            cls._verify_member_grammar(
+                lower_name, text, redactor=redactor, extra_secrets=extra_secrets
+            )
+            return
+        cls.verify_clean(text, extra_secrets=extra_secrets)
+
+    @classmethod
+    def _verify_member_grammar(
+        cls,
+        lower_name: str,
+        text: str,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+    ) -> None:
         if text.strip() == SECRET_MARKER:
             return
-        lower_name = member_name.lower()
         if lower_name.endswith(TOML_SUFFIX):
             try:
                 parsed_toml = tomllib.loads(text)
-            except tomllib.TOMLDecodeError as exc:
+                _, pending = cls._scrub_structured_mapping(
+                    tuple(parsed_toml.items()),
+                    under_secret=False,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=0,
+                    preserve_tables=True,
+                )
+            except (tomllib.TOMLDecodeError, RecursionError, ValueError) as exc:
                 raise SupportBundleError("TOML bundle member failed grammar verification.") from exc
-            _, pending = cls._scrub_structured_mapping(
-                tuple(parsed_toml.items()),
-                under_secret=False,
-                redactor=redactor,
-                extra_secrets=extra_secrets,
-                depth=0,
-                preserve_tables=True,
-            )
             if pending > 0:
                 raise SupportBundleError("Secret survived in TOML bundle member.")
         elif lower_name.endswith(JSON_SUFFIX):
             ok, parsed_json = cls._decode_whole_json(text)
             if not ok:
                 raise SupportBundleError("JSON bundle member failed grammar verification.")
-            _, pending = cls._scrub_structured_value(
-                parsed_json,
-                under_secret=False,
-                redactor=redactor,
-                extra_secrets=extra_secrets,
-                depth=0,
-                preserve_tables=False,
-            )
+            try:
+                _, pending = cls._scrub_structured_value(
+                    parsed_json,
+                    under_secret=False,
+                    redactor=redactor,
+                    extra_secrets=extra_secrets,
+                    depth=0,
+                    preserve_tables=False,
+                )
+            except (RecursionError, ValueError) as exc:
+                raise SupportBundleError("JSON bundle member failed grammar verification.") from exc
             if pending > 0:
                 raise SupportBundleError("Secret survived in JSON bundle member.")
 
@@ -1937,6 +2063,7 @@ class SupportBundle:
     ) -> bytes:
         if not entries or len(entries) > MAX_ARCHIVE_ENTRIES:
             raise SupportBundleError("Support bundle has an invalid entry count.")
+        active = cls._default_redactor()
         buffer = io.BytesIO()
         with (
             gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz_stream,
@@ -1944,7 +2071,9 @@ class SupportBundle:
         ):
             for arc_name, content in entries:
                 safe_arc = arc_name.strip("/")
-                cls.verify_clean(content, extra_secrets=extra_secrets)
+                cls._verify_entry_by_name(
+                    safe_arc, content, redactor=active, extra_secrets=extra_secrets
+                )
                 encoded = content.encode("utf-8")
                 if len(encoded) > MAX_MEMBER_BYTES:
                     raise SupportBundleError("Support bundle member size exceeds cap.")

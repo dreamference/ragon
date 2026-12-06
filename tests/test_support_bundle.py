@@ -15,6 +15,8 @@ import pytest
 
 from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
+from dreamference.config.log_field import LogField
+from dreamference.config.log_line_formatter import LogLineFormatter
 from dreamference.config.log_redactor import LogRedactor
 from dreamference.forge.forge_phone import ForgePhone
 from dreamference.forge.forge_settings import ForgeSettings
@@ -98,6 +100,9 @@ PLANTED_SECRETS: Final[tuple[str, ...]] = (
     "SampleO3ApiKeyWrapTok998877",
     "SampleO3BoxNewTok998877",
     "SampleO3VecMacroTok998877",
+    "SampleB1QuotedFieldLogTok998877",
+    "SampleB1FormattedLogTok998877",
+    "SampleB2RemotesMirrorTok998877",
 )
 OVERSIZED_TAIL_SENTINEL: Final[str] = "OVERSIZED_LOG_TAIL_SENTINEL_OK"
 
@@ -156,7 +161,9 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         "\n[server]\n"
         'api_keys = [\n  "SampleS2TomlMultilineApiKey998877",\n]\n'
         'admin_tokens = [\n  "SampleS2TomlAdminTokens998877",\n]\n'
-        '"auth".value = "SampleO4TomlQuotedDotted998877"\n',
+        '"auth".value = "SampleO4TomlQuotedDotted998877"\n'
+        "\n[[remotes]]\n"
+        'mirrors = [{ token = "SampleB2RemotesMirrorTok998877", url = "https://mirror.example" }]\n',
         encoding="utf-8",
     )
 
@@ -233,6 +240,22 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         + 'api_key: ApiKey("SampleO3ApiKeyWrapTok998877")\n'
         + 'token: Box::new("SampleO3BoxNewTok998877")\n'
         + 'token = vec!["SampleO3VecMacroTok998877"]\n'
+        + f"body={LogLineFormatter.quote(json.dumps({'accessToken': 'SampleB1QuotedFieldLogTok998877', 'n': 1}))}\n"
+        + LogLineFormatter.format(
+            1700000000.0,
+            "web",
+            2,
+            "request",
+            (
+                LogField(
+                    "quoted",
+                    "body",
+                    json.dumps({"accessToken": "SampleB1FormattedLogTok998877", "n": 1}),
+                ),
+            ),
+            LogRedactor.for_machine(),
+        )
+        + "\n"
         + "raw_forge=SampleForgeMirrorSecret998877\n"
         "-----BEGIN RSA PRIVATE KEY-----\n"
         "SamplePrivateRsaBodyLine9988776655\n"
@@ -837,6 +860,36 @@ def test_t37_build_for_job_scrubs_marker_and_padded_toml_secret_tables(
 
 
 ROUND3_TABLE_CASES: Final[tuple[tuple[str, str, str, bool], ...]] = (
+    (
+        "B1_escaped_quote_level1_bare",
+        r"msg={\"accessToken\":\"SampleTblB1Esc1\"} done",
+        "SampleTblB1Esc1",
+        False,
+    ),
+    (
+        "B1_escaped_quote_level1_formatter",
+        f"body={LogLineFormatter.quote(json.dumps({'token': 'SampleTblB1Quote1', 'n': 1}))}",
+        "SampleTblB1Quote1",
+        False,
+    ),
+    (
+        "B1_escaped_quote_level2",
+        r'msg="\"{\\\"accessToken\\\": \\\"SampleTblB1Esc2\\\"}\""',
+        "SampleTblB1Esc2",
+        False,
+    ),
+    (
+        "B1_escaped_quote_unicode_level2",
+        r'msg="\"{\\\"access\\\\u0054oken\\\": \\\"SampleTblB1Uni2\\\"}\""',
+        "SampleTblB1Uni2",
+        False,
+    ),
+    (
+        "B2_nested_aot_inline_table",
+        '[[remotes]]\nmirrors = [{ token = "SampleTblB2Mirror", url = "https://m" }]\n',
+        "SampleTblB2Mirror",
+        True,
+    ),
     ("S1_paren_suffix", "clientSecret=SampleTblS1Paren(x)", "SampleTblS1Paren", False),
     ("S1_index_suffix", "sessionToken: SampleTblS1Index[0]", "SampleTblS1Index", False),
     (
@@ -984,3 +1037,73 @@ def test_t37_table_driven_s1_s2_o3_r1_r2_r3_n1_n2(
         tomllib.loads(toml_first)
         SupportBundle.verify_clean(toml_first)
         assert SupportBundle.scrub_toml_text(toml_first) == (toml_first, 0)
+
+
+def test_t37_b1_b2_and_recommended_hardening_build_and_privacy(tmp_path: Path) -> None:
+    """B1/B2 and A2-A5: quoted log JSON, nested AOT/mixed TOML, deep inputs, key privacy, and caps."""
+    node_home = tmp_path / "node-home"
+    cfg_dir = node_home / ".config" / "dreamference"
+    state_logs = node_home / ".local" / "state" / "dreamference" / "logs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    state_logs.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "node-id").write_text(f"{NODE_A}\n", encoding="utf-8")
+    (cfg_dir / "config.toml").write_text(
+        "token_count = inf\nsession_count = nan\n\n"
+        "[[remotes]]\n"
+        'mirrors = [{ token = "SampleB2BuildMirrorTok", url = "https://m" }]\n'
+        'mixed = [{ token = "SampleB2BuildMixedTok", z = 1 }, 2]\n',
+        encoding="utf-8",
+    )
+    b1_line = f"body={LogLineFormatter.quote(json.dumps({'accessToken': 'SampleB1BuildLogTok', 'n': 1}))}\n"
+    (state_logs / "w.log").write_text(
+        b1_line + "session: opened (pid 5\n" + ("diag_after_unbalanced_ok=1\n" * 80),
+        encoding="utf-8",
+    )
+    (state_logs / "deep.json").write_text(
+        '{"a":' * 5000 + '{"token":"SampleA2DeepJsonTok"}' + "}" * 5000,
+        encoding="utf-8",
+    )
+
+    bundle_out = tmp_path / "out" / "b1b2.tar.gz"
+    SupportBundle.build_for_job(bundle_out, expected_node=NODE_A, home=node_home)
+    SupportBundle.verify_archive(bundle_out)
+    with tarfile.open(bundle_out, mode="r:gz") as archive:
+        toml_body = archive.extractfile("config/config.toml")
+        w_body = archive.extractfile("logs/state/logs/w.log")
+        deep_body = archive.extractfile("logs/state/logs/deep.json")
+        assert toml_body is not None and w_body is not None and deep_body is not None
+        toml_txt = toml_body.read().decode("utf-8")
+        w_txt = w_body.read().decode("utf-8")
+        deep_txt = deep_body.read().decode("utf-8")
+
+    assert "https://m" in toml_txt
+    assert "diag_after_unbalanced_ok=1" in w_txt
+    assert deep_txt == "[secret]\n"
+    for secret in (
+        "SampleB2BuildMirrorTok",
+        "SampleB2BuildMixedTok",
+        "SampleB1BuildLogTok",
+        "SampleA2DeepJsonTok",
+    ):
+        assert secret not in toml_txt and secret not in w_txt and secret not in deep_txt
+
+    tampered_b1 = tmp_path / "tampered-b1.tar.gz"
+    _build_single_member_archive(tampered_b1, "logs/state/logs/w.log", b1_line)
+    with pytest.raises(SupportBundleError):
+        SupportBundle.verify_archive(tampered_b1)
+
+    assert SupportBundle.scrub_toml_text("x = " + "[" * 3000 + '"tok"' + "]" * 3000) == (
+        "[secret]\n",
+        1,
+    )
+    assert SupportBundle.scrub_json_text('{"n": ' + ("9" * 5000) + "}") == ("[secret]\n", 1)
+
+    syn_red = LogRedactor(home="/home/user", host="spark-1", user="oper1")
+    a3_toml, _ = SupportBundle.scrub_toml_text(
+        '[node.spark-1]\n"192.0.2.9" = 1\n"/home/user/x" = "ok"\n', redactor=syn_red
+    )
+    a3_json, _ = SupportBundle.scrub_json_text(
+        '{"spark-1": 1, "oper1": 2, "/home/user/x": 3}', redactor=syn_red
+    )
+    for ident in ("spark-1", "192.0.2.9", "/home/user", "oper1"):
+        assert ident not in a3_toml and ident not in a3_json
