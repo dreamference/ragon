@@ -3676,17 +3676,30 @@ class AdminRunner:
             raise ValueError("written airgap value did not round-trip")
 
     @staticmethod
-    def _restore_file_bytes(path: Path, previous: bytes | None) -> None:
-        with contextlib.suppress(OSError):
-            if previous is None:
+    def _restore_file_bytes(path: Path, previous: bytes | None, mode: int | None = None) -> None:
+        import stat
+
+        if previous is None:
+            with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
-                return
+            return
+        try:
             target = path.resolve()
             staging = target.with_name(f".{target.name}.{os.getpid()}.rollback.tmp")
-            try:
-                staging.write_bytes(previous)
-                staging.replace(target)
-            except OSError:
+            staging.unlink(missing_ok=True)
+        except OSError:
+            return
+        try:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+            with open(os.open(staging, flags, 0o600), "wb") as handle:  # noqa: PTH123
+                handle.write(previous)
+                handle.flush()
+                if mode is not None and hasattr(os, "fchmod"):
+                    os.fchmod(handle.fileno(), stat.S_IMODE(mode))
+                os.fsync(handle.fileno())
+            staging.replace(target)
+        except OSError:
+            with contextlib.suppress(OSError):
                 staging.unlink(missing_ok=True)
 
     @classmethod
@@ -3960,28 +3973,33 @@ class AdminRunner:
     @classmethod
     def airgap_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`airgap.set`: writes node-wide `ragon_airgapped` and verifies effective read-back."""
+        import stat
+
         cls._register_sidecar_secrets(AIRGAP_SET)
         wanted = inputs.get("level")
         if wanted not in (OFF, ON):
             return cls._refused(cls._text("not_choice", field="level"), refused="inputs")
         user_path = ConfigPathResolver.user_path()
         previous: bytes | None = None
+        previous_mode: int | None = None
         if user_path.exists():
             try:
-                if user_path.is_dir():
+                st = user_path.stat()
+                if stat.S_ISDIR(st.st_mode):
                     raise IsADirectoryError
+                previous_mode = stat.S_IMODE(st.st_mode)
                 previous = user_path.read_bytes()
             except OSError:
                 return cls._refused(cls._text("airgap_unwritable"), refused="config_unwritable")
         try:
             cls._write_user_airgap_toml(user_path, str(wanted))
         except (OSError, ValueError):
-            cls._restore_file_bytes(user_path, previous)
+            cls._restore_file_bytes(user_path, previous, previous_mode)
             return cls._refused(cls._text("airgap_unwritable"), refused="config_unwritable")
 
         snap = cls._airgap_resolver_snapshot()
         if snap["level"] != wanted:
-            cls._restore_file_bytes(user_path, previous)
+            cls._restore_file_bytes(user_path, previous, previous_mode)
             return cls._airgap_mismatch_refusal(str(wanted), snap.get("overrideTier"))
 
         fields = cls._airgap_status_fields()

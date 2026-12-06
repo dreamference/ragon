@@ -2997,6 +2997,9 @@ def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(
     tmp_path, monkeypatch
 ):
     """Stricter tiers (env, repo config, unavailable resolver) refuse lowering to `off` cleanly."""
+    import os
+    import stat
+
     from dreamference.config.airgapped_resolver import AirgappedResolver
     from dreamference.config.config_path_resolver import ConfigPathResolver
 
@@ -3006,63 +3009,83 @@ def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
 
-    # Start with user config at `on` alongside a `[night]` table to prove rollback preserves bytes.
+    is_posix = os.name == "posix"
     user_path = ConfigPathResolver.user_path()
     user_path.parent.mkdir(parents=True, exist_ok=True)
-    seed_bytes = b'ragon_airgapped = "on"\n\n[night]\nbest_of = 3\n'
+    seed_bytes = (
+        b'hf_token = "hf_test_token_12345"\nragon_airgapped = "on"\n\n[night]\nbest_of = 3\n'
+    )
     user_path.write_bytes(seed_bytes)
+    if is_posix:
+        user_path.chmod(0o600)
 
-    # 1. Environment override prevents lowering to `off` and restores previous config bytes.
-    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
-    env_refused = AdminRunner.run(
-        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
-    )
-    assert env_refused["ok"] is False
-    assert env_refused["refused"] == "stricter_tier"
-    assert "DREAMFERENCE_RAGON_AIRGAPPED" in env_refused["summary"]
-    assert user_path.read_bytes() == seed_bytes
-    assert AdminRunner.airgap_level() == "on"
-    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED")
+    prior_umask = os.umask(0o022)
+    try:
+        # 1. Environment override prevents lowering to `off` and restores config bytes + 0600 mode.
+        monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+        env_refused = AdminRunner.run(
+            {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+        )
+        assert (env_refused["ok"], env_refused["refused"]) == (False, "stricter_tier")
+        assert "DREAMFERENCE_RAGON_AIRGAPPED" in env_refused["summary"]
+        assert (user_path.read_bytes(), AdminRunner.airgap_level()) == (seed_bytes, "on")
+        assert not is_posix or stat.S_IMODE(user_path.stat().st_mode) == 0o600
+        monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED")
 
-    # 2. Repository `dreamference.toml` stricter tier prevents lowering to `off` and rolls back.
-    repo_cfg = work_repo / "dreamference.toml"
-    repo_cfg.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
-    repo_refused = AdminRunner.run(
-        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
-    )
-    assert repo_refused["ok"] is False
-    assert repo_refused["refused"] == "stricter_tier"
-    assert "stricter configuration file" in repo_refused["summary"]
-    assert user_path.read_bytes() == seed_bytes
-    assert repo_cfg.read_text(encoding="utf-8") == 'ragon_airgapped = "on"\n'
-    repo_cfg.unlink()
+        # 2. Repository `dreamference.toml` stricter tier prevents lowering to `off` under umask 0002.
+        os.umask(0o002)
+        repo_cfg = work_repo / "dreamference.toml"
+        repo_cfg.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
+        repo_refused = AdminRunner.run(
+            {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+        )
+        assert (repo_refused["ok"], repo_refused["refused"]) == (False, "stricter_tier")
+        assert "stricter configuration file" in repo_refused["summary"]
+        assert (user_path.read_bytes(), repo_cfg.read_text(encoding="utf-8")) == (
+            seed_bytes,
+            'ragon_airgapped = "on"\n',
+        )
+        assert not is_posix or stat.S_IMODE(user_path.stat().st_mode) == 0o600
+        repo_cfg.unlink()
 
-    # 3. Missing/broken canonical `ragon airgapped` binary fails closed (`resolver_unavailable`).
-    monkeypatch.setattr(
-        AirgappedResolver,
-        "binary",
-        classmethod(lambda cls: str(tmp_path / "missing-ragon-binary")),
-    )
-    missing_refused = AdminRunner.run(
-        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
-    )
-    assert missing_refused["ok"] is False
-    assert missing_refused["refused"] == "resolver_unavailable"
-    assert user_path.read_bytes() == seed_bytes
+        # 3. Missing/broken canonical `ragon airgapped` binary fails closed (`resolver_unavailable`).
+        monkeypatch.setattr(
+            AirgappedResolver,
+            "binary",
+            classmethod(lambda cls: str(tmp_path / "missing-ragon-binary")),
+        )
+        missing_refused = AdminRunner.run(
+            {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+        )
+        assert (missing_refused["ok"], missing_refused["refused"], user_path.read_bytes()) == (
+            False,
+            "resolver_unavailable",
+            seed_bytes,
+        )
+        assert not is_posix or stat.S_IMODE(user_path.stat().st_mode) == 0o600
 
-    # 4. Malformed existing user `config.toml` refuses before overwriting anything.
-    bad_bytes = b"ragon_airgapped = [\n"
-    user_path.write_bytes(bad_bytes)
-    bad_refused = AdminRunner.run(
-        {"action": "airgap.set", "inputs": {"level": "on"}}, platform="linux"
-    )
-    assert bad_refused["ok"] is False
-    assert bad_refused["refused"] == "config_unwritable"
-    assert user_path.read_bytes() == bad_bytes
+        # 4. Malformed existing user `config.toml` refuses and preserves bytes + 0600 mode.
+        bad_bytes = b"ragon_airgapped = [\n"
+        user_path.write_bytes(bad_bytes)
+        if is_posix:
+            user_path.chmod(0o600)
+        bad_refused = AdminRunner.run(
+            {"action": "airgap.set", "inputs": {"level": "on"}}, platform="linux"
+        )
+        assert (bad_refused["ok"], bad_refused["refused"], user_path.read_bytes()) == (
+            False,
+            "config_unwritable",
+            bad_bytes,
+        )
+        assert not is_posix or stat.S_IMODE(user_path.stat().st_mode) == 0o600
+    finally:
+        os.umask(prior_umask)
 
     # Show command renders canonical launcher CLI for `airgap.status` and `airgap.set`.
-    assert AdminRunner.show_command("airgap.status", {}) == "ragon airgapped"
-    assert AdminRunner.show_command("airgap.set", {"level": "on"}) == "ragon airgapped default on"
+    assert (
+        AdminRunner.show_command("airgap.status", {}),
+        AdminRunner.show_command("airgap.set", {"level": "on"}),
+    ) == ("ragon airgapped", "ragon airgapped default on")
 
 
 def test_a51_sidecar_status_and_audit_projection(tmp_path, monkeypatch):
