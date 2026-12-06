@@ -1,10 +1,24 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs, { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
-import { APP_SERVER_ARGS, RELEASE_PAGE, childEnvironment, findRagon, installLocations, notInstalled } from "./node";
+import {
+  APP_SERVER_ARGS,
+  AppServer,
+  HOST_ID_PREFIX,
+  INSTALL_COMMAND,
+  RELEASE_PAGE,
+  WINDOWS_INSTALL_COMMAND,
+  childEnvironment,
+  findRagon,
+  installLocations,
+  notInstalled,
+} from "./node";
 import { STRINGS } from "./strings";
 
 const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
@@ -33,9 +47,15 @@ describe("the binary finder (T3, spec 3.2)", () => {
   });
   it("4: nothing found offers the install command and the release page only", () => {
     expect(findRagon({ env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files() })).toBeNull();
-    const help = notInstalled();
-    expect(help.message).toBe("Ragon is not installed on this machine");
-    expect(help.link).toBe(RELEASE_PAGE);
+    const posix = notInstalled(undefined, "linux");
+    expect(posix.message).toBe("Ragon is not installed on this machine");
+    expect(posix.command).toBe(INSTALL_COMMAND);
+    expect(posix.command).not.toMatch(/https?:\/\//i);
+    expect(posix.link).toBe(RELEASE_PAGE);
+    const win = notInstalled(undefined, "win32");
+    expect(win.command).toBe(WINDOWS_INSTALL_COMMAND);
+    expect(win.command).not.toMatch(/https?:\/\//i);
+    expect(win.link).toBe(RELEASE_PAGE);
   });
 });
 
@@ -108,6 +128,91 @@ describe("the child", () => {
     await new Promise((r) => setTimeout(r, 350));
     expect(exits).toHaveLength(1);
     expect(proc.running).toBe(false);
+  });
+
+  function fakeChild() {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    return Object.assign(emitter, {
+      pid: 4242,
+      stdin,
+      stdout,
+      stderr,
+      kill: () => true,
+    }) as unknown as ChildProcessWithoutNullStreams & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+  }
+
+  it("delivers trailing stdout and stderr lines flushed after exit before stdio close", async () => {
+    const fake = fakeChild();
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const exits: Array<number | null> = [];
+    const proc = new ChildProcess(
+      { file: "/bin/ragon", args: [] },
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: (c) => exits.push(c) },
+      { spawn: (() => fake) as unknown as typeof import("node:child_process").spawn },
+    );
+    proc.start();
+    // Process exit fires before the OS pipe buffers flush and close.
+    fake.emit("exit", 1, null);
+    expect(exits).toEqual([1]);
+    expect(proc.running).toBe(false);
+    expect(lines).toEqual([]);
+    expect(errs).toEqual([]);
+
+    fake.stdout.write('{"jsonrpc":"2.0","method":"last"}\n{"jsonrpc":"2.0","method":"eof"}');
+    fake.stdout.end();
+    fake.stderr.write("fatal: model gate unreachable\n");
+    fake.stderr.end();
+    fake.emit("close", 1, null);
+
+    await waitFor(() => lines.length === 2 && errs.length === 1);
+    expect(lines).toEqual(['{"jsonrpc":"2.0","method":"last"}', '{"jsonrpc":"2.0","method":"eof"}']);
+    expect(errs).toEqual(["fatal: model gate unreachable"]);
+  });
+
+  it("ignores late stdout and stderr lines from a stopped or superseded child", async () => {
+    const spawned = [fakeChild(), fakeChild(), fakeChild()];
+    let index = 0;
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const proc = new ChildProcess(
+      { file: "/bin/ragon", args: [] },
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: () => undefined },
+      { spawn: (() => spawned[index++]) as unknown as typeof import("node:child_process").spawn },
+    );
+
+    // Stopped child: late buffered lines after stop() are dropped.
+    proc.start();
+    proc.stop();
+    spawned[0].stdout.write('{"stale":"stopped"}\n');
+    spawned[0].stdout.end();
+    spawned[0].stderr.write("stopped-err\n");
+    spawned[0].stderr.end();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(lines).toEqual([]);
+    expect(errs).toEqual([]);
+
+    // Superseded child: once a new spawn starts, late lines from the previous child are dropped.
+    proc.start();
+    spawned[1].emit("exit", 1, null);
+    proc.start();
+    spawned[1].stdout.write('{"stale":"superseded"}\n');
+    spawned[1].stdout.end();
+    spawned[1].stderr.write("superseded-err\n");
+    spawned[1].stderr.end();
+    spawned[2].stdout.write('{"live":true}\n');
+    spawned[2].stderr.write("live-err\n");
+    await waitFor(() => lines.length === 1 && errs.length === 1);
+    expect(lines).toEqual(['{"live":true}']);
+    expect(errs).toEqual(["live-err"]);
+    proc.stop();
   });
 });
 
@@ -233,4 +338,189 @@ describe("POSIX executable check on candidate binaries (I2-f1)", () => {
       }
     },
   );
+});
+
+describe("AppServer (Requester + PolicyFilter)", () => {
+  function fakeSpawn() {
+    const written: unknown[] = [];
+    let eventsRef: { line(l: string): void; stderr(l: string): void; exit(c: number | null): void } | null = null;
+    let isRunning = false;
+    let stoppedCount = 0;
+    const spawn = (_found: { path: string; via: "setting" | "path" | "install" }, events: typeof eventsRef) => {
+      eventsRef = events;
+      return {
+        get running() {
+          return isRunning;
+        },
+        start() {
+          isRunning = true;
+        },
+        write(message: unknown) {
+          if (!isRunning) return false;
+          written.push(message);
+          return true;
+        },
+        stop() {
+          if (!isRunning) return;
+          isRunning = false;
+          stoppedCount += 1;
+          eventsRef?.exit(null);
+        },
+      };
+    };
+    return {
+      spawn,
+      written,
+      stopped: () => stoppedCount,
+      emitLine: (obj: unknown) => eventsRef?.line(typeof obj === "string" ? obj : JSON.stringify(obj)),
+      emitExit: (code: number | null) => {
+        isRunning = false;
+        eventsRef?.exit(code);
+      },
+    };
+  }
+
+  it("correlates host requests without delivering their answers to the panel, and rejects when stopped", async () => {
+    const delivered: unknown[] = [];
+    const exits: (number | null)[] = [];
+    const child = fakeSpawn();
+    const server = new AppServer(
+      {
+        message: (m) => delivered.push(m),
+        protocolError: () => undefined,
+        stderr: () => undefined,
+        exit: (c) => exits.push(c),
+      },
+      { spawn: child.spawn as never, env: { HOME: "/tmp/no-home" } },
+    );
+
+    await expect(server.request("account/logout", undefined)).rejects.toThrow("not running");
+
+    expect(server.start({ path: "/opt/ragon/bin/ragon", via: "setting" }).started).toBe(true);
+    expect(server.start({ path: "/opt/ragon/bin/ragon", via: "setting" }).started).toBe(false);
+
+    const pending = server.request("account/ragon/signIn", { mode: "signIn", username: "ada", password: "pw" });
+    expect(child.written).toHaveLength(1);
+    const sent = child.written[0] as { id: string; method: string; params: unknown };
+    expect(sent.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+    expect(sent.method).toBe("account/ragon/signIn");
+
+    // A server notification passes to the panel; the host request's own response stays inside AppServer.
+    child.emitLine({ method: "account/updated", params: {} });
+    child.emitLine({ id: sent.id, result: { type: "ragon", username: "ada", role: "admin" } });
+    expect(await pending).toEqual({ id: sent.id, result: { type: "ragon", username: "ada", role: "admin" } });
+    expect(delivered).toEqual([{ method: "account/updated", params: {} }]);
+
+    // Reserved host request ids cannot be forged from the panel.
+    await expect(server.send({ id: `${HOST_ID_PREFIX}1`, method: "thread/list", params: {} })).rejects.toThrow(
+      "reserved",
+    );
+
+    // Unexpected child exit rejects in-flight host requests immediately.
+    const doomed = server.request("account/logout", undefined);
+    child.emitExit(1);
+    await expect(doomed).rejects.toThrow("exited");
+    expect(exits).toEqual([1]);
+
+    server.stop();
+    expect(server.running).toBe(false);
+  });
+
+  it("drops late host-owned replies after request() times out without delivering them to the webview (F1a)", async () => {
+    const delivered: unknown[] = [];
+    const child = fakeSpawn();
+    const server = new AppServer(
+      {
+        message: (m) => delivered.push(m),
+        protocolError: () => undefined,
+        stderr: () => undefined,
+        exit: () => undefined,
+      },
+      { spawn: child.spawn as never, env: { CODEX_HOME: "/tmp/no-home" }, requestTimeoutMs: 10 },
+    );
+
+    server.start({ path: "/opt/ragon/bin/ragon", via: "setting" });
+
+    await expect(
+      server.request("account/ragon/signIn", { mode: "signIn", username: "ada", password: "pw" }),
+    ).rejects.toThrow("did not answer");
+    await expect(server.request("account/logout", undefined)).rejects.toThrow("did not answer");
+
+    const signInReq = child.written[0] as { id: string };
+    const logoutReq = child.written[1] as { id: string };
+    expect(signInReq.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+    expect(logoutReq.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+
+    // Late replies (both result and error) arrive after own entries timed out: neither reaches the webview.
+    child.emitLine({ id: signInReq.id, result: { type: "ragon", username: "ada", role: "admin" } });
+    child.emitLine({ id: logoutReq.id, error: { code: -32003, message: "accounts unreachable" } });
+    expect(delivered).toHaveLength(0);
+
+    server.stop();
+  });
+
+  it("drops post-exit flushed host-owned replies arriving before stdio close without delivering them to the webview (F1b)", async () => {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const fake = Object.assign(emitter, {
+      pid: 4343,
+      stdin,
+      stdout,
+      stderr,
+      kill: () => true,
+    }) as unknown as ChildProcessWithoutNullStreams & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+
+    const stdinChunks: Buffer[] = [];
+    stdin.on("data", (chunk: Buffer) => stdinChunks.push(chunk));
+
+    const delivered: unknown[] = [];
+    const stderrLines: string[] = [];
+    const exits: (number | null)[] = [];
+    const server = new AppServer(
+      {
+        message: (m) => delivered.push(m),
+        protocolError: () => undefined,
+        stderr: (l) => stderrLines.push(l),
+        exit: (c) => exits.push(c),
+      },
+      {
+        env: { CODEX_HOME: "/tmp/no-home" },
+        restart: null,
+        spawn: (found, events, opts) =>
+          new ChildProcess({ file: found.path, args: [], env: opts.env }, events, {
+            spawn: (() => fake) as unknown as typeof import("node:child_process").spawn,
+          }),
+      },
+    );
+
+    server.start({ path: "/opt/ragon/bin/ragon", via: "setting" });
+    const inFlight = server.request("account/ragon/signIn", { mode: "signIn", username: "ada", password: "pw" });
+
+    const sent = JSON.parse(Buffer.concat(stdinChunks).toString("utf8").trim()) as { id: string };
+    expect(sent.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+
+    // Child exit fires first, clearing AppServer.own while ChildProcess's generation guard stays open until close.
+    fake.emit("exit", 1, null);
+    await expect(inFlight).rejects.toThrow("exited");
+    expect(exits).toEqual([1]);
+
+    // Trailing stdout reply flushes between exit and stdio close: dropped as host-owned, never delivered.
+    fake.stdout.write(encodeLine({ id: sent.id, result: { type: "ragon", username: "ada", role: "admin" } }));
+    fake.stdout.end();
+    fake.stderr.write("post-exit-flushed\n");
+    fake.stderr.end();
+    fake.emit("close", 1, null);
+
+    for (let i = 0; i < 100 && stderrLines.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(stderrLines).toEqual(["post-exit-flushed"]);
+    expect(delivered).toHaveLength(0);
+  });
 });
