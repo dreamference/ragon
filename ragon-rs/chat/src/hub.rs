@@ -595,6 +595,9 @@ pub struct Hub {
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
     approvals: HashMap<String, Pending>,
+    /// Automation approval nonces that overlapped with another pending prompt in the same chat,
+    /// requiring explicit `YES <code>` / `NO <code>` (or the inline button callback) on the text path.
+    ambiguous_autos: HashSet<String>,
     /// The order approvals were asked in, for a typed "yes" (the newest open one).
     next_approval: u64,
     /// Nonces of approvals that were answered or closed, so a late press is told so; a nonce the
@@ -681,6 +684,7 @@ impl Hub {
             turns: HashMap::new(),
             queued: HashMap::new(),
             approvals: HashMap::new(),
+            ambiguous_autos: HashSet::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
             closed: std::collections::VecDeque::new(),
@@ -1450,7 +1454,7 @@ impl Hub {
             self.next_approval += 1;
             let id = ragon_web_server::auth::random_hex(8);
             let text = format!("Ragon made {} ({}). Send it here?", file.name, size(file.bytes));
-            self.approvals.insert(
+            self.insert_approval(
                 id.clone(),
                 Pending {
                     local: Some(Local::SendFile { thread: thread.to_string(), name: file.name.clone() }),
@@ -1569,7 +1573,7 @@ impl Hub {
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
-        self.approvals.insert(
+        self.insert_approval(
             id.clone(),
             Pending {
                 local: Some(Local::NightAdd { task }),
@@ -1899,7 +1903,7 @@ impl Hub {
         };
         self.next_approval += 1;
         let nonce = ragon_web_server::auth::random_hex(8);
-        self.approvals.insert(
+        self.insert_approval(
             nonce.clone(),
             Pending {
                 local: Some(Local::RepoConfirm { action, thread: thread.to_string(), confirm: confirm.to_string(), repo, notified }),
@@ -2011,7 +2015,7 @@ impl Hub {
             }
             self.next_approval += 1;
             let nonce = ragon_web_server::auth::random_hex(8);
-            self.approvals.insert(
+            self.insert_approval(
                 nonce.clone(),
                 Pending {
                     local: Some(Local::LaunchPair { id: id.to_string() }),
@@ -2147,10 +2151,37 @@ impl Hub {
         }
     }
 
+    fn insert_approval(&mut self, id: String, pending: Pending) {
+        let chat = pending.chat.clone();
+        let is_auto = pending.method == "item/tool/call";
+        let is_text_open = !matches!(pending.local, Some(Local::LaunchPair { .. }));
+        if is_text_open {
+            let existing_in_chat: Vec<(String, bool)> = self
+                .approvals
+                .iter()
+                .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
+                .map(|(k, p)| (k.clone(), p.method == "item/tool/call"))
+                .collect();
+            if !existing_in_chat.is_empty() {
+                for (existing_id, existing_is_auto) in existing_in_chat {
+                    if existing_is_auto {
+                        self.ambiguous_autos.insert(existing_id);
+                    }
+                }
+                if is_auto {
+                    self.ambiguous_autos.insert(id.clone());
+                }
+            }
+        }
+        self.approvals.insert(id, pending);
+    }
+
     fn server_request(&mut self, id: Value, method: &str, params: Value) {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        // An unguessable id: a callback naming one the hub never issued is ignored (MOONSHOT §3.2).
+        let approval = ragon_web_server::auth::random_hex(8);
         let (text, options, replies, free_text) = match method {
             "item/commandExecution/requestApproval" => {
                 let mut text = "Ragon wants to run a command".to_string();
@@ -2258,15 +2289,13 @@ impl Hub {
                     });
                     return;
                 }
-                let Some(text) = ragon_web_server::automation_tool::phone_question(&op) else { return };
+                let Some(text) = ragon_web_server::automation_tool::phone_question_with_code(&op, &approval[..8]) else { return };
                 (text, vec!["Yes".to_string(), "No".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             _ => return,
         };
         self.next_approval += 1;
-        // An unguessable id: a callback naming one the hub never issued is ignored (MOONSHOT §3.2).
-        let approval = ragon_web_server::auth::random_hex(8);
-        self.approvals.insert(
+        self.insert_approval(
             approval.clone(),
             Pending {
                 local: None,
@@ -2307,6 +2336,7 @@ impl Hub {
     }
 
     fn resolve(&mut self, approval: &str, reply: Reply) {
+        self.ambiguous_autos.remove(approval);
         let Some(pending) = self.approvals.remove(approval) else { return };
         if let Some(local) = pending.local.clone() {
             let outcome = match (&local, &reply) {
@@ -2418,16 +2448,75 @@ impl Hub {
     /// message was taken as the answer. `Local::LaunchPair` is answered only by the inline button's
     /// callback nonce, never by chat text (CHAT_REPOS §12.1 G2).
     fn answer_by_text(&mut self, chat: &str, text: &str) -> bool {
-        let Some((approval, pending)) = self
+        if let Some((approve, Some(code))) = ragon_web_server::automation_tool::parse_automation_confirmation(text)
+            && code.len() >= 8
+        {
+            let matched = self
+                .approvals
+                .iter()
+                .find(|(id, p)| {
+                    p.chat == chat
+                        && p.method == "item/tool/call"
+                        && (id.eq_ignore_ascii_case(code) || id.get(..8).is_some_and(|short| short.eq_ignore_ascii_case(code)))
+                })
+                .map(|(id, _)| id.clone());
+            if let Some(approval) = matched {
+                self.resolve(&approval, if approve { Reply::Approve } else { Reply::Decline });
+                return true;
+            }
+            if self
+                .closed
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(code) || c.get(..8).is_some_and(|short| short.eq_ignore_ascii_case(code)))
+            {
+                self.notice(chat, "That request is no longer open.");
+                return true;
+            }
+            if self.approvals.values().any(|p| p.chat == chat && p.method == "item/tool/call") {
+                self.notice(chat, "No open scheduled automation request matches that confirmation code.");
+                return true;
+            }
+        }
+
+        let open: Vec<(String, &Pending)> = self
             .approvals
             .iter()
             .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
-            .max_by_key(|(_, p)| p.seq)
-        else {
+            .map(|(id, p)| (id.clone(), p))
+            .collect();
+        if open.is_empty() {
             return false;
-        };
-        let approval = approval.clone();
+        }
+
         let word = text.trim().to_ascii_lowercase();
+        let looks_like_generic_reply = ragon_web_server::automation_tool::parse_automation_confirmation(text).is_some()
+            || matches!(word.as_str(), "yes" | "y" | "approve" | "ok" | "✅" | "no" | "n" | "decline" | "❌")
+            || word.parse::<usize>().ok().is_some_and(|n| (1..=9).contains(&n));
+
+        if let Some((auto_id, _)) = open.iter().filter(|(_, p)| p.method == "item/tool/call").max_by_key(|(_, p)| p.seq) {
+            let code = &auto_id[..8.min(auto_id.len())];
+            if open.len() == 1 && !self.ambiguous_autos.contains(auto_id) {
+                if let Some((approve, None)) = ragon_web_server::automation_tool::parse_automation_confirmation(text) {
+                    let target = auto_id.clone();
+                    self.resolve(&target, if approve { Reply::Approve } else { Reply::Decline });
+                    return true;
+                }
+                if looks_like_generic_reply {
+                    let msg = format!("Reply YES or NO (or YES {code} / NO {code}) to answer the scheduled automation request.");
+                    self.notice(chat, &msg);
+                    return true;
+                }
+                return false;
+            }
+            if looks_like_generic_reply {
+                let msg = format!("Multiple requests were open; tap a button or reply YES {code} or NO {code} to answer the scheduled automation request.");
+                self.notice(chat, &msg);
+                return true;
+            }
+            return false;
+        }
+
+        let (approval, pending) = open.into_iter().max_by_key(|(_, p)| p.seq).unwrap();
         if pending.free_text && !word.starts_with('/') {
             let reply = if matches!(word.as_str(), "no" | "decline") { Reply::Decline } else { Reply::Answer(text.trim().to_string()) };
             self.resolve(&approval, reply);
@@ -2473,6 +2562,7 @@ impl Hub {
         }
         let expired: Vec<String> = self.approvals.iter().filter(|(_, p)| p.deadline <= now).map(|(id, _)| id.clone()).collect();
         for approval in expired {
+            self.ambiguous_autos.remove(&approval);
             if let Some(pending) = self.approvals.remove(&approval) {
                 if let Some(local) = &pending.local {
                     let outcome = match local {
