@@ -419,23 +419,32 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
         ("GET", "/api/chat/settings"),
         ("GET", "/api/night/status"),
         ("GET", "/api/automations"),
+        ("POST", "/api/automations"),
         ("GET", "/api/automations/reports"),
         ("PATCH", "/api/automations/daily"),
+        ("DELETE", "/api/automations/daily"),
         ("POST", "/api/automations/daily/run"),
     ] {
-        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        let mut builder = req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1");
+        if method != "GET" {
+            builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+        }
+        let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path} with the binding key");
         for other in ["Bearer at1", "Bearer sk-ragon-own"] {
-            let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, other).body(Body::empty()).unwrap()).await;
+            let mut builder = req(method, path).header(header::AUTHORIZATION, other);
+            if method != "GET" {
+                builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+            }
+            let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {other}");
         }
     }
     let overlong_path = format!("/api/automations/{}", "a".repeat(129));
     for (method, path) in [
-        ("POST", "/api/automations"),
-        ("DELETE", "/api/automations/daily"),
         ("GET", "/api/automations/runs"),
         ("POST", "/api/automations/runs/run-1/read"),
+        ("POST", "/api/automations/runs/run-1/apply"),
         ("DELETE", "/api/automations/reports"),
         ("PATCH", "/api/automations/reports"),
         ("POST", "/api/automations/reports"),
@@ -450,7 +459,11 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
         ("POST", "/api/automations/daily//run"),
         ("PATCH", overlong_path.as_str()),
     ] {
-        let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
+        let mut builder = req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1");
+        if method != "GET" {
+            builder = builder.header(header::ORIGIN, "http://127.0.0.1:3100");
+        }
+        let (status, _) = call(&server, builder.body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} stays closed to a binding key");
     }
     // The binding key still opens the voice upload, as the JWT does.

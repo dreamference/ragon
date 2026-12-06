@@ -8,6 +8,7 @@
 //! launcher and as `ragon-signal …` from the binary the unit runs.
 
 pub mod agent;
+pub mod automation_tool;
 pub mod bridge;
 pub mod cli;
 pub mod command;

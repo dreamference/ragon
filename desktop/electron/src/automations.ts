@@ -1,0 +1,1172 @@
+// The desktop main process's automations bridge (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §3.1–§3.3,
+// §4.1, §5, §6.3): forwards `/api/automations` calls to this machine's `ragon web` when it is
+// serving automations (waking the node's scheduler immediately), and otherwise applies the same
+// store rules directly under `$CODEX_HOME/automations/` and `$CODEX_HOME/ragon-automations/` so a
+// Linux client running `ragon-automations.service` without `ragon web` works identically.
+
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+
+export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
+
+const DEFAULT_WEB_PORT = 3100;
+const LOGIN_CODE_LIFETIME_SECS = 60;
+const MAX_ID_LEN = 128;
+const MAX_SLUG_LEN = 121;
+const MAX_STANDALONE_PROMPT_CHARS = 32_000;
+const HEARTBEAT_ENVELOPE_LIMIT = 3_600;
+const HEARTBEAT_SAMPLE_TIME_ISO = "2026-12-31T23:59:59.999999999+00:00";
+const MAX_PROJECTS = 10;
+const MAX_ACTIVE_STANDALONE = 50;
+const MAX_ACTIVE_HEARTBEATS = 20;
+
+const KNOWN_FILE_KEYS = new Set([
+  "version",
+  "id",
+  "kind",
+  "name",
+  "prompt",
+  "status",
+  "rrule",
+  "cwds",
+  "model",
+  "reasoning_effort",
+  "target_thread_id",
+  "destination",
+  "created_at",
+  "updated_at",
+]);
+
+const FORBIDDEN_PERMISSION_KEYS = new Set([
+  "sandbox",
+  "sandboxMode",
+  "sandbox_mode",
+  "sandboxPolicy",
+  "sandbox_policy",
+  "approvalPolicy",
+  "approval_policy",
+  "permissions",
+  "approvalsReviewer",
+  "approvals_reviewer",
+]);
+
+const ALLOWED_SIDECAR_KEYS = new Set([
+  "node",
+  "run_in",
+  "catch_up",
+  "catch_up_hours",
+  "notify",
+  "max_minutes",
+]);
+
+type JsonObject = Record<string, unknown>;
+
+const isObject = (value: unknown): value is JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function validateId(id: string): string | null {
+  if (!id || id.length > MAX_ID_LEN) return "invalid automation id: must be 1 to 128 characters";
+  if (id === "runs" || id === "reports") return "that id is a route name";
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) return "invalid automation id: only ASCII letters, digits, '-' and '_' are allowed";
+  return null;
+}
+
+function makeAutomationId(name: string): string {
+  let slug = "";
+  let prevDash = false;
+  for (const ch of name) {
+    if (/^[A-Za-z0-9]$/.test(ch)) {
+      slug += ch.toLowerCase();
+      prevDash = false;
+    } else if (slug.length > 0 && !prevDash) {
+      slug += "-";
+      prevDash = true;
+    }
+    if (slug.length >= MAX_SLUG_LEN) break;
+  }
+  slug = slug.replace(/-+$/g, "") || "automation";
+  return `${slug}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  if ([4, 6, 9, 11].includes(month)) return 30;
+  if ([1, 3, 5, 7, 8, 10, 12].includes(month)) return 31;
+  return 0;
+}
+
+function validateUntilValue(val: string): boolean {
+  const up = val.toUpperCase();
+  const validYmd = (ymd: string): boolean => {
+    if (!/^\d{8}$/.test(ymd)) return false;
+    const year = Number(ymd.slice(0, 4));
+    const month = Number(ymd.slice(4, 6));
+    const day = Number(ymd.slice(6, 8));
+    const dim = daysInMonth(year, month);
+    return dim > 0 && day >= 1 && day <= dim;
+  };
+  if (up.length === 8) return validYmd(up);
+  const stripped = up.endsWith("Z") ? up.slice(0, -1) : up;
+  if (stripped.length !== 15 || stripped[8] !== "T") return false;
+  if (!validYmd(stripped.slice(0, 8))) return false;
+  const hms = stripped.slice(9, 15);
+  if (!/^\d{6}$/.test(hms)) return false;
+  const hour = Number(hms.slice(0, 2));
+  const minute = Number(hms.slice(2, 4));
+  const second = Number(hms.slice(4, 6));
+  return hour <= 23 && minute <= 59 && second <= 59;
+}
+
+function normalizeNewRrule(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("RRULE:") || trimmed.startsWith("rrule:")) {
+    return `RRULE:${trimmed.slice(6).trim()}`;
+  }
+  return `RRULE:${trimmed}`;
+}
+
+function preserveRrulePrefix(existing: string, updated: string): string {
+  const existingTrimmed = existing.trimStart();
+  const existingHasPrefix = existingTrimmed.startsWith("RRULE:") || existingTrimmed.startsWith("rrule:");
+  const updatedTrimmed = updated.trim();
+  const bare =
+    updatedTrimmed.startsWith("RRULE:") || updatedTrimmed.startsWith("rrule:")
+      ? updatedTrimmed.slice(6).trim()
+      : updatedTrimmed;
+  return existingHasPrefix ? `RRULE:${bare}` : bare;
+}
+
+export function validateRrule(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "invalid RRULE: empty rule";
+  if (trimmed.includes("\n") || trimmed.includes("\r")) return `invalid RRULE: ${raw}`;
+  const body =
+    trimmed.startsWith("RRULE:") || trimmed.startsWith("rrule:")
+      ? trimmed.slice(6).trim()
+      : trimmed;
+  if (!body) return `invalid RRULE: ${raw}`;
+
+  let freq: string | null = null;
+  let hasCount = false;
+  let hasUntil = false;
+  let hasByDayOrdinal = false;
+  let hasByMonthDay = false;
+  const seenKeys = new Set<string>();
+
+  for (const part of body.split(";")) {
+    if (!part) return `invalid RRULE: empty rule part in \`${raw}\``;
+    const eq = part.indexOf("=");
+    if (eq <= 0 || eq === part.length - 1) return `invalid RRULE: malformed part \`${part}\``;
+    const key = part.slice(0, eq).trim().toUpperCase();
+    const val = part.slice(eq + 1).trim();
+    if (!key || !val) return `invalid RRULE: malformed part \`${part}\``;
+    if (seenKeys.has(key)) return `invalid RRULE: duplicate key \`${key}\``;
+    seenKeys.add(key);
+
+    if (key === "FREQ") {
+      const upperVal = val.toUpperCase();
+      if (!["MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(upperVal)) {
+        return `invalid RRULE: unsupported FREQ \`${val}\``;
+      }
+      freq = upperVal;
+    } else if (key === "INTERVAL") {
+      if (!/^\d+$/.test(val)) return `invalid RRULE: invalid INTERVAL \`${val}\``;
+      const n = Number(val);
+      if (!Number.isInteger(n) || n < 1 || n > 0xffff_ffff) return "invalid RRULE: INTERVAL must be a positive integer";
+    } else if (key === "COUNT") {
+      if (!/^\d+$/.test(val)) return `invalid RRULE: invalid COUNT \`${val}\``;
+      const n = Number(val);
+      if (!Number.isInteger(n) || n < 1 || n > 0xffff_ffff) return "invalid RRULE: COUNT must be a positive integer";
+      hasCount = true;
+    } else if (key === "UNTIL") {
+      if (!validateUntilValue(val)) return `invalid RRULE: invalid UNTIL \`${val}\``;
+      hasUntil = true;
+    } else if (key === "WKST") {
+      if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(val.toUpperCase())) {
+        return `invalid RRULE: invalid WKST \`${val}\``;
+      }
+    } else if (key === "BYDAY") {
+      for (const rawItem of val.split(",")) {
+        const item = rawItem.trim();
+        if (item.length < 2 || !/^[\x20-\x7e]+$/.test(item)) {
+          return `invalid RRULE: BYDAY \`${rawItem}\` must use MO,TU,WE,TH,FR,SA,SU`;
+        }
+        const up = item.toUpperCase();
+        const ord = up.slice(0, -2);
+        const day = up.slice(-2);
+        if (!["MO", "TU", "WE", "TH", "FR", "SA", "SU"].includes(day)) {
+          return `invalid RRULE: BYDAY \`${rawItem}\` must use MO,TU,WE,TH,FR,SA,SU`;
+        }
+        if (ord !== "") {
+          if (!/^[+-]?\d+$/.test(ord)) return `invalid RRULE: BYDAY \`${rawItem}\` must use MO,TU,WE,TH,FR,SA,SU`;
+          const n = Number(ord);
+          if (!Number.isInteger(n) || n === 0 || n < -53 || n > 53) return `invalid RRULE: BYDAY ordinal \`${ord}\` out of range`;
+          hasByDayOrdinal = true;
+        }
+      }
+    } else if (key === "BYSECOND" || key === "BYMINUTE") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE: invalid ${key} value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 0 || n > 59) return `invalid RRULE: ${key} \`${item}\` out of range 0..=59`;
+      }
+    } else if (key === "BYHOUR") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE: invalid BYHOUR value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 0 || n > 23) return `invalid RRULE: BYHOUR \`${item}\` out of range 0..=23`;
+      }
+    } else if (key === "BYMONTH") {
+      for (const item of val.split(",")) {
+        if (!/^\d+$/.test(item)) return `invalid RRULE: invalid BYMONTH value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n < 1 || n > 12) return `invalid RRULE: BYMONTH \`${item}\` out of range 1..=12`;
+      }
+    } else if (key === "BYMONTHDAY") {
+      for (const item of val.split(",")) {
+        if (!/^[+-]?\d+$/.test(item)) return `invalid RRULE: invalid BYMONTHDAY value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n === 0 || n < -31 || n > 31) return `invalid RRULE: BYMONTHDAY \`${item}\` out of range`;
+      }
+      hasByMonthDay = true;
+    } else if (key === "BYSETPOS") {
+      for (const item of val.split(",")) {
+        if (!/^[+-]?\d+$/.test(item)) return `invalid RRULE: invalid BYSETPOS value \`${item}\``;
+        const n = Number(item);
+        if (!Number.isInteger(n) || n === 0 || n < -366 || n > 366) return `invalid RRULE: BYSETPOS \`${item}\` out of range`;
+      }
+    } else {
+      return `invalid RRULE: unknown part \`${key}\``;
+    }
+  }
+  if (!freq) return `invalid RRULE: missing FREQ in \`${raw}\``;
+  if (hasCount && hasUntil) return "invalid RRULE: COUNT and UNTIL must not both appear";
+  if (freq !== "MONTHLY" && freq !== "YEARLY" && hasByDayOrdinal) {
+    return "invalid RRULE: BYDAY numeric ordinals are only valid with FREQ=MONTHLY or FREQ=YEARLY";
+  }
+  if (freq === "WEEKLY" && hasByMonthDay) {
+    return "invalid RRULE: BYMONTHDAY is not valid with FREQ=WEEKLY";
+  }
+  return null;
+}
+
+function validateHeartbeatPrompt(id: string, prompt: string): string | null {
+  const envelope = `<heartbeat>\n  <automation_id>${id}</automation_id>\n  <current_time_iso>${HEARTBEAT_SAMPLE_TIME_ISO}</current_time_iso>\n  <instructions>\n${prompt}\n  </instructions>\n</heartbeat>\n`;
+  const byteLen = Buffer.byteLength(envelope, "utf8");
+  const lineCount = envelope.slice(0, -1).split("\n").length;
+  const cost = byteLen + lineCount * 6 + 64;
+  if (cost > HEARTBEAT_ENVELOPE_LIMIT) {
+    return `validation error: heartbeat envelope size ${cost} exceeds limit ${HEARTBEAT_ENVELOPE_LIMIT}`;
+  }
+  return null;
+}
+
+function filterExtraValue(value: unknown): unknown {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (const item of value) {
+      if (isObject(item)) {
+        const cleaned = filterExtraTable(item);
+        if (Object.keys(cleaned).length > 0 || Object.keys(item).length === 0) out.push(cleaned);
+      } else {
+        const cleaned = filterExtraValue(item);
+        if (cleaned !== undefined) out.push(cleaned);
+      }
+    }
+    return out;
+  }
+  if (isObject(value)) {
+    return filterExtraTable(value);
+  }
+  return undefined;
+}
+
+function filterExtraTable(rawExtra: unknown): JsonObject {
+  if (!isObject(rawExtra)) return {};
+  const out: JsonObject = {};
+  for (const [key, val] of Object.entries(rawExtra)) {
+    if (KNOWN_FILE_KEYS.has(key) || FORBIDDEN_PERMISSION_KEYS.has(key) || key === "extra" || key === "sidecar") {
+      continue;
+    }
+    const cleaned = filterExtraValue(val);
+    if (cleaned === undefined) continue;
+    if (isObject(cleaned) && Object.keys(cleaned).length === 0 && isObject(val) && Object.keys(val).length > 0) {
+      continue;
+    }
+    out[key] = cleaned;
+  }
+  return out;
+}
+
+function privateDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+}
+
+function atomicWrite(target: string, text: string): void {
+  privateDir(path.dirname(target));
+  const tmp = `${target}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tmp, target);
+}
+
+const PYTHON_FLOCK_SCRIPT = [
+  "import fcntl, sys, time",
+  "deadline = time.monotonic() + float(sys.argv[1])",
+  "while True:",
+  "    try:",
+  "        fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+  "        sys.exit(0)",
+  "    except BlockingIOError:",
+  "        if time.monotonic() >= deadline:",
+  "            sys.exit(75)",
+  "        time.sleep(0.02)",
+].join("\n");
+
+const PERL_FLOCK_SCRIPT =
+  'use Fcntl qw(:flock); use Time::HiRes qw(time sleep); open(my $fh, "<&=", 3) or exit 2; my $d = time() + $ARGV[0]; while (1) { exit 0 if flock($fh, LOCK_EX | LOCK_NB); exit 75 if time() >= $d; sleep(0.02); }';
+
+export interface StoreLockTestOptions {
+  timeoutMs?: number;
+  commands?: Array<[string, string[]]>;
+}
+
+let storeLockTestOptions: StoreLockTestOptions | null = null;
+
+/** Overrides store lock timeout or candidate helpers in Vitest tests; pass `null` to restore defaults. */
+export function setStoreLockOptionsForTests(options: StoreLockTestOptions | null): void {
+  storeLockTestOptions = options;
+}
+
+function posixLockCommands(): Array<[string, string[]]> {
+  if (storeLockTestOptions?.commands) return storeLockTestOptions.commands;
+  const timeoutMs = storeLockTestOptions?.timeoutMs ?? 5_000;
+  const timeoutSec = Math.max(0.05, timeoutMs / 1_000);
+  const timeoutArg = String(timeoutSec);
+  const candidates: Array<[string, string[]]> = [];
+  if (Number.isInteger(timeoutSec) && timeoutSec >= 1) {
+    candidates.push(["flock", ["-x", "-w", String(timeoutSec), "3"]]);
+  }
+  candidates.push(["python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]]);
+  if (process.platform === "linux") {
+    candidates.push(["/usr/bin/python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]]);
+  } else {
+    candidates.push(
+      ["/opt/homebrew/bin/python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]],
+      ["/usr/local/bin/python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]],
+    );
+  }
+  candidates.push(
+    ["perl", ["-e", PERL_FLOCK_SCRIPT, timeoutArg]],
+    ["/usr/bin/perl", ["-e", PERL_FLOCK_SCRIPT, timeoutArg]],
+  );
+  return candidates;
+}
+
+/**
+ * Acquires an exclusive `flock(LOCK_EX)` on `$CODEX_HOME/ragon-automations/.lock` (§3.1), matching
+ * `ragon_automations::AutomationStore::acquire_lock` on Linux and macOS. Because `flock(2)` locks
+ * the kernel open file description, acquiring `LOCK_EX` on inherited fd 3 leaves `fd` locked in
+ * this process until closed, failing closed (503) if the lock times out or cannot be acquired.
+ */
+function openStoreLockFd(codexHome: string): number {
+  const sidecars = path.join(codexHome, "ragon-automations");
+  privateDir(sidecars);
+  const lockPath = path.join(sidecars, ".lock");
+  return fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_RDWR, 0o600);
+}
+
+function withStoreLock<T>(codexHome: string, alreadyLocked: boolean, fn: () => T): T {
+  if (alreadyLocked) return fn();
+  const fd = openStoreLockFd(codexHome);
+  try {
+    if (process.platform !== "win32") {
+      let locked = false;
+      for (const [cmd, args] of posixLockCommands()) {
+        const res = spawnSync(cmd, args, {
+          stdio: ["ignore", "ignore", "ignore", fd],
+        });
+        if (res.error) {
+          const code = (res.error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT" || code === "EACCES") continue;
+          throw new HttpStatusError(503, "automations store lock failed");
+        }
+        if (res.status === 0) {
+          locked = true;
+          break;
+        }
+        if ((cmd === "flock" && res.status === 1) || res.status === 75) {
+          throw new HttpStatusError(503, "automations store lock timed out");
+        }
+      }
+      if (!locked) {
+        throw new HttpStatusError(503, "automations store lock unavailable");
+      }
+    }
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore close race.
+    }
+  }
+}
+
+function runLockCommandAsync(cmd: string, args: string[], fd: number): Promise<"locked" | "missing" | "timed_out" | "failed"> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      stdio: ["ignore", "ignore", "ignore", fd],
+    });
+    let settled = false;
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
+      if (err.code === "ENOENT" || err.code === "EACCES") resolve("missing");
+      else resolve("failed");
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) resolve("locked");
+      else if ((cmd === "flock" && code === 1) || code === 75) resolve("timed_out");
+      else resolve("missing");
+    });
+  });
+}
+
+async function withStoreLockAsync<T>(codexHome: string, fn: () => T): Promise<T> {
+  const fd = openStoreLockFd(codexHome);
+  try {
+    if (process.platform !== "win32") {
+      let locked = false;
+      for (const [cmd, args] of posixLockCommands()) {
+        const outcome = await runLockCommandAsync(cmd, args, fd);
+        if (outcome === "locked") {
+          locked = true;
+          break;
+        }
+        if (outcome === "timed_out") {
+          throw new HttpStatusError(503, "automations store lock timed out");
+        }
+        if (outcome === "failed") {
+          throw new HttpStatusError(503, "automations store lock failed");
+        }
+      }
+      if (!locked) {
+        throw new HttpStatusError(503, "automations store lock unavailable");
+      }
+    }
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore close race.
+    }
+  }
+}
+
+function formatTomlScalarOrValue(key: string, value: unknown): string {
+  return stringifyToml({ [key]: value }).trimEnd();
+}
+
+/**
+ * Updates only the top-level keys present in `updates` inside `rawToml`, preserving comments,
+ * blank lines, key ordering and unknown keys byte-for-byte (§3.1, §6.3).
+ */
+export function patchTomlPreservingFormat(rawToml: string, updates: Record<string, unknown>, removals: ReadonlySet<string> = new Set()): string {
+  const eol = rawToml.includes("\r\n") ? "\r\n" : "\n";
+  const trailingNewline = rawToml.endsWith("\n");
+  const lines = rawToml.split(/\r?\n/);
+  if (trailingNewline && lines[lines.length - 1] === "") lines.pop();
+
+  const placed = new Set<string>();
+  const out: string[] = [];
+  let inTable = false;
+  let index = 0;
+
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    if (/^\[/.test(trimmed)) {
+      inTable = true;
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    if (!inTable) {
+      const match = /^([A-Za-z0-9_-]+)\s*=/.exec(trimmed);
+      if (match) {
+        const key = match[1];
+        let end = index + 1;
+        // Advance across multi-line arrays or multi-line basic/literal strings when present.
+        const rhs = trimmed.slice(match[0].length).trim();
+        if (rhs.startsWith('"""') && !rhs.slice(3).includes('"""')) {
+          while (end < lines.length && !lines[end].includes('"""')) end += 1;
+          if (end < lines.length) end += 1;
+        } else if (rhs.startsWith("'''") && !rhs.slice(3).includes("'''")) {
+          while (end < lines.length && !lines[end].includes("'''")) end += 1;
+          if (end < lines.length) end += 1;
+        } else if (rhs.startsWith("[") && !rhs.includes("]")) {
+          while (end < lines.length && !lines[end].includes("]")) end += 1;
+          if (end < lines.length) end += 1;
+        }
+        if (removals.has(key)) {
+          placed.add(key);
+          index = end;
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(updates, key) && updates[key] !== undefined) {
+          out.push(...formatTomlScalarOrValue(key, updates[key]).split(/\r?\n/));
+          placed.add(key);
+          index = end;
+          continue;
+        }
+      }
+    }
+    out.push(line);
+    index += 1;
+  }
+
+  const remaining = Object.entries(updates).filter(([key, val]) => !placed.has(key) && !removals.has(key) && val !== undefined);
+  if (remaining.length > 0) {
+    const firstTable = out.findIndex((line) => /^\[/.test(line.trim()));
+    const rendered = remaining.flatMap(([key, val]) => formatTomlScalarOrValue(key, val).split(/\r?\n/));
+    if (firstTable < 0) out.push(...rendered);
+    else out.splice(firstTable, 0, ...rendered);
+  }
+
+  return out.join(eol) + (trailingNewline ? eol : "");
+}
+
+function machineName(homeDir: string): string {
+  try {
+    const id = fs.readFileSync(path.join(homeDir, ".config/dreamference/node-id"), "utf8").trim();
+    if (id) return id;
+  } catch {
+    // Client without a node-id uses hostname.
+  }
+  return os.hostname() || "local";
+}
+
+interface LoadedItem {
+  id: string;
+  file: JsonObject | null;
+  rawToml: string | null;
+  sidecar: JsonObject;
+  valid: boolean;
+  validation_error: string | null;
+}
+
+function loadSidecar(codexHome: string, id: string): JsonObject {
+  const file = path.join(codexHome, "ragon-automations", id, "ragon.toml");
+  try {
+    const parsed = parseToml(fs.readFileSync(file, "utf8"));
+    return isObject(parsed) ? (parsed as JsonObject) : {};
+  } catch {
+    return {};
+  }
+}
+
+function sanitizeSidecarInput(raw: JsonObject): { sidecar: JsonObject; error: string | null } {
+  const cleaned: JsonObject = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (!ALLOWED_SIDECAR_KEYS.has(key)) {
+      return { sidecar: {}, error: `validation error: sidecar key \`${key}\` is not allowed` };
+    }
+    cleaned[key] = value;
+  }
+  const err = validateSidecar(cleaned);
+  return { sidecar: cleaned, error: err };
+}
+
+function validateSidecar(sidecar: JsonObject): string | null {
+  if (sidecar.node !== undefined && (typeof sidecar.node !== "string" || !sidecar.node.trim())) {
+    return "validation error: sidecar node must be a non-empty string";
+  }
+  if (sidecar.run_in !== undefined && sidecar.run_in !== "worktree" && sidecar.run_in !== "local") {
+    return "validation error: sidecar run_in must be worktree or local";
+  }
+  if (sidecar.notify !== undefined && (typeof sidecar.notify !== "string" || !["findings", "always", "never"].includes(sidecar.notify))) {
+    return "validation error: sidecar notify must be findings, always or never";
+  }
+  if (sidecar.catch_up !== undefined && sidecar.catch_up !== "once" && sidecar.catch_up !== "skip") {
+    return "validation error: sidecar catch_up must be once or skip";
+  }
+  if (sidecar.catch_up_hours !== undefined) {
+    if (typeof sidecar.catch_up_hours !== "number" || !Number.isInteger(sidecar.catch_up_hours) || sidecar.catch_up_hours < 1) {
+      return "validation error: sidecar catch_up_hours must be >= 1";
+    }
+  }
+  if (sidecar.max_minutes !== undefined) {
+    if (typeof sidecar.max_minutes !== "number" || !Number.isInteger(sidecar.max_minutes) || sidecar.max_minutes < 1 || sidecar.max_minutes > 90) {
+      return "validation error: sidecar max_minutes must be 1..90";
+    }
+  }
+  return null;
+}
+
+function parseAutomationToml(id: string, raw: string): { file: JsonObject | null; error: string | null } {
+  let doc: JsonObject;
+  try {
+    const parsed = parseToml(raw);
+    if (!isObject(parsed)) return { file: null, error: "TOML root must be a table" };
+    doc = parsed as JsonObject;
+  } catch (err) {
+    return { file: null, error: `TOML parse error: ${(err as Error).message}` };
+  }
+  if (doc.version !== undefined && (!Number.isInteger(doc.version) || doc.version !== 1)) {
+    return { file: null, error: `validation error: unsupported automation version ${String(doc.version)}` };
+  }
+  const kind = doc.kind;
+  const status = doc.status;
+  const name = doc.name;
+  const prompt = doc.prompt;
+  const rrule = doc.rrule;
+  if (kind !== "cron" && kind !== "heartbeat") return { file: null, error: "validation error: kind must be cron or heartbeat" };
+  if (status !== "ACTIVE" && status !== "PAUSED") return { file: null, error: "validation error: status must be ACTIVE or PAUSED" };
+  if (typeof name !== "string" || !name.trim()) return { file: null, error: "validation error: name must be non-empty" };
+  if (typeof prompt !== "string") return { file: null, error: "validation error: prompt must be a string" };
+  if (typeof rrule !== "string") return { file: null, error: "validation error: rrule must be a string" };
+  const rruleErr = validateRrule(rrule);
+  if (rruleErr) return { file: null, error: rruleErr };
+  const cwds = doc.cwds === undefined ? [] : Array.isArray(doc.cwds) && doc.cwds.every((c) => typeof c === "string") ? (doc.cwds as string[]) : null;
+  if (cwds === null) return { file: null, error: "validation error: cwds must be an array of strings" };
+  if (cwds.length > MAX_PROJECTS) return { file: null, error: `validation error: at most ${MAX_PROJECTS} projects per automation` };
+  if (cwds.some((c) => !c.trim())) return { file: null, error: "validation error: cwds must not contain empty paths" };
+  if (kind === "cron" && Array.from(prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
+    return { file: null, error: `validation error: standalone prompt exceeds ${MAX_STANDALONE_PROMPT_CHARS} characters` };
+  }
+  if (kind === "heartbeat") {
+    if (typeof doc.target_thread_id !== "string" || !doc.target_thread_id.trim()) {
+      return { file: null, error: "validation error: heartbeat requires target_thread_id" };
+    }
+    if (doc.destination !== undefined && doc.destination !== "thread") {
+      return { file: null, error: `validation error: heartbeat destination must be 'thread', got '${String(doc.destination)}'` };
+    }
+    const hbErr = validateHeartbeatPrompt(typeof doc.id === "string" ? doc.id : id, prompt);
+    if (hbErr) return { file: null, error: hbErr };
+  }
+  const extra: JsonObject = {};
+  for (const [k, v] of Object.entries(doc)) {
+    if (!KNOWN_FILE_KEYS.has(k)) extra[k] = v;
+  }
+  const file: JsonObject = {
+    version: typeof doc.version === "number" ? doc.version : 1,
+    id: typeof doc.id === "string" ? doc.id : id,
+    kind,
+    name,
+    prompt,
+    status,
+    rrule,
+    cwds,
+    ...(typeof doc.model === "string" ? { model: doc.model } : {}),
+    ...(typeof doc.reasoning_effort === "string" ? { reasoning_effort: doc.reasoning_effort } : {}),
+    ...(typeof doc.target_thread_id === "string" ? { target_thread_id: doc.target_thread_id } : {}),
+    ...(typeof doc.destination === "string" ? { destination: doc.destination } : {}),
+    created_at: typeof doc.created_at === "number" ? doc.created_at : 0,
+    updated_at: typeof doc.updated_at === "number" ? doc.updated_at : 0,
+    extra,
+  };
+  return { file, error: null };
+}
+
+function loadOne(codexHome: string, id: string): LoadedItem | null {
+  const tomlPath = path.join(codexHome, "automations", id, "automation.toml");
+  if (!fs.existsSync(tomlPath)) return null;
+  const raw = fs.readFileSync(tomlPath, "utf8");
+  const sidecar = loadSidecar(codexHome, id);
+  const { file, error } = parseAutomationToml(id, raw);
+  return {
+    id,
+    file,
+    rawToml: raw,
+    sidecar,
+    valid: file !== null && error === null,
+    validation_error: error,
+  };
+}
+
+function listAll(codexHome: string): LoadedItem[] {
+  const root = path.join(codexHome, "automations");
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((entry) => entry.isDirectory() && validateId(entry.name) === null)
+    .map((entry) => entry.name)
+    .sort()
+    .map((id) => loadOne(codexHome, id))
+    .filter((item): item is LoadedItem => item !== null);
+}
+
+function loadNextDue(codexHome: string): Record<string, number | null> {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), "utf8")) as JsonObject;
+    return isObject(raw.next_due_ms) ? (raw.next_due_ms as Record<string, number | null>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function viewItem(item: LoadedItem, machine: string, nextDue: Record<string, number | null>): JsonObject {
+  const owner = typeof item.sidecar.node === "string" && item.sidecar.node ? item.sidecar.node : machine;
+  return {
+    id: item.id,
+    file: item.file,
+    sidecar: item.sidecar,
+    owner,
+    foreign: owner !== machine,
+    valid: item.valid,
+    validation_error: item.validation_error,
+    next_due_ms: nextDue[item.id] ?? null,
+  };
+}
+
+/** A local write never names another machine as the owner (mirrors `validate_local_sidecar_owner`). */
+function refuseForeignSidecarNode(sidecar: JsonObject, machine: string): void {
+  const node = sidecar.node;
+  if (node === undefined) return;
+  if (typeof node !== "string" || !node) throw new HttpStatusError(400, "sidecar: node must name this machine");
+  if (node !== machine) throw new HttpStatusError(409, `owned by ${node}`);
+}
+
+class HttpStatusError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Executes `/api/automations[/:id]` directly against `$CODEX_HOME` when `ragon web` is not serving it. */
+export function localAutomationsRequest(
+  codexHome: string,
+  homeDir: string,
+  method: AutomationHttpMethod,
+  routePath: string,
+  body?: unknown,
+  nowMs = Date.now(),
+  alreadyLocked = false,
+): unknown {
+  const machine = machineName(homeDir);
+  if (method === "GET" && routePath === "/api/automations") {
+    const nextDue = loadNextDue(codexHome);
+    return {
+      machine,
+      automations: listAll(codexHome).map((item) => viewItem(item, machine, nextDue)),
+    };
+  }
+  if (method === "POST" && routePath === "/api/automations") {
+    if (!isObject(body)) throw new HttpStatusError(400, "send an automation as JSON");
+    for (const key of Object.keys(body)) {
+      if (FORBIDDEN_PERMISSION_KEYS.has(key)) {
+        throw new HttpStatusError(400, `cannot change sandbox or approval permissions (\`${key}\`)`);
+      }
+    }
+    const kind = body.kind === "heartbeat" ? "heartbeat" : body.kind === "cron" ? "cron" : null;
+    if (!kind) throw new HttpStatusError(400, "kind must be cron or heartbeat");
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name) throw new HttpStatusError(400, "name must be non-empty");
+    if (typeof body.prompt !== "string") throw new HttpStatusError(400, "prompt is required");
+    const prompt = body.prompt;
+    const status = body.status === "PAUSED" ? "PAUSED" : body.status === "ACTIVE" ? "ACTIVE" : null;
+    if (!status) throw new HttpStatusError(400, "status must be ACTIVE or PAUSED");
+    if (typeof body.rrule !== "string") throw new HttpStatusError(400, "rrule is required");
+    const rrule = body.rrule.trim();
+    const rruleErr = validateRrule(rrule);
+    if (rruleErr) throw new HttpStatusError(400, rruleErr);
+    const cwds = Array.isArray(body.cwds) && body.cwds.every((c) => typeof c === "string") ? (body.cwds as string[]) : null;
+    if (!cwds) throw new HttpStatusError(400, "cwds must be an array of strings");
+    if (cwds.some((c) => !c.trim())) throw new HttpStatusError(400, "cwds must not contain empty paths");
+    if (kind === "cron" && Array.from(prompt).length > MAX_STANDALONE_PROMPT_CHARS) {
+      throw new HttpStatusError(400, `the prompt is longer than ${MAX_STANDALONE_PROMPT_CHARS} characters`);
+    }
+    if (cwds.length > MAX_PROJECTS) throw new HttpStatusError(400, `at most ${MAX_PROJECTS} projects per automation`);
+    if (body.destination !== undefined && body.destination !== null && body.destination !== "thread" && body.destination !== "local") {
+      throw new HttpStatusError(400, "destination must be thread or local");
+    }
+
+    const requestedId = typeof body.id === "string" && body.id.trim() ? body.id.trim() : null;
+    if (requestedId) {
+      const idErr = validateId(requestedId);
+      if (idErr) throw new HttpStatusError(400, idErr);
+    }
+    const id = requestedId ?? makeAutomationId(name);
+    const idErr = validateId(id);
+    if (idErr) throw new HttpStatusError(400, idErr);
+
+    if (kind === "heartbeat") {
+      if (typeof body.target_thread_id !== "string" || !body.target_thread_id.trim()) {
+        throw new HttpStatusError(400, "validation error: heartbeat requires target_thread_id");
+      }
+      if (body.destination !== undefined && body.destination !== null && body.destination !== "thread") {
+        throw new HttpStatusError(400, `validation error: heartbeat destination must be 'thread', got '${String(body.destination)}'`);
+      }
+      const hbErr = validateHeartbeatPrompt(id, prompt);
+      if (hbErr) throw new HttpStatusError(400, hbErr);
+    }
+
+    let sidecar: JsonObject = {};
+    if (body.sidecar !== undefined && body.sidecar !== null) {
+      if (!isObject(body.sidecar)) throw new HttpStatusError(400, "sidecar must be an object");
+      const sanitized = sanitizeSidecarInput(body.sidecar);
+      if (sanitized.error) throw new HttpStatusError(400, sanitized.error);
+      sidecar = sanitized.sidecar;
+      refuseForeignSidecarNode(sidecar, machine);
+    }
+    if (typeof sidecar.node !== "string" || !sidecar.node.trim()) sidecar.node = machine;
+    const sidecarErr = validateSidecar(sidecar);
+    if (sidecarErr) throw new HttpStatusError(400, sidecarErr);
+
+    const sanitizedExtra = filterExtraTable(body.extra);
+
+    return withStoreLock(codexHome, alreadyLocked, () => {
+      const existing = listAll(codexHome);
+      if (existing.some((item) => item.id === id)) {
+        throw new HttpStatusError(400, `validation error: automation \`${id}\` already exists`);
+      }
+      if (status === "ACTIVE" && sidecar.node === machine) {
+        const activeCount = existing.filter(
+          (item) =>
+            item.valid &&
+            (item.sidecar.node === undefined || item.sidecar.node === machine) &&
+            item.file?.status === "ACTIVE" &&
+            item.file?.kind === kind,
+        ).length;
+        const limit = kind === "heartbeat" ? MAX_ACTIVE_HEARTBEATS : MAX_ACTIVE_STANDALONE;
+        if (activeCount >= limit) {
+          throw new HttpStatusError(409, `${limit} active ${kind} automations on this machine is the limit`);
+        }
+      }
+
+      const tomlDoc: JsonObject = {
+        ...sanitizedExtra,
+        version: 1,
+        id,
+        kind,
+        name,
+        prompt,
+        status,
+        rrule: normalizeNewRrule(rrule),
+        cwds,
+        ...(typeof body.model === "string" && body.model ? { model: body.model } : {}),
+        ...(typeof body.reasoning_effort === "string" && body.reasoning_effort ? { reasoning_effort: body.reasoning_effort } : {}),
+        ...(typeof body.target_thread_id === "string" && body.target_thread_id ? { target_thread_id: body.target_thread_id } : {}),
+        ...(typeof body.destination === "string" && body.destination ? { destination: body.destination } : {}),
+        created_at: nowMs,
+        updated_at: nowMs,
+      };
+      const renderedToml = `${stringifyToml(tomlDoc).trimEnd()}\n`;
+      const checked = parseAutomationToml(id, renderedToml);
+      if (checked.error) throw new HttpStatusError(400, checked.error);
+      atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), renderedToml);
+      atomicWrite(path.join(codexHome, "ragon-automations", id, "ragon.toml"), `${stringifyToml(sidecar).trimEnd()}\n`);
+      const created = loadOne(codexHome, id);
+      if (!created) throw new HttpStatusError(500, "could not load created automation");
+      return { automation: viewItem(created, machine, loadNextDue(codexHome)) };
+    });
+  }
+
+  const itemMatch = /^\/api\/automations\/([^/]+)$/.exec(routePath);
+  if (itemMatch) {
+    const id = decodeURIComponent(itemMatch[1]);
+    const idErr = validateId(id);
+    if (idErr) throw new HttpStatusError(400, idErr);
+
+    if (method === "PATCH") {
+      if (!isObject(body)) throw new HttpStatusError(400, "send a patch as JSON");
+      for (const key of Object.keys(body)) {
+        if (FORBIDDEN_PERMISSION_KEYS.has(key)) {
+          throw new HttpStatusError(400, `cannot change sandbox or approval permissions (\`${key}\`)`);
+        }
+      }
+      return withStoreLock(codexHome, alreadyLocked, () => {
+        const current = loadOne(codexHome, id);
+        if (!current) throw new HttpStatusError(404, `not found: ${id}`);
+        const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
+        if (owner !== machine) throw new HttpStatusError(409, `owned by ${owner}`);
+        if (!current.file || current.rawToml === null) {
+          throw new HttpStatusError(409, "the automation file is invalid; fix the file first");
+        }
+
+        const nextKind = typeof body.kind === "string" ? body.kind : String(current.file.kind);
+        if (nextKind !== "cron" && nextKind !== "heartbeat") throw new HttpStatusError(400, "kind must be cron or heartbeat");
+        const nextPrompt = typeof body.prompt === "string" ? body.prompt : String(current.file.prompt);
+        const nextCwds = Array.isArray(body.cwds) ? (body.cwds as string[]) : (current.file.cwds as string[]);
+        if (nextKind === "cron" && Array.from(nextPrompt).length > MAX_STANDALONE_PROMPT_CHARS) {
+          throw new HttpStatusError(400, `the prompt is longer than ${MAX_STANDALONE_PROMPT_CHARS} characters`);
+        }
+        if (nextCwds.length > MAX_PROJECTS) throw new HttpStatusError(400, `at most ${MAX_PROJECTS} projects per automation`);
+        if (typeof body.rrule === "string") {
+          const rruleErr = validateRrule(body.rrule);
+          if (rruleErr) throw new HttpStatusError(400, rruleErr);
+        }
+        if (body.destination !== undefined && body.destination !== null && body.destination !== "thread" && body.destination !== "local") {
+          throw new HttpStatusError(400, "destination must be thread or local");
+        }
+        if (nextKind === "heartbeat" && (body.prompt !== undefined || body.kind !== undefined)) {
+          const hbErr = validateHeartbeatPrompt(id, nextPrompt);
+          if (hbErr) throw new HttpStatusError(400, hbErr);
+        }
+
+        let mergedSidecar: JsonObject | null = null;
+        if (body.sidecar !== undefined) {
+          if (!isObject(body.sidecar)) throw new HttpStatusError(400, "sidecar must be an object");
+          const sanitized = sanitizeSidecarInput(body.sidecar);
+          if (sanitized.error) throw new HttpStatusError(400, sanitized.error);
+          refuseForeignSidecarNode(sanitized.sidecar, machine);
+          mergedSidecar = { ...current.sidecar, ...sanitized.sidecar };
+        }
+
+        const nextStatus = typeof body.status === "string" ? body.status : String(current.file.status);
+        if (nextStatus !== "ACTIVE" && nextStatus !== "PAUSED") throw new HttpStatusError(400, "status must be ACTIVE or PAUSED");
+        const activating = nextStatus === "ACTIVE" && current.file.status !== "ACTIVE";
+        if (activating || (nextKind !== current.file.kind && current.file.status === "ACTIVE")) {
+          const activeCount = listAll(codexHome).filter(
+            (item) =>
+              item.id !== id &&
+              item.valid &&
+              (item.sidecar.node === undefined || item.sidecar.node === machine) &&
+              item.file?.status === "ACTIVE" &&
+              item.file?.kind === nextKind,
+          ).length;
+          const limit = nextKind === "heartbeat" ? MAX_ACTIVE_HEARTBEATS : MAX_ACTIVE_STANDALONE;
+          if (activeCount >= limit) {
+            throw new HttpStatusError(409, `${limit} active ${nextKind} automations on this machine is the limit`);
+          }
+        }
+
+        const updates: Record<string, unknown> = {};
+        for (const key of ["kind", "name", "prompt", "status", "cwds", "model", "reasoning_effort", "target_thread_id", "destination"]) {
+          if (body[key] !== undefined && body[key] !== null) updates[key] = body[key];
+        }
+        if (typeof body.rrule === "string") {
+          updates.rrule = preserveRrulePrefix(String(current.file.rrule), body.rrule);
+        }
+        for (const [k, v] of Object.entries(filterExtraTable(body.extra))) {
+          updates[k] = v;
+        }
+        updates.updated_at = nowMs;
+
+        const nextToml = patchTomlPreservingFormat(current.rawToml, updates);
+        const checked = parseAutomationToml(id, nextToml);
+        if (checked.error) throw new HttpStatusError(400, checked.error);
+        atomicWrite(path.join(codexHome, "automations", id, "automation.toml"), nextToml);
+        if (mergedSidecar) {
+          atomicWrite(path.join(codexHome, "ragon-automations", id, "ragon.toml"), `${stringifyToml(mergedSidecar).trimEnd()}\n`);
+        }
+        const updated = loadOne(codexHome, id);
+        if (!updated) throw new HttpStatusError(500, "could not load updated automation");
+        return { automation: viewItem(updated, machine, loadNextDue(codexHome)) };
+      });
+    }
+
+    if (method === "DELETE") {
+      return withStoreLock(codexHome, alreadyLocked, () => {
+        const current = loadOne(codexHome, id);
+        if (!current) throw new HttpStatusError(404, `not found: ${id}`);
+        const owner = typeof current.sidecar.node === "string" && current.sidecar.node ? current.sidecar.node : machine;
+        if (owner !== machine) throw new HttpStatusError(409, `owned by ${owner}`);
+
+        const stamp = `${nowMs}-${crypto.randomBytes(3).toString("hex")}`;
+        const trashSlot = path.join(codexHome, "automations-trash", `${id}-${stamp}`);
+        privateDir(trashSlot);
+        const upstreamDir = path.join(codexHome, "automations", id);
+        const sidecarDir = path.join(codexHome, "ragon-automations", id);
+        if (fs.existsSync(upstreamDir)) fs.renameSync(upstreamDir, path.join(trashSlot, "automation"));
+        if (fs.existsSync(sidecarDir)) fs.renameSync(sidecarDir, path.join(trashSlot, "sidecar"));
+        return { deleted: id };
+      });
+    }
+  }
+
+  throw new HttpStatusError(404, "no such automations route");
+}
+
+function runningWebPort(codexHome: string): number {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(codexHome, "web", "server.json"), "utf8")) as JsonObject;
+    const port = Number(raw.port);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) return port;
+  } catch {
+    // Default port when server.json is absent.
+  }
+  return DEFAULT_WEB_PORT;
+}
+
+function issueWebLoginCode(codexHome: string): { code: string; target: string } {
+  const code = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
+  const expires = Math.floor(Date.now() / 1000) + LOGIN_CODE_LIFETIME_SECS;
+  const target = path.join(codexHome, "web", "logins", hash);
+  atomicWrite(target, JSON.stringify({ expires }));
+  return { code, target };
+}
+
+function loopbackRequest(
+  port: number,
+  method: string,
+  routePath: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: routePath,
+        method,
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Connection: "close",
+          ...headers,
+          ...(body !== undefined ? { "Content-Length": String(Buffer.byteLength(body, "utf8")) } : {}),
+        },
+        timeout: 5_000,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+    if (body !== undefined) req.write(body, "utf8");
+    req.end();
+  });
+}
+
+let cachedSession: { codexHome: string; port: number; cookie: string } | null = null;
+
+async function signInLocalWeb(codexHome: string, port: number): Promise<string | null> {
+  if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
+  let issued: { code: string; target: string };
+  try {
+    issued = issueWebLoginCode(codexHome);
+  } catch {
+    return null;
+  }
+  try {
+    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}`, {});
+    const rawSetCookie = res.headers["set-cookie"];
+    const cookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
+    const found = cookies.map((entry) => entry.split(";")[0]?.trim() ?? "").find((entry) => entry.includes("="));
+    if (!found) {
+      try {
+        fs.unlinkSync(issued.target);
+      } catch {
+        // Already removed or redeemed.
+      }
+    }
+    return found || null;
+  } catch {
+    try {
+      fs.unlinkSync(issued.target);
+    } catch {
+      // Ignore cleanup race.
+    }
+    return null;
+  }
+}
+
+function allowedRoute(method: unknown, routePath: unknown): { method: AutomationHttpMethod; routePath: string } {
+  if (method !== "GET" && method !== "POST" && method !== "PATCH" && method !== "DELETE") {
+    throw new Error("unsupported automations method");
+  }
+  if (typeof routePath !== "string") throw new Error("automations path must be a string");
+  if (routePath === "/api/automations" && (method === "GET" || method === "POST")) {
+    return { method, routePath };
+  }
+  const match = /^\/api\/automations\/([A-Za-z0-9_-]{1,128})$/.exec(routePath);
+  if (match && match[1] !== "runs" && match[1] !== "reports" && (method === "PATCH" || method === "DELETE")) {
+    return { method, routePath };
+  }
+  throw new Error(`disallowed automations route: ${method} ${routePath}`);
+}
+
+/**
+ * Answers an `automations/request` IPC call from the desktop window: tries this machine's
+ * `ragon web` `/api/automations` first, and falls back to the local `$CODEX_HOME` store when
+ * `ragon web` is not running or has no scheduler handler installed (503).
+ */
+export async function automationsRequest(
+  codexHome: string,
+  homeDir: string,
+  rawMethod: unknown,
+  rawPath: unknown,
+  body?: unknown,
+): Promise<unknown> {
+  const { method, routePath } = allowedRoute(rawMethod, rawPath);
+  const port = runningWebPort(codexHome);
+  let cookie = cachedSession && cachedSession.codexHome === codexHome && cachedSession.port === port ? cachedSession.cookie : null;
+  if (!cookie) {
+    cookie = await signInLocalWeb(codexHome, port);
+    if (cookie) cachedSession = { codexHome, port, cookie };
+  }
+
+  if (cookie) {
+    const serialized = body !== undefined ? JSON.stringify(body) : undefined;
+    const callOnce = (sessionCookie: string) =>
+      loopbackRequest(
+        port,
+        method,
+        routePath,
+        {
+          Cookie: sessionCookie,
+          Origin: `http://127.0.0.1:${port}`,
+          ...(serialized !== undefined ? { "Content-Type": "application/json" } : {}),
+        },
+        serialized,
+      );
+    try {
+      let res = await callOnce(cookie);
+      if (res.status === 401) {
+        cachedSession = null;
+        const fresh = await signInLocalWeb(codexHome, port);
+        if (fresh) {
+          cachedSession = { codexHome, port, cookie: fresh };
+          res = await callOnce(fresh);
+        }
+      }
+      if (res.status !== 503 && res.status !== 0 && res.status !== 401) {
+        const parsed = JSON.parse(res.body || "{}") as JsonObject;
+        if (res.status >= 200 && res.status < 300) return parsed;
+        throw new Error(typeof parsed.error === "string" ? parsed.error : `ragon web refused (${res.status})`);
+      }
+    } catch (err) {
+      if (err instanceof Error && !(err.message.includes("ECONNREFUSED") || err.message === "timeout" || err.message.includes("ECONNRESET"))) {
+        throw err;
+      }
+    }
+  }
+
+  if (method === "GET") {
+    return localAutomationsRequest(codexHome, homeDir, method, routePath, body);
+  }
+  return withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
+}

@@ -101,8 +101,23 @@ impl Translator {
                     _ => Vec::new(),
                 }
             }
-            // A server request: approvals are the owner's to answer; anything else is declined here.
+            // A server request: approvals and `automation_update` are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
+                if method == "item/tool/call" {
+                    let ns = params.get("namespace").and_then(Value::as_str);
+                    let tool = params.get("tool").and_then(Value::as_str).unwrap_or_default();
+                    if crate::automation_tool::is_automation_tool(ns, tool) {
+                        return vec![Translated::Event(AgentEvent::AutomationToolCall {
+                            id: id.clone(),
+                            thread: thread_of(&params).unwrap_or_default(),
+                            arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                        })];
+                    }
+                    return vec![Translated::Respond(json!({
+                        "id": id,
+                        "result": crate::automation_tool::tool_reply(false, format!("Ragon does not offer `{tool}` on Signal."))
+                    }))];
+                }
                 let kind = match method {
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
@@ -125,6 +140,15 @@ impl Translator {
                 }
             }
             (Some(method), None) => {
+                // Someone else answered a request the bridge was asked too (a window on the same
+                // thread, say): its question must not stay open for a later YES to apply again.
+                if method == "serverRequest/resolved" {
+                    return params
+                        .get("requestId")
+                        .filter(|id| !id.is_null())
+                        .map(|id| vec![Translated::Event(AgentEvent::RequestResolved { id: id.clone() })])
+                        .unwrap_or_default();
+                }
                 let Some(thread) = thread_of(&params) else { return Vec::new() };
                 match method {
                     "turn/started" => params
@@ -360,17 +384,17 @@ pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>)
     web_request(port, cookie, if body.is_some() { "POST" } else { "GET" }, path, body).await
 }
 
-/// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`): 2xx
-/// answers return their JSON, and any other status returns its `error`.
+/// An HTTP JSON request (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web`, returning the JSON on 2xx.
 pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     let auth = credential_line(cookie);
     let request = if method == "GET" && body.is_none() {
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n")
     } else {
-        let body = body.map(Value::to_string).unwrap_or_default();
+        let serialized = body.map(Value::to_string).unwrap_or_default();
+        let content_type = if body.is_some() { "Content-Type: application/json\r\n" } else { "" };
         format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{serialized}",
+            serialized.len()
         )
     };
     let (status, _, raw) = http(port, request.as_bytes()).await?;
@@ -730,6 +754,16 @@ mod tests {
         assert_eq!(activity(&started("timeout 30 ragon-fetch 'https://example.org'")).as_deref(), Some("reading a page"));
         assert_eq!(activity(&started("/bin/bash -lc \"ragon-search x\"")).as_deref(), Some("searching the web"));
         assert_eq!(activity(&started("python3 calc.py")).as_deref(), Some("running `python3 calc.py`"));
+    }
+
+    #[test]
+    fn a_resolved_server_request_is_reported_by_its_id() {
+        let mut t = Translator::default();
+        assert_eq!(
+            events(&mut t, json!({"method": "serverRequest/resolved", "params": {"threadId": "a", "requestId": 14}})),
+            vec![AgentEvent::RequestResolved { id: json!(14) }]
+        );
+        assert!(events(&mut t, json!({"method": "serverRequest/resolved", "params": {"threadId": "a"}})).is_empty());
     }
 
     #[test]
