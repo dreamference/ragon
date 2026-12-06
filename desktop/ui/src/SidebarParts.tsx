@@ -52,7 +52,7 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
   const button = (label: string, icon: IconName, run: () => void, extra?: { active?: boolean; badge?: number }) => (
     <button key={label} className={`rail-button${extra?.active ? " active" : ""}`} aria-label={label} title={label} onClick={run}>
       <Icon name={icon} size={18} strokeWidth={1.75} />
-      {extra?.badge ? <span className="rail-badge" aria-label={`${extra.badge} new`}>{extra.badge}</span> : null}
+      {extra?.badge ? <span className="rail-badge unread-dot" aria-label={`${extra.badge} new`}>{extra.badge}</span> : null}
     </button>
   );
   return (

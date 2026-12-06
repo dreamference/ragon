@@ -60,7 +60,14 @@ describe("Quick Entry's links (DESKTOP_PARITY_CLAUDE §2.9)", () => {
     expect(linkTarget("ragon://new?originUrl=git%40github.com%3Aacme%2Fapp.git&prompt=x")).toEqual({ cwd: null, thread: null, prompt: "x", page: "new", origin: "git@github.com:acme/app.git" });
     expect(linkTarget("ragon://settings/notifications")).toEqual({ cwd: null, thread: null, page: "settings", settingsPage: "notifications" });
     expect(linkTarget("ragon://settings/Bad_Page")).toEqual({ cwd: null, thread: null, page: "settings" });
-    expect(linkTarget("ragon://automations")).toEqual({ cwd: null, thread: null, page: "night" });
+    expect(linkTarget("ragon://automations")).toEqual({ cwd: null, thread: null, page: "automations" });
+    expect(linkTarget("ragon://automations/run-1796083200000-a1b2c3")).toEqual({
+      cwd: null,
+      thread: null,
+      page: "automations",
+      automationRun: "run-1796083200000-a1b2c3",
+    });
+    expect(linkTarget("ragon://automations/not%20a%20run")).toEqual({ cwd: null, thread: null });
     expect(linkTarget("ragon://plugins/lint@team")).toEqual({ cwd: null, thread: null, page: "plugins", plugin: "lint@team" });
   });
 });
