@@ -101,6 +101,9 @@ pub struct Shared {
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
     pub turn_start_threads: Mutex<HashMap<String, String>>,
+    /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
+    /// thread's `automation_update`: it asks the phone for YES before it answers.
+    pub bridge: bool,
 }
 
 impl Default for Shared {
@@ -119,8 +122,35 @@ impl Shared {
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
+            bridge: false,
         }
     }
+
+    /// The shared state of a tab opened by a phone bridge.
+    pub fn for_bridge_tab(tab_id: u64) -> Self {
+        Self { bridge: true, ..Self::for_tab(tab_id) }
+    }
+}
+
+/// Whether a server request is `codex_app.automation_update` on a phone bridge's thread (its Ask
+/// folder is named `chat-…`), which only a bridge may answer (AUTOMATIONS §5).
+fn is_phone_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
+    if method != "item/tool/call" {
+        return false;
+    }
+    let namespace = value.pointer("/params/namespace").and_then(Value::as_str);
+    let Some(tool) = value.pointer("/params/tool").and_then(Value::as_str) else { return false };
+    if !crate::automation_tool::is_automation_tool(namespace, tool) {
+        return false;
+    }
+    let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
+    let root = server.ask_root();
+    let named_chat = |folder: &std::path::Path| folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("chat-"));
+    if ask::folder_of(&root, thread).is_some_and(|folder| named_chat(&folder)) {
+        return true;
+    }
+    let places = shared.places.lock().unwrap_or_else(|p| p.into_inner());
+    places.get(thread).is_some_and(|cwd| ask::is_folder(&root, cwd) && named_chat(cwd))
 }
 
 struct Tab {
@@ -191,7 +221,7 @@ pub async fn run_tab_with_bridge(
         upstream_writer: None,
         timer_task: None,
         reader: None,
-        shared: Arc::new(Shared::for_tab(tab_id)),
+        shared: Arc::new(if bridge { Shared::for_bridge_tab(tab_id) } else { Shared::for_tab(tab_id) }),
         bridge,
         watch,
     };
@@ -795,6 +825,11 @@ pub fn deliver(
     }
     match kind {
         Incoming::ServerRequest { key, method } => {
+            // A phone thread's automation_update goes to the bridge alone: a tab that merely views
+            // the thread must neither answer it nor see it, or the phone's YES is bypassed.
+            if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
+                return;
+            }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
             if matches!(
                 method.as_str(),
@@ -866,6 +901,44 @@ pub fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn phone_test_server(tag: &str) -> Arc<Server> {
+        let dir = std::env::temp_dir().join(format!("ragon-relay-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("codex")).unwrap();
+        Server::new(crate::server::Config::for_test(&dir, dir.join("codex"), 9)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_phone_threads_automation_update_reaches_the_bridge_tab_only() {
+        let server = phone_test_server("phone-auto");
+        let root = server.ask_root();
+        let phone = ask::new_folder_for(&root, "chat").unwrap();
+        let plain = ask::new_folder_for(&root, "q").unwrap();
+        ask::link_thread(&root, "11111111-1111-4111-8111-111111111111", &phone).unwrap();
+        ask::link_thread(&root, "22222222-2222-4222-8222-222222222222", &plain).unwrap();
+        let call = |thread: &str, id: u64| {
+            json!({"id": id, "method": "item/tool/call", "params": {
+                "threadId": thread, "turnId": "t", "callId": "c", "namespace": "codex_app",
+                "tool": "automation_update", "arguments": {"mode": "delete", "id": "x"}}})
+            .to_string()
+        };
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        for (bridge, phone_thread, delivered) in [(false, true, false), (true, true, true), (false, false, true)] {
+            let shared = if bridge { Shared::for_bridge_tab(7) } else { Shared::for_tab(7) };
+            let (out, mut rx) = mpsc::unbounded_channel();
+            let thread = if phone_thread { "11111111-1111-4111-8111-111111111111" } else { "22222222-2222-4222-8222-222222222222" };
+            deliver(&server, &shared, &out, 7, &call(thread, 5), &up_tx);
+            assert_eq!(rx.try_recv().is_ok(), delivered, "bridge={bridge} phone_thread={phone_thread}");
+            assert_eq!(shared.pending.lock().unwrap().contains("5"), delivered);
+        }
+        // Another tool on the phone thread is still shown to a browser tab.
+        let shared = Shared::for_tab(8);
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let other = json!({"id": 6, "method": "item/tool/call", "params": {"threadId": "11111111-1111-4111-8111-111111111111", "tool": "other"}}).to_string();
+        deliver(&server, &shared, &out, 8, &other, &up_tx);
+        assert!(rx.try_recv().is_ok());
+    }
 
     #[test]
     fn internal_ids_match_only_issued_set_and_do_not_drop_client_timestamps() {
