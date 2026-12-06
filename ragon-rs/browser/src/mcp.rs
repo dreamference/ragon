@@ -132,6 +132,10 @@ impl<'a, W: Write> Call<'a, W> {
         self.guard.turn()
     }
 
+    pub fn is_turn_live(&self) -> bool {
+        self.guard.is_turn_live()
+    }
+
     pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
         self.elicitor
             .authorize(self.guard, prompt, |msg| self.writer.write_message(msg))

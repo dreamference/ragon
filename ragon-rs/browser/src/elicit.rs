@@ -792,6 +792,10 @@ impl CallGuard {
         self.turn.as_ref()
     }
 
+    pub fn is_turn_live(&self) -> bool {
+        self.check_turn_live()
+    }
+
     fn check_turn_live(&self) -> bool {
         #[cfg(unix)]
         if let Some(turn) = &self.turn

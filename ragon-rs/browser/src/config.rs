@@ -1,12 +1,12 @@
 //! The user and managed `[browser_use]` settings from §4.6.
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use url::{Host, Origin, Url};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
     Allow,
@@ -106,6 +106,32 @@ pub struct OriginPolicy {
     pub persistent_approval_permitted: bool,
 }
 
+/// Uncollapsed origin access tiers from managed requirements and user `config.toml` (§4.6, §7.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginAccessTiers {
+    pub managed_origin_access: Option<Access>,
+    pub managed_default_access: Option<Access>,
+    pub user_origin_access: Option<Access>,
+    pub user_default_access: Option<Access>,
+    pub access_approval_lifetime: ApprovalLifetime,
+    pub persistent_approval_permitted: bool,
+}
+
+impl OriginAccessTiers {
+    pub fn to_origin_policy(self) -> OriginPolicy {
+        OriginPolicy {
+            access: self
+                .managed_origin_access
+                .or(self.managed_default_access)
+                .or(self.user_origin_access)
+                .or(self.user_default_access),
+            downloads: None,
+            access_approval_lifetime: self.access_approval_lifetime,
+            persistent_approval_permitted: self.persistent_approval_permitted,
+        }
+    }
+}
+
 /// A snapshot of the user configuration and managed requirements.
 #[derive(Default)]
 pub struct BrowserConfig {
@@ -172,6 +198,36 @@ impl BrowserConfig {
                     .default_origin_policy
                     .downloads
                     .filter(|rule| *rule == Access::Deny)),
+            access_approval_lifetime: managed_origin
+                .and_then(|rule| rule.access_approval_lifetime)
+                .or(managed.default_origin_policy.access_approval_lifetime)
+                .unwrap_or_default(),
+            persistent_approval_permitted: managed.allow_global_persistent_approval != Some(false)
+                && managed_origin
+                    .and_then(|rule| rule.persistent_approval)
+                    .or(managed.default_origin_policy.persistent_approval)
+                    != Some(false),
+        }
+    }
+
+    /// Look up the separate managed and user access tiers for `origin` (`BU16`, §4.6, §7.1).
+    ///
+    /// Preserves each tier so session and saved (`sites.toml`) user decisions can slot
+    /// between `user.origins."<o>".access` and `user.default_origin_policy.access` while
+    /// managed requirements still override all user settings.
+    pub fn origin_access_tiers(&self, origin: &str) -> OriginAccessTiers {
+        let origin = canonical_origin(origin);
+        let managed = &self.managed.browser_use;
+        let managed_origin = origin
+            .as_ref()
+            .and_then(|origin| managed.origins.get(origin));
+        let user = &self.user.browser_use;
+        let user_origin = origin.as_ref().and_then(|origin| user.origins.get(origin));
+        OriginAccessTiers {
+            managed_origin_access: managed_origin.and_then(|rule| rule.access),
+            managed_default_access: managed.default_origin_policy.access,
+            user_origin_access: user_origin.and_then(|rule| rule.access),
+            user_default_access: user.default_origin_policy.access,
             access_approval_lifetime: managed_origin
                 .and_then(|rule| rule.access_approval_lifetime)
                 .or(managed.default_origin_policy.access_approval_lifetime)
