@@ -9,6 +9,7 @@ export const helpEn = {
   help: "What is this?",
   actionHelp: {
     status: "Shows a summary of the node: what runs, what is healthy and what needs attention.",
+    "server.start": "Starts the model server on the node with its configured options after checking host safety.",
     "server.stop": "Stops the model server on the node. Running requests end; the port is freed.",
     "node.user.reset": "Sends the person a reset link and signs the account out on every device.",
     "node.user.invite": "Creates a single-use invitation. The person chooses their own password.",
