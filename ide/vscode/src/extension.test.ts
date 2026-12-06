@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
-import { FakeWebview, registered, reset, Uri } from "../test/mocks/vscode";
+import { FakeWebview, registered, reset, Uri, workspace } from "../test/mocks/vscode";
 import { activate, deactivate, OPEN_TAB_COMMAND, TAB_VIEW_TYPE, VIEW_ID } from "./extension";
 import { STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
@@ -75,4 +77,27 @@ test("the manifest's titles are the strings module's", () => {
   expect(Object.values(manifest.contributes.views).flat()[0]).toMatchObject({ name: STRINGS.panelTitle });
   expect(manifest.contributes.commands[0].title).toBe(STRINGS.openInTabTitle);
   expect(manifest.displayName).toBe(STRINGS.panelTitle);
+});
+
+test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ragon-ext-"));
+  const saved = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
+    const before = subscriptions.length;
+    activate(context);
+    const added = subscriptions.slice(before);
+    expect(added.length).toBeGreaterThan(0);
+    const sock = join(home, "ipc", "ipc.sock");
+    for (let i = 0; i < 50 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(sock)).toBe(true);
+    for (const d of added) (d as { dispose(): void }).dispose(); // includes the socket's disposable
+    await new Promise((r) => setTimeout(r, 50));
+    expect(existsSync(sock)).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = saved;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
