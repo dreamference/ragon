@@ -140,6 +140,15 @@ impl Translator {
                 }
             }
             (Some(method), None) => {
+                // Someone else answered a request the bridge was asked too (a window on the same
+                // thread, say): its question must not stay open for a later YES to apply again.
+                if method == "serverRequest/resolved" {
+                    return params
+                        .get("requestId")
+                        .filter(|id| !id.is_null())
+                        .map(|id| vec![Translated::Event(AgentEvent::RequestResolved { id: id.clone() })])
+                        .unwrap_or_default();
+                }
                 let Some(thread) = thread_of(&params) else { return Vec::new() };
                 match method {
                     "turn/started" => params
@@ -745,6 +754,16 @@ mod tests {
         assert_eq!(activity(&started("timeout 30 ragon-fetch 'https://example.org'")).as_deref(), Some("reading a page"));
         assert_eq!(activity(&started("/bin/bash -lc \"ragon-search x\"")).as_deref(), Some("searching the web"));
         assert_eq!(activity(&started("python3 calc.py")).as_deref(), Some("running `python3 calc.py`"));
+    }
+
+    #[test]
+    fn a_resolved_server_request_is_reported_by_its_id() {
+        let mut t = Translator::default();
+        assert_eq!(
+            events(&mut t, json!({"method": "serverRequest/resolved", "params": {"threadId": "a", "requestId": 14}})),
+            vec![AgentEvent::RequestResolved { id: json!(14) }]
+        );
+        assert!(events(&mut t, json!({"method": "serverRequest/resolved", "params": {"threadId": "a"}})).is_empty());
     }
 
     #[test]
