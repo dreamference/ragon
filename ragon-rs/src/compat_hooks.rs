@@ -443,11 +443,48 @@ pub fn prepare(
     plan
 }
 
+/// The look reminder hook of desk work (`ragon desk look-hook`, SPEC DESK_WORK §5.2) as two trusted
+/// groups: a `PostToolUse` on the shell and `view_image` that records the pages a `ragon desk
+/// check` rendered, and a `Stop` that blocks the end of a turn once when none of them was viewed.
+pub fn look_groups(exe: &Path, windows: bool) -> Vec<Group> {
+    let exe = exe.display().to_string();
+    let command = if windows {
+        format!("{} desk look-hook", crate::compaction::quote_program(&exe, true))
+    } else {
+        format!("{} desk look-hook", shell_word(&exe))
+    };
+    [("PostToolUse", Some("Bash|view_image")), ("Stop", None)]
+        .into_iter()
+        .map(|(event, matcher)| Group {
+            event: event.to_string(),
+            matcher: matcher.map(str::to_string),
+            handlers: vec![Handler { command: command.clone(), timeout: 10, status_message: None }],
+            trusted: true,
+            context_limit: None,
+        })
+        .collect()
+}
+
 /// Finish the session's hook override after all launcher MCP declarations are in the arguments.
 pub fn with_hooks(args: Vec<std::ffi::OsString>, plan: Plan, codex_home: &Path) -> Vec<std::ffi::OsString> {
+    let bare = std::env::var_os(crate::compat_print::BARE_ENV).is_some();
+    with_hooks_in(args, plan, codex_home, bare, cfg!(windows))
+}
+
+fn with_hooks_in(
+    args: Vec<std::ffi::OsString>,
+    plan: Plan,
+    codex_home: &Path,
+    bare: bool,
+    windows: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut plan = plan;
+    // The desk look reminder (ragon-desk `look`): one command, two events, in every session mode.
+    if !bare && let Ok(exe) = std::env::current_exe() {
+        plan.groups.extend(look_groups(&exe, windows));
+    }
     #[cfg(unix)]
     let (plan, mut settings) = {
-        let mut plan = plan;
         let environment = std::env::current_exe().ok().and_then(|exe| {
             let nonce: [u8; 12] = rand::random();
             let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -852,6 +889,74 @@ mod tests {
             group: group.clone().try_into().unwrap(),
         }).unwrap();
         assert_eq!(state[&key]["trusted_hash"].as_str(), Some(codex_config::version_for_toml(&identity).as_str()));
+    }
+
+    #[test]
+    fn the_look_reminder_adds_a_shell_recorder_and_a_stop_beside_the_users_hooks() {
+        let exe = Path::new("/opt/Ragon Tools/ragon");
+        let mut plan = Plan::default();
+        plan.groups.push(Group {
+            event: "Stop".into(),
+            matcher: None,
+            handlers: vec![Handler { command: "./project-hook".into(), timeout: 30, status_message: None }],
+            trusted: false,
+            context_limit: None,
+        });
+        plan.groups.extend(look_groups(exe, false));
+        let events: Vec<&str> = plan.groups.iter().map(|group| group.event.as_str()).collect();
+        assert_eq!(events, ["Stop", "PostToolUse", "Stop"]);
+        assert_eq!(plan.groups[1].matcher.as_deref(), Some("Bash|view_image"));
+        assert_eq!(plan.groups[2].matcher, None);
+        let command = "'/opt/Ragon Tools/ragon' desk look-hook";
+        assert!(plan.groups[1..].iter().all(|group| group.trusted && group.handlers[0].command == command));
+        assert!(!plan.groups[0].trusted && plan.groups[0].handlers[0].command == "./project-hook");
+        // Codex reads the setting: user hooks stay, ours are trusted next to them.
+        let parsed: toml::Table = toml::from_str(&setting(&plan).unwrap()).unwrap();
+        let hooks = &parsed["hooks"];
+        assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(hooks["PostToolUse"][0]["matcher"].as_str(), Some("Bash|view_image"));
+        assert_eq!(hooks["PostToolUse"][0]["hooks"][0]["command"].as_str(), Some(command));
+        assert_eq!(hooks["state"].as_table().unwrap().len(), 2);
+    }
+
+    fn look_setting(args: &[std::ffi::OsString]) -> Option<toml::Table> {
+        let text = args.iter().filter_map(|arg| arg.to_str()).find(|arg| arg.starts_with("hooks") && arg.contains("look-hook"))?;
+        toml::from_str(text).ok()
+    }
+
+    #[test]
+    fn a_default_session_registers_the_look_hook_beside_the_users_hooks() {
+        let home = std::path::PathBuf::from("/tmp/ragon-home-unused");
+        let mut plan = Plan::default();
+        plan.groups.push(Group {
+            event: "Stop".into(),
+            matcher: None,
+            handlers: vec![Handler { command: "./project-hook".into(), timeout: 30, status_message: None }],
+            trusted: false,
+            context_limit: None,
+        });
+        for windows in [false, true] {
+            let plan = Plan { groups: plan.groups.clone(), ..Plan::default() };
+            let args = with_hooks_in(vec!["ragon".into()], plan, &home, false, windows);
+            let parsed = look_setting(&args).expect("look hook registered");
+            let hooks = &parsed["hooks"];
+            assert_eq!(hooks["PostToolUse"].as_array().unwrap().iter().filter(|g| g["hooks"][0]["command"].as_str().is_some_and(|c| c.ends_with("desk look-hook"))).count(), 1);
+            assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2);
+            let command = hooks["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+            assert_eq!(command.starts_with('"'), windows);
+        }
+    }
+
+    #[test]
+    fn a_bare_session_registers_no_look_hook() {
+        let args = with_hooks_in(vec!["ragon".into()], Plan::default(), Path::new("/tmp/ragon-home-unused"), true, false);
+        assert!(look_setting(&args).is_none());
+    }
+
+    #[test]
+    fn on_windows_the_look_command_quotes_the_program_for_cmd() {
+        let groups = look_groups(Path::new(r"C:\Program Files\Ragon\ragon.exe"), true);
+        assert_eq!(groups[0].handlers[0].command, r#""C:\Program Files\Ragon\ragon.exe" desk look-hook"#);
     }
 
     #[test]
