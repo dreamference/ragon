@@ -38,7 +38,7 @@ Every figure below carries a tag: **[E]** an estimate, **[?]** unknown. Nothing 
 - Unattended: it comes back after a restart with nobody signed in (with the FileVault caveat of MN3).
 - Host safety at the GB10's level: a runaway load kills the engine, not the machine.
 - The same client experience: a client neither knows nor cares that the node is a Mac.
-- The same served model and the same model id: the Metal build multiplies the checkpoint's own NVFP4 and FP8 values (Metal spec §3.2); only the tile order differs.
+- The same served model and the same model id: the Metal build multiplies the checkpoint's own NVFP4 values (Metal spec §3.2; only the tile order differs) and, by default since 2026-12-06, its attention and DeltaNet projections converted at load from FP8 to Q4, the Mac-native 4-bit format. Q4 holds quality (a paired 39-task coding night resolved 28 with Q4 against 26 with FP8) and writes a short answer at 103 against 78 tokens/s on an M5 Max; `RAGON_METAL_PROJ=fp8` in the engine's environment keeps the checkpoint's FP8.
 
 ### 1.2 Non-goals (owner to confirm, MN8)
 

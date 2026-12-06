@@ -1,0 +1,188 @@
+{
+  "series": [
+    {
+      "chip": "M5 Pro",
+      "machine": "Apple M5 Pro, 64 GB unified memory",
+      "measured_date": "6 December 2026",
+      "final": false,
+      "note": "measured 6 December 2026; final figures come with the release",
+      "splash_version": "1.7.4",
+      "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
+      "systems": [
+        "Ragon 0.9.10 (Metal, Q4 default)",
+        "Splash 1.7.4 (default)"
+      ],
+      "rows": [
+        {
+          "row": "S3",
+          "label": "Read a 2K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            460.6,
+            685.9
+          ],
+          "comparison": "slower by 33 %"
+        },
+        {
+          "row": "S4",
+          "label": "First token after a 2K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            4.477,
+            3.0
+          ],
+          "comparison": "slower by 33 %"
+        },
+        {
+          "row": "S6",
+          "label": "Read a 100K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            null,
+            null
+          ],
+          "comparison": "in final testing"
+        },
+        {
+          "row": "S8",
+          "label": "Write a short answer",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            63.9,
+            88.9
+          ],
+          "comparison": "slower by 28 %"
+        },
+        {
+          "row": "S8s",
+          "label": "Write a short answer, sampled (server default temperature)",
+          "unit": "tok/s",
+          "mode": "sampled",
+          "values": [
+            null,
+            null
+          ],
+          "comparison": "in final testing"
+        },
+        {
+          "row": "S13",
+          "label": "Four short streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            null,
+            205.9
+          ],
+          "comparison": "in final testing"
+        },
+        {
+          "row": "S13t",
+          "label": "Four short streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            0.691,
+            0.662
+          ],
+          "comparison": "level (-4 %)"
+        }
+      ]
+    },
+    {
+      "chip": "M5 Max",
+      "machine": "Apple M5 Max, 128 GB unified memory",
+      "measured_date": "6 December 2026",
+      "final": false,
+      "note": "measured 6 December 2026; final figures come with the release",
+      "splash_version": "1.7.4",
+      "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
+      "systems": [
+        "Ragon 0.9.10 (Metal, Q4 default)",
+        "Splash 1.7.4 (default)"
+      ],
+      "rows": [
+        {
+          "row": "S3",
+          "label": "Read a 2K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            803.2,
+            1280.0
+          ],
+          "comparison": "slower by 37 %"
+        },
+        {
+          "row": "S4",
+          "label": "First token after a 2K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            2.568,
+            1.6
+          ],
+          "comparison": "slower by 38 %"
+        },
+        {
+          "row": "S6",
+          "label": "Read a 100K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            676.8,
+            885.0
+          ],
+          "comparison": "slower by 24 %"
+        },
+        {
+          "row": "S8",
+          "label": "Write a short answer",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            103.1,
+            153.5
+          ],
+          "comparison": "slower by 33 %"
+        },
+        {
+          "row": "S8s",
+          "label": "Write a short answer, sampled (server default temperature)",
+          "unit": "tok/s",
+          "mode": "sampled",
+          "values": [
+            null,
+            null
+          ],
+          "comparison": "in final testing"
+        },
+        {
+          "row": "S13",
+          "label": "Four short streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            60.5,
+            365.0
+          ],
+          "comparison": "slower by 83 %"
+        },
+        {
+          "row": "S13t",
+          "label": "Four short streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            null,
+            0.46
+          ],
+          "comparison": "in final testing"
+        }
+      ]
+    }
+  ]
+}
