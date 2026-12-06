@@ -7,6 +7,7 @@ pub mod config;
 pub mod devtools;
 pub mod elicit;
 pub mod mcp;
+pub mod origins;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod read_tools;
 pub mod snapshot;
