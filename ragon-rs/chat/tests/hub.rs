@@ -1675,7 +1675,7 @@ async fn automation_update_views_at_once_and_asks_yes_no_before_create_update_or
         }))
         .unwrap();
     let Outbound::Approval { text: upd_text, .. } = next(&mut rig.telegram).await else { panic!("expected update approval") };
-    assert!(upd_text.contains("daily-check") && upd_text.contains("status=PAUSED"), "{upd_text}");
+    assert!(upd_text.contains("daily-check") && upd_text.contains("New status: PAUSED"), "{upd_text}");
     rig.inbound.send(text(CHAT, "YES")).unwrap();
     let _ = next(&mut rig.telegram).await;
     settle().await;

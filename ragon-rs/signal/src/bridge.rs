@@ -354,6 +354,9 @@ pub enum AgentEvent {
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
+    /// The server says a request it sent (an approval, an `automation_update` call) is answered:
+    /// the bridge's question for it closes (`serverRequest/resolved`).
+    RequestResolved { id: Value },
     /// An `item/tool/call` for `codex_app.automation_update` (§3.3, §5).
     AutomationToolCall { id: Value, thread: String, arguments: Value },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
@@ -1441,6 +1444,14 @@ impl Bridge {
                     }
                     text.push_str("\nReply YES or NO.");
                     self.push_approval(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None });
+                    self.show_next_approval(&mut actions);
+                }
+            }
+            AgentEvent::RequestResolved { id } => {
+                let front_before = self.approvals.front().map(|a| a.id.clone());
+                self.approvals.retain(|a| a.local.is_some() || a.id != id);
+                if front_before.as_ref() == Some(&id) {
+                    actions.push(Action::Notice("Answered elsewhere.".to_string()));
                     self.show_next_approval(&mut actions);
                 }
             }
@@ -2654,7 +2665,7 @@ mod tests {
             },
             6,
         );
-        assert!(notices(&upd)[0].contains("daily-lint") && notices(&upd)[0].contains("status=PAUSED"));
+        assert!(notices(&upd)[0].contains("daily-lint") && notices(&upd)[0].contains("New status: PAUSED"));
         let yes = b.on_message(msg("yes", 3), 7);
         assert!(yes.contains(&Action::AutomationMutate {
             id: json!(14),
@@ -2752,5 +2763,31 @@ mod tests {
             path: "/api/automations/daily-lint".to_string(),
             body: None,
         }));
+    }
+
+    #[test]
+    fn an_automation_question_resolved_elsewhere_is_dropped_and_a_later_yes_applies_nothing() {
+        let mut b = connected();
+        b.on_message(msg("schedule a daily lint", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 1);
+        for (id, mode) in [(31, "delete"), (32, "delete")] {
+            b.on_agent(
+                AgentEvent::AutomationToolCall { id: json!(id), thread: "t1".to_string(), arguments: json!({ "mode": mode, "id": "daily-lint" }) },
+                2,
+            );
+            // A window on the same thread answered it first.
+            let closed = b.on_agent(AgentEvent::RequestResolved { id: json!(id) }, 3);
+            assert!(closed.iter().any(|a| matches!(a, Action::Notice(t) if t == "Answered elsewhere.")), "{closed:?}");
+            let yes = b.on_message(msg("yes", 5), 4);
+            assert!(!yes.iter().any(|a| matches!(a, Action::AutomationMutate { .. })), "a YES must not apply a resolved question: {yes:?}");
+        }
+        // A resolved id that is not ours closes nothing.
+        b.on_agent(
+            AgentEvent::AutomationToolCall { id: json!(33), thread: "t1".to_string(), arguments: json!({ "mode": "delete", "id": "daily-lint" }) },
+            5,
+        );
+        b.on_agent(AgentEvent::RequestResolved { id: json!(99) }, 6);
+        let yes = b.on_message(msg("yes", 6), 7);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutomationMutate { id, .. } if *id == json!(33))));
     }
 }
