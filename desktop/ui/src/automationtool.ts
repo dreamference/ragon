@@ -111,6 +111,15 @@ export function isAutomationThreadSource(source: unknown): boolean {
   return source.feature === "automation" || (source.type === "feature" && source.value === "automation");
 }
 
+/**
+ * Whether a thread's folder is a phone bridge's Ask folder (`<codex home>/ask/chat-<16 hex>`).
+ * Only the bridge answers an automation_update there (it asks the phone for YES); a window must
+ * neither apply nor card it (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+ */
+export function isPhoneBridgeThreadCwd(cwd: unknown): boolean {
+  return typeof cwd === "string" && /(^|[\\/])ask[\\/]chat-[0-9a-f]{16}[\\/]?$/.test(cwd);
+}
+
 /** Validates an automation identifier (`[A-Za-z0-9_-]{1,128}`, not a route segment). */
 export function validateAutomationId(id: string): string | null {
   if (!id || id.length > MAX_ID_LEN) return "automation id must be 1 to 128 characters";

@@ -77,7 +77,7 @@ import { ActivityView } from "./ActivityView";
 import { attentionList } from "./attention";
 import { AUTOMATION_TOOL, CONSOLE_TOOL, MAX_LINES, TERMINAL_TOOL, consoleAnswer, linesAsked, terminalAnswer, threadWindowTools } from "./windowtools";
 import { AutomationCreateCard } from "./AutomationCreateCard";
-import { formatViewResponse, isAutomationThreadSource, isAutomationTool, mutationRequest, parseAutomationCall, toolReply } from "./automationtool";
+import { formatViewResponse, isAutomationThreadSource, isAutomationTool, isPhoneBridgeThreadCwd, mutationRequest, parseAutomationCall, toolReply } from "./automationtool";
 import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
@@ -692,6 +692,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       for (const listener of listeners.current) listener(notification);
     };
     client.onServerRequest = (request) => {
+      // A phone bridge's thread: only the bridge answers its automation_update, after the phone's YES.
+      if (request.method === "item/tool/call" && isAutomationTool(request.params.namespace, request.params.tool)
+        && isPhoneBridgeThreadCwd(stateRef.current.threads[request.params.threadId]?.thread?.cwd)) return;
       const asksCreate = request.method === "item/tool/call" && (() => {
         const { threadId, namespace, tool, arguments: args } = request.params;
         if (!isAutomationTool(namespace, tool)) return false;
