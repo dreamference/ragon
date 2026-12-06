@@ -238,7 +238,8 @@ class ImageSearchSidecar:
             "--restart", "unless-stopped", "--network", SIDECAR_NETWORK,
             "-v", f"{SIGLIP_CONTAINER_NAME}-cache:/app/.cache",
             "-p", f"127.0.0.1:{SIGLIP_PORT}:{SIGLIP_PORT}",
-            SIGLIP_IMAGE, "v2", "--model-id", SIGLIP_MODEL_ID, "--port", str(SIGLIP_PORT),
+            SIGLIP_IMAGE, "v2", "--engine", "torch", "--model-id", SIGLIP_MODEL_ID,
+            "--port", str(SIGLIP_PORT),
         ]  # fmt: skip
 
     @classmethod
