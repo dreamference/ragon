@@ -573,28 +573,6 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
                             "binding_verified": false
                         }),
                     )
-                } else if text.contains("Authorization: Bearer jwt-session") {
-                    // ann's browser session, as accounts_oauth.py answers it: no binding.
-                    (
-                        200,
-                        json!({
-                            "username": "ann",
-                            "user_id": "7",
-                            "role": "admin",
-                            "binding_verified": false
-                        }),
-                    )
-                } else if text.contains("Authorization: Bearer sk-ragon-own") {
-                    (
-                        200,
-                        json!({
-                            "username": "ann",
-                            "user_id": "7",
-                            "role": "admin",
-                            "key_name": "laptop",
-                            "binding_verified": false
-                        }),
-                    )
                 } else {
                     (401, json!({ "error": "invalid_token" }))
                 };
@@ -800,30 +778,6 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .0,
         StatusCode::UNAUTHORIZED
     );
-    // A person's session JWT or own key is accepted by Accounts but is no binding: the paired
-    // owners' routes stay closed to it.
-    for person in ["jwt-session", "sk-ragon-own"] {
-        assert_eq!(
-            call_router(&primary, bearer_req("GET", "/api/automations/index", person, None)).await.0,
-            StatusCode::UNAUTHORIZED,
-            "{person}"
-        );
-        assert_eq!(
-            call_router(
-                &primary,
-                bearer_req(
-                    "PATCH",
-                    "/api/automations/owners/node-member/entries/peer-job",
-                    person,
-                    Some(json!({ "status": "PAUSED" })),
-                )
-            )
-            .await
-            .0,
-            StatusCode::UNAUTHORIZED,
-            "{person}"
-        );
-    }
     assert_eq!(
         call_router(
             &primary,

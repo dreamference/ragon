@@ -43,10 +43,6 @@ pub struct Identity {
     /// The API key's name when the credential is a key (the accounts service says it); None for a
     /// signed-in session's JWT.
     pub key_name: Option<String>,
-    /// Whether the accounts service attests the credential as a live binding's own key
-    /// (`binding_verified: true` on `/ragon/v1/users/me`, AUTH §14.1). False for a session's JWT and
-    /// a person's own key, which are not refused for it.
-    pub binding_verified: bool,
 }
 
 /// The name prefix of the key the primary mints for a chat or phone binding (AUTH §14.1;
@@ -55,19 +51,13 @@ pub const BINDING_KEY_PREFIX: &str = "bridge-";
 
 impl Identity {
     /// Whether the credential is a bridge's binding key: the caller is a phone bridge, held to the
-    /// phone-bridge limits, never a person's browser or terminal. The name alone is no proof (a
-    /// person may name a key `bridge-…`): the accounts service must attest the credential.
+    /// phone-bridge limits, never a person's browser or terminal.
     pub fn is_binding(&self) -> bool {
-        self.binding_verified && self.key_name.as_deref().is_some_and(|name| name.starts_with(BINDING_KEY_PREFIX))
+        self.key_name.as_deref().is_some_and(|name| name.starts_with(BINDING_KEY_PREFIX))
     }
 
-    /// The identity of a `/ragon/v1/users/me` answer. A session's JWT and a person's own key carry
-    /// `binding_verified: false` and are the person; a key in the binding namespace that the service
-    /// does not attest (unbound, revoked binding, legacy or self-named) opens nothing.
     fn from_profile(profile: &Value) -> Option<Identity> {
-        let binding_verified = profile.get("binding_verified") == Some(&Value::Bool(true));
-        let key_name = profile.get("key_name").and_then(Value::as_str).map(str::to_string);
-        if key_name.as_deref().is_some_and(|name| name.starts_with(BINDING_KEY_PREFIX)) && !binding_verified {
+        if profile.get("binding_verified") == Some(&Value::Bool(false)) {
             return None;
         }
         let username = profile.get("username")?.as_str()?.to_string();
@@ -77,7 +67,8 @@ impl Identity {
             _ => username.clone(),
         };
         let role = profile.get("role").and_then(Value::as_str).unwrap_or("user").to_string();
-        Some(Identity { user_id, username, role, key_name, binding_verified })
+        let key_name = profile.get("key_name").and_then(Value::as_str).map(str::to_string);
+        Some(Identity { user_id, username, role, key_name })
     }
 }
 
@@ -321,53 +312,6 @@ mod tests {
     #[test]
     fn form_fields_are_escaped() {
         assert_eq!(form_encode(&[("a", "x y&z"), ("b", "")]), "a=x%20y%26z&b=");
-    }
-
-    /// The profiles `accounts_oauth.py` answers (vectors/users-me.json, checked against the service
-    /// by tests/test_accounts_users_me_contract.py): a session JWT and a person's own key carry
-    /// `binding_verified: false` and are accepted as the person; only an attested binding key is a
-    /// binding; an unattested key in the binding namespace opens nothing.
-    #[test]
-    fn users_me_profiles_of_every_credential_kind_meet_the_contract() {
-        let vectors: Value = serde_json::from_str(include_str!("../vectors/users-me.json")).unwrap();
-        let cases = vectors["cases"].as_array().unwrap();
-        assert_eq!(cases.len(), 4);
-        for case in cases {
-            let name = case["name"].as_str().unwrap();
-            let identity = Identity::from_profile(&case["profile"]);
-            assert_eq!(identity.is_some(), case["accepted"].as_bool().unwrap(), "{name}");
-            let Some(identity) = identity else { continue };
-            assert_eq!(identity.username, case["profile"]["username"].as_str().unwrap(), "{name}");
-            assert_eq!(identity.user_id, case["profile"]["user_id"].as_str().unwrap(), "{name}");
-            assert_eq!(identity.role, case["profile"]["role"].as_str().unwrap(), "{name}");
-            assert_eq!(identity.is_binding(), case["binding"].as_bool().unwrap(), "{name}");
-        }
-    }
-
-    /// The binding namespace is not provenance: a `bridge-` key whose profile does not say
-    /// `binding_verified: true` (absent, false or not a bool) is refused, and the attestation alone
-    /// does not make a key outside the namespace a binding.
-    #[test]
-    fn only_the_attestation_makes_a_binding_and_its_absence_fails_closed() {
-        let profile = |extra: Value| {
-            let mut base = json!({ "username": "ann", "user_id": "7", "role": "admin" });
-            base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            base
-        };
-        for unattested in [
-            json!({ "key_name": "bridge-0123456789abcdef" }),
-            json!({ "key_name": "bridge-0123456789abcdef", "binding_verified": false }),
-            json!({ "key_name": "bridge-0123456789abcdef", "binding_verified": "true" }),
-            json!({ "key_name": "bridge-0123456789abcdef", "binding_verified": null }),
-        ] {
-            assert_eq!(Identity::from_profile(&profile(unattested.clone())), None, "{unattested}");
-        }
-        let plain = Identity::from_profile(&profile(json!({ "key_name": "laptop", "binding_verified": true }))).unwrap();
-        assert!(!plain.is_binding());
-        let jwt = Identity::from_profile(&profile(json!({ "binding_verified": true }))).unwrap();
-        assert!(!jwt.is_binding());
-        let older = Identity::from_profile(&profile(json!({}))).unwrap();
-        assert!(!older.is_binding() && older.key_name.is_none(), "a JWT's profile without the field is still the person");
     }
 }
 

@@ -1,5 +1,7 @@
 # Linux on AMD Ryzen AI Max
 
+<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2 (DGX Spark nodes and Linux clients). The public <code>ragon-serve-hip</code> container image ships with the 0.9.10 release, and the full-stage live gate is in final testing.</p>
+
 Ragon can run the model on a machine with an AMD Ryzen AI Max+ 395 processor and its Radeon 8060S graphics
 (`gfx1151`) under Ubuntu 24.04. This page covers what the machine needs, the graphics memory setting that
 decides how much of the model the GPU can hold, the checks, and the problems you may meet.
@@ -90,6 +92,24 @@ sh scripts/fit/fit.sh                     # the same facts in words, from a chec
 If `fit.sh` and the installer disagree with your firmware setting, the installer's numbers are the ones
 that count for the install.
 
+## Capabilities, host-memory check and measured figures
+
+<p><strong class="new-0910">New in 0.9.10</strong></p>
+
+- **Structured output**: JSON schema and constrained output are built into `ragon-serve-hip` (live structured soak and full-stage gate in final testing).
+- **Image input**: refused in 0.9.10 with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
+- **32 GiB hosts**: starting the model server on a 32 GiB machine is refused in plain words naming the installed memory, the host reserve and what the model needs.
+- **Host-memory check on carve-out machines**: because the GPU carve-out already sits outside Linux `MemTotal`, `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of Linux RAM (at least 64 MiB, capped at 2 GiB on unified-memory hosts) and `ragon-admin host check` verifies available Linux RAM against host-side buffers rather than counting carve-out model weights twice (final rebase onto the release head is in final testing).
+
+> Measured 6 December 2026; final figures come with the release. The full-stage live gate is in final testing.
+
+| Metric | Measured on Ubuntu 24.04 (`gfx1151`) |
+| --- | --- |
+| Warm model load time | **1.95 s** |
+| Idle memory at 32K context | **24.1 GiB** |
+| Single-stream coding decode | **45.8 tok/s** |
+| Serving pressure & watchdog recovery | **3/3** pressure cycles and **3/3** watchdog cycles passed |
+
 ## Troubleshooting
 
 ### GPU memory still held by a dead process; reboot needed
@@ -133,6 +153,7 @@ then log out and log back in.
 ## Related pages
 
 - [System requirements](../get-started/system-requirements.md)
+- [Will it run on your machine?](../get-started/will-it-run.md)
 - [Installation](../get-started/installation.md)
+- [Windows on AMD Ryzen AI Max](windows.md)
 - [Node troubleshooting](troubleshooting.md)
-- [Developer notes for this platform](../dev/amd-linux-node.md)

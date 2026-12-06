@@ -1,0 +1,43 @@
+# Ragon 0.9.10 — release notes (pre-release draft)
+
+Pre-release notes for version 0.9.10, published ahead of the tag so users can read what is coming and what has been measured as of 6 December 2026. The description between the first two `---` lines is checked by `scripts/release_notes.py --version 0.9.10` and `tests/test_release_notes.py`.
+
+---
+
+## Ragon 0.9.10
+
+**0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2.** Ragon 0.9.10 brings local model serving to **four node platforms** — **NVIDIA DGX Spark** (and compatible 128 GB machines), **Apple silicon Mac** (M5 Max and M5 Pro), **Windows 11 systems with AMD Ryzen AI Max**, and **Linux on AMD Ryzen AI Max** — alongside paged KV and copy-on-write fork in `ragon-serve`, **Admin mode** in `ragon web` and the desktop app, the **VS Code extension**, **Scheduled Automations**, and offline **Desk work**.
+
+### What you get
+
+- **Four node platforms and pre-install fit checks.** An Apple silicon Mac (M5 Max or M5 Pro, 64 GB entry tier or 128 GB full tier) ships with full node support on Metal (`ragon-serve`), using 4-bit quantized projections (`Q4`) and the Neural Engine by default (`RAGON_METAL_PROJ=fp8` and `RAGON_METAL_ANE=0` switch either off). Windows 11 x64 (`install.ps1 -Role node`, native HIP `ragon-serve.exe` under the `ragon-node` service) and Ubuntu 24.04 LTS x86-64 (`install.sh --role node`, `ragon-serve-hip` container) serve the model on AMD Ryzen AI Max+ 395 processors with Radeon 8060S graphics (`gfx1151`) and 64 GB or 128 GB of memory. Before downloading anything, `fit.sh` and `fit.ps1` inspect the machine offline and give a plain verdict. Hosts with **32 GiB** of memory are refused at server start with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
+- **Faster context sharing and bounded memory in `ragon-serve`.** `ragon-serve` uses a paged KV cache by default (supporting up to 262,144 tokens, 196,608 per session in the default setup), a global content-addressed prefix store scoped per LoRA adapter or explicit `X-Ragon-Share-Scope` header, and copy-on-write true fork so parallel branches share prompt pages without re-prefilling. `--auto-prefix` is off by default in 0.9.10 so independent sessions never share prefix pages unless asked. Single-session servers (`--sessions 1`) omit 1.2 GB of unused side-prefill scratch. Structured JSON schema output works on DGX Spark and is built into the Windows and Linux HIP servers (composed soaks and Apple silicon structured output in final testing). Image input works on DGX Spark; in 0.9.10, Mac, Windows on AMD and Linux on AMD nodes refuse image requests cleanly with an HTTP 400 error (`"images are not supported on the Metal backend"` / `"images are not supported on the HIP backend"`), with Mac image input arriving in the 0.9.11 release.
+- **Admin mode (`Ask / Work / Admin`) in `ragon web` and the desktop app.** Accounts with the `admin` role get a third top-bar switch backed by live role checks on the primary node, typed policy gates, step-up password confirmation for destructive or remote risky actions, and durable queued jobs. Pages cover the Fleet Dashboard (health cards, history charts and node tags), Nodes and Placement, Accounts and the `--admin` audit log, Model Server controls, **Sidecars and the Air-gap switch**, **Keys and TLS certificate inventory** (expiry, SANs, rotation and download), **Host checks and scrubbed Support bundles**, per-node Forgejo cards, Night Shift, Energy and Power, Storage and Backups, Labs, and Developer diagnostics.
+- **VS Code extension, Scheduled Automations, Desk work and controlled Browser.** `ragon ide install` installs the bundled `dreamference.ragon` extension into VS Code 1.96+ or compatible editors. `ragon automations` schedules recurring agent tasks with RFC 5545 `RRULE` rules under one inbox (`Night Shift` runs as the `night` kind, migrated with `ragon-admin night migrate`). `ragon desk` adds offline Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF creation and editing with visual page checks (`ragon desk check`) and snapshot undo (`ragon desk undo`), plus a plain-language Work view when you open a non-code folder. `ragon browser` adds a model-dispatched headless browser with per-origin approval and strict loopback/RFC1918 blocking. On Linux, the `amd64` desktop `.deb` now installs alongside `arm64`.
+- **Fleet monitoring and messenger notices.** The node monitor adds fleet configuration (`ragon-admin monitor`), history queries (`ragon-admin monitor history`), power and unexpected-reboot detection, model-port reachability checks, Dashboard history charts, and automatic fleet health notices to admin messenger bridges.
+
+### Platform availability and measured speeds
+
+All speed and memory figures below are **measured 6 December 2026; final figures come with the release**. Gates still completing their soak or final re-measure are marked **in final testing**:
+
+| Platform | Memory tiers | Capabilities in 0.9.10 | Measured highlights (6 December 2026) |
+| --- | --- | --- | --- |
+| **NVIDIA DGX Spark and compatible machines** | 128 GB unified | Text, structured JSON output, image input, LoRA adapters | True-fork `10K x 8` first token `0.630 s` on signed line (`0.483 s` candidate in final testing vs `0.606 s` SGLang); release-head soak in final testing |
+| **Apple silicon Mac** (M5 Max, M5 Pro) | 64 GB entry · 128 GB full | Full support; Metal `ragon-serve`, Q4 projections and Neural Engine on by default; HTTP 400 image refusal (image input in 0.9.11); structured output in final testing | **M5 Max**: `803.2 tok/s` 2K read, `2.568 s` 2K first token, `676.8 tok/s` 100K read, `103.1 tok/s` short write (`Q4`), `60.5 tok/s` 4-stream write. **M5 Pro**: `460.6 tok/s` 2K read, `4.477 s` 2K first token, `65.00 s` 32K first token (slices built at load), `63.9 tok/s` short write, `0.691 s` 4-stream first token (4-stream write in final testing) |
+| **Windows 11 on AMD Ryzen AI Max+ 395** | 64 GB entry · 128 GB full | Native HIP `ragon-serve.exe` under `ragon-node`; text and structured output (soak in final testing); HTTP 400 image refusal | `6.00 s` model load; `24.74 GiB` idle at 32K after single-session trim (`22.14 GiB` without drafter); `27.76 GiB` after 32K and `42.84 GiB` after 100K on pre-trim W2 build (`26.48 GiB` single-rep after 32K with trim; folded-head W2 and composed soak in final testing) |
+| **Linux on AMD Ryzen AI Max+ 395** (Ubuntu 24.04 LTS) | 64 GB entry (36–40 GB carve-out) · 128 GB full (64 GB carve-out) | `ragon-serve-hip` container; text and structured output (live gate in final testing); HTTP 400 image refusal | `1.95 s` warm load; `24.1 GiB` idle at 32K; `45.8 tok/s` single-stream coding decode; full-stage live gate in final testing |
+
+### Before and after you update
+
+1. **Until 20 December 2026:** the release installer (`install.sh`, `install.ps1`) installs `0.9.9.2`. Once `0.9.10` is tagged, update an existing installation with `ragon update` or re-run the installer.
+2. **Linux on AMD Ryzen AI Max nodes:** before running `install.sh --role node`, set the firmware graphics memory carve-out (`UMA Frame Buffer Size` / `Variable Graphics Memory`) to **64 GB** on a 128 GB machine or **36 to 40 GB** on a 64 GB machine (never `Auto`), ensure kernel `6.18.4+`, Ubuntu HWE `6.17.0-19+` or OEM `6.14.0-1018+`, and add your user to the `video` and `render` groups.
+3. **Night Shift schedules:** existing Night Shift tasks continue to work; run `ragon-admin night migrate` when ready to move legacy Night Shift entries into `ragon automations` as `night`-kind rules.
+4. **Admin mode access:** the **Admin** switch in `ragon web` and the desktop app appears only for accounts with the `admin` role on the primary node (`ragon-admin node user list` shows roles).
+
+### Known issues
+
+- **Image input on Mac, Windows on AMD and Linux on AMD:** in 0.9.10, Metal and HIP nodes serve text requests (and structured JSON on HIP) and refuse image attachments with an HTTP 400 error. Image input on Apple silicon arrives in the 0.9.11 release.
+- **Apple silicon speed vs Splash:** on M5 Max and M5 Pro, greedy prompt reading, single-stream short writing and four-stream writing are slower than Splash 1.7.4 today; every measured row is published in the documentation speed table (`docs/nodes/mac.md` and `docs/speed-mac.json`).
+- **Unsigned macOS and Windows desktop packages:** the macOS `.dmg` and Windows 11 installer remain unsigned in 0.9.10 (`xattr -cr /Applications/Ragon.app` on macOS; Smart App Control off on Windows 11 systems).
+
+---

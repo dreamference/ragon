@@ -129,6 +129,8 @@ nav:
       - Accounts: nodes/accounts.md
       - Away from home: nodes/remote.md
       - Monitoring: nodes/monitoring.md
+      - Apple silicon Mac: nodes/mac.md
+      - Windows on AMD Ryzen AI Max: nodes/windows.md
       - Linux on AMD Ryzen AI Max: nodes/amd-linux.md
       - Troubleshooting: nodes/troubleshooting.md
   - Reference:
