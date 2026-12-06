@@ -1,10 +1,22 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs, { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
-import { APP_SERVER_ARGS, RELEASE_PAGE, childEnvironment, findRagon, installLocations, notInstalled } from "./node";
+import {
+  APP_SERVER_ARGS,
+  INSTALL_COMMAND,
+  RELEASE_PAGE,
+  WINDOWS_INSTALL_COMMAND,
+  childEnvironment,
+  findRagon,
+  installLocations,
+  notInstalled,
+} from "./node";
 import { STRINGS } from "./strings";
 
 const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
@@ -33,9 +45,15 @@ describe("the binary finder (T3, spec 3.2)", () => {
   });
   it("4: nothing found offers the install command and the release page only", () => {
     expect(findRagon({ env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files() })).toBeNull();
-    const help = notInstalled();
-    expect(help.message).toBe("Ragon is not installed on this machine");
-    expect(help.link).toBe(RELEASE_PAGE);
+    const posix = notInstalled(undefined, "linux");
+    expect(posix.message).toBe("Ragon is not installed on this machine");
+    expect(posix.command).toBe(INSTALL_COMMAND);
+    expect(posix.command).not.toMatch(/https?:\/\//i);
+    expect(posix.link).toBe(RELEASE_PAGE);
+    const win = notInstalled(undefined, "win32");
+    expect(win.command).toBe(WINDOWS_INSTALL_COMMAND);
+    expect(win.command).not.toMatch(/https?:\/\//i);
+    expect(win.link).toBe(RELEASE_PAGE);
   });
 });
 
@@ -108,6 +126,91 @@ describe("the child", () => {
     await new Promise((r) => setTimeout(r, 350));
     expect(exits).toHaveLength(1);
     expect(proc.running).toBe(false);
+  });
+
+  function fakeChild() {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    return Object.assign(emitter, {
+      pid: 4242,
+      stdin,
+      stdout,
+      stderr,
+      kill: () => true,
+    }) as unknown as ChildProcessWithoutNullStreams & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+  }
+
+  it("delivers trailing stdout and stderr lines flushed after exit before stdio close", async () => {
+    const fake = fakeChild();
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const exits: Array<number | null> = [];
+    const proc = new ChildProcess(
+      { file: "/bin/ragon", args: [] },
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: (c) => exits.push(c) },
+      { spawn: (() => fake) as unknown as typeof import("node:child_process").spawn },
+    );
+    proc.start();
+    // Process exit fires before the OS pipe buffers flush and close.
+    fake.emit("exit", 1, null);
+    expect(exits).toEqual([1]);
+    expect(proc.running).toBe(false);
+    expect(lines).toEqual([]);
+    expect(errs).toEqual([]);
+
+    fake.stdout.write('{"jsonrpc":"2.0","method":"last"}\n{"jsonrpc":"2.0","method":"eof"}');
+    fake.stdout.end();
+    fake.stderr.write("fatal: model gate unreachable\n");
+    fake.stderr.end();
+    fake.emit("close", 1, null);
+
+    await waitFor(() => lines.length === 2 && errs.length === 1);
+    expect(lines).toEqual(['{"jsonrpc":"2.0","method":"last"}', '{"jsonrpc":"2.0","method":"eof"}']);
+    expect(errs).toEqual(["fatal: model gate unreachable"]);
+  });
+
+  it("ignores late stdout and stderr lines from a stopped or superseded child", async () => {
+    const spawned = [fakeChild(), fakeChild(), fakeChild()];
+    let index = 0;
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const proc = new ChildProcess(
+      { file: "/bin/ragon", args: [] },
+      { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: () => undefined },
+      { spawn: (() => spawned[index++]) as unknown as typeof import("node:child_process").spawn },
+    );
+
+    // Stopped child: late buffered lines after stop() are dropped.
+    proc.start();
+    proc.stop();
+    spawned[0].stdout.write('{"stale":"stopped"}\n');
+    spawned[0].stdout.end();
+    spawned[0].stderr.write("stopped-err\n");
+    spawned[0].stderr.end();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(lines).toEqual([]);
+    expect(errs).toEqual([]);
+
+    // Superseded child: once a new spawn starts, late lines from the previous child are dropped.
+    proc.start();
+    spawned[1].emit("exit", 1, null);
+    proc.start();
+    spawned[1].stdout.write('{"stale":"superseded"}\n');
+    spawned[1].stdout.end();
+    spawned[1].stderr.write("superseded-err\n");
+    spawned[1].stderr.end();
+    spawned[2].stdout.write('{"live":true}\n');
+    spawned[2].stderr.write("live-err\n");
+    await waitFor(() => lines.length === 1 && errs.length === 1);
+    expect(lines).toEqual(['{"live":true}']);
+    expect(errs).toEqual(["live-err"]);
+    proc.stop();
   });
 });
 
