@@ -558,9 +558,10 @@ QWEN38_RAGON_IMAGE: Final[str] = (
     "ghcr.io/dreamference/ragon-serve@sha256:f4391e2e189b24574e71a93db07bcefe1e96d9cce9f65adb00db8d933dc57dff"
 )
 
-# HIP build for the Strix Halo's gfx1151 GPU, pinned by its GHCR manifest digest.
+# HIP build for the Strix Halo's gfx1151 GPU (engine a394c2a94cba, integration/0.9.10), pinned by its
+# GHCR manifest digest.
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve-hip@sha256:e16ef8e9f5a8ed195df25edd4b1db8fed09807306e779d075b0b06de78dc535e"
+    "ghcr.io/dreamference/ragon-serve-hip@sha256:964ae34bfbcfc56e9ea7e39f682f3228b65f7759c8e1962d5dd40c3162c5e667"
 )
 UNPINNED_DIGEST: Final[str] = "sha256:" + "0" * 64
 
