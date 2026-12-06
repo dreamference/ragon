@@ -282,6 +282,108 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
   });
 });
 
+describe("run records may only name what Ragon created (apply, discard, diff share one check)", () => {
+  async function rig(runId: string) {
+    const root = makeTempDir("neg");
+    const codexHome = path.join(root, ".ragon");
+    const repo = path.join(root, "project");
+    fs.mkdirSync(repo, { recursive: true });
+    gitCmd(repo, ["init", "-q"]);
+    fs.writeFileSync(path.join(repo, "app.ts"), "one\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    gitCmd(repo, ["commit", "-q", "-m", "init"]);
+    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+    const call = (method: "GET" | "POST", p: string, body?: unknown) =>
+      handleAutomationsRequest({ codexHome, home: root, env, request: { method, path: p, body } });
+    await call("POST", "/api/automations", {
+      id: "fix-v", name: "Fix v", prompt: "Bump v.", status: "ACTIVE", rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [repo],
+    });
+    const save = (over: Partial<LocalRunRecord>) => {
+      const runDir = path.join(codexHome, "ragon-automations", "fix-v", "runs");
+      fs.mkdirSync(runDir, { recursive: true });
+      const rec: LocalRunRecord = {
+        run_id: runId, automation_id: "fix-v", scheduled_at_ms: 1_796_083_200_000, started_at_ms: 1_796_083_201_000,
+        ended_at_ms: 1_796_083_205_000, state: "done", machine: "box-a", thread_id: "t", worktree: null, branch: null,
+        diff_stat: "", final_message: "", findings: true, read: false, archived: false, pinned: false, ...over,
+      };
+      fs.writeFileSync(path.join(runDir, `${runId}.json`), JSON.stringify(rec), "utf8");
+    };
+    const all = async () => {
+      const base = `/api/automations/runs/${runId}`;
+      await expect(call("GET", `${base}/diff`)).rejects.toThrow(/not one Ragon created/);
+      await expect(call("POST", `${base}/apply`, {})).rejects.toThrow(/not one Ragon created/);
+      await expect(call("POST", `${base}/discard`, {})).rejects.toThrow(/not one Ragon created/);
+    };
+    return { root, codexHome, repo, call, save, all };
+  }
+
+  it("refuses an unmanaged worktree path and leaves worktree and branch alone", async () => {
+    const t = await rig("run-1");
+    const wt = path.join(t.root, "elsewhere");
+    gitCmd(t.repo, ["worktree", "add", "-q", wt, "-b", "automation/fix-v/run-1", "HEAD"]);
+    t.save({ worktree: wt, branch: "automation/fix-v/run-1" });
+    await t.all();
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(gitCmd(t.repo, ["branch", "--list", "automation/fix-v/run-1"])).not.toBe("");
+  });
+
+  it("refuses a symlinked worktree", async () => {
+    const t = await rig("run-2");
+    const real = path.join(t.root, "real");
+    gitCmd(t.repo, ["worktree", "add", "-q", real, "-b", "automation/fix-v/run-2", "HEAD"]);
+    const link = path.join(t.codexHome, "session-worktrees", "run-2");
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(real, link);
+    t.save({ worktree: link, branch: "automation/fix-v/run-2" });
+    await t.all();
+    expect(fs.existsSync(real)).toBe(true);
+  });
+
+  it("refuses a foreign branch name and keeps that branch", async () => {
+    const t = await rig("run-3");
+    gitCmd(t.repo, ["branch", "precious"]);
+    t.save({ branch: "precious" });
+    await t.all();
+    expect(gitCmd(t.repo, ["branch", "--list", "precious"])).not.toBe("");
+  });
+
+  it("snapshots a branch tip that differs from the worktree head before deleting the branch", async () => {
+    const t = await rig("run-4");
+    const wt = path.join(t.codexHome, "session-worktrees", "run-4");
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    const branch = "automation/fix-v/run-4";
+    gitCmd(t.repo, ["worktree", "add", "-q", wt, "-b", branch, "HEAD"]);
+    gitCmd(wt, ["checkout", "-q", "--detach"]);
+    fs.writeFileSync(path.join(wt, "app.ts"), "branch work\n", "utf8");
+    gitCmd(wt, ["commit", "-q", "-am", "work"]);
+    const tip = gitCmd(wt, ["rev-parse", "HEAD"]);
+    gitCmd(t.repo, ["branch", "-f", branch, tip]);
+    gitCmd(wt, ["checkout", "-q", "--detach", "HEAD~1"]);
+    t.save({ worktree: wt, branch });
+    await t.call("POST", "/api/automations/runs/run-4/discard", {});
+    expect(gitCmd(t.repo, ["rev-parse", "refs/ragon/snapshots/run-4-branch"])).toBe(tip);
+    expect(gitCmd(t.repo, ["branch", "--list", branch])).toBe("");
+  });
+
+  it("checks Night records against the task's own branch and never passes a non-hex base to git", async () => {
+    const t = await rig("run-5");
+    gitCmd(t.repo, ["branch", "night/t1"]);
+    gitCmd(t.repo, ["branch", "other"]);
+    const tasks = path.join(t.codexHome, "night", "tasks");
+    fs.mkdirSync(tasks, { recursive: true });
+    const out = path.join(t.repo, "pwned");
+    fs.writeFileSync(path.join(tasks, "t1.json"), JSON.stringify({ repo: t.repo, base: `--output=${out}`, result: { branch: "night/t1" } }), "utf8");
+    t.save({ night_task_id: "t1", branch: "other" });
+    await t.all();
+    expect(gitCmd(t.repo, ["branch", "--list", "other"])).not.toBe("");
+
+    t.save({ night_task_id: "t1", branch: "night/t1" });
+    await t.call("GET", "/api/automations/runs/run-5/diff");
+    await t.call("POST", "/api/automations/runs/run-5/apply", {}).catch(() => undefined);
+    expect(fs.existsSync(out)).toBe(false);
+  });
+});
+
 describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
   it("mints a loopback login code when web state exists and forwards /api/automations", async () => {
     const root = makeTempDir("web");

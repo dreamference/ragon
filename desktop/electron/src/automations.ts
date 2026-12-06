@@ -761,10 +761,75 @@ function nightTaskMeta(codexHome: string, record: LocalRunRecord): { repo: strin
     const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, "night", "tasks", `${record.night_task_id}.json`), "utf8")) as Record<string, unknown>;
     return {
       repo: typeof parsed.repo === "string" && parsed.repo ? parsed.repo : null,
-      base: typeof parsed.base === "string" && parsed.base ? parsed.base : null,
+      base: typeof parsed.base === "string" && OBJECT_ID_RE.test(parsed.base) ? parsed.base : null,
     };
   } catch {
     return { repo: null, base: null };
+  }
+}
+
+const OBJECT_ID_RE = /^[0-9a-f]{40,64}$/;
+
+/** A Night task's recorded `branch` (`result.branch`), or null. */
+function nightTaskBranch(codexHome: string, record: LocalRunRecord): string | null {
+  if (!record.night_task_id || !ID_RE.test(record.night_task_id)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, "night", "tasks", `${record.night_task_id}.json`), "utf8")) as { result?: { branch?: unknown } };
+    const branch = parsed.result?.branch;
+    return typeof branch === "string" && branch ? branch : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The Night base commit only when it is a full hex id that really is a commit of `repo`. */
+async function usableNightBase(repo: string, base: string | null): Promise<string | null> {
+  if (!base || !OBJECT_ID_RE.test(base)) return null;
+  return (await git(repo, ["cat-file", "-e", `${base}^{commit}`]).then(() => true, () => false)) ? base : null;
+}
+
+/**
+ * One check for apply, discard and diff: the run record only names a worktree and a branch Ragon
+ * created (`<codexHome>/session-worktrees/<run>` or `night/worktrees/<task>`; `automation/<id>/<run>`
+ * or the Night task's own branch). Anything else is a 409 and nothing is touched. `linkedOnly` also
+ * demands a registered linked (never main) worktree, for discard.
+ */
+async function validateRunPaths(codexHome: string, record: LocalRunRecord, linkedOnly: boolean): Promise<void> {
+  const refuse = (what: string): never => {
+    throw new ApiError(409, `not touched: the run's ${what} is not one Ragon created`);
+  };
+  if (record.worktree) {
+    let sub: string;
+    if (record.night_task_id) {
+      if (!ID_RE.test(record.night_task_id)) return refuse("worktree");
+      sub = path.join("night", "worktrees", record.night_task_id);
+    } else {
+      sub = path.join("session-worktrees", record.run_id);
+    }
+    const home = await userFs.realPath(codexHome).catch(() => codexHome);
+    const expected = path.join(home, sub);
+    const stat = await fsp.lstat(record.worktree).catch(() => null);
+    if (stat) {
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return refuse("worktree");
+      const real = await userFs.realPath(record.worktree).catch(() => null);
+      if (real !== expected) return refuse("worktree");
+      if (linkedOnly) {
+        const out = await git(record.worktree, ["worktree", "list", "--porcelain", "-z"]).catch(() => "");
+        const paths: string[] = [];
+        for (const field of out.split("\0")) {
+          if (field.startsWith("worktree ")) paths.push(await userFs.realPath(field.slice(9)).catch(() => field.slice(9)));
+        }
+        if (!paths.slice(1).includes(expected)) return refuse("worktree");
+      }
+    } else if (record.worktree !== expected) {
+      return refuse("worktree");
+    }
+  }
+  if (record.branch) {
+    const ok = record.night_task_id
+      ? nightTaskBranch(codexHome, record) === record.branch
+      : record.branch === `automation/${record.automation_id}/${record.run_id}`;
+    if (!ok) refuse("branch");
   }
 }
 
@@ -812,13 +877,14 @@ async function localApplyRun(codexHome: string, record: LocalRunRecord, body: un
   if (record.state === "starting" || record.state === "running" || record.state === "needs_approval") {
     throw new ApiError(409, "the run is still in progress");
   }
+  await validateRunPaths(codexHome, record, false);
   const reqCwd = body && typeof body === "object" && typeof (body as Record<string, unknown>).cwd === "string"
     ? ((body as Record<string, string>).cwd)
     : null;
   const wtExists = Boolean(record.worktree && (await userFs.isDirectory(record.worktree)));
   if (!wtExists && !record.branch) throw new ApiError(409, "the run has no worktree or branch to apply");
   const into = await resolveTargetRoot(codexHome, record, reqCwd);
-  const { base: nightBase } = nightTaskMeta(codexHome, record);
+  const nightBase = await usableNightBase(into, nightTaskMeta(codexHome, record).base);
 
   let patch = "";
   let label = record.branch || record.run_id;
@@ -855,6 +921,7 @@ async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promi
   if (record.pinned) {
     throw new ApiError(409, "pinned runs keep their worktrees; unpin the run first");
   }
+  await validateRunPaths(codexHome, record, true);
   const wtExists = Boolean(record.worktree && (await userFs.isDirectory(record.worktree)));
   if (!wtExists && !record.branch && !record.worktree) {
     return { discarded: false, snapshot: null, snapshot_ref: null, run: record };
@@ -882,6 +949,13 @@ async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promi
       snapshotSha = wtHead;
     }
     if (!repoRoot) throw new ApiError(500, "not discarded: could not locate main repository to remove worktree");
+    if (record.branch) {
+      const tip = await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${record.branch}`]).then((t) => t.trim(), () => "");
+      if (tip && tip !== wtHead) {
+        await git(repoRoot, ["update-ref", `${snapshotRef}-branch`, tip]);
+        snapshotSha = snapshotSha ?? tip;
+      }
+    }
     try {
       await git(repoRoot, ["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", record.worktree]);
     } catch {
@@ -897,7 +971,15 @@ async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promi
   }
 
   if (repoRoot && record.branch) {
-    await git(repoRoot, ["branch", "-D", record.branch]).catch(() => {});
+    await git(repoRoot, ["worktree", "prune"]).catch(() => {});
+    const deleted = await git(repoRoot, ["branch", "-D", "--", record.branch]).then(() => true, () => false);
+    const stillThere = await git(repoRoot, ["rev-parse", "--verify", "--quiet", `refs/heads/${record.branch}`]).then(() => true, () => false);
+    if (!deleted && stillThere) {
+      const kept = record.branch;
+      record.worktree = null;
+      await saveLocalRun(codexHome, record);
+      throw new ApiError(500, `not discarded: could not delete branch \`${kept}\`; it is kept on the run`);
+    }
   }
 
   record.worktree = null;
@@ -914,9 +996,10 @@ async function localDiscardRun(codexHome: string, record: LocalRunRecord): Promi
 async function localRunDiff(codexHome: string, runId: string): Promise<unknown> {
   const record = findLocalRun(codexHome, runId);
   if (!record) throw new ApiError(404, `not found: ${runId}`);
+  await validateRunPaths(codexHome, record, false);
   const roots = await candidateRoots(codexHome, record);
   const repoRoot = roots[0] ?? null;
-  const { base: nightBase } = nightTaskMeta(codexHome, record);
+  const nightBase = repoRoot ? await usableNightBase(repoRoot, nightTaskMeta(codexHome, record).base) : null;
   let diffText: string | null = null;
 
   if (record.worktree && (await userFs.isDirectory(record.worktree))) {
