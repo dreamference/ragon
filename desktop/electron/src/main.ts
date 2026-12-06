@@ -22,7 +22,7 @@ import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassem
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
 import { auditPreview, linkTarget, type WorkTarget } from "./args";
-import { AutomationReportPoller, handleAutomationsRequest, unreadAutomationInboxCount } from "./automations";
+import { AutomationReportPoller, handleAutomationsRequest, scheduledTrayUnreadCount } from "./automations";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
@@ -42,7 +42,7 @@ import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightSta
 import { applyTask, taskNote } from "./night";
 import { accountState, signOut } from "./account";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
-import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
+import { ARCHIVE, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
@@ -362,9 +362,7 @@ export async function main(options: MainOptions): Promise<void> {
       if (!home) {
         nightCount = 0;
       } else {
-        const nightDir = path.join(home, "night");
-        const nightTaskIds = new Set(readTasks(nightDir).map((task) => task.id));
-        nightCount = nightUnread(nightDir, prefs.read()) + unreadAutomationInboxCount(home, nightTaskIds);
+        nightCount = scheduledTrayUnreadCount(home, prefs.read());
       }
     } catch {
       nightCount = 0;
@@ -730,7 +728,7 @@ export async function main(options: MainOptions): Promise<void> {
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
-        return nightStatus(app.getPath("home"));
+        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined);
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");

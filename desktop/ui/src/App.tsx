@@ -73,6 +73,7 @@ import { SubagentsPanel } from "./SubagentsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import {
+  mergeNightTasksIntoRuns,
   resolveAutomationPermissions,
   unreadInboxCount,
   type AutomationRun,
@@ -377,7 +378,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [scheduledCreateOpen, setScheduledCreateOpen] = useState(false);
   const [activeAutomationRun, setActiveAutomationRun] = useState<{ run: AutomationRun; automation: AutomationView | null } | null>(null);
   const [automationsUnseen, setAutomationsUnseen] = useState(0);
-  const nightTaskIdsRef = useRef<Set<string>>(new Set());
+  const nightTasksRef = useRef<bridge.NightTask[]>([]);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -805,7 +806,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready" || !prefsIn || bridge.host() !== "electron" || POPOUT) return;
     const look = () => bridge.night.list().then((answer) => {
       const current = prefsRef.current;
-      nightTaskIdsRef.current = new Set(answer.tasks.map((task) => task.id));
+      nightTasksRef.current = answer.tasks;
       setNightUnseen(unreadRuns(answer.tasks, current.nightSeen, current.nightRead ?? []));
       const pruned = prunedNight(current, answer.tasks.map((task) => task.id), Date.now());
       if (pruned) updatePrefsRef.current(pruned);
@@ -820,12 +821,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const lookAutomations = () =>
       bridge.automations
         .runs({ archived: false })
-        .then((res) => setAutomationsUnseen(unreadInboxCount(res.runs, nightTaskIdsRef.current)))
+        .then((res) => {
+          const current = prefsRef.current;
+          const merged = mergeNightTasksIntoRuns(res.runs, nightTasksRef.current, current.nightSeen, current.nightRead ?? []);
+          setAutomationsUnseen(unreadInboxCount(merged));
+        })
         .catch(() => {});
     void lookAutomations();
     const every = setInterval(lookAutomations, 60_000);
     return () => clearInterval(every);
-  }, [state.server]);
+  }, [state.server, prefs.nightSeen, prefs.nightRead]);
 
   const openAutomationRunInWork = useCallback(
     (run: AutomationRun, automation: AutomationView | null) => {
@@ -3232,12 +3237,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     pinned: new Set(prefs.pinnedThreads),
     isAsk: (thread) => isAskThread(thread, askRoot),
   });
-  const scheduledUnreadTotal = nightUnseen + automationsUnseen;
+  const scheduledUnreadTotal = bridge.automations.available() ? automationsUnseen : nightUnseen;
   const markAllRead = () => {
     // Every unread mark, and Night Shift's + Automations' finished tasks counted as seen now.
-    updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
+    updatePrefs({ unreadThreads: [], ...(scheduledUnreadTotal || nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
     setNightUnseen(0);
-    if (automationsUnseen && bridge.automations.available()) {
+    if (scheduledUnreadTotal && bridge.automations.available()) {
       void bridge.automations
         .runs({ archived: false })
         .then((res) => Promise.all(res.runs.filter((r) => !r.read).map((r) => bridge.automations.setRead(r.run_id, true))))
@@ -3652,7 +3657,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 if (bridge.automations.available()) {
                   void bridge.automations
                     .runs({ archived: false })
-                    .then((res) => setAutomationsUnseen(unreadInboxCount(res.runs, nightTaskIdsRef.current)))
+                    .then((res) => {
+                      const current = prefsRef.current;
+                      setAutomationsUnseen(unreadInboxCount(mergeNightTasksIntoRuns(res.runs, nightTasksRef.current, current.nightSeen, current.nightRead ?? [])));
+                    })
                     .catch(() => {});
                 }
               }}
@@ -3937,7 +3945,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
           onOpenThread={(threadId) => { showView("work"); void openThread(threadId); }}
           onOpenAutomationRun={openAutomationRunInWork}
-          onAutomationRunsChanged={(runs) => setAutomationsUnseen(unreadInboxCount(runs, nightTaskIdsRef.current))}
+          onAutomationRunsChanged={(runs) => setAutomationsUnseen(unreadInboxCount(runs))}
           openCreate={scheduledCreateOpen}
           resolvePermissionsForCwd={resolvePermissionsForCwd}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
