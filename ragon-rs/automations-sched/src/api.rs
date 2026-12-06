@@ -645,8 +645,75 @@ impl Api {
         let Ok(raw) = std::fs::read_to_string(path) else { return (None, None) };
         let Ok(parsed) = serde_json::from_str::<Value>(&raw) else { return (None, None) };
         let repo = parsed.get("repo").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
-        let base = parsed.get("base").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let base = parsed.get("base").and_then(Value::as_str).filter(|s| is_object_id(s)).map(str::to_owned);
         (repo, base)
+    }
+
+    /// The branch the Night task recorded for itself (`result.branch`), if the record is a Night one.
+    fn night_task_branch(&self, record: &RunRecord) -> Option<String> {
+        let task_id = record.night_task_id.as_deref()?;
+        validate_automation_id(task_id).ok()?;
+        let path = self.store.codex_home().join("night/tasks").join(format!("{task_id}.json"));
+        let parsed = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
+        parsed.get("result")?.get("branch")?.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+    }
+
+    /// One check shared by apply, discard and diff: a run record only names a worktree and a branch
+    /// that Ragon itself made (`<codex_home>/session-worktrees/<run>` or `night/worktrees/<task>`,
+    /// `automation/<id>/<run>` or the Night task's own branch). Anything else is a 409 and nothing is
+    /// touched. `linked_only` also demands a registered linked (never main) worktree, for discard.
+    fn validate_run_paths(&self, record: &RunRecord, linked_only: bool) -> Result<(), ApiResponse> {
+        let refuse = |what: &str| Err(error(409, format!("not touched: the run's {what} is not one Ragon created")));
+        if let Some(raw) = record.worktree.as_deref() {
+            let sub = match record.night_task_id.as_deref() {
+                Some(task) if validate_automation_id(task).is_ok() => PathBuf::from("night/worktrees").join(task),
+                Some(_) => return refuse("worktree"),
+                None => PathBuf::from("session-worktrees").join(&record.run_id),
+            };
+            let home = self.store.codex_home();
+            let expected = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()).join(sub);
+            let wt = Path::new(raw);
+            match std::fs::symlink_metadata(wt) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return refuse("worktree");
+                    }
+                    if std::fs::canonicalize(wt).ok().as_deref() != Some(expected.as_path()) {
+                        return refuse("worktree");
+                    }
+                    if linked_only {
+                        let linked = ragon_safegit::output(wt, &["worktree", "list", "--porcelain", "-z"]).ok().is_some_and(|out| {
+                            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                            let paths: Vec<PathBuf> = text
+                                .split('\0')
+                                .filter_map(|f| f.strip_prefix("worktree "))
+                                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p)))
+                                .collect();
+                            paths.iter().skip(1).any(|p| *p == expected)
+                        });
+                        if !linked {
+                            return refuse("worktree");
+                        }
+                    }
+                }
+                Err(_) => {
+                    if wt != expected.as_path() {
+                        return refuse("worktree");
+                    }
+                }
+            }
+        }
+        if let Some(branch) = record.branch.as_deref() {
+            let ok = if record.night_task_id.is_some() {
+                self.night_task_branch(record).as_deref() == Some(branch)
+            } else {
+                branch == format!("automation/{}/{}", record.automation_id, record.run_id)
+            };
+            if !ok {
+                return refuse("branch");
+            }
+        }
+        Ok(())
     }
 
     fn candidate_roots(&self, record: &RunRecord) -> Vec<PathBuf> {
@@ -725,6 +792,9 @@ impl Api {
     fn apply_run(&self, record: &RunRecord, body: &[u8]) -> ApiResponse {
         if matches!(record.state, RunState::Starting | RunState::Running | RunState::NeedsApproval) {
             return error(409, "the run is still in progress");
+        }
+        if let Err(refused) = self.validate_run_paths(record, false) {
+            return refused;
         }
         let requested_cwd = if body.is_empty() {
             None
@@ -831,6 +901,9 @@ impl Api {
         if record.pinned {
             return error(409, "pinned runs keep their worktrees; unpin the run first");
         }
+        if let Err(refused) = self.validate_run_paths(&record, true) {
+            return refused;
+        }
         let wt_path = record.worktree.as_deref().map(PathBuf::from);
         let wt_exists = wt_path.as_deref().is_some_and(Path::is_dir);
         if !wt_exists && record.branch.is_none() && record.worktree.is_none() {
@@ -852,6 +925,7 @@ impl Api {
                 Ok(found) => found,
                 Err(msg) => return error(500, format!("not discarded: could not snapshot worktree ({msg})")),
             };
+            let wt_head_for_branch = wt_head.clone();
             if tree != head_tree {
                 let msg = format!("Ragon snapshot of {}", record.run_id);
                 let commit = match git_commit_tree(wt, &tree, &wt_head, &msg) {
@@ -875,6 +949,18 @@ impl Api {
             let Some(root) = repo_root.as_deref() else {
                 return error(500, "not discarded: could not locate main repository to remove worktree");
             };
+            if let Some(branch) = record.branch.as_deref()
+                && let Ok(tip) = git_trimmed(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])
+                && tip != wt_head_for_branch
+            {
+                let tip_ref = format!("{snapshot_ref_name}-branch");
+                if let Err(err) = git_trimmed(root, &["update-ref", &tip_ref, &tip]) {
+                    return error(500, format!("not discarded: could not snapshot branch ({err})"));
+                }
+                if snapshot_sha.is_none() {
+                    snapshot_sha = Some(tip);
+                }
+            }
             let wt_str = wt.to_string_lossy();
             let removed = git_long(root, &["-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", &wt_str])
                 .ok()
@@ -898,7 +984,13 @@ impl Api {
         }
 
         if let (Some(root), Some(branch)) = (repo_root.as_deref(), record.branch.as_deref()) {
-            let _ = git_long(root, &["branch", "-D", branch]);
+            let _ = git_long(root, &["worktree", "prune"]);
+            let deleted = git_long(root, &["branch", "-D", "--", branch]).is_ok_and(|o| o.status.success());
+            if !deleted && git_ok(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]) {
+                record.worktree = None;
+                let _ = self.store.save_run(&record);
+                return error(500, format!("not discarded: could not delete branch `{branch}`; it is kept on the run"));
+            }
         }
 
         record.worktree = None;
@@ -926,6 +1018,9 @@ impl Api {
             Ok(record) => record,
             Err(err) => return from_store(&err),
         };
+        if let Err(refused) = self.validate_run_paths(&record, false) {
+            return refused;
+        }
         let (_, night_base) = self.night_task_meta(&record);
         let roots = self.candidate_roots(&record);
         let repo_root = roots.first().cloned();
@@ -1270,4 +1365,9 @@ fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, Str
         stdout: out.join().unwrap_or_default(),
         stderr: err.join().unwrap_or_default(),
     })
+}
+
+/// A full object id (SHA-1 or SHA-256), never anything that git could read as an option.
+fn is_object_id(s: &str) -> bool {
+    (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
