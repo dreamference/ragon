@@ -4,7 +4,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, Uri } from "../test/mocks/vscode";
+import { FakeWebview, FakeWebviewView, registered, reset, Uri, workspace } from "../test/mocks/vscode";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -710,4 +710,27 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ext-"));
+  const saved = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    workspace.workspaceFolders = [{ uri: { fsPath: "/w" } }];
+    const before = subscriptions.length;
+    activate(context);
+    const added = subscriptions.slice(before);
+    expect(added.length).toBeGreaterThan(0);
+    const sock = path.join(home, "ipc", "ipc.sock");
+    for (let i = 0; i < 50 && !fs.existsSync(sock); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(fs.existsSync(sock)).toBe(true);
+    for (const d of added) (d as { dispose(): void }).dispose(); // includes the socket's disposable
+    await new Promise((r) => setTimeout(r, 50));
+    expect(fs.existsSync(sock)).toBe(false);
+  } finally {
+    if (saved === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = saved;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
