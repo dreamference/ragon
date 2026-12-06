@@ -225,15 +225,27 @@ export interface Listed extends ManagedWorktree {
   modified: number;
 }
 
+/**
+ * The field lists of `git worktree list --porcelain`, one per worktree. `-z` (Git 2.36) keeps a path
+ * with a newline whole; Apple's Git 2.32 on macOS 12 rejects it ("unknown switch `z'"), so there the
+ * line form is read: the same fields, split on newlines (a path holding a newline is not listed).
+ */
+async function worktreeRecords(sourceRoot: string): Promise<string[][]> {
+  try {
+    return (await git(sourceRoot, ["worktree", "list", "--porcelain", "-z"])).split("\0\0").map((record) => record.split("\0").filter(Boolean));
+  } catch (error) {
+    if (!/unknown switch/.test((error as Error).message)) throw error;
+  }
+  return (await git(sourceRoot, ["worktree", "list", "--porcelain"])).split("\n\n").map((record) => record.split("\n").filter(Boolean));
+}
+
 /** The source repository's managed worktrees under `worktreeRoot` (the crate's `list`). */
 export async function list(sourceCwd: string, worktreeRoot: string): Promise<Listed[]> {
   const sourceRoot = await top(sourceCwd);
   // Compared as the file system has them: git lists long names, and the root may be an 8.3 short name on Windows.
   const rootDir = await userFs.resolvedPath(checkWorktreeRoot(worktreeRoot));
-  const text = await git(sourceRoot, ["worktree", "list", "--porcelain", "-z"]);
   const found: Listed[] = [];
-  for (const record of text.split("\0\0")) {
-    const fields = record.split("\0").filter(Boolean);
+  for (const fields of await worktreeRecords(sourceRoot)) {
     const listed = fields.find((field) => field.startsWith("worktree "))?.slice(9);
     if (!listed || !(await userFs.exists(listed))) continue;
     const checkout = await userFs.realPath(listed);
