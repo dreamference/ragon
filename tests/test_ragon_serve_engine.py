@@ -662,6 +662,9 @@ def test_the_hip_recipe_maps_the_build_paths_away_and_sets_no_runpath():
         "-DCMAKE_SKIP_RPATH=ON",
         '-DCMAKE_HIP_FLAGS="$MAPS"',
         '-DCMAKE_CXX_FLAGS="$MAPS"',
+        # Structured output on AMD too: the same grammar library and neutral XGrammar as the GB10 image.
+        "-DRAGON_GRAMMAR=ON",
+        '-DRAGON_XGRAMMAR_PREFIX="$XGRAMMAR"',
     ):
         assert flag_ in configure.group(0)
     assert 'MAPS="-ffile-prefix-map=$WORK/src=/build -ffile-prefix-map=$ROCM=/opt/rocm"' in script
