@@ -454,4 +454,52 @@ describe("the transport (a loopback server with its own certificate)", () => {
   it.skipIf(!openssl)("shows the page a plain sentence when nothing listens, never the address", async () => {
     await expect(pinnedHttps({ method: "GET", url: "https://127.0.0.1:1/x", ca: CA, headers, body: null })).rejects.toThrow(/^The primary did not answer\.$/);
   });
+
+  it("forwards vetted admin/bundleDownload binary archives and refuses malformed bundleDownload messages", async () => {
+    const seen: AdminRequest[] = [];
+    const gzipPayload = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xaa, 0xbb, 0xcc, 0xdd]);
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => {
+        seen.push(request);
+        return {
+          status: 200,
+          body: gzipPayload.toString("latin1"),
+          bodyBytes: new Uint8Array(gzipPayload),
+          headers: {
+            "content-type": "application/gzip",
+            "content-disposition": 'attachment; filename="ragon-support-primary-0123456789abcdef.tar.gz"',
+          },
+        };
+      },
+      async () => CA,
+    );
+
+    for (const bad of [
+      { type: "admin/bundleDownload", node: NODE, job: "not-a-job-id" },
+      { type: "admin/bundleDownload", node: "../escape", job: "0123456789abcdef" },
+      { type: "admin/bundleDownload", node: NODE, job: "0123456789abcdef", extra: true },
+    ]) {
+      await expect(forwarder.forward(bad)).rejects.toThrow(AdminRefusal);
+    }
+    expect(seen).toHaveLength(0);
+
+    const ok = await forwarder.forward({
+      type: "admin/bundleDownload",
+      node: NODE,
+      job: "0123456789abcdef",
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].method).toBe("POST");
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/jobs/0123456789abcdef/download");
+    expect(seen[0].body).toBe(JSON.stringify({ node: NODE }));
+    expect(ok).toEqual({
+      status: 200,
+      body: {
+        ok: true,
+        fileName: "ragon-support-primary-0123456789abcdef.tar.gz",
+        bytesBase64: gzipPayload.toString("base64"),
+      },
+    });
+  });
 });

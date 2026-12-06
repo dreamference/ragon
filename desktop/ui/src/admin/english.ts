@@ -75,4 +75,6 @@ export const en = {
   quietToHelp: "End of the UTC quiet-hours window as HH:MM. Equal start and end clears the schedule.",
   forgeStatus: "Forge status",
   forgeStorage: "Forge storage",
+  hostCheck: "Check this node",
+  supportBundle: "Make a support bundle",
 };

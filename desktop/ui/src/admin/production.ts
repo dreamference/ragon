@@ -11,6 +11,12 @@ import {
   parseSourceCapability,
   type SourceCapability,
 } from "./pages/developer/developer";
+import {
+  hostActions,
+  parseBundleJobStatus,
+  type BundleJobStatus,
+  type DownloadedBundle,
+} from "./pages/host/host";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 type ObjectValue = Record<string, unknown>;
@@ -26,7 +32,7 @@ function object(value: unknown): ObjectValue {
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
@@ -36,6 +42,52 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
   });
   const body: unknown = reply.headers.get("content-type")?.includes("application/json") ? await reply.json() : null;
   return { status: reply.status, body };
+}
+
+const JOB_ID_RE = /^[0-9a-f]{16}$/;
+const SAFE_BUNDLE_NAME_RE = /^[A-Za-z0-9._-]{1,128}\.tar\.gz$/;
+
+function parseDispositionName(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const match = /filename="?([A-Za-z0-9._-]+\.tar\.gz)"?/i.exec(disposition);
+  return match && SAFE_BUNDLE_NAME_RE.test(match[1]) ? match[1] : fallback;
+}
+
+function decodeBase64Bytes(encoded: string): Uint8Array {
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+async function webDownloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
+  if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
+  const token = localStorage.getItem("ragon.account.token");
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/gzip, application/octet-stream",
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const reply = await fetch(`/api/admin/jobs/${encodeURIComponent(jobId)}/download`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ node }),
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (reply.status !== 200) throw new Error(en.failed);
+  const contentType = reply.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/gzip") && !contentType.includes("application/octet-stream")) {
+    throw new Error(en.failed);
+  }
+  const bytes = new Uint8Array(await reply.arrayBuffer());
+  if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) throw new Error(en.failed);
+  const fallback = `ragon-support-${node.replace(/[^A-Za-z0-9._-]/g, "_")}-${jobId}.tar.gz`;
+  const fileName = parseDispositionName(reply.headers.get("content-disposition"), fallback);
+  return { fileName, bytes };
 }
 
 function successful({ status, body }: Answer): ObjectValue {
@@ -185,6 +237,8 @@ const forgeActions: Action[] = [
 function allowsOnce(request: Request): boolean {
   if (
     isDeveloperActionId(request.action) ||
+    request.action === "diag.bundle" ||
+    request.action.startsWith("host.") ||
     request.action.startsWith("backup.") ||
     request.action.startsWith("node.group.") ||
     (request.action.startsWith("forge.") && request.action !== "forge.password")
@@ -207,7 +261,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions].filter(action =>
+  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
@@ -337,6 +391,28 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       if (!job) return;
       void send({ type: "admin/cancel", job: id, nonce: nonce() }).then(successful)
         .then(body => { if (body.ok === true) job.state = "cancelled"; }).catch(() => {});
+    },
+    async jobStatus(id: string): Promise<BundleJobStatus | null> {
+      if (!JOB_ID_RE.test(id)) throw new Error(en.failed);
+      const body = successful(await send({ type: "admin/job", job: id }));
+      return parseBundleJobStatus(body.job);
+    },
+    async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
+      known(node);
+      if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
+      if (send === webAdminMessage) {
+        return webDownloadBundle(node, jobId);
+      }
+      const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));
+      if (body.ok !== true || typeof body.bytesBase64 !== "string") throw new Error(en.failed);
+      const bytes = decodeBase64Bytes(body.bytesBase64);
+      if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) throw new Error(en.failed);
+      const fallback = `ragon-support-${node.replace(/[^A-Za-z0-9._-]/g, "_")}-${jobId}.tar.gz`;
+      const fileName =
+        typeof body.fileName === "string" && SAFE_BUNDLE_NAME_RE.test(body.fileName)
+          ? body.fileName
+          : fallback;
+      return { fileName, bytes };
     },
   };
 }

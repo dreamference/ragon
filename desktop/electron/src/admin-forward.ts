@@ -26,11 +26,14 @@ export interface AdminRequest {
   ca: string;
   headers: Record<string, string>;
   body: string | null;
+  maxBytes?: number;
 }
 
 export interface AdminReply {
   status: number;
   body: string;
+  bodyBytes?: Uint8Array;
+  headers?: Record<string, string>;
 }
 
 export type AdminTransport = (request: AdminRequest) => Promise<AdminReply>;
@@ -57,6 +60,7 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
 
 export const ADMIN_ORIGIN = "app://-";
 export const ADMIN_REPLY_MAX = 4 * 1024 * 1024;
+export const ADMIN_BUNDLE_MAX = 16 * 1024 * 1024;
 export const ADMIN_TIMEOUT_MS = 30_000;
 
 /** HTTPS to the primary: the certificate must chain to the pinned CA and carry the dialled name, checked before one byte is written. */
@@ -102,16 +106,29 @@ export const pinnedHttps: AdminTransport = (request) =>
         (response) => {
           const parts: Buffer[] = [];
           let size = 0;
+          const replyCap = request.maxBytes ?? ADMIN_REPLY_MAX;
           response.on("data", (chunk: Buffer) => {
             size += chunk.length;
-            if (size > ADMIN_REPLY_MAX) {
+            if (size > replyCap) {
               socket.destroy();
               fail(ADMIN_TEXT["admin.tooLarge"]);
               return;
             }
             parts.push(chunk);
           });
-          response.on("end", () => finish(() => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8") })));
+          response.on("end", () => finish(() => {
+            const combined = Buffer.concat(parts);
+            const responseHeaders: Record<string, string> = {};
+            for (const [key, val] of Object.entries(response.headers)) {
+              if (typeof val === "string") responseHeaders[key.toLowerCase()] = val;
+              else if (Array.isArray(val) && val.length > 0) responseHeaders[key.toLowerCase()] = val.join(", ");
+            }
+            resolve({
+              status: response.statusCode ?? 0,
+              body: combined.toString("utf8"),
+              ...(request.maxBytes !== undefined ? { bodyBytes: new Uint8Array(combined), headers: responseHeaders } : {}),
+            });
+          }));
           // A reset after the headers never ends the body: settle on every way it can stop.
           response.on("aborted", () => fail(ADMIN_TEXT["admin.unreachable"]));
           response.on("error", () => fail(ADMIN_TEXT["admin.unreachable"]));
@@ -141,6 +158,14 @@ export class AdminForwarder {
     if (!this.sameSession(target)) {
       this.lists.clear();
       this.session = target;
+    }
+    if (
+      typeof message === "object" &&
+      message !== null &&
+      !Array.isArray(message) &&
+      (message as Record<string, unknown>).type === "admin/bundleDownload"
+    ) {
+      return this.forwardBundleDownload(message as Record<string, unknown>, target);
     }
     let vetted;
     try {
@@ -195,6 +220,81 @@ export class AdminForwarder {
 
   private sameSession(target: AdminTarget | null, other = this.session): boolean {
     return target?.nodeId === other?.nodeId && target?.url === other?.url && target?.token === other?.token;
+  }
+
+  private async forwardBundleDownload(
+    raw: Record<string, unknown>,
+    target: AdminTarget | null,
+  ): Promise<AdminAnswer> {
+    const keys = Object.keys(raw).sort();
+    let job: string;
+    let node: string;
+    try {
+      if (keys.length !== 3 || keys[0] !== "job" || keys[1] !== "node" || keys[2] !== "type") {
+        throw new AdminRefusal("unknown bundleDownload fields");
+      }
+      const vettedJob = vetAdminMessage({ type: "admin/job", job: raw.job });
+      const vettedNode = vetAdminMessage({ type: "admin/jobs", node: raw.node, state: "ended" });
+      job = String(vettedJob.job);
+      node = String(vettedNode.node);
+    } catch (error) {
+      if (error instanceof AdminRefusal) {
+        throw new AdminRefusal(`${ADMIN_TEXT["admin.refused"]} (${error.message})`);
+      }
+      throw error;
+    }
+    if (!target) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    if (!/^https:\/\//i.test(target.url)) throw new Error(ADMIN_TEXT["admin.plainHttp"]);
+    const ca = await this.caOf(target.nodeId);
+    if (!ca) throw new Error(ADMIN_TEXT["admin.badPin"]);
+    const base = new URL(target.url);
+    base.pathname = `/api/admin/jobs/${encodeURIComponent(job)}/download`;
+    base.search = "";
+    base.hash = "";
+    const body = JSON.stringify({ node });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${target.token}`,
+      Origin: ADMIN_ORIGIN,
+      Accept: "application/gzip, application/json",
+      "Content-Type": "application/json",
+      "Content-Length": String(Buffer.byteLength(body)),
+    };
+    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    const reply = await this.transport({
+      method: "POST",
+      url: base.toString(),
+      ca,
+      headers,
+      body,
+      maxBytes: ADMIN_BUNDLE_MAX,
+    });
+    if (!this.sameSession(await this.target(), target)) throw new Error(ADMIN_TEXT["admin.notConnected"]);
+    if (reply.status === 200) {
+      const bytes = reply.bodyBytes ?? Buffer.from(reply.body, "latin1");
+      if (bytes.byteLength < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+        throw new Error(ADMIN_TEXT["admin.notJson"]);
+      }
+      const disp = reply.headers?.["content-disposition"] ?? "";
+      const match = /filename="?([A-Za-z0-9._-]{1,128}\.tar\.gz)"?/i.exec(disp);
+      const fileName = match ? match[1] : `ragon-support-${node}-${job}.tar.gz`;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          fileName,
+          bytesBase64: Buffer.from(bytes).toString("base64"),
+        },
+      };
+    }
+    let parsed: unknown = null;
+    if (reply.body.length > 0) {
+      try {
+        parsed = JSON.parse(reply.body);
+      } catch {
+        throw new Error(ADMIN_TEXT["admin.notJson"]);
+      }
+    }
+    return { status: reply.status, body: parsed };
   }
 
   private remember(nodeId: string, list: string, answer: unknown): void {

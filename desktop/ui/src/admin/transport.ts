@@ -12,6 +12,15 @@ import {
   registerDeveloperHelp,
   type SourceCapability,
 } from "./pages/developer/developer";
+import {
+  hostActions,
+  MANUAL_INSTALL_COMMAND,
+  MANUAL_REMOVE_COMMAND,
+  registerHostHelp,
+  type BundleJobStatus,
+  type DownloadedBundle,
+  type HostCheckItem,
+} from "./pages/host/host";
 import { mockLabs, type LabsSource } from "./pages/labs/labsSource";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
@@ -80,6 +89,8 @@ export interface AdminTransport {
   sourceCapability?(node: string): SourceCapability | null;
   watchSourceCapability?(listener: () => void): () => void;
   probeSourceCapability?(node: string): Promise<SourceCapability | null>;
+  jobStatus?(id: string): Promise<BundleJobStatus | null>;
+  downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -100,6 +111,7 @@ helpEn.actionHelp["forge.storage"] ??= forgeText.storageHelp;
 helpEn.actionHelp["forge.on"] ??= forgeText.onHelp;
 helpEn.actionHelp["forge.off"] ??= forgeText.offHelp;
 registerDeveloperHelp(helpEn);
+registerHostHelp(helpEn);
 
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -136,6 +148,7 @@ const actions: Action[] = [
   { id: "forge.off", area: "forge", label: forgeText.turnOff, risk: "risky", inputs: {},
     effect: forgeText.turnOffEffect, command: () => "ragon-admin forge off" },
   ...developerActions,
+  ...hostActions,
 ];
 
 const sampleSeries = (seed: number) => Array.from({ length: 12 }, (_, idx) => ({
@@ -175,6 +188,18 @@ export interface MockDeveloperNode {
   sweImages?: string[];
 }
 
+export interface MockHostNode {
+  helperInstalled?: boolean;
+  platformRefusal?: string;
+  bundleFails?: boolean;
+  checks?: HostCheckItem[];
+}
+
+const SAMPLE_GZIP_BUNDLE = new Uint8Array([
+  0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00,
+]);
+
 // One in-memory primary per signed-in shell. No IPC, HTTP, storage or process execution.
 // `overlay` stands in for the primary's own arrival-interface check: a risky action then needs step-up too.
 export function mockPrimary(options: {
@@ -182,6 +207,7 @@ export function mockPrimary(options: {
   energy?: Record<string, MockEnergyNode>;
   forge?: Record<string, MockForgeNode>;
   developer?: Record<string, MockDeveloperNode>;
+  host?: Record<string, MockHostNode>;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
@@ -284,6 +310,63 @@ export function mockPrimary(options: {
       budgetGb: 10,
       warnings: [],
       backup: forgeStatusFields(nodeId).backup,
+    };
+  };
+  const hostState = new Map(nodes.map(node => {
+    const cfg = options.host?.[node.id];
+    const isPrimary = node.id === nodes[0].id;
+    const helperInstalled = cfg?.helperInstalled ?? isPrimary;
+    const defaultChecks: HostCheckItem[] = cfg?.checks
+      ? cfg.checks.map(item => ({ ...item, fix: item.fix ? { ...item.fix, verbs: [...item.fix.verbs], commands: [...item.fix.commands] } : null }))
+      : [
+          {
+            id: "swap",
+            title: "Swap space",
+            name: "raise swap to 64 GB",
+            state: "fail",
+            explanation: "Swap is 16.0 GB; with too little, the kernel stalls instead of shedding cold pages.",
+            fix: helperInstalled
+              ? { kind: "action", action: "host.setup", verbs: ["swap"], manual: "ragon-admin host setup", commands: [] }
+              : { kind: "manual", action: "host.root-helper.install", verbs: ["swap"], manual: MANUAL_INSTALL_COMMAND, commands: [] },
+          },
+          {
+            id: "earlyoom",
+            title: "Out-of-memory guard (earlyoom)",
+            name: "Out-of-memory guard (earlyoom)",
+            state: "ok",
+            explanation: "earlyoom is armed with host-safety memory thresholds.",
+            fix: null,
+          },
+        ];
+    return [node.id, {
+      helperInstalled,
+      platformRefusal: cfg?.platformRefusal,
+      bundleFails: cfg?.bundleFails === true,
+      checks: defaultChecks,
+    }];
+  }));
+  const bundleJobs = new Map<string, BundleJobStatus>();
+  const hostHelperFields = (nodeId: string): Record<string, unknown> => {
+    const state = hostState.get(nodeId)!;
+    return {
+      node: nodeId,
+      installed: state.helperInstalled,
+      safe: state.helperInstalled,
+      current: state.helperInstalled,
+      works: state.helperInstalled,
+      path: "/usr/local/sbin/ragon-node-root",
+      verbs: state.helperInstalled ? ["probe", "sysstat", "earlyoom", "swap", "sysctl", "docker-group", "bubblewrap", "bwrap-profile"] : [],
+      manualInstall: MANUAL_INSTALL_COMMAND,
+      manualRemove: MANUAL_REMOVE_COMMAND,
+    };
+  };
+  const hostCheckFields = (nodeId: string): Record<string, unknown> => {
+    const state = hostState.get(nodeId)!;
+    return {
+      node: nodeId,
+      ok: !state.checks.some(item => item.state === "fail"),
+      checks: state.checks,
+      rootHelper: hostHelperFields(nodeId),
     };
   };
   return {
@@ -436,6 +519,64 @@ export function mockPrimary(options: {
         jobs.push(job);
         return { summary: en.started, job: job.id };
       }
+      if (action.id === "host.check" || action.id === "host.root-helper.status" || action.id === "host.root-helper.install" || action.id === "host.root-helper.remove" || action.id === "host.setup" || action.id === "diag.bundle") {
+        const host = hostState.get(request.node)!;
+        if (host.platformRefusal && action.id !== "diag.bundle") {
+          return { ok: false, greyed: true, summary: host.platformRefusal };
+        }
+        if (action.id === "host.check") {
+          const fields = hostCheckFields(request.node);
+          const count = host.checks.filter(item => item.state !== "ok").length;
+          return {
+            ok: true,
+            summary: count === 0 ? "All host checks passed." : `${count} host check(s) need attention.`,
+            fields,
+          };
+        }
+        if (action.id === "host.root-helper.status") {
+          return { ok: true, summary: action.label, fields: hostHelperFields(request.node) };
+        }
+        if (action.id === "host.root-helper.install") {
+          return { ok: true, summary: MANUAL_INSTALL_COMMAND, fields: { manual: MANUAL_INSTALL_COMMAND, command: MANUAL_INSTALL_COMMAND } };
+        }
+        if (action.id === "host.root-helper.remove") {
+          return { ok: true, summary: MANUAL_REMOVE_COMMAND, fields: { manual: MANUAL_REMOVE_COMMAND, command: MANUAL_REMOVE_COMMAND } };
+        }
+        if (action.id === "host.setup") {
+          if (host.helperInstalled) {
+            host.checks = host.checks.map(item =>
+              item.fix?.action === "host.setup"
+                ? { ...item, state: "ok" as const, explanation: `${item.title} is configured.`, fix: null }
+                : item,
+            );
+          }
+          const job: Job = {
+            id: (++sequence).toString(16).padStart(16, "0"),
+            node: request.node,
+            label: action.id,
+            state: "running",
+            log: [`Running host.setup on ${request.node}`],
+          };
+          jobs.push(job);
+          return { summary: en.started, job: job.id };
+        }
+        if (action.id === "diag.bundle") {
+          if (request.inputs.node !== request.node) throw new Error(en.failed);
+          const id = (++sequence).toString(16).padStart(16, "0");
+          const job: Job = { id, node: request.node, label: action.id, state: "running", log: [] };
+          jobs.push(job);
+          const fileName = `ragon-support-${request.node}-${id}.tar.gz`;
+          bundleJobs.set(id, {
+            id,
+            node: request.node,
+            state: host.bundleFails ? "failed" : "done",
+            fileName: host.bundleFails ? null : fileName,
+            byteSize: host.bundleFails ? null : SAMPLE_GZIP_BUNDLE.byteLength,
+            downloadOnly: true,
+          });
+          return { summary: en.started, job: id };
+        }
+      }
       if (isDeveloperActionId(action.id)) {
         const devCfg = options.developer?.[request.node];
         if (devCfg?.airgapped && NETWORK_DEVELOPER_ACTIONS.has(action.id)) {
@@ -515,6 +656,8 @@ export function mockPrimary(options: {
       if (action === "labs.list") return { switches: await nodeLabs.list() };
       if (action === "forge.status") return forgeStatusFields(node);
       if (action === "forge.storage") return forgeStorageFields(node);
+      if (action === "host.check") return hostCheckFields(node);
+      if (action === "host.root-helper.status") return hostHelperFields(node);
       const source = mockAudit();
       const from = typeof args.from === "string" ? args.from : "";
       const to = typeof args.to === "string" ? args.to : "";
@@ -522,5 +665,15 @@ export function mockPrimary(options: {
       return source.search({ result: "any", ...args, from, to } as AuditQuery);
     },
     cancel(id) { const job = jobs.find(item => item.id === id); if (job) job.state = "cancelled"; },
+    async jobStatus(id) {
+      return bundleJobs.get(id) ?? null;
+    },
+    async downloadBundle(node, jobId) {
+      const status = bundleJobs.get(jobId);
+      if (!status || status.node !== node || status.state !== "done" || !status.fileName) {
+        throw new Error(en.failed);
+      }
+      return { fileName: status.fileName, bytes: new Uint8Array(SAMPLE_GZIP_BUNDLE) };
+    },
   };
 }

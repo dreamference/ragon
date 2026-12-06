@@ -1416,3 +1416,394 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+function syntheticHostAdmin() {
+  let jobCounter = 0;
+  let primarySwapFixed = false;
+  let overlayStepUp = false;
+  const jobs = [];
+  const bundleArchive = Buffer.from([
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+    0x0b, 0xc9, 0xc8, 0x2c, 0x56, 0x00, 0xa2, 0x44, 0x85, 0x92,
+    0xd4, 0xe2, 0x12, 0x00, 0x26, 0x38, 0xeb, 0x56, 0x0d, 0x00,
+    0x00, 0x00,
+  ]);
+  const bundleRecords = new Map();
+
+  const checksFor = nodeId => {
+    const helperReady = nodeId === PRIMARY;
+    const checks = [
+      primarySwapFixed && nodeId === PRIMARY
+        ? {
+            id: "swap",
+            title: "Swap space",
+            name: "Swap space",
+            state: "ok",
+            explanation: "Swap space meets the 64 GB floor.",
+            fix: null,
+          }
+        : {
+            id: "swap",
+            title: "Swap space",
+            name: "raise swap to 64 GB",
+            state: "fail",
+            explanation: "Swap is 16.0 GB; with too little, the kernel stalls instead of shedding cold pages.",
+            fix: helperReady
+              ? { kind: "action", action: "host.setup", verbs: ["swap"], manual: "ragon-admin host setup", commands: [] }
+              : { kind: "manual", action: "host.root-helper.install", verbs: ["swap"], manual: "sudo ragon-admin host root-helper install", commands: [] },
+          },
+      {
+        id: "wifi_power_save",
+        title: "Wi-Fi multicast power saving",
+        name: "turn off Wi-Fi power saving",
+        state: "warn",
+        explanation: "Wi-Fi power saving drops mDNS multicast queries on the LAN.",
+        fix: {
+          kind: "manual",
+          action: null,
+          verbs: [],
+          manual: "ragon-admin host setup",
+          commands: ["sudo iw dev wlan0 set power_save off"],
+        },
+      },
+      {
+        id: "earlyoom",
+        title: "Out-of-memory guard (earlyoom)",
+        name: "Out-of-memory guard (earlyoom)",
+        state: "ok",
+        explanation: "earlyoom is armed with host-safety memory thresholds.",
+        fix: null,
+      },
+    ];
+    return {
+      node: nodeId,
+      ok: !checks.some(item => item.state === "fail"),
+      checks,
+      rootHelper: {
+        node: nodeId,
+        installed: helperReady,
+        safe: helperReady,
+        current: helperReady,
+        works: helperReady,
+        path: "/usr/local/sbin/ragon-node-root",
+        verbs: helperReady ? ["probe", "sysstat", "earlyoom", "swap", "sysctl"] : [],
+        manualInstall: "sudo ragon-admin host root-helper install",
+        manualRemove: "sudo ragon-admin host root-helper remove",
+      },
+    };
+  };
+
+  const downloadFor = (jobId, requestedNode, caller = "ana") => {
+    const rec = bundleRecords.get(jobId);
+    if (!rec) return { status: 404, body: { error: "No such job." } };
+    if (rec.owner !== caller) {
+      return { status: 403, body: { ok: false, refused: "unowned_job", error: "Only the requesting admin may download this support bundle." } };
+    }
+    if (requestedNode && requestedNode !== rec.node) {
+      return { status: 409, body: { ok: false, refused: "wrong_node", error: "This bundle belongs to another node." } };
+    }
+    return {
+      status: 200,
+      fileName: rec.fileName,
+      bytes: bundleArchive,
+    };
+  };
+
+  const answer = message => {
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({
+          primary: PRIMARY,
+          nodes: [
+            { id: PRIMARY, name: "Primary", state: "online" },
+            { id: MEMBER, name: "Member", state: "online" },
+            { id: MAC_MEMBER, name: "MacMember", state: "online" },
+          ],
+        });
+      case "admin/catalogue":
+        return ok({
+          actions: {
+            "dashboard.summary": { risk: "read" },
+            "host.check": { risk: "read" },
+            "host.setup": { risk: "risky", long: true, root: "helper" },
+            "host.root-helper.status": { risk: "read" },
+            "host.root-helper.install": { risk: "read", root: "manual", noKey: true },
+            "host.root-helper.remove": { risk: "read", root: "manual", noKey: true },
+            "diag.bundle": { risk: "read", long: true },
+          },
+        });
+      case "admin/pick":
+        if (message.list === "node.list") return ok({ items: [PRIMARY, MEMBER, MAC_MEMBER] });
+        return ok({ items: [] });
+      case "admin/stepUp":
+        assert.equal(message.action, "host.setup");
+        assert.equal(message.password, "sample-host-proof");
+        return ok({ token: `host-step:${message.node}:${message.inputsHash}` });
+      case "admin/job": {
+        const rec = bundleRecords.get(message.job);
+        if (!rec) return { status: 404, body: { error: "No such job." } };
+        return ok({
+          job: {
+            id: rec.id,
+            node: rec.node,
+            action: "diag.bundle",
+            state: "done",
+            result: {
+              ok: true,
+              summary: "Support bundle ready for download.",
+              fields: {
+                node: rec.node,
+                fileName: rec.fileName,
+                byteSize: bundleArchive.byteLength,
+                downloadOnly: true,
+              },
+            },
+          },
+        });
+      }
+      case "admin/bundleDownload": {
+        const dl = downloadFor(message.job, message.node, message.caller ?? "ana");
+        if (dl.status !== 200) return dl;
+        return ok({
+          ok: true,
+          fileName: dl.fileName,
+          bytesBase64: dl.bytes.toString("base64"),
+        });
+      }
+      case "admin/run": {
+        if (message.action === "dashboard.summary") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: { ok: true, fields: { nodeId: message.node, up: true, version: "0.9.10", hasSource: false } },
+          });
+        }
+        if (message.node === MAC_MEMBER && message.action.startsWith("host.")) {
+          return ok({
+            ok: false,
+            result: {
+              ok: false,
+              greyed: true,
+              reason: "This node runs macOS; this action needs Linux for now.",
+            },
+          });
+        }
+        if (message.action === "host.check") {
+          const fields = checksFor(message.node);
+          const attention = fields.checks.filter(item => item.state !== "ok").length;
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: attention === 0 ? "All host checks passed." : `${attention} host check(s) need attention.`,
+              fields,
+            },
+          });
+        }
+        if (message.action === "host.root-helper.status") {
+          return ok({ ok: true, risk: "read", result: { ok: true, fields: checksFor(message.node).rootHelper } });
+        }
+        if (message.action === "host.root-helper.install") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: "sudo ragon-admin host root-helper install",
+              fields: { manual: "sudo ragon-admin host root-helper install" },
+            },
+          });
+        }
+        if (message.action === "host.root-helper.remove") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: "sudo ragon-admin host root-helper remove",
+              fields: { manual: "sudo ragon-admin host root-helper remove" },
+            },
+          });
+        }
+        if (message.action === "host.setup") {
+          if (overlayStepUp && !message.stepUp) {
+            return { status: 428, body: { stepUp: "required", risk: "risky" } };
+          }
+          if (message.node === PRIMARY) primarySwapFixed = true;
+          const jobId = String(++jobCounter).padStart(16, "0");
+          jobs.push({ id: jobId, node: message.node, action: "host.setup" });
+          return { status: 202, body: { ok: true, job: jobId, risk: "risky" } };
+        }
+        if (message.action === "diag.bundle") {
+          if (message.inputs?.node !== message.node) {
+            return { status: 400, body: { ok: false, refused: "wrong_node", error: "Wrong node." } };
+          }
+          const jobId = String(++jobCounter).padStart(16, "0");
+          const label = message.node === PRIMARY ? "primary" : "member";
+          const fileName = `ragon-support-${label}-${jobId}.tar.gz`;
+          bundleRecords.set(jobId, { id: jobId, node: message.node, owner: "ana", fileName });
+          jobs.push({ id: jobId, node: message.node, action: "diag.bundle" });
+          return { status: 202, body: { ok: true, job: jobId, risk: "read" } };
+        }
+        throw new Error(`Unexpected action ${message.action}`);
+      }
+      default:
+        throw new Error(`Unexpected admin message ${message.type}`);
+    }
+  };
+
+  return {
+    answer,
+    downloadFor,
+    jobs,
+    setOverlayStepUp(next) { overlayStepUp = next; },
+  };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`T15 Host health checks, confirm/step-up fix flow, manual root-helper, and download-only support bundle in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticHostAdmin();
+    fixture.setOverlayStepUp(true);
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerHostAdmin", fixture.answer);
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          const dlMatch = /^\/api\/admin\/jobs\/([0-9a-f]{16})\/download$/.exec(url.pathname);
+          if (dlMatch) {
+            const payload = request.postDataJSON() ?? {};
+            const dl = fixture.downloadFor(dlMatch[1], payload.node, payload.caller ?? "ana");
+            if (dl.status !== 200) return route.fulfill({ status: dl.status, json: dl.body });
+            return route.fulfill({
+              status: 200,
+              headers: {
+                "content-type": "application/gzip",
+                "content-disposition": `attachment; filename="${dl.fileName}"`,
+                "cache-control": "no-store",
+              },
+              body: dl.bytes,
+            });
+          }
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(hostName => {
+        window.ragonWindowType = hostName;
+        window.savedDownloads = [];
+        const origClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function patchedClick() {
+          if (this.download) {
+            window.savedDownloads.push({ name: this.download, href: this.href });
+            return;
+          }
+          return origClick.call(this);
+        };
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (hostName === "web" && message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+            return;
+          }
+          if (message.type === "account/state") {
+            return {
+              reachable: true, accounts: true, signedIn: true, user: "ana",
+              role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+            };
+          }
+          if (hostName === "electron" && message.type.startsWith("admin/")) return window.answerHostAdmin(message);
+          throw new Error(`Unexpected host message ${message.type}`);
+        } };
+      }, host);
+
+      await page.goto(`${origin}/`);
+      const button = name => page.getByRole("button", { name, exact: true });
+      const nav = page.getByRole("navigation", { name: "Areas" });
+      const dialog = page.getByRole("dialog");
+      const target = page.getByLabel("Target node");
+
+      await button("Admin").click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await nav.getByRole("button", { name: "Host", exact: true }).click();
+      await page.getByRole("heading", { name: "Host on Primary", exact: true }).waitFor();
+
+      // RQ-22.1 & RQ-11.2: Problems appear on top with plain explanation and Fix button.
+      await page.getByRole("heading", { name: "Problems to fix", exact: true }).waitFor();
+      await page.locator(".admin-host-problems").getByText(/Swap is 16\.0 GB/).waitFor();
+      await page.getByText("Installed and verified").waitFor();
+
+      // Fix button opens Confirmation dialog, handles 428 step-up password, starts host.setup job, and refreshes checks.
+      await page.getByRole("button", { name: "Fix Swap space", exact: true }).click();
+      await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
+      await dialog.getByLabel("Enter a sample password").fill("sample-host-proof");
+      await dialog.getByRole("button", { name: "Fix automated checks on Primary" }).click();
+      await dialog.getByRole("heading", { name: "host.setup on Primary" }).waitFor();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await page.getByText("Swap space meets the 64 GB floor.").waitFor();
+
+      // Root-helper manual commands display exact terminal commands with zero system password prompt.
+      await button("Show install command").click();
+      await page.getByText("sudo ragon-admin host root-helper install").waitFor();
+      await button("Show remove command").click();
+      await page.getByText("sudo ragon-admin host root-helper remove").waitFor();
+
+      // RQ-22.2: Make a support bundle runs job and downloads scrubbed archive on the admin's machine only.
+      await button("Make a support bundle").click();
+      await page.getByText(/Support bundle ready: ragon-support-primary-/).waitFor();
+      await button("Download support bundle").click();
+      await page.getByText(/Saved ragon-support-primary-.* to this machine\./).waitFor();
+      const saved = await page.evaluate(() => window.savedDownloads);
+      assert.equal(saved.length, 1);
+      assert.match(saved[0].name, /^ragon-support-primary-[0-9a-f]{16}\.tar\.gz$/);
+
+      // Wrong-node and unowned-job download requests fail closed.
+      const bundleJobId = fixture.jobs.find(item => item.action === "diag.bundle").id;
+      const wrongNodeStatus = await page.evaluate(async ({ hostName, memberId, jobId }) => {
+        if (hostName === "electron") {
+          const reply = await window.electronBridge.sendMessageFromView({
+            type: "admin/bundleDownload",
+            node: memberId,
+            job: jobId,
+          });
+          return reply.status;
+        }
+        const reply = await fetch(`/api/admin/jobs/${jobId}/download`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ node: memberId }),
+        });
+        return reply.status;
+      }, { hostName: host, memberId: MEMBER, jobId: bundleJobId });
+      assert.equal(wrongNodeStatus, 409);
+
+      // Switching to Member without root helper shows manual install step instead of automated Fix.
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Host on Member", exact: true }).waitFor();
+      await page.getByText("Not active on this node").waitFor();
+      await page.getByRole("button", { name: "Show manual step Swap space", exact: true }).click();
+      await page.getByText("sudo ragon-admin host root-helper install").waitFor();
+
+      // Switching to non-Linux MacMember greys Linux host checks cleanly.
+      await target.selectOption(MAC_MEMBER);
+      await page.getByRole("heading", { name: "Host on MacMember", exact: true }).waitFor();
+      await page.getByText("This node runs macOS; this action needs Linux for now.").waitFor();
+      assert.equal(await button("Check this node").isDisabled(), true);
+    } finally {
+      await page.close();
+    }
+  });
+}

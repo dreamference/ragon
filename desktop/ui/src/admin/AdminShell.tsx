@@ -11,6 +11,8 @@ import { AccountsPage } from "./pages/accounts/AccountsPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
 import { ForgePage } from "./pages/forge/ForgePage";
+import { HostPage } from "./pages/host/HostPage";
+import { saveBundleFile } from "./pages/host/host";
 import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
@@ -42,11 +44,11 @@ function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
 
 export function AdminPage({
   area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
-  developerEnabled = false, onDeveloperChange,
+  saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
 }: {
   area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
-  developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
+  saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
@@ -68,6 +70,9 @@ export function AdminPage({
     : area === "forge" ? actions.some(action => action.id === "forge.status")
       && actions.some(action => action.id === "forge.storage")
       ? <ForgePage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>
+    : area === "host" ? actions.some(action => action.id === "host.check" || action.id === "diag.bundle")
+      ? <HostPage key={node.id} {...{ node, session, transport, openJob, openArea }} saveBundle={saveBundle} />
+      : <p>{en.unavailable}</p>
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
     : area === "settings" ? (nodeHasSource

@@ -74,6 +74,13 @@ describe("T15 shared renderer", () => {
           expect(enabledHtml).toContain("Show command");
           continue;
         }
+        if (area === "host") {
+          expect(html).toContain(`<h2>Health checks · ${node.name}</h2>`);
+          expect(html).toContain("Check this node");
+          expect(html).toContain("Make a support bundle");
+          expect(html).toContain("Show command");
+          continue;
+        }
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
         for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
@@ -342,5 +349,29 @@ describe("A55 Developer mount in AdminShell", () => {
     );
     expect(memberOn).not.toContain(">Developer</button>");
     expect(memberOn).toContain("Dashboard on Member");
+  });
+});
+
+describe("A44 Host mount in AdminPage", () => {
+  it("mounts HostPage when host.check or diag.bundle is catalogued and preserves earlier mounts", async () => {
+    const transport = mockPrimary();
+    const hostHtml = render(h(AdminPage, {
+      area: "host", node: transport.nodes[0], session: admin, transport, openJob: noop,
+    }));
+    expect(hostHtml).toContain("Host on Primary");
+    expect(hostHtml).toContain("Check this node");
+    expect(hostHtml).toContain("Make a support bundle");
+    expect(hostHtml).toContain("Root helper");
+
+    const withoutHost = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online" }] } };
+      }
+      return { status: 200, body: { actions: { "dashboard.summary": { risk: "read" } } } };
+    }, true);
+    const fallback = render(h(AdminPage, {
+      area: "host", node: withoutHost.nodes[0], session: admin, transport: withoutHost, openJob: noop,
+    }));
+    expect(fallback).toContain("This node offers no actions in this area.");
   });
 });
