@@ -61,7 +61,6 @@ RAGON_BIN_REL: Final[str] = "dreamference/ragon/bin"
 
 MAX_EMBEDDED_REDACT_DEPTH: Final[int] = 3
 MAX_CAP_UNESCAPE_PASSES: Final[int] = 6
-MAX_CONTAINER_CONT_LINES: Final[int] = 64
 MIN_LITERAL_SECRET_LEN: Final[int] = 4
 MAX_LOG_WALK_DEPTH: Final[int] = 3
 PRIVATE_MODE: Final[int] = 0o600
@@ -1148,17 +1147,13 @@ class SupportBundle:
         end_idx = start_idx + 1
         if depth == 0 and triple is None and cls._is_already_redacted_rhs(rhs):
             return end_idx, line, 0
-        limit_idx = min(len(lines), start_idx + 1 + MAX_CONTAINER_CONT_LINES)
-        while end_idx < limit_idx and (depth > 0 or triple is not None):
+        while end_idx < len(lines) and (depth > 0 or triple is not None):
             cont_body = lines[end_idx].rstrip("\r\n")
             depth, triple, _ = cls._advance_delim_state(
                 cont_body, depth, triple, stop_on_zero=False
             )
             ending = lines[end_idx][len(cont_body) :]
             end_idx += 1
-        if (depth > 0 or triple is not None) and limit_idx < len(lines):
-            orig_ending = line[len(body) :] or NEWLINE_CHAR
-            return start_idx + 1, f'{prefix}"{SECRET_MARKER}"{orig_ending}', 1
         return end_idx, f'{prefix}"{SECRET_MARKER}"{ending or NEWLINE_CHAR}', 1
 
     @classmethod
@@ -1361,10 +1356,8 @@ class SupportBundle:
         depth: int,
     ) -> tuple[int, str, str, int]:
         cur_depth, cur_triple = delim_state
-        start_cont = idx
-        limit_idx = min(len(lines), start_cont + MAX_CONTAINER_CONT_LINES)
         last_ending = ""
-        while idx < limit_idx and (cur_depth > 0 or cur_triple is not None):
+        while idx < len(lines) and (cur_depth > 0 or cur_triple is not None):
             line = lines[idx]
             last_ending = line[len(line.rstrip("\r\n")) :]
             body = line[: len(line) - len(last_ending)]
@@ -1384,8 +1377,6 @@ class SupportBundle:
                     depth=depth,
                 )
                 return idx, scrubbed_rem, last_ending, rem_count
-        if (cur_depth > 0 or cur_triple is not None) and limit_idx < len(lines):
-            return start_cont, "", "", 0
         return idx, "", last_ending, 0
 
     @classmethod

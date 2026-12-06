@@ -1040,7 +1040,7 @@ def test_t37_table_driven_s1_s2_o3_r1_r2_r3_n1_n2(
 
 
 def test_t37_b1_b2_and_recommended_hardening_build_and_privacy(tmp_path: Path) -> None:
-    """B1/B2 and A2-A5: quoted log JSON, nested AOT/mixed TOML, deep inputs, key privacy, and caps."""
+    """B1/B2 and A2/A3/A5: quoted log JSON, nested AOT/mixed TOML, deep inputs, and key privacy."""
     node_home = tmp_path / "node-home"
     cfg_dir = node_home / ".config" / "dreamference"
     state_logs = node_home / ".local" / "state" / "dreamference" / "logs"
@@ -1077,7 +1077,7 @@ def test_t37_b1_b2_and_recommended_hardening_build_and_privacy(tmp_path: Path) -
         deep_txt = deep_body.read().decode("utf-8")
 
     assert "https://m" in toml_txt
-    assert "diag_after_unbalanced_ok=1" in w_txt
+    assert "diag_after_unbalanced_ok=1" not in w_txt
     assert deep_txt == "[secret]\n"
     for secret in (
         "SampleB2BuildMirrorTok",
@@ -1107,3 +1107,87 @@ def test_t37_b1_b2_and_recommended_hardening_build_and_privacy(tmp_path: Path) -
     )
     for ident in ("spark-1", "192.0.2.9", "/home/user", "oper1"):
         assert ident not in a3_toml and ident not in a3_json
+
+
+def _make_70_token_block(prefix: str) -> tuple[str, tuple[str, ...]]:
+    tokens = tuple(f"{prefix}_{idx:02d}" for idx in range(70))
+    lines = "\n".join(f'  "{tok}",' for tok in tokens)
+    return f"admin_tokens = [\n{lines}\n]\n", tokens
+
+
+def test_t37_b3_long_secret_containers_scrubbed_in_log_toml_leaf_and_json_leaf(
+    tmp_path: Path,
+) -> None:
+    """B3: 70-line secret containers scrub completely in `.log`, TOML multi-line leaves, and `.json`."""
+    node_home = tmp_path / "node-home"
+    cfg_dir = node_home / ".config" / "dreamference"
+    state_logs = node_home / ".local" / "state" / "dreamference" / "logs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    state_logs.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "node-id").write_text(f"{NODE_A}\n", encoding="utf-8")
+
+    log_block, log_tokens = _make_70_token_block("SampleB3LogArr70Tok")
+    toml_leaf_block, toml_leaf_tokens = _make_70_token_block("SampleB3TomlLeaf70Tok")
+    json_leaf_block, json_leaf_tokens = _make_70_token_block("SampleB3JsonLeaf70Tok")
+    obj_tokens = tuple(f"SampleB3CredObj70Tok_{idx:02d}" for idx in range(70))
+    triple_tokens = tuple(f"SampleB3Triple70Tok_{idx:02d}" for idx in range(70))
+    paren_tokens = tuple(f"SampleB3Paren70Tok_{idx:02d}" for idx in range(70))
+    sec_tbl_tokens = tuple(f"SampleB3TomlSec70Tok_{idx:02d}" for idx in range(70))
+
+    (cfg_dir / "config.toml").write_text(
+        f'note = """\n{toml_leaf_block}"""\n',
+        encoding="utf-8",
+    )
+    (state_logs / "long-leaf.json").write_text(
+        json.dumps({"msg": json_leaf_block}) + "\n",
+        encoding="utf-8",
+    )
+    nonsecret_70_lines = (
+        "{\n"
+        + "".join(f'  "field_{idx:02d}": "safe_nonsecret_70_marker",\n' for idx in range(70))
+        + '  "token":\n    "SampleB3NonSecretMapTok"\n'
+        + "}\n"
+    )
+    (state_logs / "long.log").write_text(
+        nonsecret_70_lines
+        + log_block
+        + '"credentials": {\n'
+        + "".join(f'  "v_{i:02d}": "{tok}",\n' for i, tok in enumerate(obj_tokens))
+        + "}\n"
+        + 'private_key = """\n'
+        + "".join(f"{tok}\n" for tok in triple_tokens)
+        + '"""\n'
+        + "password = (\n"
+        + "".join(f'  "{tok}",\n' for tok in paren_tokens)
+        + ")\n"
+        + "[auth]\ntokens = [\n"
+        + "".join(f'  "{tok}",\n' for tok in sec_tbl_tokens)
+        + "]\n",
+        encoding="utf-8",
+    )
+
+    bundle_out = tmp_path / "out" / "b3.tar.gz"
+    SupportBundle.build_for_job(bundle_out, expected_node=NODE_A, home=node_home)
+    SupportBundle.verify_archive(bundle_out)
+
+    parts: list[str] = []
+    with tarfile.open(bundle_out, mode="r:gz") as archive:
+        for member in archive.getmembers():
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            parts.append(extracted.read().decode("utf-8"))
+    joined = "\n".join(parts)
+
+    assert "safe_nonsecret_70_marker" in joined
+    assert "SampleB3NonSecretMapTok" not in joined
+    for token_group in (
+        log_tokens,
+        toml_leaf_tokens,
+        json_leaf_tokens,
+        obj_tokens,
+        triple_tokens,
+        paren_tokens,
+        sec_tbl_tokens,
+    ):
+        for tok in token_group:
+            assert tok not in joined
