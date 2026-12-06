@@ -47,6 +47,8 @@ pub struct Agent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Home,
+    /// Ragon's own skills, written under `$CODEX_HOME` (`builtin`).
+    Builtin,
     /// In the repository being worked in, and only when the user trusts it (spec §8.5).
     Repository,
 }
@@ -105,6 +107,15 @@ pub const AGENTS: &[Agent] = &[
         product: "Hermes Agent",
         remove_hint: "hermes skills uninstall <name>",
         scope: Scope::Home,
+    },
+    // Ragon's own desk skills come last among the linked sources: a skill of the same name from
+    // anywhere else shadows them (desk-work spec §3.2).
+    Agent {
+        id: "ragon",
+        folder: crate::builtin::FOLDER,
+        product: "Ragon's built-in skills",
+        remove_hint: "it ships with ragon; ragon skill disable <name> switches it off",
+        scope: Scope::Builtin,
     },
 ];
 
@@ -249,6 +260,8 @@ pub struct Plan {
     pub limit: Option<usize>,
     /// The repository being worked in, when it has a `.claude/skills` or `.gemini/skills`.
     pub repository: Option<Repository>,
+    /// Where Ragon's built-in skills are written (`$CODEX_HOME/builtin-skills`).
+    pub builtin_folder: PathBuf,
 }
 
 /// A repository with skill folders of other agents', and whether they may be linked.
@@ -277,6 +290,7 @@ impl Plan {
                 agent: agent.id.to_string(),
                 source: match agent.scope {
                     Scope::Home => Source::Folder(home.join(agent.folder)),
+                    Scope::Builtin => Source::Folder(self.builtin_folder.clone()),
                     Scope::Repository => Source::AnyRepository(agent.folder),
                 },
                 links: self
@@ -307,7 +321,7 @@ impl Plan {
     /// spec §5 is added to the prompt only then.
     pub fn offers_foreign_skill(&self) -> bool {
         self.offered().any(|entry| match (&entry.skill.origin, &entry.skill.record) {
-            (Origin::Linked(_), _) => true,
+            (Origin::Linked(agent), _) => agent.scope != Scope::Builtin,
             (Origin::Installed, Some(record)) => record.source != "adopted" && !record.source.starts_with("openai/"),
             _ => false,
         })
@@ -488,6 +502,7 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
     for agent in AGENTS {
         match agent.scope {
             Scope::Home => add(skill_dirs(&machine.home.join(agent.folder), FOREIGN_SCAN_DEPTH), Origin::Linked(agent)),
+            Scope::Builtin => add(skill_dirs(&crate::builtin::folder(&machine.codex_home), 1), Origin::Linked(agent)),
             // An untrusted repository's skills are not even read: the plan shows the folder as
             // waiting for trust, not its skills.
             Scope::Repository if repository.as_ref().is_some_and(|repository| repository.trusted) => {
@@ -564,7 +579,7 @@ pub fn plan(machine: &Machine, settings: &Settings) -> Plan {
             }
         }
     }
-    Plan { entries, limit, repository }
+    Plan { entries, limit, repository, builtin_folder: crate::builtin::folder(&machine.codex_home) }
 }
 
 #[cfg(test)]
@@ -1015,5 +1030,91 @@ mod tests {
         let plan = plan(&fixture.machine(), &Settings::default());
         let offered: Vec<&str> = plan.offered().map(|entry| entry.skill.name.as_str()).collect();
         assert_eq!(offered, vec!["real"]);
+    }
+
+    fn with_builtin(name: &str) -> Fixture {
+        let fixture = Fixture::new(name);
+        crate::builtin::materialise(&fixture.codex_home).unwrap();
+        fixture
+    }
+
+    fn status_of(plan: &Plan, name: &str, origin: &str) -> Status {
+        plan.entries
+            .iter()
+            .find(|entry| entry.skill.name == name && entry.skill.origin.label() == origin)
+            .map(|entry| entry.status.clone())
+            .unwrap_or_else(|| panic!("no {name} from {origin}"))
+    }
+
+    #[test]
+    fn ragons_own_skills_are_linked_as_from_ragon_after_the_other_agents() {
+        let fixture = with_builtin("catalog-from-ragon");
+        fixture.skill(".claude/skills/docx", "docx", "");
+        fixture.skill(".hermes/skills/research/arxiv", "arxiv", "");
+        fixture.skill(".ragon/skills/.system/skill-creator", "skill-creator", "");
+        let plan = plan(&fixture.machine(), &Settings::default());
+        let order: Vec<(String, String)> =
+            plan.entries.iter().map(|entry| (entry.skill.name.clone(), entry.skill.origin.label())).collect();
+        let position = |name: &str| order.iter().position(|(found, _)| found == name).unwrap();
+        // After every other linked source, before the bundled skills.
+        assert!(position("arxiv") < position("doc"));
+        assert!(position("pdf") < position("skill-creator"));
+        let sets = plan.link_sets(&fixture.home);
+        let ragon = sets.iter().find(|set| set.agent == "ragon").unwrap();
+        assert_eq!(ragon.links.keys().cloned().collect::<Vec<_>>(), vec!["doc", "pdf", "slides", "spreadsheet"]);
+        assert_eq!(ragon.links["doc"], crate::builtin::folder(&fixture.codex_home).join("doc"));
+        // Ragon's own skills are not "written for another agent": no glossary because of them.
+        let only_ragon = with_builtin("catalog-from-ragon-only");
+        assert!(!super::plan(&only_ragon.machine(), &Settings::default()).offers_foreign_skill());
+        assert!(plan.offers_foreign_skill());
+    }
+
+    #[test]
+    fn an_installed_or_linked_skill_of_the_same_name_shadows_ragons_own() {
+        let fixture = with_builtin("catalog-shadow-ragon");
+        fixture.skill(".ragon/skills/doc", "doc", "");
+        fixture.skill(".claude/skills/pdf", "pdf", "");
+        let plan = plan(&fixture.machine(), &Settings::default());
+        assert!(matches!(status_of(&plan, "doc", "Ragon's built-in skills"), Status::Shadowed(by) if by.starts_with("ragon (")));
+        assert!(matches!(status_of(&plan, "pdf", "Ragon's built-in skills"), Status::Shadowed(by) if by.starts_with("Claude Code (")));
+        assert_eq!(status_of(&plan, "slides", "Ragon's built-in skills"), Status::Offered);
+        let linked: Vec<String> = plan
+            .link_sets(&fixture.home)
+            .into_iter()
+            .filter(|set| set.agent == "ragon")
+            .flat_map(|set| set.links.into_keys())
+            .collect();
+        assert_eq!(linked, vec!["slides", "spreadsheet"]);
+    }
+
+    #[test]
+    fn disabling_a_ragon_desk_skill_switches_it_off() {
+        let fixture = with_builtin("catalog-disable-ragon");
+        let settings = Settings { disabled: ["doc".to_string()].into(), ..Settings::default() };
+        let plan = plan(&fixture.machine(), &settings);
+        assert_eq!(status_of(&plan, "doc", "Ragon's built-in skills"), Status::Disabled);
+        assert_eq!(status_of(&plan, "pdf", "Ragon's built-in skills"), Status::Offered);
+        let linked = plan.link_sets(&fixture.home).into_iter().find(|set| set.agent == "ragon").unwrap();
+        assert!(!linked.links.contains_key("doc"));
+    }
+
+    #[test]
+    fn ragons_four_descriptions_stay_inside_the_budget() {
+        let fixture = with_builtin("catalog-ragon-budget");
+        let plan = plan(&fixture.machine(), &Settings::default());
+        let cost: usize = plan.entries.iter().map(|entry| entry.cost).sum();
+        // Spec §3.2: about 320 tokens for the four, 6% of 5,242; leave room for longer paths.
+        assert!(cost <= 400, "{cost}");
+    }
+
+    #[test]
+    fn start_writes_and_links_from_ragon() {
+        let fixture = Fixture::new("catalog-start-ragon");
+        let started = crate::start(&fixture.machine(), false, "t1");
+        assert!(started.lines.is_empty(), "{:?}", started.lines);
+        let link = fixture.codex_home.join("skills/from-ragon/doc");
+        assert_eq!(std::fs::read_link(&link).unwrap(), crate::builtin::folder(&fixture.codex_home).join("doc"));
+        assert!(link.join("SKILL.md").is_file());
+        assert!(!started.glossary);
     }
 }

@@ -320,6 +320,8 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("ragon skill: this account has no home folder to look for skills in");
         return 1;
     };
+    // Ragon's own skills are on disk before any command looks for them (`list`, `show`, `disable`).
+    let _ = ragon_skills::builtin::materialise(&codex_home);
     let outcome = run(&machine, Request::parse(args), &GitHub::real(), ragon_airgapped::resolve_for_command().level).await;
     match outcome {
         Ok(lines) => {
