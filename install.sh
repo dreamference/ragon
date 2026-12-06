@@ -1111,9 +1111,7 @@ if [ "$ROLE" = "node" ]; then
             ;;
     esac
 
-    if [ "$PLATFORM" = "strix-halo" ]; then
-        step off "model: the model server's recipes are the GB10's; none is installed on a Strix Halo until its ragon-serve-hip image is pinned (\`ragon-admin server start\` says when one is)"
-    elif [ "$MODEL" = 1 ]; then
+    if [ "$MODEL" = 1 ]; then
         say ""
         say "⬇️  Downloading the default model (tens of GB; this is the long part) ... log: $LOG"
         if with_docker model download >> "$LOG" 2>&1; then
