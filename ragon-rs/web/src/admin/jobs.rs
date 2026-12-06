@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use axum::body::Body;
 use axum::extract::FromRequestParts;
 use axum::extract::Query;
 use axum::extract::ws::Message;
@@ -27,6 +28,7 @@ use axum::extract::ws::WebSocket;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::http::StatusCode;
 use axum::http::Uri;
+use axum::http::header;
 use axum::http::request::Parts as RequestParts;
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -60,6 +62,28 @@ pub const SOCKET_LIFE: Duration = Duration::from_secs(5 * 60);
 /// The actions that must not stop half-way (§5.3): a cancel of one of their jobs is refused here, and
 /// a job whose action cannot be read is refused too (fail closed). The catalogue carries no flag yet.
 pub const NO_CANCEL: [&str; 5] = ["forge.restore", "node.user.import", "node.migrate", "fleet.import", "backup.restore"];
+/// Maximum size of a downloadable support bundle archive (16 MiB).
+pub const BUNDLE_CAP: usize = 16 * 1024 * 1024;
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+
+/// Verified scrubbed support bundle ready for attachment-only HTTP delivery (row A44, RQ-22.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleDownload {
+    pub node: String,
+    pub file_name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Why a support bundle download was refused or could not be served.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BundleError {
+    Unavailable,
+    Missing,
+    Forbidden(&'static str),
+    WrongNode,
+    NotReady,
+    Failed,
+}
 
 /// Why the board could not answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +126,16 @@ pub trait JobBoard: Send + Sync {
     fn cancel(&self, node: &str, id: &str, by_id: &str, by_name: &str) -> Boxed<Result<Value, JobError>>;
     /// The log's lines from line `from` (zero-based).
     fn log(&self, node: &str, id: &str, from: usize) -> Boxed<Result<LogChunk, JobError>>;
+    /// Completed scrubbed support bundle for download-only delivery to the requesting admin.
+    fn bundle(
+        &self,
+        _node: Option<&str>,
+        _id: &str,
+        _caller_id: &str,
+        _caller_name: &str,
+    ) -> Boxed<Result<BundleDownload, BundleError>> {
+        Box::pin(async { Err(BundleError::Unavailable) })
+    }
 }
 
 /// The board of a primary with no job store connected.
@@ -354,7 +388,17 @@ fn bad_request(why: &str) -> Response {
 
 /// `GET jobs`: running jobs first, then the history, newest first; filtered by node and state.
 pub async fn list(server: &Arc<Server>, uri: &Uri) -> Response {
-    let Some(mut query) = query_of(uri) else { return bad_request("query") };
+    let Some(query) = query_of(uri) else { return bad_request("query") };
+    list_from_fields(server, query).await
+}
+
+/// `POST jobs`: same-origin browser read equivalent of `GET jobs`.
+pub(super) async fn list_post(server: &Arc<Server>, bytes: &[u8]) -> Response {
+    let Some(body) = parse_body(bytes) else { return bad_request("body") };
+    list_from_fields(server, body).await
+}
+
+async fn list_from_fields(server: &Arc<Server>, mut query: serde_json::Map<String, Value>) -> Response {
     // The catalogue's `state` has no `?`, but a page that names no state wants every job.
     query.entry("state").or_insert_with(|| json!("all"));
     if let Err(why) = vet(server, "admin/jobs", &query) {
@@ -418,6 +462,20 @@ async fn read_backup(
 /// `GET job`: one job's record.
 pub(super) async fn one(server: &Arc<Server>, caller: &Caller, uri: &Uri) -> Response {
     let Some(query) = query_of(uri) else { return bad_request("query") };
+    one_from_fields(server, caller, query).await
+}
+
+/// `POST job`: same-origin browser read equivalent of `GET job`.
+pub(super) async fn one_post(server: &Arc<Server>, caller: &Caller, bytes: &[u8]) -> Response {
+    let Some(body) = parse_body(bytes) else { return bad_request("body") };
+    one_from_fields(server, caller, body).await
+}
+
+async fn one_from_fields(
+    server: &Arc<Server>,
+    caller: &Caller,
+    query: serde_json::Map<String, Value>,
+) -> Response {
     if let Err(why) = vet(server, "admin/job", &query) {
         return bad_request(&why);
     }
@@ -584,4 +642,134 @@ async fn follow(mut socket: WebSocket, board: Arc<dyn JobBoard>, node: String, i
 /// Whether `rest` (the path after `/api/admin/`) is a job's log socket: its job id.
 pub fn socket_job(rest: &str) -> Option<&str> {
     rest.strip_prefix("jobs/")?.strip_suffix("/log").filter(|id| !id.contains('/'))
+}
+
+/// Whether `rest` (the path after `/api/admin/`) is a job's support-bundle download: its job id.
+pub fn download_job(rest: &str) -> Option<&str> {
+    rest.strip_prefix("jobs/")?.strip_suffix("/download").filter(|id| !id.contains('/'))
+}
+
+fn safe_bundle_name(candidate: &str, node: &str, job_id: &str) -> String {
+    let valid = candidate.len() <= 128
+        && candidate.ends_with(".tar.gz")
+        && candidate.len() > ".tar.gz".len()
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+    if valid {
+        return candidate.to_string();
+    }
+    let clean_node: String = node
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') { ch } else { '_' })
+        .take(48)
+        .collect();
+    let shown = if clean_node.is_empty() { "node" } else { clean_node.as_str() };
+    format!("ragon-support-{shown}-{job_id}.tar.gz")
+}
+
+/// `GET|POST jobs/<id>/download`: streams only a completed, scrubbed `diag.bundle` archive as an
+/// attachment to the requesting admin; never writes bundle contents to audit, logs, or JSON replies.
+pub(super) async fn download(
+    server: &Arc<Server>,
+    caller: &Caller,
+    id: &str,
+    requested_node: Option<&str>,
+) -> Response {
+    let admin = &server.admin;
+    let shown_node = requested_node.unwrap_or("-");
+    let audit_line = |node: &str, result: &str, job: Option<&str>| {
+        admin.write(
+            caller,
+            Record {
+                node,
+                action: "diag.bundle",
+                inputs: json!({}),
+                risk: "read",
+                step_up: false,
+                result: result.to_string(),
+                job,
+            },
+        );
+    };
+    if !is_job_id(id) {
+        audit_line(shown_node, "refused: bad job", None);
+        return super::failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
+    if let Some(node) = requested_node {
+        if !crate::policy::admin_node_id(node) {
+            let clipped: String = node.chars().take(80).collect();
+            audit_line(&clipped, "refused: bad node", Some(id));
+            return super::failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+        if !admin.parts().fleet.nodes().iter().any(|known| known.id == node) {
+            audit_line(node, "refused: unknown node", Some(id));
+            return super::failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+        }
+    }
+    match admin.jobs.board().bundle(requested_node, id, &caller.user_id, &caller.username).await {
+        Ok(bundle) => {
+            if requested_node.is_some_and(|wanted| wanted != bundle.node) {
+                audit_line(shown_node, "refused: wrong node", Some(id));
+                return super::answer(
+                    StatusCode::CONFLICT,
+                    json!({ "ok": false, "refused": "wrong_node", "error": "This bundle belongs to another node." }),
+                );
+            }
+            if bundle.bytes.is_empty()
+                || bundle.bytes.len() > BUNDLE_CAP
+                || !bundle.bytes.starts_with(&GZIP_MAGIC)
+            {
+                audit_line(&bundle.node, "failed", Some(id));
+                return super::failure(StatusCode::BAD_GATEWAY, text::JOB_UNREADABLE, json!({}));
+            }
+            let file_name = safe_bundle_name(&bundle.file_name, &bundle.node, id);
+            let disposition = format!("attachment; filename=\"{file_name}\"");
+            audit_line(&bundle.node, "ok", Some(id));
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/gzip")
+                .header(header::CONTENT_DISPOSITION, disposition)
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .body(Body::from(bundle.bytes))
+                .unwrap_or_else(|_| super::failure(StatusCode::BAD_GATEWAY, text::JOB_UNREADABLE, json!({})))
+        }
+        Err(BundleError::Forbidden(why)) => {
+            audit_line(shown_node, &format!("refused: {why}"), Some(id));
+            super::answer(
+                StatusCode::FORBIDDEN,
+                json!({ "ok": false, "refused": "unowned_job", "error": "Only the requesting admin may download this support bundle." }),
+            )
+        }
+        Err(BundleError::WrongNode) => {
+            audit_line(shown_node, "refused: wrong node", Some(id));
+            super::answer(
+                StatusCode::CONFLICT,
+                json!({ "ok": false, "refused": "wrong_node", "error": "This bundle belongs to another node." }),
+            )
+        }
+        Err(BundleError::NotReady) => {
+            audit_line(shown_node, "refused: not ready", Some(id));
+            super::answer(
+                StatusCode::CONFLICT,
+                json!({ "ok": false, "refused": "not_ready", "error": "The support bundle job has not finished yet." }),
+            )
+        }
+        Err(BundleError::Missing) => {
+            audit_line(shown_node, "refused: no job", Some(id));
+            super::failure(StatusCode::NOT_FOUND, text::NO_SUCH_JOB, json!({}))
+        }
+        Err(BundleError::Failed) => {
+            audit_line(shown_node, "failed", Some(id));
+            super::answer(
+                StatusCode::BAD_GATEWAY,
+                json!({ "ok": false, "refused": "failed", "error": "Support bundle collection or redaction failed." }),
+            )
+        }
+        Err(BundleError::Unavailable) => {
+            audit_line(shown_node, "failed", Some(id));
+            super::failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
+        }
+    }
 }

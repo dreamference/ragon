@@ -1654,3 +1654,32 @@ async fn developer_capability_projects_fail_closed_and_refuses_forged_source_les
     .await;
     assert_eq!(bad_pick, StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn a44_node_list_picker_and_diag_bundle_node_match() {
+    let env = env("a44-pick-bundle", true, &[]).await;
+
+    let (pick_status, pick_body) = send(&env, &Spec::get(&format!("pick?node={N1}&list=node.list"))).await;
+    assert_eq!(pick_status, StatusCode::OK, "{pick_body}");
+    assert_eq!(json_of(&pick_body)["items"], json!([N1, N2]));
+
+    let (post_pick, post_pick_body) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N1, "list": "node.list" })),
+    )
+    .await;
+    assert_eq!(post_pick, StatusCode::OK, "{post_pick_body}");
+    assert_eq!(json_of(&post_pick_body)["items"], json!([N1, N2]));
+
+    // Mismatched diag.bundle target node fails closed before reaching the runner.
+    let before = runs(&env);
+    let (wrong_status, wrong_body) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "diag.bundle", json!({ "node": N2 }), 99)),
+    )
+    .await;
+    assert_eq!(wrong_status, StatusCode::BAD_REQUEST, "{wrong_body}");
+    assert_eq!(json_of(&wrong_body)["refused"], json!("wrong_node"));
+    assert_eq!(runs(&env), before);
+    assert_eq!(last_audit(&env)["result"], "refused: wrong node");
+}

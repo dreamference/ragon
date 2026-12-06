@@ -2723,3 +2723,192 @@ def test_developer_actions_wire_surfaces_pickers_airgap_and_jobs(tmp_path, monke
     egress_record = AdminJobs.read(egress_job)
     assert egress_record is not None and egress_record["state"] == "done"
     assert "executed audit egress" in AdminJobs.read_log(egress_job)[0]
+
+
+def test_a44_host_check_and_root_helper_actions(monkeypatch):
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.host_root_helper import HostRootHelper
+    from dreamference.vllm_server.host_safety_setup import (
+        MANUAL_HELPER_INSTALL,
+        MANUAL_HELPER_REMOVE,
+        HostSafetySetup,
+    )
+
+    node_id = "node-host-a44"
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node_id))
+    monkeypatch.setattr(
+        HostRootHelper,
+        "status",
+        classmethod(
+            lambda cls: {
+                "installed": True,
+                "safe": True,
+                "current": True,
+                "works": True,
+                "path": "/usr/local/sbin/ragon-node-root",
+                "verbs": ["probe", "sysstat", "earlyoom", "swap", "sysctl"],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        HostSafetySetup,
+        "_sysstat_step",
+        classmethod(
+            lambda cls: {
+                "name": "install sysstat",
+                "why": "sar history records host stalls",
+                "commands": [["apt-get", "install", "-y", "sysstat"]],
+                "helper": [["sysstat"]],
+            }
+        ),
+    )
+    monkeypatch.setattr(HostSafetySetup, "_oom_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_swap_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_sysctl_steps", classmethod(lambda cls: []))
+    monkeypatch.setattr(HostSafetySetup, "_container_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_strix_halo_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_sandbox_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "sandbox_works", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        HostSafetySetup,
+        "_wifi_step",
+        classmethod(
+            lambda cls: {
+                "name": "turn off Wi-Fi power saving",
+                "why": "Wi-Fi power saving drops mDNS multicast",
+                "commands": [["iw", "dev", "wlan0", "set", "power_save", "off"]],
+            }
+        ),
+    )
+    monkeypatch.setattr(HostSafetySetup, "_network_retry_step", classmethod(lambda cls: None))
+
+    checked = AdminRunner.run(
+        {"action": "host.check", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert checked["ok"] is True
+    assert checked["fields"]["node"] == node_id
+    assert checked["fields"]["ok"] is False
+    by_id = {item["id"]: item for item in checked["fields"]["checks"]}
+    assert by_id["sysstat"]["state"] == "fail"
+    assert by_id["sysstat"]["fix"]["action"] == "host.setup"
+    assert by_id["wifi_power_save"]["state"] == "warn"
+    assert by_id["wifi_power_save"]["fix"]["kind"] == "manual"
+    assert by_id["earlyoom"]["state"] == "ok"
+
+    install_out = AdminRunner.run(
+        {"action": "host.root-helper.install", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert install_out["ok"] is True
+    assert install_out["fields"]["manual"] == MANUAL_HELPER_INSTALL
+    remove_out = AdminRunner.run(
+        {"action": "host.root-helper.remove", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert remove_out["ok"] is True
+    assert remove_out["fields"]["manual"] == MANUAL_HELPER_REMOVE
+    helper_status = AdminRunner.run(
+        {"action": "host.root-helper.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert helper_status["ok"] is True
+    assert helper_status["fields"]["works"] is True
+
+
+def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
+    import subprocess
+
+    from dreamference.admin.jobs import AdminJobs
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.vllm_server.host_root_helper import HostRootHelper
+    from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+    node_id = "node-host-a44"
+    admin = {"id": "u-host", "username": "ana"}
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: node_id))
+    monkeypatch.setattr(
+        HostRootHelper,
+        "status",
+        classmethod(
+            lambda cls: {
+                "installed": True,
+                "safe": True,
+                "current": True,
+                "works": True,
+                "path": "/usr/local/sbin/ragon-node-root",
+                "verbs": ["probe", "sysstat"],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        HostSafetySetup,
+        "_sysstat_step",
+        classmethod(
+            lambda cls: {
+                "name": "install sysstat",
+                "why": "sar history records host stalls",
+                "commands": [["apt-get", "install", "-y", "sysstat"]],
+                "helper": [["sysstat"]],
+            }
+        ),
+    )
+    monkeypatch.setattr(HostSafetySetup, "_oom_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_swap_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_sysctl_steps", classmethod(lambda cls: []))
+    monkeypatch.setattr(HostSafetySetup, "_container_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_strix_halo_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "_sandbox_step", classmethod(lambda cls: None))
+    monkeypatch.setattr(HostSafetySetup, "sandbox_works", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        HostSafetySetup,
+        "_wifi_step",
+        classmethod(
+            lambda cls: {
+                "name": "turn off Wi-Fi power saving",
+                "why": "Wi-Fi power saving drops mDNS multicast",
+                "commands": [["iw", "dev", "wlan0", "set", "power_save", "off"]],
+            }
+        ),
+    )
+    monkeypatch.setattr(HostSafetySetup, "_network_retry_step", classmethod(lambda cls: None))
+    active_units: set[str] = set()
+
+    def fake_systemctl(_cls, args):
+        verb, unit = args[0], args[-1]
+        if verb == "start":
+            active_units.add(unit)
+        elif verb == "stop":
+            active_units.discard(unit)
+        elif verb == "is-active":
+            return subprocess.CompletedProcess(
+                list(args), 0, "active\n" if unit in active_units else "inactive\n", ""
+            )
+        return subprocess.CompletedProcess(list(args), 0, "", "")
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(fake_systemctl))
+    root_calls: list[tuple[list[str], str]] = []
+
+    def fake_run_as_root(cls, command: list[str], mode: str = "sudo") -> bool:
+        root_calls.append((list(command), mode))
+        monkeypatch.setattr(HostSafetySetup, "_sysstat_step", classmethod(lambda _c: None))
+        return True
+
+    monkeypatch.setattr(HostSafetySetup, "_run_as_root", classmethod(fake_run_as_root))
+    setup_start = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node_id,
+            "action": "host.setup",
+            "inputs": {},
+            "admin": admin,
+            "requestKey": "f" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert setup_start["ok"] is True
+    setup_job = setup_start["job"]
+    assert AdminRunner.execute_job(setup_job) == 0
+    assert root_calls == [(["/usr/local/sbin/ragon-node-root", "sysstat"], "sudo -n")]
+    setup_record = AdminJobs.read(setup_job)
+    assert setup_record is not None and setup_record["state"] == "done"
+    outcomes = {s["name"]: s["outcome"] for s in setup_record["result"]["fields"]["steps"]}
+    assert outcomes["install sysstat"] == "done"
+    assert outcomes["turn off Wi-Fi power saving"] == "manual"

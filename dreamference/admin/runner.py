@@ -73,6 +73,10 @@ TEXT: Final[dict[str, str]] = {
     "busy_unreadable": "Could not read the running job store on this node.",
     "no_job": "No such job on this node.",
     "no_source": "This node was installed without the source tree.",
+    "unowned_job": "Only the admin who requested this job may download its bundle.",
+    "no_bundle": "This job has no downloadable support bundle.",
+    "bundle_not_ready": "The support bundle job has not finished yet.",
+    "bundle_failed": "Support bundle collection or redaction failed.",
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
@@ -85,6 +89,14 @@ BACKUP_PREFIX: Final[str] = "backup."
 BACKUP_NOW: Final[str] = "backup.now"
 ENERGY: Final[str] = "energy.show"
 QUIET_HOURS: Final[str] = "quiet-hours.set"
+HOST_CHECK: Final[str] = "host.check"
+HOST_SETUP: Final[str] = "host.setup"
+HOST_HELPER_STATUS: Final[str] = "host.root-helper.status"
+HOST_HELPER_INSTALL: Final[str] = "host.root-helper.install"
+HOST_HELPER_REMOVE: Final[str] = "host.root-helper.remove"
+DIAG_BUNDLE: Final[str] = "diag.bundle"
+OUTCOME_DONE: Final[str] = "done"
+REFUSED_NO_JOB: Final[str] = "no_job"
 _ENERGY_DAYS: Final[dict[str, str]] = {"24h": "1", "7d": "7", "30d": "30"}
 LINUX: Final[str] = "linux"
 NO_ROOT: Final[str] = "none"
@@ -97,6 +109,7 @@ OP_JOB_LIST: Final[str] = "job.list"
 OP_JOB_STATUS: Final[str] = "job.status"
 OP_JOB_CANCEL: Final[str] = "job.cancel"
 OP_JOB_LOG: Final[str] = "job.log"
+OP_JOB_BUNDLE: Final[str] = "job.bundle"
 OP_JOB_INDEX: Final[str] = "job.index"
 OP_JOB_CLAIMED: Final[str] = "job.claimed"
 OP_JOB_REPAIR: Final[str] = "job.repair"
@@ -110,6 +123,7 @@ JOB_OPS: Final[frozenset[str]] = frozenset(
         OP_JOB_STATUS,
         OP_JOB_CANCEL,
         OP_JOB_LOG,
+        OP_JOB_BUNDLE,
         OP_JOB_INDEX,
         OP_JOB_REPAIR,
         OP_JOB_CLAIMED,
@@ -290,6 +304,9 @@ class AdminRunner:
     _platform: ClassVar[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
         "admin_runner_platform", default=None
     )
+    _job_id: ClassVar[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+        "admin_runner_job_id", default=None
+    )
 
     # Actions with their own result function, added to the built-in ones; the rest go through
     # the parser's Namespace.
@@ -319,6 +336,12 @@ class AdminRunner:
                 FLEET_TAG_SET: cls.fleet_tag_set,
                 FLEET_TAG_REMOVE: cls.fleet_tag_remove,
                 SWE_BENCH_STATUS: cls.swe_bench_status,
+                HOST_CHECK: cls.host_check,
+                HOST_SETUP: cls.host_setup,
+                HOST_HELPER_STATUS: cls.host_root_helper_status,
+                HOST_HELPER_INSTALL: cls.host_root_helper_install,
+                HOST_HELPER_REMOVE: cls.host_root_helper_remove,
+                DIAG_BUNDLE: cls.diag_bundle,
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
@@ -864,7 +887,7 @@ class AdminRunner:
             if AdminAccounts.handles(action)
             else dict(lists or {})
         )
-        if lists is None and action in (ENERGY, QUIET_HOURS):
+        if lists is None and action in (ENERGY, QUIET_HOURS, DIAG_BUNDLE):
             from dreamference.node.node_identity import NodeIdentity
 
             node_id = NodeIdentity.read()
@@ -950,6 +973,7 @@ class AdminRunner:
             OP_JOB_STATUS: lambda: cls._job_status(request.get("job")),
             OP_JOB_CANCEL: lambda: cls._job_cancel(request.get("job"), request.get("admin")),
             OP_JOB_LOG: lambda: cls._job_log(request.get("job"), request.get("from", 0)),
+            OP_JOB_BUNDLE: lambda: cls._job_bundle(request),
             OP_JOB_UNKNOWN: lambda: cls._job_unknown(request.get("node"), request.get("job")),
         }
         return handlers.get(op, handlers[OP_JOB_UNKNOWN])()
@@ -1023,7 +1047,7 @@ class AdminRunner:
         ) == inputs.get("name")
         if not (effective["long"] or effective["cuts"] or self_demote):
             return cls._refused(cls._text("not_long"), refused="not_long")
-        if effective["root"] != NO_ROOT:
+        if effective["root"] != NO_ROOT and action != HOST_SETUP:
             return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
         picker_lists = cls._picker_lists(action, lists)
         try:
@@ -1031,7 +1055,8 @@ class AdminRunner:
         except AdminRefusalError as error:
             return cls._refused(str(error), refused="inputs")
         blocked = (
-            NodeServe.admin_platform_answer(action, job=True, platform=platform)
+            cls._diag_bundle_node_gate(action, inputs)
+            or NodeServe.admin_platform_answer(action, job=True, platform=platform)
             or cls._blocked(action, inputs, section, platform, airgapped)
             or cls._unsafe_inputs(action, inputs, picker_lists, section)
         )
@@ -1417,9 +1442,11 @@ class AdminRunner:
             step_token = cls._step_up.set(
                 AdminAccounts.handles(action) and AdminAccounts._needs_step_up(action, inputs)
             )
+            job_token = cls._job_id.set(job_id)
             try:
                 return cls._run_queued_action(action, inputs)
             finally:
+                cls._job_id.reset(job_token)
                 cls._step_up.reset(step_token)
                 cls._admin.reset(admin_token)
 
@@ -2360,25 +2387,33 @@ class AdminRunner:
         return {"summary": summary}
 
     @classmethod
-    def _register_forge_secrets(cls) -> None:
-        """Registers stored Forge secrets for log/field scrubbing without emitting `once`."""
+    def _read_forge_secrets(cls) -> list[str]:
+        """Reads stored Forge secret literals on this node for scrubbing without emitting `once`."""
         from dreamference.forge.forge_phone import ForgePhone
         from dreamference.forge.forge_settings import ForgeSettings
 
-        state = cls._once.get()
-        if state is None:
-            return
-        _bag, registered = state
+        found: list[str] = []
         for name in _FORGE_SECRET_FILES:
             secret = ForgeSettings.read_secret(name)
             if secret:
-                registered.extend(AdminJobs.secret_values(secret))
+                found.append(secret)
         try:
             phone_secret = ForgePhone.token_path().read_text().strip()
         except OSError:
             phone_secret = ""
         if phone_secret:
-            registered.extend(AdminJobs.secret_values(phone_secret))
+            found.append(phone_secret)
+        return found
+
+    @classmethod
+    def _register_forge_secrets(cls) -> None:
+        """Registers stored Forge secrets for log/field scrubbing without emitting `once`."""
+        state = cls._once.get()
+        if state is None:
+            return
+        _bag, registered = state
+        for secret in cls._read_forge_secrets():
+            registered.extend(AdminJobs.secret_values(secret))
 
     @classmethod
     def _forge_backup_fields(cls, role: str | None) -> dict[str, Any]:
@@ -2807,6 +2842,273 @@ class AdminRunner:
                 "harnessVersion": SweBenchHarness.installed_version(),
             }
         }
+
+    # ---- Host checks, root-helper metadata, and support bundle (row A44) -------------------
+
+    @classmethod
+    def host_check(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`host.check`: structured ok/warn/fail checks, plain explanations, and fixes (RQ-22.1)."""
+        del inputs
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+        report = HostSafetySetup.checks()
+        raw_checks = report.get("checks")
+        checks = raw_checks if isinstance(raw_checks, list) else []
+        attention = sum(
+            1
+            for item in checks
+            if isinstance(item, Mapping) and item.get("state") in ("fail", "warn")
+        )
+        summary = (
+            "All host checks passed."
+            if attention == 0
+            else f"{attention} host check(s) need attention."
+        )
+        return {
+            "summary": summary,
+            "fields": {
+                "node": NodeIdentity.read(),
+                "ok": bool(report.get("ok")),
+                "checks": checks,
+                "rootHelper": report.get("rootHelper", {}),
+            },
+        }
+
+    @classmethod
+    def host_setup(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`host.setup`: applies automated fixes strictly through the node's root helper (§7.8)."""
+        del inputs
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+        outcome = HostSafetySetup.setup_admin()
+        raw_steps = outcome.get("steps")
+        steps = raw_steps if isinstance(raw_steps, list) else []
+        done_count = sum(
+            1 for item in steps if isinstance(item, Mapping) and item.get("outcome") == OUTCOME_DONE
+        )
+        remaining = len(steps) - done_count
+        if not steps:
+            summary = "All host checks already pass."
+        elif remaining == 0:
+            summary = f"Applied {done_count} host fix(es)."
+        else:
+            summary = f"Applied {done_count} fix(es); {remaining} step(s) need manual action."
+        return {
+            "ok": True,
+            "summary": summary,
+            "fields": {
+                "node": NodeIdentity.read(),
+                "allPassed": bool(outcome.get("ok")),
+                "steps": steps,
+                "checks": outcome.get("checks", []),
+                "rootHelper": outcome.get("rootHelper", {}),
+            },
+        }
+
+    @classmethod
+    def host_root_helper_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`host.root-helper.status`: structured root-helper status and verbs without root."""
+        del inputs
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.vllm_server.host_safety_setup import HostSafetySetup
+
+        info = HostSafetySetup.root_helper_summary()
+        ready = info.get("installed") is True and info.get("works") is True
+        summary = (
+            "Root helper is installed and ready."
+            if ready
+            else "Root helper is not active on this node."
+        )
+        return {
+            "summary": summary,
+            "fields": {"node": NodeIdentity.read(), **info},
+        }
+
+    @classmethod
+    def host_root_helper_install(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`host.root-helper.install`: displays the manual root step without running sudo (§7.8)."""
+        del inputs
+        from dreamference.vllm_server.host_safety_setup import MANUAL_HELPER_INSTALL
+
+        return {
+            "summary": MANUAL_HELPER_INSTALL,
+            "fields": {"manual": MANUAL_HELPER_INSTALL, "command": MANUAL_HELPER_INSTALL},
+        }
+
+    @classmethod
+    def host_root_helper_remove(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`host.root-helper.remove`: displays the manual remove step without running sudo (§7.8)."""
+        del inputs
+        from dreamference.vllm_server.host_safety_setup import MANUAL_HELPER_REMOVE
+
+        return {
+            "summary": MANUAL_HELPER_REMOVE,
+            "fields": {"manual": MANUAL_HELPER_REMOVE, "command": MANUAL_HELPER_REMOVE},
+        }
+
+    @classmethod
+    def diag_bundle(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`diag.bundle`: builds a scrubbed support bundle inside a queued job for download only."""
+        from dreamference.hardware.support_bundle import SupportBundle
+        from dreamference.hardware.support_bundle_error import SupportBundleError
+        from dreamference.node.node_identity import NodeIdentity
+
+        cls._register_forge_secrets()
+        own_node = NodeIdentity.read()
+        target = inputs.get("node")
+        if not own_node or not isinstance(target, str) or target != own_node:
+            return cls._refused(cls._text("wrong_node"), refused="wrong_node")
+        job_id = cls._job_id.get()
+        if job_id is None:
+            return cls._refused(cls._text("not_long"), refused="not_long")
+        bundle_path = AdminJobs.bundle_path(job_id)
+        try:
+            meta = SupportBundle.build_for_job(
+                bundle_path,
+                expected_node=own_node,
+                extra_secrets=cls._read_forge_secrets(),
+                exclude_dir=bundle_path.parent,
+            )
+        except (SupportBundleError, OSError, ValueError):
+            bundle_path.unlink(missing_ok=True)
+            return {"ok": False, "summary": cls._text("bundle_failed")}
+        return {
+            "ok": True,
+            "summary": "Support bundle ready for download.",
+            "fields": {
+                "node": own_node,
+                "fileName": meta["fileName"],
+                "byteSize": meta["byteSize"],
+                "sha256": meta["sha256"],
+                "entryCount": meta["entryCount"],
+                "redactedCount": meta["redactedCount"],
+                "downloadOnly": True,
+            },
+        }
+
+    @classmethod
+    def _job_bundle(cls, request: Mapping[str, Any]) -> dict[str, Any]:
+        """Verifies caller ownership, node, and clean archive metadata for a bundle download."""
+        from dreamference.hardware.support_bundle import SupportBundle
+        from dreamference.hardware.support_bundle_error import SupportBundleError
+        from dreamference.node.node_identity import NodeIdentity
+
+        job_id = request.get("job")
+        requested_node = request.get("node")
+        admin = request.get("admin")
+        if (
+            not isinstance(job_id, str)
+            or not JOB_ID.fullmatch(job_id)
+            or (requested_node is not None and not isinstance(requested_node, str))
+            or not AdminJobs.valid_admin(admin)
+        ):
+            return cls._refused(cls._text("bad_request"), refused="request", local=False)
+        own_node = NodeIdentity.read() or ""
+        index_refusal = cls._check_bundle_index(
+            job_id,
+            own_node=own_node,
+            requested_node=requested_node,
+            admin_id=str(admin["id"]),
+        )
+        if index_refusal is not None:
+            return index_refusal
+        if not own_node or (requested_node is not None and requested_node != own_node):
+            return cls._refused(cls._text("wrong_node"), refused="wrong_node", local=False)
+        verified = AdminJobs.verify_bundle_download(
+            job_id,
+            expected_node=own_node,
+            admin_id=str(admin["id"]),
+        )
+        if not verified.get("ok"):
+            return cls._bundle_refusal_answer(str(verified.get("refused") or "failed"))
+        try:
+            SupportBundle.verify_archive(
+                AdminJobs.bundle_path(job_id),
+                extra_secrets=cls._read_forge_secrets(),
+            )
+        except (SupportBundleError, OSError, ValueError):
+            return cls._bundle_refusal_answer("failed")
+        return dict(verified)
+
+    @classmethod
+    def _diag_bundle_node_gate(
+        cls, action: str, inputs: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        if action != DIAG_BUNDLE:
+            return None
+        from dreamference.node.node_identity import NodeIdentity
+
+        own_node = NodeIdentity.read()
+        if not own_node or inputs.get("node") != own_node:
+            return cls._refused(cls._text("wrong_node"), refused="wrong_node")
+        return None
+
+    @classmethod
+    def _check_bundle_index(
+        cls,
+        job_id: str,
+        *,
+        own_node: str,
+        requested_node: str | None,
+        admin_id: str,
+    ) -> dict[str, Any] | None:
+        if not AdminJobs.index_path().exists():
+            return None
+        try:
+            entries = AdminJobs.index_entries(strict=True)
+        except (OSError, ValueError):
+            return cls._refused(cls._text("busy_unreadable"), refused="ownership", local=False)
+        matched = next((entry for entry in entries if entry.get("id") == job_id), None)
+        if matched is None:
+            return cls._refused(cls._text("no_job"), refused=REFUSED_NO_JOB, local=False)
+        return cls._vet_bundle_index_entry(
+            matched,
+            own_node=own_node,
+            requested_node=requested_node,
+            admin_id=admin_id,
+        )
+
+    @classmethod
+    def _vet_bundle_index_entry(
+        cls,
+        matched: Mapping[str, Any],
+        *,
+        own_node: str,
+        requested_node: str | None,
+        admin_id: str,
+    ) -> dict[str, Any] | None:
+        entry_node = str(matched.get("node") or "")
+        if requested_node is not None and entry_node != requested_node:
+            return cls._refused(cls._text("wrong_node"), refused="wrong_node", local=False)
+        if matched.get("action") != DIAG_BUNDLE:
+            return cls._refused(cls._text("no_bundle"), refused="no_bundle", local=False)
+        starter = matched.get("admin")
+        starter_id = starter.get("id") if isinstance(starter, Mapping) else None
+        if not isinstance(starter_id, str) or starter_id != admin_id:
+            return cls._refused(cls._text("unowned_job"), refused="unowned_job", local=False)
+        if entry_node != own_node:
+            return {
+                "ok": False,
+                "local": False,
+                "memberNode": entry_node,
+                "refused": "unavailable",
+                "summary": cls._text("failed"),
+            }
+        return None
+
+    @classmethod
+    def _bundle_refusal_answer(cls, reason: str) -> dict[str, Any]:
+        messages = {
+            REFUSED_NO_JOB: cls._text("no_job"),
+            "wrong_node": cls._text("wrong_node"),
+            "unowned_job": cls._text("unowned_job"),
+            "no_bundle": cls._text("no_bundle"),
+            "not_ready": cls._text("bundle_not_ready"),
+        }
+        summary = messages.get(reason, cls._text("bundle_failed"))
+        return cls._refused(summary, refused=reason, local=reason != REFUSED_NO_JOB)
 
     # ---- the command ---------------------------------------------------------------------------
 

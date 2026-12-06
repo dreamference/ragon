@@ -1926,3 +1926,248 @@ async fn retargeted_retries_start_nothing(env: &Env, store: &std::path::Path, wi
     let starts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(store.join("member-starts.json")).unwrap()).unwrap();
     assert_eq!(starts, ["abcdef0123456789"], "{window}");
 }
+
+async fn send_raw(env: &Env, spec: &Spec) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let mut builder = Request::builder().method(spec.method).uri(&spec.path).header(header::HOST, spec.host);
+    if let Some(origin) = spec.origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    if let Some(token) = spec.token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    for (name, value) in &spec.headers {
+        builder = builder.header(*name, *value);
+    }
+    let body = match &spec.body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, spec.content_type);
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let mut request = builder.body(body).unwrap();
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new(spec.peer.parse::<IpAddr>().unwrap(), 50000)));
+    let response = server::router(env.server.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, headers, bytes.to_vec())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a44_support_bundle_download_only_and_local_runtime_verification() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = env("a44-bundle-runtime", true, &[]).await;
+    let home = env._dir.0.join("home");
+    let cfg = home.join(".config/dreamference");
+    let bin = home.join(".local/bin");
+    let jobs_root = home.join(".local/state/dreamference/admin-jobs");
+    std::fs::create_dir_all(cfg.join("nodes")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&jobs_root).unwrap();
+    std::fs::write(cfg.join("node-id"), format!("{N1}\n")).unwrap();
+    std::fs::write(cfg.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary","primary":null}"#).unwrap();
+    std::fs::write(cfg.join("nodes").join(format!("{N2}.json")), format!(r#"{{"node":"{N2}","name":"Member","user":"u"}}"#)).unwrap();
+
+    let job_done = "0123456789abcdef";
+    let job_open = "fedcba9876543210";
+    let job_done_dir = jobs_root.join(job_done);
+    std::fs::create_dir_all(&job_done_dir).unwrap();
+    // Minimal valid gzip payload carrying scrubbed sentinel bytes that must appear ONLY in download.
+    let bundle_bytes: Vec<u8> = vec![
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x0b, 0xc9, 0xc8, 0x2c, 0x56,
+        0x00, 0xa2, 0x44, 0x85, 0x92, 0xd4, 0xe2, 0x12, 0x00, 0x26, 0x38, 0xeb, 0x56, 0x0d, 0x00,
+        0x00, 0x00,
+    ];
+    let bundle_path = job_done_dir.join("bundle.tar.gz");
+    std::fs::write(&bundle_path, &bundle_bytes).unwrap();
+    let expected_sha = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(&bundle_bytes);
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+
+    let admin_bin = bin.join("ragon-admin");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+N1 = "{N1}"
+JOB_DONE = "{job_done}"
+JOB_OPEN = "{job_open}"
+SIZE = {size}
+SHA = "{expected_sha}"
+
+args = sys.argv[1:]
+if args == ["admin-exec"]:
+    req = json.loads(sys.stdin.read())
+    op = req.get("op")
+    if op in ("job.receipt", "job.reserve"):
+        print(json.dumps({{"ok": True, "node": req["node"], "action": req["action"], "job": None}}))
+    elif op == "job.claimed":
+        print(json.dumps({{"ok": True, "claimed": False}}))
+    elif op == "job.start":
+        rec = {{
+            "id": "1111222233334444",
+            "node": req["node"],
+            "action": req["action"],
+            "admin": req["admin"],
+            "started": "2026-12-06T00:00:00Z",
+            "ended": None,
+            "state": "queued",
+        }}
+        print(json.dumps({{"ok": True, "job": rec["id"], "node": req["node"], "record": rec}}))
+    elif op == "job.status":
+        jid = req.get("job")
+        if jid == JOB_DONE:
+            rec = {{
+                "id": JOB_DONE,
+                "node": N1,
+                "action": "diag.bundle",
+                "admin": {{"id": "u1", "username": "ana"}},
+                "started": "2026-12-06T00:00:00Z",
+                "ended": "2026-12-06T00:00:05Z",
+                "state": "done",
+                "result": {{
+                    "ok": True,
+                    "summary": "Support bundle ready for download.",
+                    "fields": {{
+                        "node": N1,
+                        "fileName": f"ragon-support-{{N1}}-{{JOB_DONE}}.tar.gz",
+                        "byteSize": SIZE,
+                        "sha256": SHA,
+                        "downloadOnly": True,
+                    }},
+                }},
+            }}
+            print(json.dumps({{"ok": True, "local": True, "record": rec}}))
+        else:
+            print(json.dumps({{"ok": False, "local": False, "refused": "no_job"}}))
+    elif op == "job.bundle":
+        jid = req.get("job")
+        wanted = req.get("node")
+        caller = (req.get("admin") or {{}}).get("id")
+        if wanted not in (None, N1):
+            print(json.dumps({{"ok": False, "local": True, "refused": "wrong_node"}}))
+        elif jid == JOB_OPEN:
+            print(json.dumps({{"ok": False, "local": True, "refused": "not_ready"}}))
+        elif jid != JOB_DONE:
+            print(json.dumps({{"ok": False, "local": False, "refused": "no_job"}}))
+        elif caller != "u1":
+            print(json.dumps({{"ok": False, "local": True, "refused": "unowned_job"}}))
+        else:
+            print(json.dumps({{
+                "ok": True,
+                "local": True,
+                "node": N1,
+                "job": JOB_DONE,
+                "fileName": f"ragon-support-{{N1}}-{{JOB_DONE}}.tar.gz",
+                "byteSize": SIZE,
+                "sha256": SHA,
+            }}))
+    elif req.get("action") == "host.root-helper.install":
+        print(json.dumps({{"ok": True, "summary": "sudo ragon-admin host root-helper install", "fields": {{"manual": "sudo ragon-admin host root-helper install"}}}}))
+    else:
+        print(json.dumps({{"ok": True, "summary": "ok", "fields": {{}}}}))
+"#,
+        size = bundle_bytes.len(),
+    );
+    std::fs::write(&admin_bin, script).unwrap();
+    std::fs::set_permissions(&admin_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+
+    // Manual root-helper command and host.setup pass runtime root gate while server.start stays 503.
+    let (manual_st, manual_body) = send(&env, &Spec::post("run", run_body(N1, "host.root-helper.install", json!({}), 1))).await;
+    assert_eq!(manual_st, StatusCode::OK, "{manual_body}");
+    assert_eq!(json_of(&manual_body)["result"]["fields"]["manual"], "sudo ragon-admin host root-helper install");
+
+    let (setup_st, setup_body) = send(&env, &Spec::post("run", run_body(N1, "host.setup", json!({}), 2))).await;
+    assert_eq!(setup_st, StatusCode::ACCEPTED, "{setup_body}");
+    assert_eq!(json_of(&setup_body)["job"], "1111222233334444");
+
+    // Non-admin user gets 404; foreign Origin gets 403.
+    let (unauth_st, _, _) = send_raw(&env, &Spec::post(&format!("jobs/{job_done}/download"), json!({ "node": N1 })).as_token(CY)).await;
+    assert_eq!(unauth_st, StatusCode::NOT_FOUND);
+
+    let mut foreign = Spec::post(&format!("jobs/{job_done}/download"), json!({ "node": N1 }));
+    foreign.origin = Some("https://evil.example");
+    let (foreign_st, _, _) = send_raw(&env, &foreign).await;
+    assert_eq!(foreign_st, StatusCode::FORBIDDEN);
+
+    // Unowned job (Bo requesting Ana's bundle) gets 403 Forbidden.
+    let (unowned_st, _, unowned_bytes) = send_raw(
+        &env,
+        &Spec::post(&format!("jobs/{job_done}/download"), json!({ "node": N1 })).as_token(BO),
+    )
+    .await;
+    assert_eq!(unowned_st, StatusCode::FORBIDDEN);
+    assert_eq!(json_of(&String::from_utf8_lossy(&unowned_bytes))["refused"], "unowned_job");
+    assert_eq!(last_audit(&env)["result"], "refused: unowned job");
+
+    // Wrong node gets 409 Conflict; unfinished job gets 409 Conflict.
+    let (wrong_st, _, wrong_bytes) = send_raw(
+        &env,
+        &Spec::post(&format!("jobs/{job_done}/download"), json!({ "node": N2 })),
+    )
+    .await;
+    assert_eq!(wrong_st, StatusCode::CONFLICT);
+    assert_eq!(json_of(&String::from_utf8_lossy(&wrong_bytes))["refused"], "wrong_node");
+
+    let (open_st, _, open_bytes) = send_raw(
+        &env,
+        &Spec::post(&format!("jobs/{job_open}/download"), json!({ "node": N1 })),
+    )
+    .await;
+    assert_eq!(open_st, StatusCode::CONFLICT);
+    assert_eq!(json_of(&String::from_utf8_lossy(&open_bytes))["refused"], "not_ready");
+
+    // POST /api/admin/job returns metadata only, never bundle bytes.
+    let (job_post_st, job_post_body) = send(&env, &Spec::post("job", json!({ "job": job_done }))).await;
+    assert_eq!(job_post_st, StatusCode::OK, "{job_post_body}");
+    assert_eq!(json_of(&job_post_body)["job"]["result"]["fields"]["downloadOnly"], true);
+    assert!(json_of(&job_post_body)["job"]["result"]["fields"].get("bytes").is_none());
+
+    // Authorized requesting admin receives exact binary attachment on both POST and GET.
+    let (dl_st, dl_headers, dl_bytes) = send_raw(
+        &env,
+        &Spec::post(&format!("jobs/{job_done}/download"), json!({ "node": N1 })),
+    )
+    .await;
+    assert_eq!(dl_st, StatusCode::OK);
+    assert_eq!(dl_headers.get(header::CONTENT_TYPE).unwrap(), "application/gzip");
+    assert_eq!(dl_headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert!(
+        dl_headers
+            .get(header::CONTENT_DISPOSITION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("attachment; filename=\"ragon-support-")
+    );
+    assert_eq!(dl_bytes, bundle_bytes);
+    assert_eq!(last_audit(&env)["result"], "ok");
+    assert!(!last_audit(&env).to_string().contains("bytesBase64"));
+
+    let (get_st, _, get_bytes) = send_raw(
+        &env,
+        &Spec::get(&format!("jobs/{job_done}/download?node={N1}")),
+    )
+    .await;
+    assert_eq!(get_st, StatusCode::OK);
+    assert_eq!(get_bytes, bundle_bytes);
+
+    // Tampered archive on disk fails SHA-256 verification closed with 502 Bad Gateway.
+    let mut corrupted = bundle_bytes.clone();
+    corrupted.push(0x99);
+    std::fs::write(&bundle_path, corrupted).unwrap();
+    let (tampered_st, _, _) = send_raw(
+        &env,
+        &Spec::post(&format!("jobs/{job_done}/download"), json!({ "node": N1 })),
+    )
+    .await;
+    assert_eq!(tampered_st, StatusCode::BAD_GATEWAY);
+}

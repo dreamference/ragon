@@ -57,6 +57,8 @@ pub use arrival::classify;
 pub use audit::AuditFile;
 pub use audit::AuditSink;
 pub use audit::SECRET;
+pub use jobs::BundleDownload;
+pub use jobs::BundleError;
 pub use jobs::JobBoard;
 pub use keys::KeyRecord;
 pub use keys::KeyStore;
@@ -621,7 +623,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "refused: idle lock".to_string(), job: None });
             return failure(StatusCode::LOCKED, text::LOCKED_IDLE, json!({ "locked": "idle" }));
         }
-        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "pick");
+        let passive_read = matches!(rest.as_str(), "nodes" | "jobs" | "job" | "pick");
         if !unlocking && !passive_read && (method != Method::GET || rest == "catalogue") {
             state.active(&caller.user_id, now);
         }
@@ -669,6 +671,19 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         }
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
+        (&Method::POST, "jobs" | "job") => {
+            if !is_json(&headers) {
+                return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+            };
+            if rest == "jobs" {
+                jobs::list_post(&server, &bytes).await
+            } else {
+                jobs::one_post(&server, &caller, &bytes).await
+            }
+        }
         (&Method::POST, "logTicket" | "cancel") => {
             if !is_json(&headers) {
                 return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
@@ -690,6 +705,46 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         // Known to the catalogue, built by later rows: answered after every check above.
         (&Method::GET, "audit") => {
             failure(StatusCode::NOT_IMPLEMENTED, text::NOT_READY, json!({}))
+        }
+        _ if jobs::download_job(&rest).is_some() => {
+            let id = jobs::download_job(&rest).unwrap_or_default();
+            match &method {
+                &Method::GET => {
+                    let query = match head.uri.query() {
+                        None => std::collections::HashMap::new(),
+                        Some(_) => match Query::<std::collections::HashMap<String, String>>::try_from_uri(&head.uri) {
+                            Ok(Query(pairs)) => pairs,
+                            Err(_) => return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "query"),
+                        },
+                    };
+                    if query.keys().any(|key| key != "node") {
+                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "query");
+                    }
+                    let requested = query.get("node").map(String::as_str);
+                    jobs::download(&server, &caller, id, requested).await
+                }
+                &Method::POST => {
+                    if !is_json(&headers) {
+                        return refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, text::WRONG_TYPE, "content type");
+                    }
+                    let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
+                        return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
+                    };
+                    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(&bytes) else {
+                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body");
+                    };
+                    if fields.keys().any(|key| key != "node") {
+                        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body");
+                    }
+                    let requested = match fields.get("node") {
+                        None => None,
+                        Some(Value::String(value)) => Some(value.as_str()),
+                        Some(_) => return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "body"),
+                    };
+                    jobs::download(&server, &caller, id, requested).await
+                }
+                _ => not_found(),
+            }
         }
         _ => not_found(),
     }
@@ -865,6 +920,10 @@ async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -
     let parts = server.admin.parts();
     if !parts.fleet.nodes().iter().any(|known| known.id == node) {
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
+    }
+    if list == "node.list" {
+        let items: Vec<String> = parts.fleet.nodes().into_iter().map(|known| known.id).collect();
+        return answer(StatusCode::OK, json!({ "items": items }));
     }
     if is_accounts_pick(&list) {
         if caller.owner {
@@ -1149,6 +1208,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         admin.write(caller, Record { node: &node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, extra)
     };
+    if action == "diag.bundle" && inputs.get("node").and_then(Value::as_str) != Some(node.as_str()) {
+        return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "wrong node", json!({ "refused": "wrong_node" }));
+    }
     let needs_step_up = risk == "danger" || (risk == "risky" && caller.reach == Reach::Overlay);
     // An admin API key has no password to type again: it never runs what needs one, nor what grants access.
     if let Some(key) = caller.key.as_deref() {
@@ -1200,7 +1262,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
         lock::Claim::Running => return refuse(StatusCode::CONFLICT, text::SAME_NONCE_RUNNING, "nonce running", json!({})),
         lock::Claim::Fresh => {}
     }
-    if effective.root == "none" && request.job
+    if (effective.root == "none" || action == "host.setup") && request.job
         && let Some(job) = parts.runner.local_receipt(&request).await
     {
         return answer(StatusCode::OK, json!({ "ok": true, "job": job, "risk": risk }));

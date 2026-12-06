@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::Semaphore;
 
 use super::hop::{self, Hop};
+use super::jobs::{BUNDLE_CAP, BundleDownload, BundleError};
 
 use super::{
     Boxed, Fleet, JobBoard, JobError, LogChunk, NodeInfo, RunAnswer, RunRequest, Runner,
@@ -28,6 +30,12 @@ const NO_SOURCE_REASON: &str = "This node was installed without the source tree.
 fn is_developer_action(action: &str) -> bool {
     matches!(action, "audit.egress" | "codex.build" | "codex.test" | "desktop.build")
         || action.starts_with("swe-bench.")
+}
+
+fn allows_runtime_root(action: &str, root: &str) -> bool {
+    root == "none"
+        || action == "host.setup"
+        || matches!(action, "host.root-helper.install" | "host.root-helper.remove")
 }
 
 fn member_has_developer_source(action: &str, summary_result: &Value) -> bool {
@@ -132,7 +140,8 @@ impl Runner for LocalRuntime {
         let request = request.clone();
         let job = job.to_owned();
         Box::pin(async move {
-            if runtime.catalogue.effective(&request.action, &request.inputs).root != "none" {
+            let root = runtime.catalogue.effective(&request.action, &request.inputs).root;
+            if !allows_runtime_root(&request.action, &root) {
                 return Err(());
             }
             runtime.recover_receipt(&request, Some(&job)).await.map(|_| ()).ok_or(())
@@ -156,9 +165,19 @@ impl Runner for LocalRuntime {
         let runtime = self.clone();
         Box::pin(async move {
             let effective = runtime.catalogue.effective(&request.action, &request.inputs);
-            // The ticket-issuing dispatcher must own root actions, including member jobs.
-            if effective.root != "none" || super::lock::group_wide(&request.action, &request.inputs) {
+            // The ticket-issuing dispatcher must own §6.2 root-ticket actions; `host.setup` uses
+            // only existing non-ticket helper verbs and root-helper manual actions display commands.
+            if !allows_runtime_root(&request.action, &effective.root)
+                || super::lock::group_wide(&request.action, &request.inputs)
+            {
                 return RunAnswer::Unavailable;
+            }
+            if request.action == "diag.bundle"
+                && request.inputs.get("node").and_then(Value::as_str) != Some(request.node.as_str())
+            {
+                return RunAnswer::Failed {
+                    reason: "Target node does not match the support bundle input.".into(),
+                };
             }
             let self_demote = request.action == "node.user.demote"
                 && request.inputs.get("name").and_then(Value::as_str) == Some(request.admin_name.as_str());
@@ -339,7 +358,26 @@ impl JobBoard for LocalRuntime {
         let runtime = self.clone();
         let id = id.to_owned();
         let node = node.to_owned();
-        Box::pin(async move { runtime.board_log(&node, &id, from).await })
+        Box::pin(async move { runtime.board_log(&node, id.as_str(), from).await })
+    }
+
+    fn bundle(
+        &self,
+        node: Option<&str>,
+        id: &str,
+        caller_id: &str,
+        caller_name: &str,
+    ) -> Boxed<Result<BundleDownload, BundleError>> {
+        let runtime = self.clone();
+        let wanted_node = node.map(str::to_owned);
+        let id = id.to_owned();
+        let caller_id = caller_id.to_owned();
+        let caller_name = caller_name.to_owned();
+        Box::pin(async move {
+            runtime
+                .board_bundle(wanted_node.as_deref(), &id, &caller_id, &caller_name)
+                .await
+        })
     }
 }
 
@@ -1066,6 +1104,112 @@ impl LocalRuntime {
             ended,
         })
     }
+
+    async fn board_bundle(
+        &self,
+        node: Option<&str>,
+        id: &str,
+        caller_id: &str,
+        caller_name: &str,
+    ) -> Result<BundleDownload, BundleError> {
+        let local = self.ready().map_err(|_| BundleError::Unavailable)?;
+        if !super::jobs::is_job_id(id) {
+            return Err(BundleError::Missing);
+        }
+        if node.is_some_and(|wanted| !is_node_id(wanted)) {
+            return Err(BundleError::WrongNode);
+        }
+        let payload = json!({
+            "op": "job.bundle",
+            "job": id,
+            "node": node,
+            "admin": { "id": caller_id, "username": caller_name },
+        });
+        let answer = self
+            .exec_json(payload, CONTROL_CAP)
+            .await
+            .map_err(|_| BundleError::Unavailable)?;
+        if answer["ok"] != true {
+            return Err(match answer["refused"].as_str() {
+                Some("wrong_node") => BundleError::WrongNode,
+                Some("unowned_job") => BundleError::Forbidden("unowned job"),
+                Some("no_job" | "no_bundle") => BundleError::Missing,
+                Some("not_ready") => BundleError::NotReady,
+                Some("unavailable") => BundleError::Unavailable,
+                _ => BundleError::Failed,
+            });
+        }
+        if answer["local"] != true || answer["node"] != local.id || answer["job"] != id {
+            return Err(BundleError::Failed);
+        }
+        let Some(expected_size) = answer["byteSize"]
+            .as_u64()
+            .and_then(|size| usize::try_from(size).ok())
+            .filter(|size| *size > 0 && *size <= BUNDLE_CAP)
+        else {
+            return Err(BundleError::Failed);
+        };
+        let Some(expected_sha) = answer["sha256"]
+            .as_str()
+            .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            return Err(BundleError::Failed);
+        };
+        let file_name = answer["fileName"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("ragon-support-{}-{id}.tar.gz", local.id));
+        let path = self
+            .home
+            .join(".local/state/dreamference/admin-jobs")
+            .join(id)
+            .join("bundle.tar.gz");
+        let bytes = read_verified_bundle_file(&path, expected_size, expected_sha)?;
+        Ok(BundleDownload {
+            node: local.id,
+            file_name,
+            bytes,
+        })
+    }
+}
+
+fn read_verified_bundle_file(
+    path: &Path,
+    expected_size: usize,
+    expected_sha: &str,
+) -> Result<Vec<u8>, BundleError> {
+    use std::io::Read;
+
+    let sym = std::fs::symlink_metadata(path).map_err(|_| BundleError::Failed)?;
+    if sym.file_type().is_symlink() || !sym.file_type().is_file() {
+        return Err(BundleError::Failed);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|_| BundleError::Failed)?;
+    let meta = file.metadata().map_err(|_| BundleError::Failed)?;
+    if !meta.is_file() || meta.len() != expected_size as u64 {
+        return Err(BundleError::Failed);
+    }
+    let mut bytes = Vec::with_capacity(expected_size);
+    file.take((BUNDLE_CAP + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| BundleError::Failed)?;
+    if bytes.len() != expected_size || !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Err(BundleError::Failed);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let actual_sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if !crate::auth::same_secret(&actual_sha, &expected_sha.to_ascii_lowercase()) {
+        return Err(BundleError::Failed);
+    }
+    Ok(bytes)
 }
 
 /// The job a `job.receipt` or `job.reserve` answer names for `node` and `action`: None for the
