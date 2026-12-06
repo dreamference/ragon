@@ -58,6 +58,8 @@ AREA_ACTIONS = (
     "second-step.confirm",
     "second-step.remove",
     "node.user.second-step.reset",
+    "airgap.status",
+    "airgap.set",
 )
 
 # Actions that grant access or let a box or device in: never in an admin API key's set.
@@ -80,6 +82,7 @@ NO_KEY = (
     "second-step.confirm",
     "second-step.remove",
     "node.user.second-step.reset",
+    "airgap.set",
 )
 
 

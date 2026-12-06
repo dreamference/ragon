@@ -38,6 +38,27 @@ def messenger_systemd(monkeypatch, tmp_path):
     monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda _unit, *, user: False)
 
 
+@pytest.fixture(autouse=True)
+def isolate_sidecar_probes(monkeypatch):
+    """Keep default tests off the host's live Docker sidecars unless a test sets its own stub."""
+    monkeypatch.setattr(
+        AdminRunner,
+        "_sidecar_container_info",
+        classmethod(lambda cls, _container: ("", None)),
+    )
+    monkeypatch.setattr(
+        AdminRunner,
+        "_searxng_engine_counts",
+        classmethod(
+            lambda cls, _running: {
+                "healthyEngines": None,
+                "suspendedEngines": None,
+                "failingEngines": None,
+            }
+        ),
+    )
+
+
 # (action, inputs, the equal argument list the parser is given in the test)
 EXAMPLES = [
     ("status", {}, ["status"]),
@@ -2912,3 +2933,294 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     outcomes = {s["name"]: s["outcome"] for s in setup_record["result"]["fields"]["steps"]}
     assert outcomes["install sysstat"] == "done"
     assert outcomes["turn off Wi-Fi power saving"] == "manual"
+
+
+def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, monkeypatch):
+    """T17 after the switch: `airgap.set` writes config, reads back fail-closed, and blocks Net."""
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
+
+    called: list[str] = []
+    monkeypatch.setattr(
+        AdminRunner, "_call_command", classmethod(lambda cls, ns: called.append(str(ns.command)))
+    )
+
+    initial = AdminRunner.run({"action": "airgap.status", "inputs": {}}, platform="linux")
+    assert initial["ok"] is True
+    assert initial["fields"]["level"] == "off"
+    assert initial["fields"]["configured"] == "off"
+    assert initial["fields"]["configWritable"] is True
+    assert initial["fields"]["lastAudit"] is None
+
+    switched_on = AdminRunner.run(
+        {"action": "airgap.set", "inputs": {"level": "on"}}, platform="linux"
+    )
+    assert switched_on["ok"] is True
+    assert switched_on["fields"]["level"] == "on"
+    assert switched_on["fields"]["configured"] == "on"
+    assert AdminRunner.airgap_level() == "on"
+    assert 'ragon_airgapped = "on"' in ConfigPathResolver.user_path().read_text(encoding="utf-8")
+
+    actions = catalogue.load_catalogue()["actions"]
+    net_actions = [
+        name for name, entry in actions.items() if entry["network"] and "planned" not in entry
+    ]
+    assert len(net_actions) > 20
+    for action in net_actions:
+        req_inputs = {
+            f: _sample(k) for f, k in actions[action]["inputs"].items() if not str(k).endswith("?")
+        }
+        out = AdminRunner.run({"action": action, "inputs": req_inputs}, platform="linux")
+        if out.get("refused") == "inputs" or out.get("refused") == "no_source":
+            continue
+        assert out.get("refused") == "airgapped", f"{action}: {out}"
+    assert called == []
+
+    # `airgap.set` itself has `network: false`, so turning air-gap back off succeeds when no
+    # stricter tier holds the node at `on`.
+    switched_off = AdminRunner.run(
+        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+    )
+    assert switched_off["ok"] is True
+    assert switched_off["fields"]["level"] == "off"
+    assert AdminRunner.airgap_level() == "off"
+
+    google_start = AdminRunner.run({"action": "google.start", "inputs": {}}, platform="linux")
+    assert google_start["ok"] is True
+    assert called == ["google"]
+
+
+def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(
+    tmp_path, monkeypatch
+):
+    """Stricter tiers (env, repo config, unavailable resolver) refuse lowering to `off` cleanly."""
+    from dreamference.config.airgapped_resolver import AirgappedResolver
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    work_repo = tmp_path / "repo"
+    work_repo.mkdir()
+    monkeypatch.chdir(work_repo)
+    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_CONFIG_PATH", raising=False)
+
+    # Start with user config at `on` alongside a `[night]` table to prove rollback preserves bytes.
+    user_path = ConfigPathResolver.user_path()
+    user_path.parent.mkdir(parents=True, exist_ok=True)
+    seed_bytes = b'ragon_airgapped = "on"\n\n[night]\nbest_of = 3\n'
+    user_path.write_bytes(seed_bytes)
+
+    # 1. Environment override prevents lowering to `off` and restores previous config bytes.
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    env_refused = AdminRunner.run(
+        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+    )
+    assert env_refused["ok"] is False
+    assert env_refused["refused"] == "stricter_tier"
+    assert "DREAMFERENCE_RAGON_AIRGAPPED" in env_refused["summary"]
+    assert user_path.read_bytes() == seed_bytes
+    assert AdminRunner.airgap_level() == "on"
+    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED")
+
+    # 2. Repository `dreamference.toml` stricter tier prevents lowering to `off` and rolls back.
+    repo_cfg = work_repo / "dreamference.toml"
+    repo_cfg.write_text('ragon_airgapped = "on"\n', encoding="utf-8")
+    repo_refused = AdminRunner.run(
+        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+    )
+    assert repo_refused["ok"] is False
+    assert repo_refused["refused"] == "stricter_tier"
+    assert "stricter configuration file" in repo_refused["summary"]
+    assert user_path.read_bytes() == seed_bytes
+    assert repo_cfg.read_text(encoding="utf-8") == 'ragon_airgapped = "on"\n'
+    repo_cfg.unlink()
+
+    # 3. Missing/broken canonical `ragon airgapped` binary fails closed (`resolver_unavailable`).
+    monkeypatch.setattr(
+        AirgappedResolver,
+        "binary",
+        classmethod(lambda cls: str(tmp_path / "missing-ragon-binary")),
+    )
+    missing_refused = AdminRunner.run(
+        {"action": "airgap.set", "inputs": {"level": "off"}}, platform="linux"
+    )
+    assert missing_refused["ok"] is False
+    assert missing_refused["refused"] == "resolver_unavailable"
+    assert user_path.read_bytes() == seed_bytes
+
+    # 4. Malformed existing user `config.toml` refuses before overwriting anything.
+    bad_bytes = b"ragon_airgapped = [\n"
+    user_path.write_bytes(bad_bytes)
+    bad_refused = AdminRunner.run(
+        {"action": "airgap.set", "inputs": {"level": "on"}}, platform="linux"
+    )
+    assert bad_refused["ok"] is False
+    assert bad_refused["refused"] == "config_unwritable"
+    assert user_path.read_bytes() == bad_bytes
+
+    # Show command renders canonical launcher CLI for `airgap.status` and `airgap.set`.
+    assert AdminRunner.show_command("airgap.status", {}) == "ragon airgapped"
+    assert AdminRunner.show_command("airgap.set", {"level": "on"}) == "ragon airgapped default on"
+
+
+def test_a51_sidecar_status_and_audit_projection(tmp_path, monkeypatch):
+    """Sidecars status adapters project running, memory, settings, and latest egress audit."""
+    from dreamference.chat import image_search_sidecar
+    from dreamference.runner.codex_installer import CodexInstaller
+
+    audit_dir = Path(CodexInstaller.home_dir()) / "audit"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    (audit_dir / "20261205-230000-exec.json").write_text(
+        json.dumps(
+            {
+                "at": "2026-12-05T23:00:00Z",
+                "session": "exec",
+                "verdict": "fail",
+                "problems": ["unexpected 198.51.100.7:443"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (audit_dir / "20261206-081500-web.json").write_text(
+        json.dumps(
+            {"at": "2026-12-06T08:15:00Z", "session": "web", "verdict": "pass", "problems": []}
+        ),
+        encoding="utf-8",
+    )
+
+    img_store = tmp_path / "img-cfg" / "data" / "images"
+    img_store.mkdir(parents=True, exist_ok=True)
+    (img_store / "0123456789abcdef.jpg").write_bytes(b"\xff\xd8\xff")
+    (img_store / "not-an-image.txt").write_text("ignored", encoding="utf-8")
+    monkeypatch.setattr(image_search_sidecar, "IMAGE_STORE_DIR", str(img_store))
+
+    containers = {
+        "dreamference-searxng": ("running", 134_217_728),
+        "dreamference-gmail": ("running", 67_108_864),
+        "dreamference-image-search": ("running", 96_468_992),
+        "dreamference-siglip": ("running", 268_435_456),
+        "dreamference-stt": ("exited", None),
+    }
+    monkeypatch.setattr(
+        AdminRunner,
+        "_sidecar_container_info",
+        classmethod(lambda cls, name: containers.get(name, ("", None))),
+    )
+    monkeypatch.setattr(
+        AdminRunner,
+        "_searxng_engine_counts",
+        classmethod(
+            lambda cls, running: {
+                "healthyEngines": 4 if running else None,
+                "suspendedEngines": 1 if running else None,
+                "failingEngines": 0 if running else None,
+            }
+        ),
+    )
+
+    status = AdminRunner.run(
+        {"action": "airgap.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert status["ok"] is True
+    assert status["fields"]["lastAudit"] == {
+        "at": "2026-12-06T08:15:00Z",
+        "session": "web",
+        "verdict": "pass",
+        "problemCount": 0,
+    }
+    by_id = {item["id"]: item for item in status["fields"]["items"]}
+    assert set(by_id) == {
+        "searxng",
+        "google",
+        "images",
+        "voice",
+        "codex",
+        "code",
+        "docs",
+        "desktop",
+    }
+    assert by_id["searxng"]["running"] is True
+    assert by_id["searxng"]["memoryBytes"] == 134_217_728
+    assert by_id["images"]["memoryBytes"] == 96_468_992 + 268_435_456
+    assert by_id["images"]["settings"]["storedImages"] == 1
+    assert by_id["voice"]["running"] is False and by_id["voice"]["enabled"] is True
+
+    searx_out = AdminRunner.run(
+        {"action": "searxng.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert searx_out["ok"] is True
+    assert searx_out["fields"]["settings"]["healthyEngines"] == 4
+    assert "198.51.100.7" not in json.dumps(status)
+
+
+def test_a51_sidecar_secret_scrubbing_fail_closed(tmp_path, monkeypatch):
+    """Planted SearXNG, Google OAuth/service, and Image Search secrets never leave the runner."""
+    from dreamference.chat import gmail_credentials, image_search_sidecar
+    from dreamference.chat.searxng_sidecar import SearxngSidecar
+
+    searx_dir = Path(SearxngSidecar.config_dir())
+    searx_dir.mkdir(parents=True, exist_ok=True)
+    (searx_dir / "settings.yml").write_text(
+        '# ragon-admin searxng settings v3\nserver:\n  secret_key: "SEARX-SECRET-9911"\n',
+        encoding="utf-8",
+    )
+    gmail_dir = tmp_path / "gmail-cfg"
+    gmail_dir.mkdir(parents=True, exist_ok=True)
+    (gmail_dir / "service-secret").write_text("GMAIL-SVC-SECRET-8822\n", encoding="utf-8")
+    creds_file = gmail_dir / "credentials.json"
+    creds_file.write_text(
+        json.dumps(
+            {
+                "accounts": [
+                    {
+                        "email": "private.person@example.org",
+                        "access_token": "YA29-OAUTH-SECRET-7733",
+                        "refresh_token": "1//REFRESH-SECRET-6644",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gmail_credentials, "CREDENTIALS_DIR", str(gmail_dir))
+    monkeypatch.setattr(gmail_credentials, "CREDENTIALS_FILE", str(creds_file))
+    monkeypatch.setattr(
+        gmail_credentials.GmailCredentials,
+        "load",
+        classmethod(
+            lambda cls: [{"email": "private.person@example.org", "token": "YA29-OAUTH-SECRET-7733"}]
+        ),
+    )
+    img_secret = tmp_path / "img-secret"
+    img_secret.write_text("IMG-SHARED-SECRET-5511\n", encoding="utf-8")
+    monkeypatch.setattr(image_search_sidecar, "IMAGE_SEARCH_SECRET_FILE", str(img_secret))
+
+    google_status = AdminRunner.run(
+        {"action": "google.status", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert google_status["ok"] is True
+    assert google_status["fields"]["settings"]["connectedAccounts"] == 1
+
+    def noisy_google(_ns):
+        print(
+            "connected private.person@example.org with YA29-OAUTH-SECRET-7733 "
+            "and GMAIL-SVC-SECRET-8822 and SEARX-SECRET-9911 and IMG-SHARED-SECRET-5511"
+        )
+
+    monkeypatch.setattr(AdminRunner, "_call_command", noisy_google)
+    started = AdminRunner.run(
+        {"action": "google.start", "inputs": {}}, platform="linux", airgapped=False
+    )
+    assert started["ok"] is True
+    combined = json.dumps({"google": google_status, "started": started})
+    for planted in (
+        "SEARX-SECRET-9911",
+        "GMAIL-SVC-SECRET-8822",
+        "YA29-OAUTH-SECRET-7733",
+        "1//REFRESH-SECRET-6644",
+        "IMG-SHARED-SECRET-5511",
+        "private.person@example.org",
+    ):
+        assert planted not in combined, planted

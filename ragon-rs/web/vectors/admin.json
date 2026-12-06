@@ -2831,6 +2831,88 @@
         "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
       },
       "accept": false
+    },
+    {
+      "name": "airgap status",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "airgap.status",
+        "inputs": {},
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "read",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false
+    },
+    {
+      "name": "airgap set on is change",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "airgap.set",
+        "inputs": {
+          "level": "on"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "change",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false
+    },
+    {
+      "name": "airgap set off raises risk to risky",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "airgap.set",
+        "inputs": {
+          "level": "off"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": true,
+      "risk": "risky",
+      "long": false,
+      "root": "none",
+      "network": false,
+      "cuts": false
+    },
+    {
+      "name": "airgap set retired duckduckgo level refused",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "airgap.set",
+        "inputs": {
+          "level": "duckduckgo"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
+    },
+    {
+      "name": "mint a key for airgap set",
+      "message": {
+        "type": "admin/run",
+        "node": "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e",
+        "action": "admin.key.mint",
+        "inputs": {
+          "name": "monitor",
+          "actions": [
+            "airgap.set"
+          ],
+          "expires": "30d"
+        },
+        "nonce": "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f"
+      },
+      "accept": false
     }
   ]
 }

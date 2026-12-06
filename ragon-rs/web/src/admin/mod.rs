@@ -1256,6 +1256,7 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             if action == "dashboard.summary" {
                 project_developer_capability(&mut first);
             }
+            crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             return answer(StatusCode::OK, first);
         }
         lock::Claim::Conflict => return refuse(StatusCode::CONFLICT, text::NONCE_USED, "nonce used", json!({})),
@@ -1403,6 +1404,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             if ok && action == "dashboard.summary" {
                 project_developer_capability(&mut first);
+            }
+            if ok {
+                crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
             admin.state().answer(&caller.user_id, &nonce, first.clone());
             if ok && action == "forge.status" {

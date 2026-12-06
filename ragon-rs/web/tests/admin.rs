@@ -1683,3 +1683,122 @@ async fn a44_node_list_picker_and_diag_bundle_node_match() {
     assert_eq!(runs(&env), before);
     assert_eq!(last_audit(&env)["result"], "refused: wrong node");
 }
+
+#[tokio::test]
+async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
+    let env = env("a51-sidecars-airgap", true, &[]).await;
+
+    // 1. `airgap.status` sanitizes sidecar/audit fields fail-closed at the Web boundary.
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Air-gap is on for this node.",
+            "fields": {
+                "level": "on",
+                "configured": "on",
+                "tier": "config",
+                "overrideTier": null,
+                "configWritable": true,
+                "source": "/home/user/.config/dreamference/config.toml",
+                "lastAudit": {
+                    "at": "2026-12-06T08:15:00Z",
+                    "session": "web",
+                    "verdict": "pass",
+                    "problemCount": 0,
+                    "problems": ["192.0.2.8:443"]
+                },
+                "items": [{
+                    "id": "google",
+                    "running": true,
+                    "enabled": true,
+                    "state": "running",
+                    "memoryBytes": 67108864_u64,
+                    "settings": {
+                        "port": 8767,
+                        "connectedAccounts": 1,
+                        "accessToken": "YA29-PLANTED",
+                        "email": "person@example.org"
+                    }
+                }]
+            }
+        }),
+    };
+    let (status, body) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "airgap.status", json!({}), 201)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("YA29-PLANTED"));
+    assert!(!body.contains("person@example.org"));
+    assert!(!body.contains("/home/user"));
+    assert!(!body.contains("192.0.2.8"));
+    let parsed = json_of(&body);
+    assert_eq!(parsed["result"]["fields"]["level"], json!("on"));
+    assert_eq!(parsed["result"]["fields"]["items"][0]["settings"]["connectedAccounts"], json!(1));
+
+    // 2. `airgap.set` with `level: "on"` resolves to `change` (runs over overlay without step-up),
+    // while `level: "off"` resolves to `risky` (requires step-up over the overlay, runs on LAN).
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Air-gap switched on.",
+            "fields": {
+                "level": "on",
+                "configured": "on",
+                "tier": "config",
+                "overrideTier": null,
+                "configWritable": true,
+                "lastAudit": null,
+                "items": []
+            }
+        }),
+    };
+    let (on_overlay_status, on_overlay_body) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "airgap.set", json!({ "level": "on" }), 202))
+            .from("100.100.100.100"),
+    )
+    .await;
+    assert_eq!(on_overlay_status, StatusCode::OK, "{on_overlay_body}");
+    assert_eq!(json_of(&on_overlay_body)["risk"], json!("change"));
+
+    let before_off = runs(&env);
+    let (off_overlay_status, off_overlay_body) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "airgap.set", json!({ "level": "off" }), 203))
+            .from("100.100.100.100"),
+    )
+    .await;
+    assert_eq!(off_overlay_status, StatusCode::PRECONDITION_REQUIRED, "{off_overlay_body}");
+    assert_eq!(
+        json_of(&off_overlay_body),
+        json!({
+            "error": "The password was not accepted.",
+            "stepUp": "required",
+            "risk": "risky"
+        })
+    );
+    assert_eq!(runs(&env), before_off);
+
+    let mut off_with_step = run_body(N1, "airgap.set", json!({ "level": "off" }), 204);
+    off_with_step["stepUp"] = json!("good");
+    let (off_stepped_status, off_stepped_body) = send(
+        &env,
+        &Spec::post("run", off_with_step).from("100.100.100.100"),
+    )
+    .await;
+    assert_eq!(off_stepped_status, StatusCode::OK, "{off_stepped_body}");
+    assert_eq!(json_of(&off_stepped_body)["risk"], json!("risky"));
+
+    // 3. `admin.key.mint` refuses `airgap.set` (`noKey: true` and `when` rule).
+    let mut mint = run_body(
+        N1,
+        "admin.key.mint",
+        json!({ "name": "ops-ci", "actions": ["airgap.set"], "expires": "7d" }),
+        205,
+    );
+    mint["stepUp"] = json!("good");
+    let (mint_status, _) = send(&env, &Spec::post("run", mint)).await;
+    assert_eq!(mint_status, StatusCode::BAD_REQUEST);
+}

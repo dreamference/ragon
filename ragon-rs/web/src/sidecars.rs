@@ -15,6 +15,11 @@ pub const IMAGE_STORE: &str = ".config/dreamference/image-search/data/images";
 
 /// The speech-to-text service (`speech_sidecar.py`), published on loopback only.
 pub const SPEECH_ADDR: &str = "127.0.0.1:8100";
+/// Loopback ports of the local sidecar services (§7.12).
+pub const SEARXNG_PORT: u16 = 8888;
+pub const GOOGLE_PORT: u16 = 8767;
+pub const IMAGE_SEARCH_PORT: u16 = 8768;
+pub const SPEECH_PORT: u16 = 8100;
 
 /// The model it transcribes with (`speech_sidecar.py` STT_MODEL).
 pub const SPEECH_MODEL: &str = "Systran/faster-whisper-small";
@@ -164,6 +169,194 @@ Content-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\n
         .ok_or_else(|| SpeechError::Failed("no text in the answer".into()))
 }
 
+const ALLOWED_SIDECAR_IDS: &[&str] = &[
+    "searxng", "google", "images", "voice", "codex", "code", "docs", "desktop",
+];
+const ALLOWED_TIERS: &[&str] = &[
+    "default", "config", "environment", "session", "sealed", "unavailable",
+];
+const ALLOWED_OVERRIDES: &[&str] = &[
+    "environment", "repository_config", "sealed", "resolver_unavailable",
+];
+const ALLOWED_AUDIT_SESSIONS: &[&str] = &[
+    "exec", "tui", "web", "app", "compat", "ide", "docs", "sync",
+];
+const ALLOWED_AUDIT_VERDICTS: &[&str] = &["pass", "fail", "unproven"];
+
+fn sanitize_settings(raw: Option<&serde_json::Value>) -> serde_json::Value {
+    let Some(map) = raw.and_then(serde_json::Value::as_object) else {
+        return serde_json::json!({});
+    };
+    let mut clean = serde_json::Map::new();
+    for (key, value) in map {
+        let lower = key.to_ascii_lowercase();
+        if lower.contains("secret")
+            || lower.contains("token")
+            || lower.contains("password")
+            || lower.contains("email")
+            || lower.contains("path")
+            || lower.contains("key")
+        {
+            continue;
+        }
+        match value {
+            serde_json::Value::Bool(_) | serde_json::Value::Null => {
+                clean.insert(key.clone(), value.clone());
+            }
+            serde_json::Value::Number(num) if num.as_u64().is_some() || num.as_i64().is_some() => {
+                clean.insert(key.clone(), value.clone());
+            }
+            serde_json::Value::String(text)
+                if text.len() <= 128
+                    && !text.contains('/')
+                    && !text.contains('\\')
+                    && !text.contains('@')
+                    && text.chars().all(|ch| !ch.is_control()) =>
+            {
+                clean.insert(key.clone(), serde_json::Value::String(text.clone()));
+            }
+            serde_json::Value::String(text)
+                if key == "model"
+                    && text.len() <= 128
+                    && !text.contains('\\')
+                    && !text.contains('@')
+                    && !text.starts_with('/')
+                    && text.chars().all(|ch| !ch.is_control()) =>
+            {
+                clean.insert(key.clone(), serde_json::Value::String(text.clone()));
+            }
+            _ => {}
+        }
+    }
+    serde_json::Value::Object(clean)
+}
+
+fn sanitize_sidecar_card(raw: &serde_json::Value) -> Option<serde_json::Value> {
+    let map = raw.as_object()?;
+    let id = map.get("id").and_then(serde_json::Value::as_str)?;
+    if !ALLOWED_SIDECAR_IDS.contains(&id) {
+        return None;
+    }
+    let running = match map.get("running") {
+        Some(serde_json::Value::Bool(flag)) => serde_json::Value::Bool(*flag),
+        _ => serde_json::Value::Null,
+    };
+    let enabled = map.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let state = map
+        .get("state")
+        .and_then(serde_json::Value::as_str)
+        .filter(|val| matches!(*val, "running" | "stopped" | "absent" | "ready" | "missing"))
+        .unwrap_or("absent");
+    let memory_bytes = map
+        .get("memoryBytes")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(serde_json::Value::Null, serde_json::Value::from);
+    let settings = sanitize_settings(map.get("settings"));
+    Some(serde_json::json!({
+        "id": id,
+        "running": running,
+        "enabled": enabled,
+        "state": state,
+        "memoryBytes": memory_bytes,
+        "settings": settings,
+    }))
+}
+
+fn sanitize_last_audit(raw: Option<&serde_json::Value>) -> serde_json::Value {
+    let Some(map) = raw.and_then(serde_json::Value::as_object) else {
+        return serde_json::Value::Null;
+    };
+    let Some(at) = map
+        .get("at")
+        .and_then(serde_json::Value::as_str)
+        .filter(|val| val.len() <= 40 && val.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | ':' | '+' | 'T' | 'Z')))
+    else {
+        return serde_json::Value::Null;
+    };
+    let Some(session) = map
+        .get("session")
+        .and_then(serde_json::Value::as_str)
+        .filter(|val| ALLOWED_AUDIT_SESSIONS.contains(val))
+    else {
+        return serde_json::Value::Null;
+    };
+    let Some(verdict) = map
+        .get("verdict")
+        .and_then(serde_json::Value::as_str)
+        .filter(|val| ALLOWED_AUDIT_VERDICTS.contains(val))
+    else {
+        return serde_json::Value::Null;
+    };
+    let problem_count = map
+        .get("problemCount")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        .min(1000);
+    serde_json::json!({
+        "at": at,
+        "session": session,
+        "verdict": verdict,
+        "problemCount": problem_count,
+    })
+}
+
+/// Enforces fail-closed non-secret field projection for Admin sidecar and air-gap actions.
+pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::Value) {
+    if response.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return;
+    }
+    let Some(fields) = response.pointer_mut("/result/fields") else {
+        return;
+    };
+    match action {
+        "airgap.status" | "airgap.set" => {
+            let level = fields
+                .get("level")
+                .and_then(serde_json::Value::as_str)
+                .filter(|val| matches!(*val, "off" | "on"))
+                .unwrap_or("on");
+            let configured = fields
+                .get("configured")
+                .and_then(serde_json::Value::as_str)
+                .filter(|val| matches!(*val, "off" | "on"))
+                .unwrap_or("on");
+            let tier = fields
+                .get("tier")
+                .and_then(serde_json::Value::as_str)
+                .filter(|val| ALLOWED_TIERS.contains(val))
+                .unwrap_or("unavailable");
+            let override_tier = fields
+                .get("overrideTier")
+                .and_then(serde_json::Value::as_str)
+                .filter(|val| ALLOWED_OVERRIDES.contains(val))
+                .map_or(serde_json::Value::Null, |val| serde_json::Value::String(val.to_string()));
+            let config_writable = fields
+                .get("configWritable")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let last_audit = sanitize_last_audit(fields.get("lastAudit"));
+            let items: Vec<serde_json::Value> = fields
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| arr.iter().take(16).filter_map(sanitize_sidecar_card).collect())
+                .unwrap_or_default();
+            *fields = serde_json::json!({
+                "level": level,
+                "configured": configured,
+                "tier": tier,
+                "overrideTier": override_tier,
+                "configWritable": config_writable,
+                "lastAudit": last_audit,
+                "items": items,
+            });
+        }
+        "searxng.status" | "google.status" | "images.status" | "voice.status" | "desktop.status" => {
+            *fields = sanitize_sidecar_card(fields).unwrap_or_else(|| serde_json::json!({}));
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +390,77 @@ mod tests {
         assert_eq!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").unwrap(), (200, b"hi".to_vec()));
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n";
         assert_eq!(parse_response(chunked).unwrap(), (200, b"hello".to_vec()));
+    }
+
+    #[test]
+    fn admin_sidecar_projection_fails_closed_and_strips_secrets_and_paths() {
+        let mut payload = serde_json::json!({
+            "ok": true,
+            "result": {
+                "ok": true,
+                "fields": {
+                    "level": "invalid",
+                    "configured": "off",
+                    "tier": "/home/user/.config/dreamference/config.toml",
+                    "overrideTier": "environment",
+                    "configWritable": true,
+                    "source": "/home/user/secret",
+                    "lastAudit": {
+                        "at": "2026-12-06T08:30:00Z",
+                        "session": "web",
+                        "verdict": "pass",
+                        "problemCount": 0,
+                        "problems": ["192.0.2.9:443"],
+                        "path": "/home/user/.ragon/audit/x.json"
+                    },
+                    "items": [
+                        {
+                            "id": "google",
+                            "running": true,
+                            "enabled": true,
+                            "state": "running",
+                            "memoryBytes": 67108864_u64,
+                            "settings": {
+                                "port": GOOGLE_PORT,
+                                "bind": "loopback",
+                                "connectedAccounts": 2,
+                                "accessToken": "ya29.PLANTED",
+                                "email": "person@example.com",
+                                "configPath": "/home/user/.config"
+                            }
+                        },
+                        {
+                            "id": "voice",
+                            "running": false,
+                            "enabled": true,
+                            "state": "stopped",
+                            "memoryBytes": null,
+                            "settings": {
+                                "port": SPEECH_PORT,
+                                "model": SPEECH_MODEL
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        sanitize_admin_sidecar_response("airgap.status", &mut payload);
+        let fields = &payload["result"]["fields"];
+        assert_eq!(fields["level"], "on");
+        assert_eq!(fields["tier"], "unavailable");
+        assert_eq!(fields["overrideTier"], "environment");
+        assert!(fields.get("source").is_none());
+        assert_eq!(fields["lastAudit"], serde_json::json!({
+            "at": "2026-12-06T08:30:00Z",
+            "session": "web",
+            "verdict": "pass",
+            "problemCount": 0
+        }));
+        let serialized = payload.to_string();
+        for marker in ["ya29.PLANTED", "person@example.com", "/home/user", "192.0.2.9"] {
+            assert!(!serialized.contains(marker), "leaked {marker}");
+        }
+        assert_eq!(fields["items"][0]["settings"]["connectedAccounts"], 2);
+        assert_eq!(fields["items"][1]["settings"]["model"], SPEECH_MODEL);
     }
 }

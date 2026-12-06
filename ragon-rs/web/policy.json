@@ -2114,6 +2114,37 @@
         "cuts": false,
         "wave": 3
       },
+      "airgap.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "airgap.set": {
+        "inputs": {
+          "level": [
+            "off",
+            "on"
+          ]
+        },
+        "risk": "change",
+        "when": [
+          {
+            "field": "level",
+            "equals": "off",
+            "risk": "risky"
+          }
+        ],
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "noKey": true
+      },
       "searxng.start": {
         "inputs": {},
         "risk": "change",

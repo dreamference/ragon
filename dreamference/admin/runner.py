@@ -77,6 +77,12 @@ TEXT: Final[dict[str, str]] = {
     "no_bundle": "This job has no downloadable support bundle.",
     "bundle_not_ready": "The support bundle job has not finished yet.",
     "bundle_failed": "Support bundle collection or redaction failed.",
+    "airgap_env_override": "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
+    "airgap_repo_override": "Air-gap stays on: a stricter configuration file holds this node air-gapped.",
+    "airgap_sealed_override": "Air-gap stays on: an active session seal holds this node air-gapped.",
+    "airgap_resolver_unavailable": "Air-gap stays on: the canonical ragon air-gap reader could not confirm the change.",
+    "airgap_unwritable": "Could not update the node air-gap configuration file.",
+    "airgap_mismatch": "Air-gap change could not be verified on this node.",
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
@@ -236,6 +242,53 @@ SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     }
 )
 # `noKey` actions whose output holds no secret.
+AIRGAP_STATUS: Final[str] = "airgap.status"
+AIRGAP_SET: Final[str] = "airgap.set"
+SEARXNG_STATUS: Final[str] = "searxng.status"
+GOOGLE_STATUS: Final[str] = "google.status"
+IMAGES_STATUS: Final[str] = "images.status"
+VOICE_STATUS: Final[str] = "voice.status"
+DESKTOP_STATUS: Final[str] = "desktop.status"
+_AIRGAP_TIERS: Final[frozenset[str]] = frozenset(
+    {"default", "config", "environment", "session", "sealed", "unavailable"}
+)
+_AUDIT_FILE_RE: Final[re.Pattern[str]] = re.compile(r"^(\d{8}-\d{6})-([a-z]+)\.json$")
+_AUDIT_AT_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$"
+)
+_AUDIT_SESSIONS: Final[frozenset[str]] = frozenset(
+    {"exec", "tui", "web", "app", "compat", "ide", "docs", "sync"}
+)
+_AUDIT_VERDICTS: Final[frozenset[str]] = frozenset({"pass", "fail", "unproven"})
+_AUDIT_SCAN_LIMIT: Final[int] = 32
+_AUDIT_MAX_BYTES: Final[int] = 262_144
+_IMAGE_FILE_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{16}\.jpg$")
+_IMAGE_COUNT_CAP: Final[int] = 10_000
+_SAFE_VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
+_MIN_PROC_FIELDS: Final[int] = 2
+_LOOPBACK_IPV4: Final[str] = "127.0.0.1"
+_SEARX_SUSPENDED: Final[str] = "suspended"
+_OVERRIDE_ENV: Final[str] = "environment"
+_OVERRIDE_REPO: Final[str] = "repository_config"
+_OVERRIDE_SEALED: Final[str] = "sealed"
+_OVERRIDE_RESOLVER: Final[str] = "resolver_unavailable"
+_OVERRIDE_MESSAGES: Final[dict[str, tuple[str, str]]] = {
+    _OVERRIDE_ENV: ("airgap_env_override", "stricter_tier"),
+    _OVERRIDE_REPO: ("airgap_repo_override", "stricter_tier"),
+    _OVERRIDE_SEALED: ("airgap_sealed_override", "stricter_tier"),
+    _OVERRIDE_RESOLVER: ("airgap_resolver_unavailable", _OVERRIDE_RESOLVER),
+}
+_SIDECAR_SECRET_PREFIXES: Final[tuple[str, ...]] = (
+    "searxng.",
+    "google.",
+    "images.",
+    "voice.",
+    "airgap.",
+    "desktop.",
+    "codex.",
+    "code.",
+    "docs.",
+)
 NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
         "host.root-helper.install",
@@ -245,6 +298,7 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "backup.destination",
         "second-step.remove",
         "node.user.second-step.reset",
+        AIRGAP_SET,
     }
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).
@@ -342,6 +396,13 @@ class AdminRunner:
                 HOST_HELPER_INSTALL: cls.host_root_helper_install,
                 HOST_HELPER_REMOVE: cls.host_root_helper_remove,
                 DIAG_BUNDLE: cls.diag_bundle,
+                AIRGAP_STATUS: cls.airgap_status,
+                AIRGAP_SET: cls.airgap_set,
+                SEARXNG_STATUS: cls.searxng_status,
+                GOOGLE_STATUS: cls.google_status,
+                IMAGES_STATUS: cls.images_status,
+                VOICE_STATUS: cls.voice_status,
+                DESKTOP_STATUS: cls.desktop_status,
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
@@ -664,6 +725,13 @@ class AdminRunner:
         Raises:
             AdminRefusalError: The action has no command here.
         """
+        if action == AIRGAP_STATUS:
+            return "ragon airgapped"
+        if action == AIRGAP_SET:
+            level = inputs.get("level")
+            if level not in (OFF, ON):
+                raise AdminRefusalError(f"`{action}`: {cls._text('not_choice', field='level')}")
+            return f"ragon airgapped default {level}"
         chain = cls._route(action)
         if chain is None:
             raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')}")
@@ -1470,9 +1538,11 @@ class AdminRunner:
         registered: list[object] = []
         token = cls._once.set((bag, registered))
         try:
+            cls._register_sidecar_secrets(action)
             handler = cls.handler(action)
             if handler is not None:
                 raw = handler(inputs)
+                cls._register_sidecar_secrets(action)
                 ok = bool(raw.get("ok", True))
                 if not ok:
                     summary = (
@@ -1487,6 +1557,7 @@ class AdminRunner:
             else:
                 namespace = cls.build_namespace(action, inputs)
                 cls._call_command(namespace)
+                cls._register_sidecar_secrets(action)
                 ok, summary, fields = True, cls._text("done"), {}
         finally:
             cls._once.reset(token)
@@ -1633,8 +1704,10 @@ class AdminRunner:
         ok, summary = True, ""
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as sink:
             try:
+                cls._register_sidecar_secrets(action)
                 with cls._captured(sink):
                     result, ok, summary = cls._invoke(action, inputs, namespace)
+                cls._register_sidecar_secrets(action)
             except SystemExit as stop:
                 if stop.code not in (0, None):
                     ok, summary = False, cls._text("exited", code=str(stop.code))
@@ -3109,6 +3182,868 @@ class AdminRunner:
         }
         summary = messages.get(reason, cls._text("bundle_failed"))
         return cls._refused(summary, refused=reason, local=reason != REFUSED_NO_JOB)
+
+    # ---- Sidecars, web tools and node air-gap switch (rows A1-F3-airgap, A51) --------------
+
+    @staticmethod
+    def _is_secret_json_key(key: str) -> bool:
+        lowered = key.lower()
+        return any(m in lowered for m in ("secret", "token", "password", "key", "email"))
+
+    @classmethod
+    def _collect_json_secrets(cls, value: object, found: list[str]) -> None:
+        if isinstance(value, list):
+            for item in value[:64]:
+                cls._collect_json_secrets(item, found)
+            return
+        if not isinstance(value, Mapping):
+            return
+        for key, item in value.items():
+            if isinstance(item, str) and item.strip() and cls._is_secret_json_key(str(key)):
+                found.append(item.strip())
+            elif not isinstance(item, str):
+                cls._collect_json_secrets(item, found)
+
+    @staticmethod
+    def _read_regular_text(path: Path, cap: int) -> str:
+        with contextlib.suppress(OSError, ValueError):
+            if path.is_file() and not path.is_symlink():
+                return path.read_text(encoding="utf-8")[:cap]
+        return ""
+
+    @classmethod
+    def _read_sidecar_secrets(cls) -> list[str]:
+        """Reads stored sidecar secrets and OAuth tokens for fail-closed scrubbing."""
+        from dreamference.chat.gmail_credentials import CREDENTIALS_DIR, CREDENTIALS_FILE
+        from dreamference.chat.google_service import SECRET_FILE_NAME
+        from dreamference.chat.image_search_sidecar import IMAGE_SEARCH_SECRET_FILE
+        from dreamference.chat.searxng_settings import SearxngSettings
+        from dreamference.chat.searxng_sidecar import SearxngSidecar
+
+        found: list[str] = []
+        searx_raw = cls._read_regular_text(
+            Path(SearxngSidecar.config_dir()) / "settings.yml", 65536
+        )
+        if searx_raw and (key := SearxngSettings.secret_key_of(searx_raw)):
+            found.append(key)
+        for secret_file in (
+            Path(CREDENTIALS_DIR) / SECRET_FILE_NAME,
+            Path(IMAGE_SEARCH_SECRET_FILE),
+        ):
+            secret = cls._read_regular_text(secret_file, 4096).strip()
+            if secret:
+                found.append(secret)
+        creds_raw = cls._read_regular_text(Path(CREDENTIALS_FILE), 262_144)
+        if creds_raw:
+            with contextlib.suppress(ValueError, TypeError):
+                cls._collect_json_secrets(json.loads(creds_raw), found)
+        return found
+
+    @classmethod
+    def _register_sidecar_secrets(cls, action: str) -> None:
+        """Registers stored sidecar secrets before and after sidecar actions."""
+        if not action.startswith(_SIDECAR_SECRET_PREFIXES):
+            return
+        state = cls._once.get()
+        if state is None:
+            return
+        _bag, registered = state
+        for secret in cls._read_sidecar_secrets():
+            registered.extend(AdminJobs.secret_values(secret))
+
+    @staticmethod
+    def _parse_vmrss_line(line: str) -> int | None:
+        if not line.startswith("VmRSS:"):
+            return None
+        parts = line.split()
+        if len(parts) < _MIN_PROC_FIELDS:
+            return None
+        kib = int(parts[1])
+        return kib * 1024 if kib >= 0 else None
+
+    @classmethod
+    def _proc_rss_bytes(cls, pid: int) -> int | None:
+        """Reads resident memory in bytes from `/proc/<pid>/status` when available."""
+        if pid <= 0:
+            return None
+        with contextlib.suppress(OSError, ValueError):
+            text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+            for line in text.splitlines():
+                rss = cls._parse_vmrss_line(line)
+                if rss is not None:
+                    return rss
+        return None
+
+    @classmethod
+    def _sidecar_container_info(cls, container: str) -> tuple[str, int | None]:
+        """Returns `(docker_state, rss_bytes)` for a local sidecar container."""
+        try:
+            inspected = subprocess.run(
+                ["docker", "inspect", container, "--format", "{{.State.Status}} {{.State.Pid}}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return "", None
+        if inspected.returncode != 0:
+            return "", None
+        parts = inspected.stdout.strip().split()
+        if not parts:
+            return "", None
+        state = parts[0]
+        if state != STATE_RUNNING or len(parts) < _MIN_PROC_FIELDS:
+            return state, None
+        try:
+            pid = int(parts[1])
+        except ValueError:
+            return state, None
+        return state, cls._proc_rss_bytes(pid)
+
+    @classmethod
+    def _searxng_engine_counts(cls, running: bool) -> dict[str, int | None]:
+        """Returns aggregate general search engine counts without URLs or raw log lines."""
+        empty: dict[str, int | None] = {
+            "healthyEngines": None,
+            "suspendedEngines": None,
+            "failingEngines": None,
+        }
+        if not running:
+            return empty
+        from datetime import UTC, datetime
+
+        from dreamference.chat.searxng_settings import GENERAL_ENGINES
+        from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SEARXNG_HOST_PORT
+        from dreamference.chat.searxng_status import NOT_WEB_SEARCH, OK, SearxngStatus
+
+        url = f"http://{_LOOPBACK_IPV4}:{SEARXNG_HOST_PORT}"
+        try:
+            lines = SearxngStatus.container_log(SEARXNG_CONTAINER_NAME)
+            enabled = SearxngStatus.enabled_engines(url)
+            if lines is None or enabled is None:
+                return empty
+            events = SearxngStatus.parse_log(lines)
+            now = datetime.now(UTC)
+            names = [name for name in GENERAL_ENGINES if name in enabled]
+            names += sorted(name for name in enabled if name not in names)
+            healthy = suspended = failing = 0
+            for name in names:
+                if not enabled.get(name) or name in NOT_WEB_SEARCH:
+                    continue
+                state, _detail = SearxngStatus.state(events.get(name), now)
+                if state == OK:
+                    healthy += 1
+                elif state == _SEARX_SUSPENDED:
+                    suspended += 1
+                else:
+                    failing += 1
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return empty
+        return {
+            "healthyEngines": healthy,
+            "suspendedEngines": suspended,
+            "failingEngines": failing,
+        }
+
+    @classmethod
+    def _codex_daemon_info(cls) -> tuple[bool, bool, int | None]:
+        """Returns `(binary_built, daemon_running, rss_bytes)` for `ragon app-server` daemon."""
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        built = Path(CodexBrandedBuilder.executable_path()).is_file()
+        daemon_dir = Path(CodexInstaller.home_dir()) / "app-server-daemon"
+        for pid_name in ("daemon.pid", "app-server.pid"):
+            raw = cls._read_regular_text(daemon_dir / pid_name, 64).strip()
+            if not raw:
+                continue
+            try:
+                pid = int(raw)
+                if pid > 0:
+                    os.kill(pid, 0)
+                    return built, True, cls._proc_rss_bytes(pid)
+            except (OSError, ValueError, SystemError):
+                continue
+        return built, False, None
+
+    @classmethod
+    def _parse_desktop_meta(cls, meta_path: Path) -> tuple[bool, str | None]:
+        installed = False
+        version: str | None = None
+        for line in cls._read_regular_text(meta_path, 4096).splitlines():
+            if line.startswith("path="):
+                target = Path(line.removeprefix("path=").strip())
+                installed = installed or (target / "Ragon").is_file() or target.is_file()
+            elif line.startswith("version="):
+                cand = line.removeprefix("version=").strip()
+                if _SAFE_VERSION_RE.fullmatch(cand):
+                    version = cand
+        return installed, version
+
+    @classmethod
+    def _source_desktop_version(cls) -> str | None:
+        pkg_json = Path(__file__).resolve().parents[2] / "desktop" / "electron" / "package.json"
+        raw = cls._read_regular_text(pkg_json, 65536)
+        if not raw:
+            return None
+        with contextlib.suppress(ValueError, TypeError):
+            ver = json.loads(raw).get("version")
+            if isinstance(ver, str) and _SAFE_VERSION_RE.fullmatch(ver.strip()):
+                return ver.strip()
+        return None
+
+    @classmethod
+    def _desktop_installed_info(cls) -> dict[str, Any]:
+        """Returns non-secret desktop app installation metadata without running foreign PATH binaries."""
+        from dreamference.chat.desktop_installer import DesktopInstaller
+        from dreamference.chat.desktop_runner import DesktopRunner
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+        built = Path(CodexBrandedBuilder.executable_path()).is_file()
+        has_source = DesktopRunner.has_source()
+        install_root = Path(
+            os.environ.get("RAGON_INSTALL_DIR")
+            or (Path.home() / ".local" / "share" / "dreamference" / "ragon")
+        )
+        installed, version = cls._parse_desktop_meta(install_root / "desktop-app")
+        home_bin = Path.home() / ".local" / "bin" / "ragon-app"
+        installed = installed or home_bin.is_file() or Path("/usr/bin/ragon-app").is_file()
+        if version is None and has_source:
+            version = cls._source_desktop_version()
+        effective_platform = cls.current_platform() or cls.platform_name()
+        sandbox_covered = True
+        if effective_platform == LINUX:
+            with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+                uncovered = (
+                    DesktopInstaller.uncovered(DesktopRunner.dev_binaries()) if has_source else []
+                )
+                sandbox_covered = DesktopInstaller.userns_allowed() or not uncovered
+        return {
+            "installed": installed,
+            "version": version,
+            "bundledRagon": built,
+            "hasSource": has_source,
+            "sandboxCovered": sandbox_covered,
+        }
+
+    @staticmethod
+    def _audit_candidate_entry(entry: Path) -> tuple[str, Path] | None:
+        match = _AUDIT_FILE_RE.fullmatch(entry.name)
+        if match is None:
+            return None
+        with contextlib.suppress(OSError):
+            stat = entry.lstat()
+            if not entry.is_symlink() and 0 < stat.st_size <= _AUDIT_MAX_BYTES and entry.is_file():
+                return (match.group(1), entry)
+        return None
+
+    @staticmethod
+    def _parse_audit_verdict_file(path: Path) -> dict[str, Any] | None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return None
+        if not isinstance(raw, Mapping):
+            return None
+        at, session, verdict = raw.get("at"), raw.get("session"), raw.get("verdict")
+        if (
+            not isinstance(at, str)
+            or not _AUDIT_AT_RE.fullmatch(at)
+            or not isinstance(session, str)
+            or session not in _AUDIT_SESSIONS
+            or not isinstance(verdict, str)
+            or verdict not in _AUDIT_VERDICTS
+        ):
+            return None
+        problems = raw.get("problems")
+        count = len(problems) if isinstance(problems, list) else 0
+        return {
+            "at": at,
+            "session": session,
+            "verdict": verdict,
+            "problemCount": max(0, min(count, 1000)),
+        }
+
+    @classmethod
+    def _read_last_egress_audit(cls) -> dict[str, Any] | None:
+        """Reads the most recent recorded egress audit verdict under `$CODEX_HOME/audit/`."""
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        audit_dir = Path(CodexInstaller.home_dir()) / "audit"
+        try:
+            if not audit_dir.is_dir() or audit_dir.is_symlink():
+                return None
+            candidates = [
+                found
+                for entry in audit_dir.iterdir()
+                if (found := cls._audit_candidate_entry(entry)) is not None
+            ]
+        except OSError:
+            return None
+        candidates.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+        for _stamp, path in candidates[:_AUDIT_SCAN_LIMIT]:
+            parsed = cls._parse_audit_verdict_file(path)
+            if parsed is not None:
+                return parsed
+        return None
+
+    @staticmethod
+    def _normalize_airgap_value(raw: object) -> str | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            return ON if raw else OFF
+        if isinstance(raw, str):
+            lowered = raw.strip().lower()
+            if lowered in (OFF, ON):
+                return lowered
+        return ON
+
+    @classmethod
+    def _read_configured_airgap(cls) -> tuple[str, bool]:
+        from dreamference.config.config_file_storage_manager import (
+            TOML_SUFFIX,
+            ConfigFileStorageManager,
+        )
+
+        has_home = bool(
+            (os.environ.get("HOME") or "").strip() or (os.environ.get("USERPROFILE") or "").strip()
+        )
+        if not has_home:
+            return ON, False
+        user_path = ConfigPathResolver.user_path()
+        if not user_path.exists():
+            return OFF, True
+        if user_path.is_dir():
+            return ON, False
+        try:
+            if user_path.suffix == TOML_SUFFIX:
+                import tomllib
+
+                tomllib.loads(user_path.read_text(encoding="utf-8-sig"))
+            parsed = ConfigFileStorageManager.parse_config_file(user_path)
+            stored = cls._normalize_airgap_value(parsed.get("ragon_airgapped"))
+            return (stored if stored is not None else OFF), True
+        except (OSError, ValueError):
+            return ON, False
+
+    @classmethod
+    def _probe_airgap_resolver_tier(cls) -> tuple[str, bool]:
+        from dreamference.config.airgapped_resolver import (
+            RESOLVE_TIMEOUT_SECONDS,
+            AirgappedResolver,
+        )
+
+        command = AirgappedResolver.command(AirgappedResolver.binary())
+        try:
+            proc = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=RESOLVE_TIMEOUT_SECONDS,
+                env=dict(os.environ),
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                return "unavailable", False
+            payload = json.loads(proc.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return "unavailable", False
+        if (
+            isinstance(payload, Mapping)
+            and payload.get("level") in (OFF, ON)
+            and isinstance(payload.get("tier"), str)
+            and payload["tier"] in _AIRGAP_TIERS
+        ):
+            return str(payload["tier"]), True
+        return "unavailable", False
+
+    @classmethod
+    def _airgap_resolver_snapshot(cls) -> dict[str, Any]:
+        """Resolves effective and user-configured air-gap state fail-closed without host paths."""
+        configured, config_writable = cls._read_configured_airgap()
+        resolver_tier, resolver_ok = cls._probe_airgap_resolver_tier()
+        effective = cls.airgap_level()
+        if effective not in (OFF, ON):
+            effective = ON
+
+        override_tier: str | None = None
+        if effective == ON and configured == OFF:
+            env_override = (os.environ.get("DREAMFERENCE_RAGON_AIRGAPPED") or "").strip()
+            if not resolver_ok:
+                override_tier = _OVERRIDE_RESOLVER
+            elif env_override or resolver_tier == _OVERRIDE_ENV:
+                override_tier = _OVERRIDE_ENV
+            elif resolver_tier == _OVERRIDE_SEALED:
+                override_tier = _OVERRIDE_SEALED
+            else:
+                override_tier = _OVERRIDE_REPO
+
+        return {
+            "level": effective,
+            "configured": configured,
+            "tier": resolver_tier if resolver_tier in _AIRGAP_TIERS else "unavailable",
+            "overrideTier": override_tier,
+            "configWritable": config_writable,
+        }
+
+    @classmethod
+    def _splice_top_level_airgap(cls, existing: str, level: str) -> str:
+        """Updates or inserts top-level `ragon_airgapped` before the first TOML table header."""
+        import tomllib
+
+        stripped = existing.lstrip("\ufeff")
+        lines = stripped.splitlines(keepends=True)
+        table_idx = next(
+            (idx for idx, line in enumerate(lines) if line.lstrip().startswith("[")),
+            len(lines),
+        )
+        head = lines[:table_idx]
+        tail = lines[table_idx:]
+        key_re = re.compile(r"^[ \t]*ragon_airgapped[ \t]*=")
+        replaced = False
+        new_head: list[str] = []
+        for line in head:
+            if key_re.match(line):
+                if not replaced:
+                    new_head.append(f'ragon_airgapped = "{level}"\n')
+                    replaced = True
+            else:
+                new_head.append(line)
+        if not replaced:
+            if new_head and not new_head[-1].endswith("\n"):
+                new_head[-1] += "\n"
+            new_head.insert(0, f'ragon_airgapped = "{level}"\n')
+        rendered = "".join([*new_head, *tail])
+        loaded = tomllib.loads(rendered)
+        if loaded.get("ragon_airgapped") != level:
+            raise ValueError("top-level ragon_airgapped verification failed")
+        return rendered
+
+    @staticmethod
+    def _atomic_write_text(path: Path, rendered: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        target = path.resolve()
+        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        mode = target.stat().st_mode & 0o7777 if target.is_file() else None
+        try:
+            with open(  # noqa: PTH123
+                os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666),
+                "w",
+                encoding="utf-8",
+            ) as handle:
+                if mode is not None and hasattr(os, "fchmod"):
+                    os.fchmod(handle.fileno(), mode)
+                handle.write(rendered)
+            staging.replace(target)
+        except Exception:
+            staging.unlink(missing_ok=True)
+            raise
+
+    @classmethod
+    def _write_user_airgap_toml(cls, user_path: Path, level: str) -> None:
+        """Atomically writes `ragon_airgapped` into `~/.config/dreamference/config.toml`."""
+        from dreamference.config.config_file_storage_manager import (
+            TOML_SUFFIX,
+            ConfigFileStorageManager,
+            optional_module,
+        )
+
+        if level not in (OFF, ON):
+            raise ValueError("invalid airgap level")
+        has_home = bool(
+            (os.environ.get("HOME") or "").strip() or (os.environ.get("USERPROFILE") or "").strip()
+        )
+        if not has_home or user_path.is_dir():
+            raise OSError("missing writable user config path")
+        if user_path.exists():
+            if user_path.suffix == TOML_SUFFIX:
+                import tomllib
+
+                tomllib.loads(user_path.read_text(encoding="utf-8-sig"))
+            ConfigFileStorageManager.parse_config_file(user_path)
+        if user_path.suffix == TOML_SUFFIX and optional_module("toml") is not None:
+            ConfigFileStorageManager.save_config_dict(
+                user_path, {"ragon_airgapped": level}, owned={"ragon_airgapped"}
+            )
+        else:
+            existing = user_path.read_text(encoding="utf-8-sig") if user_path.is_file() else ""
+            cls._atomic_write_text(user_path, cls._splice_top_level_airgap(existing, level))
+        verified = ConfigFileStorageManager.parse_config_file(user_path)
+        if verified.get("ragon_airgapped") != level:
+            raise ValueError("written airgap value did not round-trip")
+
+    @staticmethod
+    def _restore_file_bytes(path: Path, previous: bytes | None) -> None:
+        with contextlib.suppress(OSError):
+            if previous is None:
+                path.unlink(missing_ok=True)
+                return
+            target = path.resolve()
+            staging = target.with_name(f".{target.name}.{os.getpid()}.rollback.tmp")
+            try:
+                staging.write_bytes(previous)
+                staging.replace(target)
+            except OSError:
+                staging.unlink(missing_ok=True)
+
+    @classmethod
+    def _searxng_card(cls, *, include_engines: bool = False) -> dict[str, Any]:
+        from dreamference.chat.searxng_settings import SearxngSettings
+        from dreamference.chat.searxng_sidecar import (
+            SEARXNG_CONTAINER_NAME,
+            SEARXNG_HOST_PORT,
+            SearxngSidecar,
+        )
+        from dreamference.node.node_settings import NodeSettings
+
+        state, mem_bytes = cls._sidecar_container_info(SEARXNG_CONTAINER_NAME)
+        running = state == STATE_RUNNING
+        enabled = bool(state)
+        bind_mode = "loopback" if NodeSettings.search_bind_address() == _LOOPBACK_IPV4 else "lan"
+        cfg_raw = cls._read_regular_text(Path(SearxngSidecar.config_dir()) / "settings.yml", 65536)
+        config_mode = (
+            "absent"
+            if not cfg_raw
+            else ("managed" if SearxngSettings.version_of(cfg_raw) is not None else "custom")
+        )
+        engines = (
+            cls._searxng_engine_counts(running)
+            if include_engines
+            else {"healthyEngines": None, "suspendedEngines": None, "failingEngines": None}
+        )
+        return {
+            "id": "searxng",
+            "running": running,
+            "enabled": enabled,
+            "state": STATE_RUNNING if running else ("stopped" if enabled else "absent"),
+            "memoryBytes": mem_bytes,
+            "settings": {
+                "port": SEARXNG_HOST_PORT,
+                "bind": bind_mode,
+                "configMode": config_mode,
+                **engines,
+            },
+        }
+
+    @classmethod
+    def _google_card(cls) -> dict[str, Any]:
+        from dreamference.chat.gmail_credentials import GmailCredentials
+        from dreamference.chat.google_service import GOOGLE_CONTAINER_NAME, GOOGLE_HOST_PORT
+
+        state, mem_bytes = cls._sidecar_container_info(GOOGLE_CONTAINER_NAME)
+        running = state == STATE_RUNNING
+        enabled = bool(state)
+        account_count = 0
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            account_count = len(GmailCredentials.load())
+        return {
+            "id": "google",
+            "running": running,
+            "enabled": enabled,
+            "state": STATE_RUNNING if running else ("stopped" if enabled else "absent"),
+            "memoryBytes": mem_bytes,
+            "settings": {
+                "port": GOOGLE_HOST_PORT,
+                "bind": "loopback",
+                "connectedAccounts": max(0, min(account_count, 64)),
+                "nodeBrowserSignIn": True,
+            },
+        }
+
+    @staticmethod
+    def _count_stored_images(store_path: Path) -> int:
+        try:
+            if not store_path.is_dir() or store_path.is_symlink():
+                return 0
+            entries = list(store_path.iterdir())
+        except OSError:
+            return 0
+        count = 0
+        for entry in entries:
+            if not _IMAGE_FILE_RE.fullmatch(entry.name):
+                continue
+            with contextlib.suppress(OSError):
+                if not entry.is_symlink():
+                    count += 1
+            if count >= _IMAGE_COUNT_CAP:
+                return count
+        return count
+
+    @classmethod
+    def _images_card(cls) -> dict[str, Any]:
+        from dreamference.chat.image_search_sidecar import (
+            IMAGE_SEARCH_CONTAINER_NAME,
+            IMAGE_SEARCH_HOST_PORT,
+            IMAGE_STORE_DIR,
+            SESSION_ADMIN_LINK,
+            SIGLIP_CONTAINER_NAME,
+        )
+
+        state, main_mem = cls._sidecar_container_info(IMAGE_SEARCH_CONTAINER_NAME)
+        siglip_state, siglip_mem = cls._sidecar_container_info(SIGLIP_CONTAINER_NAME)
+        running = state == STATE_RUNNING
+        siglip_running = siglip_state == STATE_RUNNING
+        enabled = bool(state)
+        total_mem: int | None = None
+        if main_mem is not None or siglip_mem is not None:
+            total_mem = (main_mem or 0) + (siglip_mem or 0)
+        stored_count = cls._count_stored_images(Path(IMAGE_STORE_DIR))
+        mcp_ready = False
+        with contextlib.suppress(OSError):
+            mcp_ready = Path(SESSION_ADMIN_LINK).is_file()
+        return {
+            "id": "images",
+            "running": running,
+            "enabled": enabled,
+            "state": STATE_RUNNING if running else ("stopped" if enabled else "absent"),
+            "memoryBytes": total_mem if running else None,
+            "settings": {
+                "port": IMAGE_SEARCH_HOST_PORT,
+                "bind": "loopback",
+                "siglipRunning": siglip_running,
+                "storedImages": stored_count,
+                "mcpReady": mcp_ready,
+            },
+        }
+
+    @classmethod
+    def _voice_card(cls) -> dict[str, Any]:
+        from dreamference.chat.speech_sidecar import STT_CONTAINER_NAME, STT_HOST_PORT, STT_MODEL
+
+        state, mem_bytes = cls._sidecar_container_info(STT_CONTAINER_NAME)
+        running = state == STATE_RUNNING
+        enabled = bool(state)
+        return {
+            "id": "voice",
+            "running": running,
+            "enabled": enabled,
+            "state": STATE_RUNNING if running else ("stopped" if enabled else "absent"),
+            "memoryBytes": mem_bytes,
+            "settings": {
+                "port": STT_HOST_PORT,
+                "bind": "loopback",
+                "model": STT_MODEL,
+                "device": "cpu",
+            },
+        }
+
+    @classmethod
+    def _codex_card(cls) -> dict[str, Any]:
+        built, running, mem_bytes = cls._codex_daemon_info()
+        return {
+            "id": "codex",
+            "running": running,
+            "enabled": running,
+            "state": STATE_RUNNING if running else ("stopped" if built else "missing"),
+            "memoryBytes": mem_bytes if running else None,
+            "settings": {
+                "binaryReady": built,
+                "mode": "daemon",
+            },
+        }
+
+    @classmethod
+    def _code_card(cls) -> dict[str, Any]:
+        from dreamference.cli.code_index_setup import CodeIndexSetup
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+        ragon_code = Path(CodexBrandedBuilder.executable_path()).with_name("ragon-code")
+        binary_ready = ragon_code.is_file()
+        pins = CodeIndexSetup.pins()
+        installed_pins = sum(1 for pin in pins if CodeIndexSetup.is_installed(pin))
+        ready = binary_ready and (not pins or installed_pins == len(pins))
+        return {
+            "id": "code",
+            "running": None,
+            "enabled": ready,
+            "state": "ready" if ready else "missing",
+            "memoryBytes": None,
+            "settings": {
+                "binaryReady": binary_ready,
+                "installedIndexers": installed_pins,
+                "totalIndexers": len(pins),
+                "execution": "on_demand",
+            },
+        }
+
+    @classmethod
+    def _docs_card(cls) -> dict[str, Any]:
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+        from dreamference.runner.docs_index_setup import DocsIndexSetup
+
+        ragon_docs = Path(CodexBrandedBuilder.executable_path()).with_name("ragon-docs")
+        binary_ready = ragon_docs.is_file()
+        missing_libs = 0
+        missing_ocr = 0
+        with contextlib.suppress(OSError, ValueError):
+            missing_libs = len(DocsIndexSetup.missing())
+            missing_ocr = len(DocsIndexSetup.missing_ocr())
+        ready = binary_ready and missing_libs == 0
+        return {
+            "id": "docs",
+            "running": None,
+            "enabled": ready,
+            "state": "ready" if ready else "missing",
+            "memoryBytes": None,
+            "settings": {
+                "binaryReady": binary_ready,
+                "runtimeReady": missing_libs == 0,
+                "ocrReady": missing_ocr == 0,
+                "execution": "sandboxed_on_demand",
+            },
+        }
+
+    @classmethod
+    def _desktop_card(cls) -> dict[str, Any]:
+        info = cls._desktop_installed_info()
+        ready = bool(info["installed"] and info["bundledRagon"])
+        return {
+            "id": "desktop",
+            "running": None,
+            "enabled": bool(info["installed"]),
+            "state": "ready" if ready else ("stopped" if info["installed"] else "missing"),
+            "memoryBytes": None,
+            "settings": info,
+        }
+
+    @classmethod
+    def _sidecar_items(cls) -> list[dict[str, Any]]:
+        return [
+            cls._searxng_card(include_engines=False),
+            cls._google_card(),
+            cls._images_card(),
+            cls._voice_card(),
+            cls._codex_card(),
+            cls._code_card(),
+            cls._docs_card(),
+            cls._desktop_card(),
+        ]
+
+    @classmethod
+    def _airgap_status_fields(cls) -> dict[str, Any]:
+        from dreamference.node.node_identity import NodeIdentity
+
+        snap = cls._airgap_resolver_snapshot()
+        return {
+            "node": NodeIdentity.read(),
+            **snap,
+            "lastAudit": cls._read_last_egress_audit(),
+            "items": cls._sidecar_items(),
+        }
+
+    @classmethod
+    def airgap_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`airgap.status`: effective air-gap state, last egress audit, and sidecar cards."""
+        del inputs
+        cls._register_sidecar_secrets(AIRGAP_STATUS)
+        fields = cls._airgap_status_fields()
+        summary = (
+            "Air-gap is on for this node."
+            if fields["level"] == ON
+            else "Air-gap is off for this node."
+        )
+        return {"summary": summary, "fields": fields}
+
+    @classmethod
+    def _airgap_mismatch_refusal(cls, wanted: str, override: object) -> dict[str, Any]:
+        if override == _OVERRIDE_RESOLVER:
+            text_key, code = _OVERRIDE_MESSAGES[_OVERRIDE_RESOLVER]
+            return cls._refused(cls._text(text_key), refused=code)
+        if wanted == OFF and isinstance(override, str) and override in _OVERRIDE_MESSAGES:
+            text_key, code = _OVERRIDE_MESSAGES[override]
+            return cls._refused(cls._text(text_key), refused=code)
+        return cls._refused(cls._text("airgap_mismatch"), refused="readback_mismatch")
+
+    @classmethod
+    def airgap_set(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`airgap.set`: writes node-wide `ragon_airgapped` and verifies effective read-back."""
+        cls._register_sidecar_secrets(AIRGAP_SET)
+        wanted = inputs.get("level")
+        if wanted not in (OFF, ON):
+            return cls._refused(cls._text("not_choice", field="level"), refused="inputs")
+        user_path = ConfigPathResolver.user_path()
+        previous: bytes | None = None
+        if user_path.exists():
+            try:
+                if user_path.is_dir():
+                    raise IsADirectoryError
+                previous = user_path.read_bytes()
+            except OSError:
+                return cls._refused(cls._text("airgap_unwritable"), refused="config_unwritable")
+        try:
+            cls._write_user_airgap_toml(user_path, str(wanted))
+        except (OSError, ValueError):
+            cls._restore_file_bytes(user_path, previous)
+            return cls._refused(cls._text("airgap_unwritable"), refused="config_unwritable")
+
+        snap = cls._airgap_resolver_snapshot()
+        if snap["level"] != wanted:
+            cls._restore_file_bytes(user_path, previous)
+            return cls._airgap_mismatch_refusal(str(wanted), snap.get("overrideTier"))
+
+        fields = cls._airgap_status_fields()
+        summary = (
+            "Air-gap switched on for this node. Switch it off here to restore network actions."
+            if wanted == ON
+            else "Air-gap switched off for this node. Switch it on here to cut network actions."
+        )
+        return {"ok": True, "summary": summary, "fields": fields}
+
+    @classmethod
+    def searxng_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`searxng.status`: structured SearXNG container, memory, settings and engine counts."""
+        del inputs
+        cls._register_sidecar_secrets(SEARXNG_STATUS)
+        card = cls._searxng_card(include_engines=True)
+        summary = "SearXNG is running." if card["running"] else "SearXNG is not running."
+        return {"summary": summary, "fields": card}
+
+    @classmethod
+    def google_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`google.status`: structured Google service state without emails or OAuth tokens."""
+        del inputs
+        cls._register_sidecar_secrets(GOOGLE_STATUS)
+        card = cls._google_card()
+        summary = (
+            "Google service is running." if card["running"] else "Google service is not running."
+        )
+        return {"summary": summary, "fields": card}
+
+    @classmethod
+    def images_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`images.status`: structured image search and SigLIP sidecar state without secrets."""
+        del inputs
+        cls._register_sidecar_secrets(IMAGES_STATUS)
+        card = cls._images_card()
+        summary = "Image search is running." if card["running"] else "Image search is not running."
+        return {"summary": summary, "fields": card}
+
+    @classmethod
+    def voice_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`voice.status`: structured speech-to-text sidecar state and memory."""
+        del inputs
+        cls._register_sidecar_secrets(VOICE_STATUS)
+        card = cls._voice_card()
+        summary = (
+            "Speech-to-text is running." if card["running"] else "Speech-to-text is not running."
+        )
+        return {"summary": summary, "fields": card}
+
+    @classmethod
+    def desktop_status(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`desktop.status`: structured desktop app installation and sandbox status."""
+        del inputs
+        cls._register_sidecar_secrets(DESKTOP_STATUS)
+        card = cls._desktop_card()
+        summary = (
+            "Desktop app is installed."
+            if card["enabled"]
+            else "Desktop app is not installed on this node."
+        )
+        return {"summary": summary, "fields": card}
 
     # ---- the command ---------------------------------------------------------------------------
 
