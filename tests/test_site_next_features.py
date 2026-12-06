@@ -1,4 +1,4 @@
-"""The feature cards of the new front page (section ``features``): six cards, FAST first."""
+"""The feature cards of the new front page (section ``features``): seven cards, FAST first."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NEXT = ROOT / "website" / "src" / "next"
 SECTION = NEXT / "sections" / "features.html"
 STRINGS = ROOT / "website" / "i18n" / "next" / "features" / "en.json"
-CARD_COUNT = 6
+CARD_COUNT = 7
 CARD = re.compile(r'<article class="feature-card" id="feature-(\d)">(.*?)</article>', re.S)
 HEADING = re.compile(r"<h3>\{\{(features\.[a-z0-9_]+)\}\}</h3>")
 PARAGRAPH = re.compile(r"<p>\{\{(features\.[a-z0-9_]+)\}\}</p>")
