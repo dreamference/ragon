@@ -4,7 +4,7 @@ export const areas = {
   accounts: "Accounts", remote: "Remote access", messengers: "Messengers", updates: "Updates",
   host: "Host", night: "Night Shift", forge: "Forge", monitor: "Monitor", services: "Services",
   adapters: "Adapters", mail: "Mail and index", storage: "Storage", backups: "Backups",
-  settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
+  sidecars: "Sidecars", settings: "Settings", energy: "Energy", labs: "Labs", audit: "Audit", developer: "Developer",
 };
 export type Area = keyof typeof areas;
 export const en = {
@@ -77,4 +77,5 @@ export const en = {
   forgeStorage: "Forge storage",
   hostCheck: "Check this node",
   supportBundle: "Make a support bundle",
+  startServerHelp: "Starts the model server on the node with its configured options after checking host memory safety.",
 };

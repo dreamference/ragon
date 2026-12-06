@@ -16,6 +16,7 @@ import { saveBundleFile } from "./pages/host/host";
 import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
+import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
 import "./admin.css";
 
 const phoneQuery = "(width < 700px)";
@@ -72,6 +73,10 @@ export function AdminPage({
       ? <ForgePage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>
     : area === "host" ? actions.some(action => action.id === "host.check" || action.id === "diag.bundle")
       ? <HostPage key={node.id} {...{ node, session, transport, openJob, openArea }} saveBundle={saveBundle} />
+      : <p>{en.unavailable}</p>
+    : area === "sidecars" ? actions.some(action =>
+        action.id === "airgap.status" || action.id === "searxng.status" || action.id === "images.status" || action.id === "voice.status")
+      ? <SidecarsPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
       : <p>{en.unavailable}</p>
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />

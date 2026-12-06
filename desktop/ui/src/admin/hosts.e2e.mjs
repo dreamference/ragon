@@ -1807,3 +1807,397 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+function syntheticSidecarsAdmin() {
+  const MAC_MEMBER = "33333333-3333-4333-8333-333333333333";
+  let jobCounter = 0;
+  let overlayStepUp = true;
+  const jobs = [];
+  const tokens = new Map();
+
+  const stateByNode = new Map([
+    [PRIMARY, {
+      level: "off",
+      configured: "off",
+      overrideTier: null,
+      configWritable: true,
+      platformRefusal: null,
+      lastAudit: { at: "2026-12-06T08:15:00Z", session: "web", verdict: "pass", problemCount: 0 },
+      running: { searxng: true, google: true, images: true, voice: true, codex: true, code: true, docs: true, desktop: true },
+    }],
+    [MEMBER, {
+      level: "on",
+      configured: "on",
+      overrideTier: "environment",
+      configWritable: true,
+      platformRefusal: null,
+      lastAudit: null,
+      running: { searxng: false, google: false, images: false, voice: true, codex: false, code: true, docs: false, desktop: false },
+    }],
+    [MAC_MEMBER, {
+      level: "off",
+      configured: "off",
+      overrideTier: null,
+      configWritable: true,
+      platformRefusal: "This node runs macOS; this action needs Linux for now.",
+      lastAudit: null,
+      running: { searxng: false, google: false, images: false, voice: false, codex: false, code: false, docs: false, desktop: true },
+    }],
+  ]);
+
+  const cardItems = node => {
+    const s = stateByNode.get(node);
+    const isPrimary = node === PRIMARY;
+    return [
+      {
+        id: "searxng", running: s.running.searxng, enabled: s.running.searxng || isPrimary,
+        state: s.running.searxng ? "running" : "absent", memoryBytes: s.running.searxng ? 134_217_728 : null,
+        settings: { port: 8888, bind: "loopback", configMode: "managed", healthyEngines: s.running.searxng ? 4 : null, suspendedEngines: 0, failingEngines: 0 },
+      },
+      {
+        id: "google", running: s.running.google, enabled: s.running.google || isPrimary,
+        state: s.running.google ? "running" : "absent", memoryBytes: s.running.google ? 67_108_864 : null,
+        settings: { port: 8767, bind: "loopback", connectedAccounts: isPrimary ? 2 : 0 },
+      },
+      {
+        id: "images", running: s.running.images, enabled: s.running.images || isPrimary,
+        state: s.running.images ? "running" : "absent", memoryBytes: s.running.images ? 364_904_448 : null,
+        settings: { port: 8768, bind: "loopback", siglipRunning: s.running.images, storedImages: isPrimary ? 5 : 0, mcpReady: true },
+      },
+      {
+        id: "voice", running: s.running.voice, enabled: true,
+        state: s.running.voice ? "running" : "stopped", memoryBytes: s.running.voice ? 209_715_200 : null,
+        settings: { port: 8100, bind: "loopback", model: "Systran/faster-whisper-small", device: "cpu" },
+      },
+      {
+        id: "codex", running: s.running.codex, enabled: s.running.codex,
+        state: s.running.codex ? "running" : "stopped", memoryBytes: s.running.codex ? 83_886_080 : null,
+        settings: { binaryReady: true, mode: "daemon" },
+      },
+      {
+        id: "code", running: null, enabled: s.running.code,
+        state: s.running.code ? "ready" : "missing", memoryBytes: null,
+        settings: { binaryReady: true, installedIndexers: isPrimary ? 8 : 6, totalIndexers: 8 },
+      },
+      {
+        id: "docs", running: null, enabled: s.running.docs,
+        state: s.running.docs ? "ready" : "missing", memoryBytes: null,
+        settings: { binaryReady: true, runtimeReady: s.running.docs, ocrReady: isPrimary },
+      },
+      {
+        id: "desktop", running: null, enabled: s.running.desktop,
+        state: s.running.desktop ? "ready" : "missing", memoryBytes: null,
+        settings: { installed: s.running.desktop, version: s.running.desktop ? "0.9.10" : null, bundledRagon: true, sandboxCovered: true },
+      },
+    ];
+  };
+
+  const netActions = new Set([
+    "searxng.start", "searxng.status", "google.start", "google.stop", "google.status",
+    "code.setup", "docs.setup", "desktop.install",
+  ]);
+  const longActions = new Set([
+    "searxng.start", "images.start", "voice.start", "code.setup", "docs.setup", "desktop.install",
+  ]);
+
+  const answer = message => {
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({
+          primary: PRIMARY,
+          nodes: [
+            { id: PRIMARY, name: "Primary", state: "online" },
+            { id: MEMBER, name: "Member", state: "online" },
+            { id: MAC_MEMBER, name: "MacMember", state: "online" },
+          ],
+        });
+      case "admin/catalogue":
+        return ok({
+          actions: {
+            "dashboard.summary": { risk: "read" },
+            "airgap.status": { risk: "read" },
+            "airgap.set": { risk: "change" },
+            "searxng.status": { risk: "read" },
+            "searxng.start": { risk: "change", long: true },
+            "google.status": { risk: "read" },
+            "google.start": { risk: "change" },
+            "google.stop": { risk: "risky" },
+            "images.status": { risk: "read" },
+            "images.start": { risk: "change", long: true },
+            "images.stop": { risk: "risky" },
+            "voice.status": { risk: "read" },
+            "voice.start": { risk: "change", long: true },
+            "voice.stop": { risk: "risky" },
+            "codex.start": { risk: "change" },
+            "codex.stop": { risk: "risky" },
+            "code.setup": { risk: "change", long: true },
+            "docs.setup": { risk: "change", long: true },
+            "desktop.status": { risk: "read" },
+            "desktop.install": { risk: "change", long: true },
+          },
+        });
+      case "admin/stepUp": {
+        if (!message.password) return { status: 403, body: { ok: false } };
+        const token = `tok-${++jobCounter}`;
+        tokens.set(token, { node: message.node, action: message.action, inputsHash: message.inputsHash });
+        return ok({ token });
+      }
+      case "admin/run": {
+        const s = stateByNode.get(message.node);
+        if (!s) return { status: 404, body: { ok: false } };
+        if (message.action === "dashboard.summary") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: "ok",
+              fields: {
+                nodeId: message.node, up: true, version: "0.9.10", platform: "Linux",
+                airgapped: s.level === "on", model: "qwen3.8-27b-nvfp4-dflash2", serverUp: true,
+                sessions: 1, memory: { usedGb: 80, totalGb: 128, availableGb: 48 },
+                gpu: { name: "NVIDIA GB10", inUse: true }, temperatureC: 50, watts: 70,
+                disk: { freeGb: 600, totalGb: 1000 }, lastBackup: { state: "ok", when: "2026-12-06", detail: "" },
+                bridges: { signal: false, telegram: false, matrix: false }, tags: [], fleetTags: {}, history: [], problems: [],
+              },
+            },
+          });
+        }
+        const risky =
+          (message.action === "airgap.set" && message.inputs?.level === "off") ||
+          ["google.stop", "images.stop", "voice.stop", "codex.stop"].includes(message.action);
+        if (risky && overlayStepUp) {
+          const bound = message.stepUp ? tokens.get(message.stepUp) : null;
+          const expectedHash = createHash("sha256").update(JSON.stringify(message.inputs ?? {})).digest("hex");
+          if (!bound || bound.node !== message.node || bound.action !== message.action || bound.inputsHash !== expectedHash) {
+            return { status: 428, body: { stepUp: "required", risk: "risky" } };
+          }
+          tokens.delete(message.stepUp);
+        }
+        if (s.platformRefusal && (message.action.startsWith("codex.") || longActions.has(message.action))) {
+          return ok({ ok: false, result: { ok: false, greyed: true, reason: s.platformRefusal } });
+        }
+        if (s.level === "on" && netActions.has(message.action)) {
+          return ok({ ok: false, result: { ok: false, refused: "airgapped", summary: "This node is air-gapped." } });
+        }
+        if (message.action === "airgap.status") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: s.level === "on" ? "Air-gap is on." : "Air-gap is off.",
+              fields: {
+                level: s.level,
+                configured: s.configured,
+                tier: s.overrideTier === "environment" ? "environment" : (s.configured === "on" ? "config" : "default"),
+                overrideTier: s.overrideTier,
+                configWritable: s.configWritable,
+                lastAudit: s.lastAudit,
+                items: cardItems(message.node),
+              },
+            },
+          });
+        }
+        if (message.action === "searxng.status") {
+          return ok({ ok: true, risk: "read", result: { ok: true, summary: "ok", fields: cardItems(message.node)[0] } });
+        }
+        if (message.action === "airgap.set") {
+          const wanted = message.inputs?.level;
+          if (wanted === "off" && s.overrideTier === "environment") {
+            return ok({
+              ok: false,
+              result: {
+                ok: false,
+                refused: "stricter_tier",
+                summary: "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
+              },
+            });
+          }
+          s.configured = wanted;
+          s.level = wanted;
+          return ok({
+            ok: true,
+            risk: wanted === "off" ? "risky" : "change",
+            result: {
+              ok: true,
+              summary: wanted === "on" ? "Air-gap switched on for this node." : "Air-gap switched off for this node.",
+              fields: {
+                level: s.level,
+                configured: s.configured,
+                tier: s.configured === "on" ? "config" : "default",
+                overrideTier: null,
+                configWritable: true,
+                lastAudit: s.lastAudit,
+                items: cardItems(message.node),
+              },
+            },
+          });
+        }
+        if (message.action === "desktop.install") {
+          return { status: 503, body: { ok: false } };
+        }
+        const prefix = message.action.split(".")[0];
+        if (message.action.endsWith(".stop")) s.running[prefix] = false;
+        if (message.action.endsWith(".start") || message.action.endsWith(".setup")) s.running[prefix] = true;
+        if (longActions.has(message.action)) {
+          const id = (++jobCounter).toString(16).padStart(16, "0");
+          jobs.push({ id, node: message.node, action: message.action });
+          return { status: 202, body: { ok: true, job: id, risk: "change" } };
+        }
+        return ok({ ok: true, risk: risky ? "risky" : "change", result: { ok: true, summary: `${message.action} done.` } });
+      }
+      case "admin/cancel":
+        return ok({ ok: true });
+      default:
+        throw new Error(`Unexpected admin message ${message.type}`);
+    }
+  };
+
+  return { answer, jobs, MAC_MEMBER };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`T15 Sidecars cards, air-gap switch, stricter-tier refusal, last audit, and Net disabling in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticSidecarsAdmin();
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerSidecarsAdmin", fixture.answer);
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(hostName => {
+        window.ragonWindowType = hostName;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (hostName === "web" && message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+            return;
+          }
+          if (message.type === "account/state") {
+            return {
+              reachable: true, accounts: true, signedIn: true, user: "ana",
+              role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+            };
+          }
+          if (hostName === "electron" && message.type.startsWith("admin/")) return window.answerSidecarsAdmin(message);
+          throw new Error(`Unexpected host message ${message.type}`);
+        } };
+      }, host);
+
+      await page.goto(`${origin}/`);
+      const button = name => page.getByRole("button", { name, exact: true });
+      const nav = page.getByRole("navigation", { name: "Areas" });
+      const dialog = page.getByRole("dialog");
+      const target = page.getByLabel("Target node");
+
+      await button("Admin").click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      await nav.getByRole("button", { name: "Sidecars", exact: true }).click();
+      await page.getByRole("heading", { name: "Sidecars on Primary", exact: true }).waitFor();
+
+      // RQ-49.2 & §9: Air-gap switch, plain explanation, and last egress audit date/verdict render.
+      await page.getByRole("heading", { name: "Air-gap mode · Primary", exact: true }).waitFor();
+      await page.getByText(/Turning air-gap on puts every sandboxed agent command into an empty network namespace/).waitFor();
+      await page.getByText("Passed (web) · 2026-12-06 08:15:00Z").waitFor();
+
+      // RQ-49.1: All eight §7.12 sidecar and web-tool cards render with running, memory, settings, and restart.
+      for (const heading of [
+        "SearXNG search · Primary",
+        "Google service · Primary",
+        "Image search · Primary",
+        "Voice transcription · Primary",
+        "Ragon app-server daemon · Primary",
+        "Code index (`ragon-code`) · Primary",
+        "Local file index (`ragon-docs`) · Primary",
+        "Desktop app · Primary",
+      ]) {
+        await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+      }
+      await page.getByText("128.0 MiB").waitFor();
+      await page.getByText(/engines: 4 ok/).waitFor();
+
+      // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped." while local voice job still runs.
+      await button("Turn on air-gap").click();
+      await page.getByText("Air-gap switched on for this node.").waitFor();
+      assert.equal(await button("Start SearXNG").isDisabled(), true);
+      assert.equal(await button("Start Google service").isDisabled(), true);
+      assert.equal(await button("Set up code index tools").isDisabled(), true);
+      assert.equal(await button("Set up local file index").isDisabled(), true);
+      assert.equal(await button("Install desktop prerequisites").isDisabled(), true);
+      await page.getByText("This node is air-gapped.").first().waitFor();
+
+      // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
+      await button("Start voice sidecar").click();
+      await dialog.getByRole("heading", { name: "voice.start on Primary" }).waitFor();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      assert.equal(fixture.jobs.length, 1);
+
+      // Direct forged Net request while air-gapped is refused by backend with zero new jobs.
+      const forgedNet = await page.evaluate(async ({ hostName, primaryId }) => {
+        const payload = {
+          node: primaryId,
+          action: "searxng.start",
+          inputs: {},
+          nonce: "123e4567-e89b-42d3-a456-426614174888",
+        };
+        if (hostName === "electron") {
+          return window.electronBridge.sendMessageFromView({ type: "admin/run", ...payload });
+        }
+        const reply = await fetch("/api/admin/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        return { status: reply.status, body: await reply.json() };
+      }, { hostName: host, primaryId: PRIMARY });
+      assert.equal(forgedNet.body.ok, false);
+      assert.equal(fixture.jobs.length, 1);
+
+      // Turning air-gap OFF resolves to `risky` and prompts for 428 password step-up over overlay.
+      await button("Turn off air-gap").click();
+      await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
+      await dialog.getByLabel("Enter a sample password").fill("sample-airgap-proof");
+      await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
+      await page.getByText("Air-gap switched off for this node.").waitFor();
+      assert.equal(await button("Start SearXNG").isDisabled(), false);
+
+      // Switching to Member with DREAMFERENCE_RAGON_AIRGAPPED stricter-tier override refuses lowering to `off`.
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Sidecars on Member", exact: true }).waitFor();
+      await page.getByText("Held air-gapped by DREAMFERENCE_RAGON_AIRGAPPED in the node environment.").waitFor();
+      await page.getByText("No egress audit recorded on this node yet.").waitFor();
+      await button("Turn off air-gap").click();
+      await dialog.getByRole("button", { name: "Turn off air-gap on Member" }).click();
+      await dialog.getByLabel("Enter a sample password").fill("sample-member-proof");
+      await dialog.getByRole("button", { name: "Turn off air-gap on Member" }).click();
+      await page.getByText("Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.").waitFor();
+      assert.equal(await button("Start SearXNG").isDisabled(), true);
+
+      // Switching to non-Linux MacMember greys Linux-only daemon action cleanly.
+      await target.selectOption(fixture.MAC_MEMBER);
+      await page.getByRole("heading", { name: "Sidecars on MacMember", exact: true }).waitFor();
+      await button("Start app-server daemon").click();
+      await page.getByText("This node runs macOS; this action needs Linux for now.").waitFor();
+      assert.equal(await button("Start app-server daemon").isDisabled(), true);
+    } finally {
+      await page.close();
+    }
+  });
+}

@@ -81,6 +81,13 @@ describe("T15 shared renderer", () => {
           expect(html).toContain("Show command");
           continue;
         }
+        if (area === "sidecars") {
+          expect(html).toContain(`<h2>Air-gap mode · ${node.name}</h2>`);
+          expect(html).toContain(`<h3>SearXNG search · ${node.name}</h3>`);
+          expect(html).toContain(`<h3>Voice transcription · ${node.name}</h3>`);
+          expect(html).toContain("Show command");
+          continue;
+        }
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
         for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
@@ -371,6 +378,37 @@ describe("A44 Host mount in AdminPage", () => {
     }, true);
     const fallback = render(h(AdminPage, {
       area: "host", node: withoutHost.nodes[0], session: admin, transport: withoutHost, openJob: noop,
+    }));
+    expect(fallback).toContain("This node offers no actions in this area.");
+  });
+});
+
+describe("A51 Sidecars and air-gap mount in AdminPage", () => {
+  it("mounts SidecarsPage when sidecars actions are catalogued and falls back when absent", async () => {
+    const transport = mockPrimary();
+    const html = render(h(AdminPage, {
+      area: "sidecars", node: transport.nodes[0], session: admin, transport, openJob: noop,
+    }));
+    expect(html).toContain("Sidecars on Primary");
+    expect(html).toContain("Air-gap mode · Primary");
+    expect(html).toContain("Turn on air-gap");
+    expect(html).toContain("SearXNG search · Primary");
+    expect(html).toContain("Google service · Primary");
+    expect(html).toContain("Image search · Primary");
+    expect(html).toContain("Voice transcription · Primary");
+    expect(html).toContain("Ragon app-server daemon · Primary");
+    expect(html).toContain("Code index (`ragon-code`) · Primary");
+    expect(html).toContain("Local file index (`ragon-docs`) · Primary");
+    expect(html).toContain("Desktop app · Primary");
+
+    const withoutSidecars = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary", state: "online" }] } };
+      }
+      return { status: 200, body: { actions: { "dashboard.summary": { risk: "read" } } } };
+    }, true);
+    const fallback = render(h(AdminPage, {
+      area: "sidecars", node: withoutSidecars.nodes[0], session: admin, transport: withoutSidecars, openJob: noop,
     }));
     expect(fallback).toContain("This node offers no actions in this area.");
   });

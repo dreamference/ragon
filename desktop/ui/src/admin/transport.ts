@@ -22,6 +22,15 @@ import {
   type HostCheckItem,
 } from "./pages/host/host";
 import { mockLabs, type LabsSource } from "./pages/labs/labsSource";
+import {
+  isSidecarsActionId,
+  LONG_SIDECAR_ACTIONS,
+  NETWORK_SIDECAR_ACTIONS,
+  registerSidecarsHelp,
+  sidecarsActions,
+  type MockSidecarNode,
+  type SidecarId,
+} from "./pages/sidecars/sidecars";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
@@ -68,7 +77,7 @@ export interface Action {
 }
 export interface Request { node: string; action: string; inputs: Inputs }
 export interface Job { id: string; node: string; label: string; state: "running" | "cancelled"; log: string[] }
-export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true }
+export interface Result { summary: string; fields?: Record<string, unknown>; ok?: boolean; once?: Record<string, string>; job?: string; greyed?: true; refused?: string }
 /** The primary's answer to a run without a valid step-up token (spec 3.5): nothing ran. */
 export interface StepUpRequired { stepUp: "required"; risk: "risky" | "danger" }
 export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRequired => "stepUp" in answer;
@@ -100,6 +109,7 @@ const sampleDay = 1_764_806_400;
 const daySeconds = 86_400;
 
 helpEn.actionHelp["energy.show"] ??= en.energyShowHelp;
+helpEn.actionHelp["server.start"] ??= en.startServerHelp;
 helpEn.fieldHelp["energy.show.node"] ??= en.energyNodeHelp;
 helpEn.fieldHelp["energy.show.period"] ??= en.energyPeriodHelp;
 helpEn.actionHelp["quiet-hours.set"] ??= en.quietSetHelp;
@@ -112,6 +122,7 @@ helpEn.actionHelp["forge.on"] ??= forgeText.onHelp;
 helpEn.actionHelp["forge.off"] ??= forgeText.offHelp;
 registerDeveloperHelp(helpEn);
 registerHostHelp(helpEn);
+registerSidecarsHelp(helpEn);
 
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -149,6 +160,7 @@ const actions: Action[] = [
     effect: forgeText.turnOffEffect, command: () => "ragon-admin forge off" },
   ...developerActions,
   ...hostActions,
+  ...sidecarsActions,
 ];
 
 const sampleSeries = (seed: number) => Array.from({ length: 12 }, (_, idx) => ({
@@ -208,6 +220,7 @@ export function mockPrimary(options: {
   forge?: Record<string, MockForgeNode>;
   developer?: Record<string, MockDeveloperNode>;
   host?: Record<string, MockHostNode>;
+  sidecars?: Record<string, MockSidecarNode>;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
@@ -346,6 +359,119 @@ export function mockPrimary(options: {
     }];
   }));
   const bundleJobs = new Map<string, BundleJobStatus>();
+  const sidecarsState = new Map(nodes.map(node => {
+    const cfg = options.sidecars?.[node.id];
+    const devAirgap = options.developer?.[node.id]?.airgapped;
+    const isPrimary = node.id === nodes[0].id;
+    const configured: "on" | "off" = (cfg?.airgapped ?? devAirgap) === true && !cfg?.overrideTier ? "on" : "off";
+    const level: "on" | "off" =
+      cfg?.overrideTier || configured === "on" || (cfg?.airgapped ?? devAirgap) === true ? "on" : "off";
+    const running: Record<SidecarId, boolean> = {
+      searxng: cfg?.running?.searxng ?? isPrimary,
+      google: cfg?.running?.google ?? isPrimary,
+      images: cfg?.running?.images ?? isPrimary,
+      voice: cfg?.running?.voice ?? true,
+      codex: cfg?.running?.codex ?? isPrimary,
+      code: true,
+      docs: true,
+      desktop: isPrimary,
+    };
+    return [node.id, {
+      level,
+      configured,
+      overrideTier: cfg?.overrideTier ?? null,
+      configWritable: cfg?.configWritable ?? true,
+      platformRefusal: cfg?.platformRefusal,
+      lastAudit: cfg?.lastAudit !== undefined
+        ? cfg.lastAudit
+        : (isPrimary ? { at: "2026-12-06T08:15:00Z", session: "web" as const, verdict: "pass" as const, problemCount: 0 } : null),
+      running,
+      noSiglip: false,
+    }];
+  }));
+  const sidecarCardFields = (nodeId: string, id: SidecarId, includeEngines = false): Record<string, unknown> => {
+    const state = sidecarsState.get(nodeId)!;
+    const isPrimary = nodeId === nodes[0].id;
+    const active = state.running[id];
+    switch (id) {
+      case "searxng":
+        return {
+          id, running: active, enabled: active || isPrimary,
+          state: active ? "running" : (isPrimary ? "stopped" : "absent"),
+          memoryBytes: active ? 134_217_728 : null,
+          settings: {
+            port: 8888, bind: "loopback", configMode: "managed",
+            healthyEngines: includeEngines && active ? 4 : null,
+            suspendedEngines: includeEngines && active ? 0 : null,
+            failingEngines: includeEngines && active ? 0 : null,
+          },
+        };
+      case "google":
+        return {
+          id, running: active, enabled: active || isPrimary,
+          state: active ? "running" : (isPrimary ? "stopped" : "absent"),
+          memoryBytes: active ? 67_108_864 : null,
+          settings: { port: 8767, bind: "loopback", connectedAccounts: isPrimary ? 1 : 0, nodeBrowserSignIn: true },
+        };
+      case "images":
+        return {
+          id, running: active, enabled: active || isPrimary,
+          state: active ? "running" : (isPrimary ? "stopped" : "absent"),
+          memoryBytes: active ? (state.noSiglip ? 96_468_992 : 364_904_448) : null,
+          settings: { port: 8768, bind: "loopback", siglipRunning: active && !state.noSiglip, storedImages: isPrimary ? 6 : 0, mcpReady: true },
+        };
+      case "voice":
+        return {
+          id, running: active, enabled: true,
+          state: active ? "running" : "stopped",
+          memoryBytes: active ? 209_715_200 : null,
+          settings: { port: 8100, bind: "loopback", model: "Systran/faster-whisper-small", device: "cpu" },
+        };
+      case "codex":
+        return {
+          id, running: active, enabled: active,
+          state: active ? "running" : "stopped",
+          memoryBytes: active ? 83_886_080 : null,
+          settings: { binaryReady: true, mode: "daemon" },
+        };
+      case "code":
+        return {
+          id, running: null, enabled: state.running.code,
+          state: state.running.code ? "ready" : "missing",
+          memoryBytes: null,
+          settings: { binaryReady: true, installedIndexers: isPrimary ? 8 : 6, totalIndexers: 8, execution: "on_demand" },
+        };
+      case "docs":
+        return {
+          id, running: null, enabled: state.running.docs,
+          state: state.running.docs ? "ready" : "missing",
+          memoryBytes: null,
+          settings: { binaryReady: true, runtimeReady: true, ocrReady: isPrimary, execution: "sandboxed_on_demand" },
+        };
+      case "desktop":
+        return {
+          id, running: null, enabled: state.running.desktop,
+          state: state.running.desktop ? "ready" : "missing",
+          memoryBytes: null,
+          settings: { installed: state.running.desktop, version: state.running.desktop ? "0.9.10" : null, bundledRagon: true, hasSource: true, sandboxCovered: true },
+        };
+    }
+  };
+  const airgapStatusFields = (nodeId: string): Record<string, unknown> => {
+    const state = sidecarsState.get(nodeId)!;
+    return {
+      node: nodeId,
+      level: state.level,
+      configured: state.configured,
+      tier: state.overrideTier === "environment" ? "environment" : (state.configured === "on" ? "config" : "default"),
+      overrideTier: state.overrideTier,
+      configWritable: state.configWritable,
+      lastAudit: state.lastAudit,
+      items: (["searxng", "google", "images", "voice", "codex", "code", "docs", "desktop"] as SidecarId[]).map(
+        id => sidecarCardFields(nodeId, id, false),
+      ),
+    };
+  };
   const hostHelperFields = (nodeId: string): Record<string, unknown> => {
     const state = hostState.get(nodeId)!;
     return {
@@ -577,9 +703,67 @@ export function mockPrimary(options: {
           return { summary: en.started, job: id };
         }
       }
+      if (isSidecarsActionId(action.id)) {
+        const sc = sidecarsState.get(request.node)!;
+        if (sc.platformRefusal && (action.id.startsWith("codex.") || LONG_SIDECAR_ACTIONS.has(action.id))) {
+          return { ok: false, greyed: true, summary: sc.platformRefusal };
+        }
+        if (sc.level === "on" && NETWORK_SIDECAR_ACTIONS.has(action.id)) {
+          return { ok: false, refused: "airgapped", summary: "This node is air-gapped." };
+        }
+        if (action.id === "airgap.status") {
+          return { ok: true, summary: action.label, fields: airgapStatusFields(request.node) };
+        }
+        if (action.id === "airgap.set") {
+          const wanted = request.inputs.level;
+          if (wanted !== "on" && wanted !== "off") throw new Error(en.failed);
+          if (!sc.configWritable) {
+            return { ok: false, refused: "config_unwritable", summary: "Could not update the node air-gap configuration file." };
+          }
+          if (wanted === "off" && sc.overrideTier) {
+            const msg = sc.overrideTier === "environment"
+              ? "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped."
+              : "Air-gap stays on: a stricter configuration file holds this node air-gapped.";
+            return { ok: false, refused: "stricter_tier", summary: msg };
+          }
+          sc.configured = wanted;
+          sc.level = wanted;
+          return {
+            ok: true,
+            summary: wanted === "on" ? "Air-gap switched on for this node." : "Air-gap switched off for this node.",
+            fields: airgapStatusFields(request.node),
+          };
+        }
+        if (action.id.endsWith(".status")) {
+          const prefix = action.id.split(".")[0] as SidecarId;
+          return { ok: true, summary: action.label, fields: sidecarCardFields(request.node, prefix, prefix === "searxng") };
+        }
+        const prefix = action.id.split(".")[0] as SidecarId;
+        if (action.id === "images.start") {
+          sc.noSiglip = request.inputs.noSiglip === true;
+        }
+        if (action.id.endsWith(".start") || action.id.endsWith(".setup") || action.id === "desktop.install") {
+          sc.running[prefix] = true;
+        } else if (action.id.endsWith(".stop")) {
+          sc.running[prefix] = false;
+        }
+        if (LONG_SIDECAR_ACTIONS.has(action.id)) {
+          const job: Job = {
+            id: (++sequence).toString(16).padStart(16, "0"),
+            node: request.node,
+            label: action.id,
+            state: "running",
+            log: [`Running ${action.id} on ${request.node}`],
+          };
+          jobs.push(job);
+          return { summary: en.started, job: job.id };
+        }
+        return { ok: true, summary: `${action.label} complete.` };
+      }
       if (isDeveloperActionId(action.id)) {
         const devCfg = options.developer?.[request.node];
-        if (devCfg?.airgapped && NETWORK_DEVELOPER_ACTIONS.has(action.id)) {
+        const sc = sidecarsState.get(request.node);
+        if ((devCfg?.airgapped || sc?.level === "on") && NETWORK_DEVELOPER_ACTIONS.has(action.id)) {
           throw new Error(en.failed);
         }
         if (devCfg?.platformRefusal && action.id !== "desktop.build") {
@@ -658,6 +842,11 @@ export function mockPrimary(options: {
       if (action === "forge.storage") return forgeStorageFields(node);
       if (action === "host.check") return hostCheckFields(node);
       if (action === "host.root-helper.status") return hostHelperFields(node);
+      if (action === "airgap.status") return airgapStatusFields(node);
+      if (action === "searxng.status" || action === "google.status" || action === "images.status" || action === "voice.status" || action === "desktop.status") {
+        const prefix = action.split(".")[0] as SidecarId;
+        return sidecarCardFields(node, prefix, prefix === "searxng");
+      }
       const source = mockAudit();
       const from = typeof args.from === "string" ? args.from : "";
       const to = typeof args.to === "string" ? args.to : "";

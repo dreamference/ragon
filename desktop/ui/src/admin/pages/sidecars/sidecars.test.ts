@@ -1,0 +1,173 @@
+import { createElement as h } from "react";
+import { renderToStaticMarkup as render } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { connectAdmin } from "../../production";
+import { mockPrimary, type Session } from "../../transport";
+import { SidecarsPage } from "./SidecarsPage";
+import {
+  describeSettings,
+  formatAuditSummary,
+  formatMemoryBytes,
+  loadSidecars,
+  parseAirgapSnapshot,
+  SIDECAR_ORDER,
+} from "./sidecars";
+
+const admin: Session = {
+  reachable: true,
+  accounts: true,
+  local: false,
+  signedIn: true,
+  user: "sample-account",
+  role: "admin",
+  apiKey: false,
+};
+
+describe("A51 Sidecars & Air-Gap model and page", () => {
+  it("parses airgap.status fail-closed and strips secret or path-like settings", () => {
+    const parsed = parseAirgapSnapshot({
+      level: "unexpected",
+      configured: "off",
+      tier: "/home/user/config.toml",
+      overrideTier: "environment",
+      configWritable: true,
+      lastAudit: {
+        at: "2026-12-06T08:15:00Z",
+        session: "web",
+        verdict: "pass",
+        problemCount: 0,
+        problems: ["198.51.100.2:443"],
+      },
+      items: [
+        {
+          id: "google",
+          running: true,
+          enabled: true,
+          state: "running",
+          memoryBytes: 67_108_864,
+          settings: {
+            port: 8767,
+            connectedAccounts: 2,
+            accessToken: "YA29-SECRET",
+            email: "person@example.org",
+            configPath: "/home/user",
+          },
+        },
+      ],
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed!.level).toBe("on");
+    expect(parsed!.configured).toBe("off");
+    expect(parsed!.tier).toBe("unavailable");
+    expect(parsed!.overrideTier).toBe("environment");
+    expect(parsed!.items.map(item => item.id)).toEqual(SIDECAR_ORDER);
+    const google = parsed!.items.find(item => item.id === "google")!;
+    expect(google.settings).toEqual({ port: 8767, connectedAccounts: 2 });
+    expect(JSON.stringify(parsed)).not.toMatch(/YA29-SECRET|person@example\.org|\/home\/user|198\.51\.100/);
+    expect(formatMemoryBytes(google.memoryBytes, "google", true)).toBe("64.0 MiB");
+    expect(describeSettings(google)).toContain("2 connected accounts");
+    expect(formatAuditSummary(parsed!.lastAudit)).toBe("Passed (web) · 2026-12-06 08:15:00Z");
+  });
+
+  it("loads distinct selected-node sidecars and air-gap states and switches air-gap on mockPrimary", async () => {
+    const transport = mockPrimary({
+      sidecars: {
+        primary: {
+          airgapped: false,
+          lastAudit: { at: "2026-12-06T08:15:00Z", session: "web", verdict: "pass", problemCount: 0 },
+        },
+        member: {
+          airgapped: true,
+          overrideTier: "environment",
+          lastAudit: null,
+        },
+      },
+    });
+
+    const primaryInitial = await loadSidecars(transport, "primary");
+    expect(primaryInitial?.level).toBe("off");
+    expect(primaryInitial?.lastAudit?.verdict).toBe("pass");
+    expect(primaryInitial?.items.find(i => i.id === "searxng")?.settings.healthyEngines).toBe(4);
+
+    const memberInitial = await loadSidecars(transport, "member");
+    expect(memberInitial?.level).toBe("on");
+    expect(memberInitial?.overrideTier).toBe("environment");
+    expect(memberInitial?.lastAudit).toBeNull();
+
+    // Switching primary air-gap ON persists and blocks Net actions while keeping local voice.start live.
+    const setOn = await transport.run({ node: "primary", action: "airgap.set", inputs: { level: "on" } });
+    expect("stepUp" in setOn ? false : setOn.ok !== false).toBe(true);
+    expect((await loadSidecars(transport, "primary"))?.level).toBe("on");
+    const refusedSearx = await transport.run({ node: "primary", action: "searxng.start", inputs: {} });
+    expect("stepUp" in refusedSearx ? true : refusedSearx.ok).toBe(false);
+    const localVoice = await transport.run({ node: "primary", action: "voice.start", inputs: {} });
+    expect("stepUp" in localVoice ? undefined : localVoice.job).toBeTruthy();
+
+    // Member held by stricter environment tier refuses lowering to `off` and stays `on`.
+    const memberRefused = await transport.run({ node: "member", action: "airgap.set", inputs: { level: "off" } });
+    expect("stepUp" in memberRefused ? undefined : memberRefused.ok).toBe(false);
+    expect("stepUp" in memberRefused ? "" : memberRefused.summary).toContain("DREAMFERENCE_RAGON_AIRGAPPED");
+    expect((await loadSidecars(transport, "member"))?.level).toBe("on");
+  });
+
+  it("propagates structured airgap.set refusals and excludes developer build actions from SidecarsPage", async () => {
+    const transport = mockPrimary();
+    const html = render(
+      h(SidecarsPage, {
+        node: transport.nodes[0],
+        session: admin,
+        transport,
+        openJob: () => {},
+      }),
+    );
+    expect(html).toContain("Air-gap mode · Primary");
+    expect(html).toContain("SearXNG search · Primary");
+    expect(html).toContain("Google service · Primary");
+    expect(html).toContain("Image search · Primary");
+    expect(html).toContain("Voice transcription · Primary");
+    expect(html).toContain("Ragon app-server daemon · Primary");
+    expect(html).toContain("Code index (`ragon-code`) · Primary");
+    expect(html).toContain("Local file index (`ragon-docs`) · Primary");
+    expect(html).toContain("Desktop app · Primary");
+    expect(html).not.toContain("codex.build");
+    expect(html).not.toContain("codex.test");
+    expect(html).not.toContain("desktop.build");
+
+    const prod = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return {
+          status: 200,
+          body: { primary: "p1", nodes: [{ id: "p1", name: "Primary", state: "online" }] },
+        };
+      }
+      if (message.type === "admin/catalogue") {
+        return {
+          status: 200,
+          body: {
+            actions: {
+              "airgap.status": { risk: "read" },
+              "airgap.set": { risk: "change" },
+            },
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          result: {
+            ok: false,
+            refused: "stricter_tier",
+            summary: "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
+          },
+        },
+      };
+    }, true);
+    const out = await prod.run({ node: "p1", action: "airgap.set", inputs: { level: "off" } });
+    expect(out).toEqual({
+      ok: false,
+      refused: "stricter_tier",
+      summary: "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
+    });
+  });
+});

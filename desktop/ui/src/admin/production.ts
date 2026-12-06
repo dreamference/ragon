@@ -1,4 +1,5 @@
 import { en } from "./english";
+import { helpEn } from "./help/helpText";
 import { accountsText } from "./pages/accounts/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
 import { backupsText } from "./pages/backups/english";
@@ -17,7 +18,14 @@ import {
   type BundleJobStatus,
   type DownloadedBundle,
 } from "./pages/host/host";
+import {
+  isSidecarsActionId,
+  registerSidecarsHelp,
+  sidecarsActions,
+} from "./pages/sidecars/sidecars";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+
+registerSidecarsHelp(helpEn);
 
 type ObjectValue = Record<string, unknown>;
 type AdminMessage = { type: string } & ObjectValue;
@@ -237,6 +245,7 @@ const forgeActions: Action[] = [
 function allowsOnce(request: Request): boolean {
   if (
     isDeveloperActionId(request.action) ||
+    isSidecarsActionId(request.action) ||
     request.action === "diag.bundle" ||
     request.action.startsWith("host.") ||
     request.action.startsWith("backup.") ||
@@ -261,7 +270,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions].filter(action =>
+  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
@@ -361,11 +370,32 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         const { stepUp, risk } = object(reply.body);
         if (stepUp === "required" && (risk === "risky" || risk === "danger")) return { stepUp, risk };
       }
+      if (isSidecarsActionId(request.action) && reply.status === 503 && request.action === "desktop.install") {
+        return {
+          ok: false,
+          refused: "root_unavailable",
+          summary: "Desktop sandbox profile setup requires the root-helper ticket path or running `ragon-admin desktop install` at the node.",
+        };
+      }
+      if (isSidecarsActionId(request.action) && reply.status === 502 && reply.body != null) {
+        const errObj = object(reply.body);
+        if (typeof errObj.error === "string" && errObj.error.trim()) {
+          return { ok: false, summary: errObj.error };
+        }
+      }
       const body = successful(reply);
       if (body.ok === false && body.result != null) {
         const result = object(body.result);
         if (result.greyed === true && typeof result.reason === "string" && result.reason.trim()) {
           return { summary: result.reason, greyed: true };
+        }
+        if (
+          isSidecarsActionId(request.action) &&
+          typeof result.refused === "string" &&
+          typeof result.summary === "string" &&
+          result.summary.trim()
+        ) {
+          return { ok: false, refused: result.refused, summary: result.summary };
         }
       }
       if (body.ok !== true) throw new Error(en.failed);

@@ -1,0 +1,528 @@
+import { en } from "../../english";
+import type { Action, AdminTransport } from "../../transport";
+import { sidecarsActionHelp, sidecarsFieldHelp, sidecarsText as text } from "./english";
+
+export type SidecarId =
+  | "searxng"
+  | "google"
+  | "images"
+  | "voice"
+  | "codex"
+  | "code"
+  | "docs"
+  | "desktop";
+
+export const SIDECAR_ORDER: readonly SidecarId[] = [
+  "searxng",
+  "google",
+  "images",
+  "voice",
+  "codex",
+  "code",
+  "docs",
+  "desktop",
+];
+
+export type SidecarState = "running" | "stopped" | "absent" | "ready" | "missing";
+
+export interface SidecarCardData {
+  id: SidecarId;
+  running: boolean | null;
+  enabled: boolean;
+  state: SidecarState;
+  memoryBytes: number | null;
+  settings: Record<string, string | number | boolean | null>;
+}
+
+export interface LastEgressAudit {
+  at: string;
+  session: string;
+  verdict: "pass" | "fail" | "unproven";
+  problemCount: number;
+}
+
+export type OverrideTier =
+  | "environment"
+  | "repository_config"
+  | "sealed"
+  | "resolver_unavailable"
+  | null;
+
+export interface AirgapSnapshot {
+  level: "on" | "off";
+  configured: "on" | "off";
+  tier: string;
+  overrideTier: OverrideTier;
+  configWritable: boolean;
+  lastAudit: LastEgressAudit | null;
+  items: SidecarCardData[];
+}
+
+export interface MockSidecarNode {
+  airgapped?: boolean;
+  overrideTier?: OverrideTier;
+  configWritable?: boolean;
+  platformRefusal?: string;
+  lastAudit?: LastEgressAudit | null;
+  running?: Partial<Record<SidecarId, boolean>>;
+}
+
+export const NETWORK_SIDECAR_ACTIONS: ReadonlySet<string> = new Set([
+  "searxng.start",
+  "searxng.status",
+  "google.start",
+  "google.stop",
+  "google.status",
+  "code.setup",
+  "docs.setup",
+  "desktop.install",
+]);
+
+export const LONG_SIDECAR_ACTIONS: ReadonlySet<string> = new Set([
+  "searxng.start",
+  "images.start",
+  "voice.start",
+  "code.setup",
+  "docs.setup",
+  "desktop.install",
+]);
+
+export const sidecarsActions: Action[] = [
+  {
+    id: "airgap.status",
+    area: "sidecars",
+    label: text.airgapStatusLabel,
+    risk: "read",
+    inputs: {},
+    effect: node => en.page(text.airgapStatusLabel, node),
+    command: () => "ragon airgapped",
+  },
+  {
+    id: "airgap.set",
+    area: "sidecars",
+    label: text.airgapSetLabel,
+    risk: "change",
+    when: inputs => (inputs.level === "off" ? "risky" : undefined),
+    inputs: {
+      level: { label: text.airgapLevelField, kind: ["off", "on"] },
+    },
+    effect: (node, inputs) =>
+      inputs.level === "off" ? text.airgapOffEffect(node) : text.airgapOnEffect(node),
+    command: inputs => `ragon airgapped default ${inputs.level === "off" ? "off" : "on"}`,
+  },
+  {
+    id: "searxng.status",
+    area: "sidecars",
+    label: text.cards.searxng.statusLabel,
+    risk: "read",
+    inputs: {},
+    effect: node => en.page(text.cards.searxng.statusLabel, node),
+    command: () => "ragon-admin searxng status",
+  },
+  {
+    id: "searxng.start",
+    area: "sidecars",
+    label: text.cards.searxng.startLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.searxng.startEffect,
+    command: () => "ragon-admin searxng start",
+  },
+  {
+    id: "google.status",
+    area: "sidecars",
+    label: text.cards.google.statusLabel,
+    risk: "read",
+    inputs: {},
+    effect: node => en.page(text.cards.google.statusLabel, node),
+    command: () => "ragon-admin google status",
+  },
+  {
+    id: "google.start",
+    area: "sidecars",
+    label: text.cards.google.startLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.google.startEffect,
+    command: () => "ragon-admin google start",
+  },
+  {
+    id: "google.stop",
+    area: "sidecars",
+    label: text.cards.google.stopLabel,
+    risk: "risky",
+    inputs: {},
+    effect: text.cards.google.stopEffect,
+    command: () => "ragon-admin google stop",
+  },
+  {
+    id: "images.status",
+    area: "sidecars",
+    label: text.cards.images.statusLabel,
+    risk: "read",
+    inputs: {},
+    effect: node => en.page(text.cards.images.statusLabel, node),
+    command: () => "ragon-admin images status",
+  },
+  {
+    id: "images.start",
+    area: "sidecars",
+    label: text.cards.images.startLabel,
+    risk: "change",
+    inputs: {
+      noSiglip: { label: text.noSiglipField, kind: "bool" },
+    },
+    effect: text.cards.images.startEffect,
+    command: inputs =>
+      `ragon-admin images start${inputs.noSiglip === true ? " --no-siglip" : ""}`,
+  },
+  {
+    id: "images.stop",
+    area: "sidecars",
+    label: text.cards.images.stopLabel,
+    risk: "risky",
+    inputs: {},
+    effect: text.cards.images.stopEffect,
+    command: () => "ragon-admin images stop",
+  },
+  {
+    id: "voice.status",
+    area: "sidecars",
+    label: text.cards.voice.statusLabel,
+    risk: "read",
+    inputs: {},
+    effect: node => en.page(text.cards.voice.statusLabel, node),
+    command: () => "ragon-admin voice status",
+  },
+  {
+    id: "voice.start",
+    area: "sidecars",
+    label: text.cards.voice.startLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.voice.startEffect,
+    command: () => "ragon-admin voice start",
+  },
+  {
+    id: "voice.stop",
+    area: "sidecars",
+    label: text.cards.voice.stopLabel,
+    risk: "risky",
+    inputs: {},
+    effect: text.cards.voice.stopEffect,
+    command: () => "ragon-admin voice stop",
+  },
+  {
+    id: "codex.start",
+    area: "sidecars",
+    label: text.cards.codex.startLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.codex.startEffect,
+    command: () => "ragon-admin codex start",
+  },
+  {
+    id: "codex.stop",
+    area: "sidecars",
+    label: text.cards.codex.stopLabel,
+    risk: "risky",
+    inputs: {},
+    effect: text.cards.codex.stopEffect,
+    command: () => "ragon-admin codex stop",
+  },
+  {
+    id: "code.setup",
+    area: "sidecars",
+    label: text.cards.code.setupLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.code.setupEffect,
+    command: () => "ragon-admin code setup",
+  },
+  {
+    id: "docs.setup",
+    area: "sidecars",
+    label: text.cards.docs.setupLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.docs.setupEffect,
+    command: () => "ragon-admin docs setup",
+  },
+  {
+    id: "desktop.status",
+    area: "sidecars",
+    label: text.cards.desktop.statusLabel,
+    risk: "read",
+    inputs: {},
+    effect: node => en.page(text.cards.desktop.statusLabel, node),
+    command: () => "ragon-admin desktop status",
+  },
+  {
+    id: "desktop.install",
+    area: "sidecars",
+    label: text.cards.desktop.installLabel,
+    risk: "change",
+    inputs: {},
+    effect: text.cards.desktop.installEffect,
+    command: () => "ragon-admin desktop install",
+  },
+];
+
+const SIDECAR_IDS_SET: ReadonlySet<string> = new Set(sidecarsActions.map(action => action.id));
+
+export function isSidecarsActionId(actionId: string): boolean {
+  return SIDECAR_IDS_SET.has(actionId);
+}
+
+export function registerSidecarsHelp(target: {
+  actionHelp: Record<string, string>;
+  fieldHelp: Record<string, string>;
+}): void {
+  for (const [key, value] of Object.entries(sidecarsActionHelp)) {
+    target.actionHelp[key] ??= value;
+  }
+  for (const [key, value] of Object.entries(sidecarsFieldHelp)) {
+    target.fieldHelp[key] ??= value;
+  }
+}
+
+function plainObject(value: unknown): Record<string, unknown> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+const VALID_SIDECAR_IDS = new Set<string>(SIDECAR_ORDER);
+const VALID_STATES = new Set<string>(["running", "stopped", "absent", "ready", "missing"]);
+const VALID_VERDICTS = new Set<string>(["pass", "fail", "unproven"]);
+const VALID_SESSIONS = new Set<string>([
+  "exec",
+  "tui",
+  "web",
+  "app",
+  "compat",
+  "ide",
+  "docs",
+  "sync",
+]);
+const VALID_OVERRIDES = new Set<string>([
+  "environment",
+  "repository_config",
+  "sealed",
+  "resolver_unavailable",
+]);
+
+function sanitizeSettings(
+  raw: unknown,
+): Record<string, string | number | boolean | null> {
+  const obj = plainObject(raw);
+  if (!obj) return {};
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    const lower = key.toLowerCase();
+    if (
+      lower.includes("secret") ||
+      lower.includes("token") ||
+      lower.includes("password") ||
+      lower.includes("email") ||
+      lower.includes("path") ||
+      lower.includes("key")
+    ) {
+      continue;
+    }
+    if (value === null || typeof value === "boolean") {
+      out[key] = value;
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      out[key] = value;
+    } else if (
+      typeof value === "string" &&
+      value.length <= 128 &&
+      !value.includes("\\") &&
+      !value.includes("@") &&
+      (key === "model" ? !value.startsWith("/") : !value.includes("/"))
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+export function parseSidecarCard(raw: unknown): SidecarCardData | null {
+  const obj = plainObject(raw);
+  if (!obj || typeof obj.id !== "string" || !VALID_SIDECAR_IDS.has(obj.id)) return null;
+  const running = typeof obj.running === "boolean" ? obj.running : null;
+  const enabled = obj.enabled === true;
+  const state: SidecarState =
+    typeof obj.state === "string" && VALID_STATES.has(obj.state)
+      ? (obj.state as SidecarState)
+      : running
+        ? "running"
+        : enabled
+          ? "stopped"
+          : "absent";
+  const memoryBytes =
+    typeof obj.memoryBytes === "number" && Number.isFinite(obj.memoryBytes) && obj.memoryBytes >= 0
+      ? obj.memoryBytes
+      : null;
+  return {
+    id: obj.id as SidecarId,
+    running,
+    enabled,
+    state,
+    memoryBytes,
+    settings: sanitizeSettings(obj.settings),
+  };
+}
+
+function parseLastAudit(raw: unknown): LastEgressAudit | null {
+  const obj = plainObject(raw);
+  if (!obj) return null;
+  if (
+    typeof obj.at !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(obj.at) ||
+    typeof obj.session !== "string" ||
+    !VALID_SESSIONS.has(obj.session) ||
+    typeof obj.verdict !== "string" ||
+    !VALID_VERDICTS.has(obj.verdict)
+  ) {
+    return null;
+  }
+  const problemCount =
+    typeof obj.problemCount === "number" && Number.isFinite(obj.problemCount) && obj.problemCount >= 0
+      ? Math.min(1000, Math.floor(obj.problemCount))
+      : 0;
+  return {
+    at: obj.at,
+    session: obj.session,
+    verdict: obj.verdict as LastEgressAudit["verdict"],
+    problemCount,
+  };
+}
+
+/** Fail-closed parser for `airgap.status` / `airgap.set` structured fields. */
+export function parseAirgapSnapshot(fields: unknown): AirgapSnapshot | null {
+  const obj = plainObject(fields);
+  if (!obj) return null;
+  const level: "on" | "off" = obj.level === "off" ? "off" : "on";
+  const configured: "on" | "off" = obj.configured === "off" ? "off" : "on";
+  const tier =
+    typeof obj.tier === "string" && obj.tier.length > 0 && !obj.tier.includes("/")
+      ? obj.tier
+      : "unavailable";
+  const overrideTier: OverrideTier =
+    typeof obj.overrideTier === "string" && VALID_OVERRIDES.has(obj.overrideTier)
+      ? (obj.overrideTier as OverrideTier)
+      : null;
+  const configWritable = obj.configWritable === true;
+  const byId = new Map<SidecarId, SidecarCardData>();
+  if (Array.isArray(obj.items)) {
+    for (const rawItem of obj.items) {
+      const parsed = parseSidecarCard(rawItem);
+      if (parsed) byId.set(parsed.id, parsed);
+    }
+  }
+  const items: SidecarCardData[] = SIDECAR_ORDER.map(
+    id =>
+      byId.get(id) ?? {
+        id,
+        running: id === "code" || id === "docs" || id === "desktop" ? null : false,
+        enabled: false,
+        state: id === "code" || id === "docs" || id === "desktop" ? "missing" : "absent",
+        memoryBytes: null,
+        settings: {},
+      },
+  );
+  return {
+    level,
+    configured,
+    tier,
+    overrideTier,
+    configWritable,
+    lastAudit: parseLastAudit(obj.lastAudit),
+    items,
+  };
+}
+
+export function formatMemoryBytes(bytes: number | null, id: SidecarId, running: boolean | null): string {
+  if (bytes !== null && Number.isFinite(bytes) && bytes >= 0) {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+    return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  }
+  if (id === "code" || id === "docs") return text.memoryOnDemand;
+  if (id === "desktop") return text.memoryClientSession;
+  return running ? text.unavailable : text.memoryNotRunning;
+}
+
+export function formatAuditSummary(audit: LastEgressAudit | null): string {
+  if (!audit) return text.lastAuditNone;
+  const stamp = audit.at.replace("T", " ").replace("+00:00", "Z");
+  if (audit.verdict === "pass") return text.lastAuditPass(stamp, audit.session);
+  if (audit.verdict === "fail") return text.lastAuditFail(stamp, audit.session, audit.problemCount);
+  return text.lastAuditUnproven(stamp, audit.session);
+}
+
+export function describeSettings(card: SidecarCardData): string {
+  const s = card.settings;
+  switch (card.id) {
+    case "searxng": {
+      const parts = [`Port ${s.port ?? 8888} (${s.bind === "lan" ? "LAN" : "loopback"})`];
+      if (typeof s.configMode === "string" && s.configMode !== "absent") {
+        parts.push(`config: ${s.configMode}`);
+      }
+      if (typeof s.healthyEngines === "number") {
+        const susp = typeof s.suspendedEngines === "number" && s.suspendedEngines > 0
+          ? `, ${s.suspendedEngines} suspended`
+          : "";
+        parts.push(`engines: ${s.healthyEngines} ok${susp}`);
+      }
+      return parts.join(" · ");
+    }
+    case "google": {
+      const count = typeof s.connectedAccounts === "number" ? s.connectedAccounts : 0;
+      return `Port ${s.port ?? 8767} (loopback) · ${count} connected account${count === 1 ? "" : "s"} · browser sign-in at node`;
+    }
+    case "images": {
+      const siglip = s.siglipRunning === true ? "SigLIP running" : "SigLIP off";
+      const stored = typeof s.storedImages === "number" ? s.storedImages : 0;
+      const mcp = s.mcpReady === true ? "MCP ready" : "MCP missing";
+      return `Port ${s.port ?? 8768} (loopback) · ${siglip} · ${stored} cached · ${mcp}`;
+    }
+    case "voice":
+      return `Port ${s.port ?? 8100} (loopback) · ${s.model ?? "Systran/faster-whisper-small"} (${s.device ?? "cpu"})`;
+    case "codex":
+      return `Binary ${s.binaryReady === true ? "ready" : "missing"} · local daemon`;
+    case "code":
+      return `Binary ${s.binaryReady === true ? "ready" : "missing"} · ${s.installedIndexers ?? 0} of ${s.totalIndexers ?? 0} language indexers`;
+    case "docs":
+      return `Binary ${s.binaryReady === true ? "ready" : "missing"} · runtime ${s.runtimeReady === true ? "ready" : "missing"} · OCR ${s.ocrReady === true ? "ready" : "missing"}`;
+    case "desktop":
+      return `Version ${typeof s.version === "string" ? s.version : "none"} · bundled ragon ${s.bundledRagon === true ? "ready" : "missing"} · sandbox ${s.sandboxCovered === true ? "covered" : "needs profile"}`;
+  }
+}
+
+export async function loadSidecars(
+  transport: AdminTransport,
+  nodeId: string,
+): Promise<AirgapSnapshot | null> {
+  const actions = new Set(transport.catalogue(nodeId).map(action => action.id));
+  if (!actions.has("airgap.status")) return null;
+  let base: AirgapSnapshot | null = null;
+  try {
+    base = parseAirgapSnapshot(await transport.read(nodeId, "airgap.status", {}));
+  } catch {
+    return null;
+  }
+  if (!base) return null;
+  if (base.level === "off" && actions.has("searxng.status")) {
+    const searx = await Promise.allSettled([transport.read(nodeId, "searxng.status", {})]);
+    if (searx[0].status === "fulfilled") {
+      const rich = parseSidecarCard(searx[0].value);
+      if (rich && rich.id === "searxng") {
+        base = {
+          ...base,
+          items: base.items.map(item => (item.id === "searxng" ? rich : item)),
+        };
+      }
+    }
+  }
+  return base;
+}

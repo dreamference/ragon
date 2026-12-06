@@ -502,4 +502,38 @@ describe("the transport (a loopback server with its own certificate)", () => {
       },
     });
   });
+
+  it("vets A1-F3-airgap and A51 sidecars actions and refuses invalid levels or key minting", async () => {
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(
+      async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
+      async (request) => {
+        seen.push(request);
+        return { status: 200, body: JSON.stringify({ ok: true, result: { ok: true, fields: {} } }) };
+      },
+      async () => CA,
+    );
+
+    const nonce = "0c9d8e7f-6a5b-4c3d-9e1f-2a3b4c5d6e7f";
+    for (const bad of [
+      { type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "duckduckgo" }, nonce },
+      { type: "admin/run", node: NODE, action: "airgap.set", inputs: {}, nonce },
+      { type: "admin/run", node: NODE, action: "admin.key.mint", inputs: { name: "ops", actions: ["airgap.set"], expires: "7d" }, nonce },
+    ]) {
+      await expect(forwarder.forward(bad)).rejects.toThrow(AdminRefusal);
+    }
+    expect(seen).toHaveLength(0);
+
+    for (const good of [
+      { type: "admin/run", node: NODE, action: "airgap.status", inputs: {}, nonce },
+      { type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "on" }, nonce },
+      { type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce },
+      { type: "admin/run", node: NODE, action: "images.start", inputs: { noSiglip: true }, nonce },
+      { type: "admin/run", node: NODE, action: "voice.start", inputs: {}, nonce },
+    ]) {
+      const answer = await forwarder.forward(good);
+      expect(answer.status).toBe(200);
+    }
+    expect(seen).toHaveLength(5);
+  });
 });
