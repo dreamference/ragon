@@ -177,6 +177,7 @@ fn serve_stdio() -> io::Result<()> {
     {
         let dispatcher =
             crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+        let act_dispatcher = crate::act_tools::ActDispatcher::new();
         return run_with_feature_and_elicitor(
             io::BufReader::new(io::stdin()),
             io::stdout(),
@@ -186,6 +187,9 @@ fn serve_stdio() -> io::Result<()> {
             |name, arguments, call| {
                 dispatcher
                     .dispatch_read_tool(name, arguments, call)
+                    .or_else(|| {
+                        act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
+                    })
                     .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")))
             },
         );

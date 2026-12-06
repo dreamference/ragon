@@ -1,0 +1,5064 @@
+//! Acting tools (`BU9`, spec §§4.2–4.3, 6.1, 6.3, 7.1, 8.1): `browser_click`, `browser_type`,
+//! `browser_fill_form`, `browser_select`, `browser_press`, and `browser_handoff`.
+
+use crate::clean::Mode;
+use crate::elicit::{FormField, HandoffOutcome, HandoffStep, Outcome};
+use crate::mcp::{Call, ToolOutput};
+use crate::read_tools::{
+    BrowserDispatcher, BrowserSession, NavigationGate, ValidatedUrl, default_clean_mode,
+    format_snapshot_frame, origin_for_url, validate_navigation_url,
+};
+use crate::snapshot::{NameTree, SnapshotQuery, ax_string, read_documents};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::sync::Mutex;
+
+/// Tool refusal when typing into or selecting a password, OTP, or payment-card field (§6.1).
+pub const SECRET_FIELD_REFUSAL: &str = "the user must enter this; call browser_handoff";
+
+/// Tool refusal when an agent action attempts to submit a form carrying a filled secret field (§6.1).
+pub const SECRET_SUBMIT_REFUSAL: &str = "the user must submit this; call browser_handoff";
+
+/// Tool refusal when `browser_press` sends an autofill suggestion key on a secret/autofill form (§6.1).
+pub const SUGGESTION_KEY_REFUSAL: &str =
+    "autofill suggestion key refused; the user must enter this; call browser_handoff";
+
+/// Tool refusal when `browser_handoff` is called on a headless / no-display session (§6.3).
+pub const NO_DISPLAY_HANDOFF_REFUSAL: &str =
+    "sign-in needs a display; this session continues signed out";
+
+const MAX_FORM_FILL_FIELDS: usize = 64;
+const MAX_SELECT_VALUES: usize = 64;
+const MAX_TYPED_BYTES: usize = 64 * 1024;
+
+/// Returns `true` if `name` is one of the six `BU9` acting tools (§4.2).
+pub fn is_act_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "browser_click"
+            | "browser_type"
+            | "browser_fill_form"
+            | "browser_select"
+            | "browser_press"
+            | "browser_handoff"
+    )
+}
+
+/// Secret-field categories refused by `browser_type`, `browser_fill_form`, `browser_select`,
+/// and `browser_press` (§6.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecretKind {
+    Password,
+    OneTimeCode,
+    PaymentCard,
+}
+
+/// Metadata about a resolved DOM target and its enclosing form passed to [`ActionGate`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionTarget {
+    pub backend_node_id: u32,
+    pub tag: String,
+    pub input_type: Option<String>,
+    pub role: String,
+    pub accessible_name: String,
+    pub form_action: Option<String>,
+    pub form_method: Option<String>,
+    pub form_fields: Vec<FormField>,
+}
+
+/// Planned acting tool invocation passed to [`ActionGate`] before and after DevTools input dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlannedAction {
+    Click {
+        reference: String,
+        element: String,
+        target: ActionTarget,
+    },
+    Type {
+        reference: String,
+        text: String,
+        submit: bool,
+        target: ActionTarget,
+    },
+    FillForm {
+        fields: Vec<(String, String, ActionTarget)>,
+    },
+    Select {
+        reference: String,
+        values: Vec<String>,
+        target: ActionTarget,
+    },
+    Press {
+        key: String,
+        focused: Option<ActionTarget>,
+    },
+}
+
+/// Seam for `BU17` / `BU18` / `BU21` (`P2.3`–`P2.4`, `P2.8` submit, purchase, send, delete,
+/// grant-access, carry-over, and `Fetch` request-pausing gates).
+pub trait ActionGate: Send + Sync {
+    /// Inspect or elicit approval before DevTools input events are dispatched on `session_id`.
+    fn before_action<W: Write>(
+        &self,
+        session: &Mutex<BrowserSession>,
+        session_id: &str,
+        page_url: &str,
+        action: &PlannedAction,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput>;
+
+    /// Inspect or resolve any paused DevTools network/download/upload events after input dispatch.
+    fn after_action<W: Write>(
+        &self,
+        session: &Mutex<BrowserSession>,
+        session_id: &str,
+        page_url: &str,
+        action: &PlannedAction,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        let _ = (session, session_id, page_url, action, call);
+        Ok(())
+    }
+}
+
+/// Default `BU9` [`ActionGate`]: §6.1 secret-field, suggestion-key, and filled-secret submit
+/// refusals are enforced directly in `act_tools`, leaving §7.1 request-pausing triggers for `BU17`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AllowActionGate;
+
+impl ActionGate for AllowActionGate {
+    fn before_action<W: Write>(
+        &self,
+        _session: &Mutex<BrowserSession>,
+        _session_id: &str,
+        _page_url: &str,
+        _action: &PlannedAction,
+        _call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        Ok(())
+    }
+}
+
+/// Dispatcher for the six `BU9` acting tools, sharing [`BrowserDispatcher`]'s session and
+/// [`NavigationGate`].
+pub struct ActDispatcher<A: ActionGate = AllowActionGate> {
+    action_gate: A,
+    display_probe: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl Default for ActDispatcher<AllowActionGate> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ActDispatcher<AllowActionGate> {
+    pub fn new() -> Self {
+        Self::with_action_gate(AllowActionGate)
+    }
+}
+
+impl<A: ActionGate> ActDispatcher<A> {
+    pub fn with_action_gate(action_gate: A) -> Self {
+        Self {
+            action_gate,
+            display_probe: Box::new(|| default_clean_mode() == Mode::Headed),
+        }
+    }
+
+    pub fn with_action_gate_and_display(
+        action_gate: A,
+        display_probe: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            action_gate,
+            display_probe: Box::new(display_probe),
+        }
+    }
+
+    pub fn action_gate(&self) -> &A {
+        &self.action_gate
+    }
+
+    /// Dispatch one of the six `BU9` acting tools, or return `None` if `name` is not an act tool.
+    pub fn dispatch_act_tool<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        name: &str,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> Option<ToolOutput> {
+        match name {
+            "browser_click" => Some(self.handle_click(read_dispatcher, arguments, call)),
+            "browser_type" => Some(self.handle_type(read_dispatcher, arguments, call)),
+            "browser_fill_form" => Some(self.handle_fill_form(read_dispatcher, arguments, call)),
+            "browser_select" => Some(self.handle_select(read_dispatcher, arguments, call)),
+            "browser_press" => Some(self.handle_press(read_dispatcher, arguments, call)),
+            "browser_handoff" => Some(self.handle_handoff(read_dispatcher, arguments, call)),
+            _ => None,
+        }
+    }
+
+    fn check_active<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        if call.is_cancelled() {
+            return Err(ToolOutput::error("browser call cancelled"));
+        }
+        if let Some(turn) = call.turn()
+            && !turn.is_active()
+        {
+            return Err(ToolOutput::error("browser call cancelled: turn ended"));
+        }
+        Ok(())
+    }
+
+    fn has_display<G: NavigationGate>(&self, read_dispatcher: &BrowserDispatcher<G>) -> bool {
+        if !(self.display_probe)() {
+            return false;
+        }
+        let session = read_dispatcher.session().lock().unwrap();
+        session.runtime_mode() != Some(Mode::Headless)
+    }
+
+    fn handle_click<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+        let Some(reference) = non_empty_str_arg(arguments, "ref") else {
+            return ToolOutput::error("browser_click requires non-empty string argument `ref`");
+        };
+        let Some(element) = arguments.get("element").and_then(Value::as_str) else {
+            return ToolOutput::error("browser_click requires string argument `element`");
+        };
+
+        let (session_id, pre_url, backend_id, docs_fingerprint, planned) = {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            let (session_id, backend_id) = match session.resolve_active_click(reference, element) {
+                Ok(pair) => pair,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let pre_url = match session.active_url() {
+                Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let inspection = match inspect_active_page(&mut session, &session_id, &[backend_id]) {
+                Ok(ins) => ins,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let Some(ctrl) = inspection.controls.get(&backend_id) else {
+                return ToolOutput::error("target element is no longer in the document");
+            };
+            if ctrl.is_submit_control(&inspection)
+                && inspection.scope_has_filled_secret(ctrl.form_scope)
+            {
+                return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
+            }
+            let target = inspection.build_action_target(ctrl);
+            let planned = PlannedAction::Click {
+                reference: reference.to_owned(),
+                element: element.to_owned(),
+                target,
+            };
+            (
+                session_id,
+                pre_url,
+                backend_id,
+                inspection.documents,
+                planned,
+            )
+        };
+
+        if let Err(denied) = self.action_gate.before_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
+                return ToolOutput::error(err.to_string());
+            }
+            if let Err(err) = click_backend_node(&mut session, &session_id, backend_id, 0) {
+                return ToolOutput::error(err.to_string());
+            }
+        }
+
+        if let Err(denied) = self.action_gate.after_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+
+        self.finish_with_snapshot(read_dispatcher, &pre_url, true, call)
+    }
+
+    fn handle_type<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+        let Some(reference) = non_empty_str_arg(arguments, "ref") else {
+            return ToolOutput::error("browser_type requires non-empty string argument `ref`");
+        };
+        let Some(text) = arguments.get("text").and_then(Value::as_str) else {
+            return ToolOutput::error("browser_type requires string argument `text`");
+        };
+        if text.len() > MAX_TYPED_BYTES {
+            return ToolOutput::error("browser_type `text` exceeds maximum allowed length");
+        }
+        let submit = match optional_bool_arg(arguments, "submit") {
+            Ok(flag) => flag.unwrap_or(false),
+            Err(msg) => return ToolOutput::error(msg),
+        };
+
+        let (session_id, pre_url, backend_id, single_line, docs_fingerprint, planned) = {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            let (session_id, backend_id) = match session.resolve_active_element(reference) {
+                Ok(pair) => pair,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let pre_url = match session.active_url() {
+                Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let inspection = match inspect_active_page(&mut session, &session_id, &[backend_id]) {
+                Ok(ins) => ins,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let Some(ctrl) = inspection.controls.get(&backend_id) else {
+                return ToolOutput::error("target element is no longer in the document");
+            };
+            if ctrl.secret_kind().is_some() {
+                return ToolOutput::error(SECRET_FIELD_REFUSAL);
+            }
+            if let Err(msg) = ctrl.validate_typeable() {
+                return ToolOutput::error(msg);
+            }
+            if submit && inspection.scope_has_filled_secret(ctrl.form_scope) {
+                return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
+            }
+            let single_line = ctrl.is_single_line_input();
+            let target = inspection.build_action_target(ctrl);
+            let planned = PlannedAction::Type {
+                reference: reference.to_owned(),
+                text: text.to_owned(),
+                submit,
+                target,
+            };
+            (
+                session_id,
+                pre_url,
+                backend_id,
+                single_line,
+                inspection.documents,
+                planned,
+            )
+        };
+
+        if let Err(denied) = self.action_gate.before_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
+                return ToolOutput::error(err.to_string());
+            }
+            let sanitized = sanitize_text_for_input(text, single_line);
+            if let Err(err) =
+                focus_clear_and_insert_text(&mut session, &session_id, backend_id, &sanitized)
+            {
+                return ToolOutput::error(err.to_string());
+            }
+            if submit {
+                // Re-check after typing in case page script populated a secret field on `input`.
+                let post_type = match inspect_active_page(&mut session, &session_id, &[backend_id])
+                {
+                    Ok(ins) => ins,
+                    Err(err) => return ToolOutput::error(err.to_string()),
+                };
+                let scope = post_type.controls.get(&backend_id).map(|c| c.form_scope);
+                if scope.is_some_and(|s| post_type.scope_has_filled_secret(s))
+                    || post_type.any_scope_has_filled_secret() && scope.is_none()
+                {
+                    return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
+                }
+                let enter = ParsedKey::parse("Enter").expect("Enter is valid");
+                if let Err(err) = dispatch_parsed_key(&mut session, &session_id, &enter) {
+                    return ToolOutput::error(err.to_string());
+                }
+            }
+        }
+
+        if let Err(denied) = self.action_gate.after_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+
+        self.finish_with_snapshot(read_dispatcher, &pre_url, submit, call)
+    }
+
+    fn handle_fill_form<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+        let entries = match parse_fill_form_fields(arguments) {
+            Ok(entries) => entries,
+            Err(msg) => return ToolOutput::error(msg),
+        };
+
+        let (session_id, pre_url, operations, docs_fingerprint, planned) = {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            let mut resolved_ids = Vec::with_capacity(entries.len());
+            let mut active_sid = None;
+            for (reference, _) in &entries {
+                match session.resolve_active_element(reference) {
+                    Ok((sid, backend_id)) => {
+                        active_sid = Some(sid);
+                        resolved_ids.push(backend_id);
+                    }
+                    Err(err) => return ToolOutput::error(err.to_string()),
+                }
+            }
+            let Some(session_id) = active_sid else {
+                return ToolOutput::error("browser_fill_form requires at least one field");
+            };
+            let pre_url = match session.active_url() {
+                Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let inspection = match inspect_active_page(&mut session, &session_id, &resolved_ids) {
+                Ok(ins) => ins,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+
+            let mut operations = Vec::with_capacity(entries.len());
+            let mut planned_fields = Vec::with_capacity(entries.len());
+            for ((reference, value), backend_id) in entries.into_iter().zip(resolved_ids) {
+                let Some(ctrl) = inspection.controls.get(&backend_id) else {
+                    return ToolOutput::error(format!(
+                        "field `{reference}` is no longer in the document"
+                    ));
+                };
+                if ctrl.secret_kind().is_some() {
+                    return ToolOutput::error(SECRET_FIELD_REFUSAL);
+                }
+                let op = match plan_fill_operation(&inspection, ctrl, &value) {
+                    Ok(op) => op,
+                    Err(msg) => return ToolOutput::error(msg),
+                };
+                planned_fields.push((reference, value, inspection.build_action_target(ctrl)));
+                operations.push(op);
+            }
+            let planned = PlannedAction::FillForm {
+                fields: planned_fields,
+            };
+            (
+                session_id,
+                pre_url,
+                operations,
+                inspection.documents,
+                planned,
+            )
+        };
+
+        if let Err(denied) = self.action_gate.before_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
+                return ToolOutput::error(err.to_string());
+            }
+            // `browser_fill_form` never submits (§4.2, §6.1).
+            for op in operations {
+                if let Err(err) = execute_fill_operation(&mut session, &session_id, op) {
+                    return ToolOutput::error(err.to_string());
+                }
+            }
+        }
+
+        if let Err(denied) = self.action_gate.after_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+
+        self.finish_with_snapshot(read_dispatcher, &pre_url, false, call)
+    }
+
+    fn handle_select<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+        let Some(reference) = non_empty_str_arg(arguments, "ref") else {
+            return ToolOutput::error("browser_select requires non-empty string argument `ref`");
+        };
+        let values = match parse_select_values(arguments) {
+            Ok(v) => v,
+            Err(msg) => return ToolOutput::error(msg),
+        };
+
+        let (session_id, pre_url, select_plan, docs_fingerprint, planned) = {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            let (session_id, backend_id) = match session.resolve_active_element(reference) {
+                Ok(pair) => pair,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let pre_url = match session.active_url() {
+                Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let inspection = match inspect_active_page(&mut session, &session_id, &[backend_id]) {
+                Ok(ins) => ins,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let Some(ctrl) = inspection.controls.get(&backend_id) else {
+                return ToolOutput::error("target element is no longer in the document");
+            };
+            if ctrl.secret_kind().is_some() {
+                return ToolOutput::error(SECRET_FIELD_REFUSAL);
+            }
+            let select_plan = match plan_select_operation(&inspection, ctrl, &values) {
+                Ok(plan) => plan,
+                Err(msg) => return ToolOutput::error(msg),
+            };
+            let target = inspection.build_action_target(ctrl);
+            let planned = PlannedAction::Select {
+                reference: reference.to_owned(),
+                values,
+                target,
+            };
+            (
+                session_id,
+                pre_url,
+                select_plan,
+                inspection.documents,
+                planned,
+            )
+        };
+
+        if let Err(denied) = self.action_gate.before_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
+                return ToolOutput::error(err.to_string());
+            }
+            if let Err(err) = execute_select_operation(&mut session, &session_id, select_plan) {
+                return ToolOutput::error(err.to_string());
+            }
+        }
+
+        if let Err(denied) = self.action_gate.after_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+
+        self.finish_with_snapshot(read_dispatcher, &pre_url, false, call)
+    }
+
+    fn handle_press<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+        let Some(raw_key) = non_empty_str_arg(arguments, "key") else {
+            return ToolOutput::error("browser_press requires non-empty string argument `key`");
+        };
+        let parsed_key = match ParsedKey::parse(raw_key) {
+            Ok(parsed) => parsed,
+            Err(msg) => return ToolOutput::error(msg),
+        };
+
+        let (session_id, pre_url, docs_fingerprint, planned) = {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            let session_id = match session.active_session_id() {
+                Ok(sid) => sid.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let pre_url = match session.active_url() {
+                Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let inspection = match inspect_active_page(&mut session, &session_id, &[]) {
+                Ok(ins) => ins,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+
+            if let Some(refusal) = check_press_refusal(&inspection, &parsed_key) {
+                return ToolOutput::error(refusal);
+            }
+
+            let focused_target = inspection
+                .focused_backend_id
+                .and_then(|id| inspection.controls.get(&id))
+                .map(|ctrl| inspection.build_action_target(ctrl));
+            let planned = PlannedAction::Press {
+                key: raw_key.to_owned(),
+                focused: focused_target,
+            };
+            (session_id, pre_url, inspection.documents, planned)
+        };
+
+        if let Err(denied) = self.action_gate.before_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
+                return ToolOutput::error(err.to_string());
+            }
+            if let Err(err) = dispatch_parsed_key(&mut session, &session_id, &parsed_key) {
+                return ToolOutput::error(err.to_string());
+            }
+        }
+
+        if let Err(denied) = self.action_gate.after_action(
+            read_dispatcher.session(),
+            &session_id,
+            &pre_url,
+            &planned,
+            call,
+        ) {
+            return denied;
+        }
+
+        self.finish_with_snapshot(
+            read_dispatcher,
+            &pre_url,
+            parsed_key.can_submit_form(),
+            call,
+        )
+    }
+
+    fn handle_handoff<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        arguments: &Value,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+        let Some(reason) = non_empty_str_arg(arguments, "reason") else {
+            return ToolOutput::error(
+                "browser_handoff requires non-empty string argument `reason`",
+            );
+        };
+        if !self.has_display(read_dispatcher) {
+            return ToolOutput::error(NO_DISPLAY_HANDOFF_REFUSAL);
+        }
+
+        let (pre_url, origin) = {
+            let session = read_dispatcher.session().lock().unwrap();
+            let pre_url = match session.active_url() {
+                Ok(u) => u.to_owned(),
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let validated = match validate_navigation_url(&pre_url) {
+                Ok(v) => v,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            };
+            let Some(origin) = validated.policy_origin() else {
+                return ToolOutput::error("browser_handoff requires an open http or https page");
+            };
+            (pre_url, origin.to_owned())
+        };
+
+        match call.elicit_handoff(&origin, reason, HandoffStep::Go) {
+            HandoffOutcome::Proceed => {}
+            HandoffOutcome::Cancelled(deny_reason) => {
+                return ToolOutput::denied(Outcome::Denied(deny_reason));
+            }
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        // Bring the agent's tab forward in the visible window while the user signs in or submits.
+        {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            if let Ok(target_id) = session.active_target_id().map(str::to_owned) {
+                let _ = session.send_command(
+                    "Target.activateTarget",
+                    json!({"targetId": target_id}),
+                    None,
+                );
+            }
+        }
+
+        match call.elicit_handoff(&origin, reason, HandoffStep::Done) {
+            HandoffOutcome::Proceed => {}
+            HandoffOutcome::Cancelled(deny_reason) => {
+                return ToolOutput::denied(Outcome::Denied(deny_reason));
+            }
+        }
+        if let Err(err) = self.check_active(call) {
+            return err;
+        }
+
+        self.finish_with_snapshot(read_dispatcher, &pre_url, true, call)
+    }
+
+    fn finish_with_snapshot<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        pre_url: &str,
+        wait_settle: bool,
+        call: &Call<'_, W>,
+    ) -> ToolOutput {
+        let pre_origin = validate_navigation_url(pre_url)
+            .ok()
+            .and_then(|v| v.policy_origin().map(str::to_owned));
+
+        let captured = {
+            let mut session = read_dispatcher.session().lock().unwrap();
+            session.settle_and_capture_active_snapshot(wait_settle, None)
+        };
+        let (final_url, title, snap) = match captured {
+            Ok(triple) => triple,
+            Err(err) => return ToolOutput::error(err.to_string()),
+        };
+
+        if final_url != pre_url {
+            let post_target = match validate_navigation_url(&final_url) {
+                Ok(valid) => valid,
+                Err(err) => {
+                    read_dispatcher
+                        .session()
+                        .lock()
+                        .unwrap()
+                        .reset_active_tab_to_blank();
+                    return ToolOutput::error(format!("navigation refused: {err}"));
+                }
+            };
+            let origin_changed = match (&pre_origin, post_target.policy_origin()) {
+                (Some(before), Some(after)) => before != after,
+                (None, Some(_)) => true,
+                (_, None) => matches!(post_target, ValidatedUrl::File { .. }),
+            };
+            if origin_changed
+                && let Err(denied) = read_dispatcher.gate().check_navigation(&post_target, call)
+            {
+                read_dispatcher
+                    .session()
+                    .lock()
+                    .unwrap()
+                    .reset_active_tab_to_blank();
+                return denied;
+            }
+        }
+
+        let origin = origin_for_url(&final_url);
+        ToolOutput::ok(format_snapshot_frame(
+            &origin,
+            &final_url,
+            Some(&title),
+            &snap,
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DOM + Accessibility Inspection & §6.1 Secret-Field / Form Classification
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum FormScopeId {
+    /// Explicit `<form>` or ARIA `role="form"` / `role="dialog"` container node.
+    Container(u32),
+    /// Controls in a document/shadow tree with no enclosing `<form>` container.
+    Unformed(u32),
+}
+
+#[derive(Clone, Debug)]
+struct SelectOptionInfo {
+    backend_node_id: u32,
+    value_attr: Option<String>,
+    label_attr: Option<String>,
+    text: String,
+    disabled: bool,
+    selected: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ControlInfo {
+    backend_node_id: u32,
+    tag: String,
+    attributes: HashMap<String, String>,
+    role: String,
+    accessible_name: String,
+    ax_value: Option<String>,
+    ax_protected: bool,
+    ax_editable: bool,
+    ax_expanded: Option<bool>,
+    ax_checked: Option<bool>,
+    form_scope: FormScopeId,
+    select_options: Vec<SelectOptionInfo>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct FormMeta {
+    action: Option<String>,
+    method: Option<String>,
+    field_ids: Vec<u32>,
+    has_any_secret: bool,
+    has_filled_secret: bool,
+}
+
+struct PageInspection {
+    documents: Vec<crate::snapshot::Document>,
+    controls: HashMap<u32, ControlInfo>,
+    forms: HashMap<FormScopeId, FormMeta>,
+    focused_backend_id: Option<u32>,
+    has_open_listbox_popup: bool,
+}
+
+impl PageInspection {
+    fn scope_has_any_secret(&self, scope: FormScopeId) -> bool {
+        self.forms
+            .get(&scope)
+            .is_some_and(|meta| meta.has_any_secret)
+    }
+
+    fn scope_has_filled_secret(&self, scope: FormScopeId) -> bool {
+        self.forms
+            .get(&scope)
+            .is_some_and(|meta| meta.has_filled_secret)
+    }
+
+    fn any_scope_has_any_secret(&self) -> bool {
+        self.forms.values().any(|meta| meta.has_any_secret)
+    }
+
+    fn any_scope_has_filled_secret(&self) -> bool {
+        self.forms.values().any(|meta| meta.has_filled_secret)
+    }
+
+    fn build_action_target(&self, ctrl: &ControlInfo) -> ActionTarget {
+        let meta = self.forms.get(&ctrl.form_scope);
+        let mut form_fields = Vec::new();
+        if let Some(meta) = meta {
+            for &fid in &meta.field_ids {
+                if let Some(fctrl) = self.controls.get(&fid) {
+                    let secret = fctrl.secret_kind().is_some();
+                    let filled = fctrl.is_filled();
+                    let name = fctrl
+                        .attr("name")
+                        .or_else(|| fctrl.attr("id"))
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            if !fctrl.accessible_name.is_empty() {
+                                fctrl.accessible_name.clone()
+                            } else {
+                                fctrl.tag.clone()
+                            }
+                        });
+                    let value = if secret {
+                        if filled {
+                            "[masked]".to_owned()
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        fctrl.current_value().unwrap_or_default().to_owned()
+                    };
+                    form_fields.push(FormField {
+                        name,
+                        value,
+                        secret,
+                    });
+                }
+            }
+        }
+        ActionTarget {
+            backend_node_id: ctrl.backend_node_id,
+            tag: ctrl.tag.clone(),
+            input_type: ctrl.attr("type").map(str::to_owned),
+            role: ctrl.role.clone(),
+            accessible_name: ctrl.accessible_name.clone(),
+            form_action: meta.and_then(|m| m.action.clone()),
+            form_method: meta.and_then(|m| m.method.clone()),
+            form_fields,
+        }
+    }
+}
+
+impl ControlInfo {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attributes.get(name).map(String::as_str)
+    }
+
+    fn input_type_lower(&self) -> String {
+        if self.tag == "input" {
+            self.attr("type")
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "text".to_owned())
+        } else {
+            String::new()
+        }
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.attributes.contains_key("disabled")
+            || self
+                .attr("aria-disabled")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    }
+
+    fn is_readonly(&self) -> bool {
+        self.attributes.contains_key("readonly")
+            || self
+                .attr("aria-readonly")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    }
+
+    fn is_field_candidate(&self) -> bool {
+        match self.tag.as_str() {
+            "input" => !matches!(
+                self.input_type_lower().as_str(),
+                "hidden" | "submit" | "reset" | "button" | "image" | "file"
+            ),
+            "textarea" | "select" => true,
+            _ => {
+                self.ax_editable
+                    || self.is_contenteditable_attr()
+                    || matches!(
+                        self.role.as_str(),
+                        "textbox" | "searchbox" | "combobox" | "listbox" | "spinbutton"
+                    )
+            }
+        }
+    }
+
+    fn is_contenteditable_attr(&self) -> bool {
+        self.attr("contenteditable").is_some_and(|v| {
+            let v = v.trim();
+            v.is_empty()
+                || v.eq_ignore_ascii_case("true")
+                || v.eq_ignore_ascii_case("plaintext-only")
+        })
+    }
+
+    fn is_single_line_input(&self) -> bool {
+        self.tag == "input"
+    }
+
+    fn validate_typeable(&self) -> Result<(), String> {
+        if self.is_disabled() {
+            return Err("target field is disabled".to_owned());
+        }
+        if self.is_readonly() {
+            return Err("target field is read-only".to_owned());
+        }
+        if self.tag == "select" {
+            return Err(
+                "target element is a <select>; use `browser_select` instead of `browser_type`"
+                    .to_owned(),
+            );
+        }
+        if self.tag == "input" {
+            let itype = self.input_type_lower();
+            if matches!(
+                itype.as_str(),
+                "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "file" | "hidden"
+            ) {
+                return Err(format!("cannot type text into `<input type=\"{itype}\">`"));
+            }
+            return Ok(());
+        }
+        if self.tag == "textarea"
+            || self.ax_editable
+            || self.is_contenteditable_attr()
+            || matches!(
+                self.role.as_str(),
+                "textbox" | "searchbox" | "combobox" | "spinbutton"
+            )
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "target element (`<{}>`, role `{}`) does not accept typed text",
+            self.tag, self.role
+        ))
+    }
+
+    fn is_submit_control(&self, inspection: &PageInspection) -> bool {
+        if self.is_disabled() {
+            return false;
+        }
+        if self.tag == "input" {
+            return matches!(self.input_type_lower().as_str(), "submit" | "image");
+        }
+        if self.tag == "button" {
+            let btype = self
+                .attr("type")
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "submit".to_owned());
+            if btype != "submit" {
+                return false;
+            }
+            return matches!(self.form_scope, FormScopeId::Container(_))
+                || inspection.scope_has_filled_secret(self.form_scope);
+        }
+        if self.role == "button" {
+            return classify_submit_button_label(&self.accessible_name)
+                && inspection.scope_has_filled_secret(self.form_scope);
+        }
+        false
+    }
+
+    fn secret_kind(&self) -> Option<SecretKind> {
+        if !self.is_field_candidate() {
+            return None;
+        }
+        if self.ax_protected {
+            return Some(SecretKind::Password);
+        }
+        if self.tag == "input" && self.input_type_lower() == "password" {
+            return Some(SecretKind::Password);
+        }
+        if let Some(ac) = self.attr("autocomplete")
+            && let Some(kind) = classify_autocomplete_tokens(ac)
+        {
+            return Some(kind);
+        }
+        for candidate in [
+            Some(self.accessible_name.as_str()),
+            self.attr("aria-label"),
+            self.attr("placeholder"),
+            self.attr("aria-placeholder"),
+            self.attr("title"),
+            self.attr("name"),
+            self.attr("id"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(kind) = classify_secret_label_or_identifier(candidate) {
+                return Some(kind);
+            }
+        }
+        None
+    }
+
+    fn triggers_autofill_popup(&self) -> bool {
+        if self.secret_kind().is_some() {
+            return true;
+        }
+        let Some(ac) = self.attr("autocomplete") else {
+            return false;
+        };
+        ac.split_ascii_whitespace().any(|tok| {
+            let lower = tok.to_ascii_lowercase();
+            lower == "username" || lower == "webauthn" || lower.starts_with("cc-")
+        })
+    }
+
+    fn current_value(&self) -> Option<&str> {
+        self.ax_value
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .or_else(|| self.attr("value").filter(|v| !v.is_empty()))
+    }
+
+    fn is_filled(&self) -> bool {
+        if self.tag == "select" {
+            return self.select_options.iter().any(|opt| {
+                opt.selected && opt.value_attr.as_deref().is_some_and(|v| !v.is_empty())
+            });
+        }
+        self.current_value().is_some()
+    }
+}
+
+/// Supported secret-field phrases in English, German, French, Spanish, Portuguese, Italian,
+/// Dutch, Polish, Swedish/Danish/Norwegian, and Japanese/Chinese/Korean (§6.1).
+const PASSWORD_PHRASES: &[&str] = &[
+    "password",
+    "passcode",
+    "passphrase",
+    "passwort",
+    "kennwort",
+    "zugangscode",
+    "mot de passe",
+    "code secret",
+    "contraseña",
+    "contrasena",
+    "clave de acceso",
+    "senha",
+    "palavra-passe",
+    "palavra passe",
+    "parola d'ordine",
+    "wachtwoord",
+    "hasło",
+    "haslo",
+    "lösenord",
+    "losenord",
+    "adgangskode",
+    "passord",
+    "パスワード",
+    "密码",
+    "密碼",
+    "비밀번호",
+];
+
+const PASSWORD_IDENTIFIERS: &[&str] = &[
+    "password",
+    "passwd",
+    "pwd",
+    "passcode",
+    "passphrase",
+    "current_password",
+    "new_password",
+    "user_password",
+    "passwort",
+    "kennwort",
+    "motdepasse",
+    "contrasena",
+    "senha",
+    "wachtwoord",
+];
+
+const OTP_PHRASES: &[&str] = &[
+    "one-time code",
+    "one time code",
+    "one-time password",
+    "one time password",
+    "verification code",
+    "authenticator code",
+    "authentication code",
+    "two-factor code",
+    "two factor code",
+    "2fa code",
+    "mfa code",
+    "sms code",
+    "login code",
+    "sign-in code",
+    "confirmation code",
+    "einmalcode",
+    "bestätigungscode",
+    "bestaetigungscode",
+    "authentifizierungscode",
+    "verifizierungscode",
+    "code de vérification",
+    "code de verification",
+    "code à usage unique",
+    "code a usage unique",
+    "code d'authentification",
+    "código de verificación",
+    "codigo de verificacion",
+    "código de un solo uso",
+    "codigo de un solo uso",
+    "código de verificação",
+    "codigo de verificacao",
+    "código único",
+    "codice di verifica",
+    "codice monouso",
+    "verificatiecode",
+    "eenmalige code",
+    "kod weryfikacyjny",
+    "kod jednorazowy",
+    "認証コード",
+    "確認コード",
+    "ワンタイムコード",
+    "验证码",
+    "驗證碼",
+    "인증 코드",
+    "인증번호",
+];
+
+const OTP_TOKENS: &[&str] = &[
+    "otp",
+    "totp",
+    "hotp",
+    "2fa",
+    "mfa",
+    "onetimecode",
+    "verificationcode",
+    "authcode",
+    "smscode",
+];
+
+const CARD_PHRASES: &[&str] = &[
+    // Card number
+    "card number",
+    "credit card number",
+    "debit card number",
+    "payment card number",
+    "kartennummer",
+    "kreditkartennummer",
+    "numéro de carte",
+    "numero de carte",
+    "número de tarjeta",
+    "numero de tarjeta",
+    "número do cartão",
+    "numero do cartao",
+    "numero di carta",
+    "numero carta",
+    "kaartnummer",
+    "creditcardnummer",
+    "numer karty",
+    "カード番号",
+    "クレジットカード番号",
+    "卡号",
+    "信用卡号",
+    "카드 번호",
+    // Card expiry
+    "expiration date",
+    "expiry date",
+    "card expiry",
+    "card expiration",
+    "exp date",
+    "exp. date",
+    "expiration month",
+    "expiration year",
+    "expiry month",
+    "expiry year",
+    "valid thru",
+    "mm/yy",
+    "mm / yy",
+    "mm/yyyy",
+    "ablaufdatum",
+    "gültig bis",
+    "gueltig bis",
+    "verfallsdatum",
+    "date d'expiration",
+    "expire fin",
+    "fecha de vencimiento",
+    "fecha de caducidad",
+    "data de validade",
+    "validade do cartão",
+    "data di scadenza",
+    "scadenza carta",
+    "vervaldatum",
+    "data ważności",
+    "有効期限",
+    "有效期",
+    "유효기간",
+    // Card security code (CVV/CVC/CSC)
+    "card security code",
+    "security code",
+    "card verification",
+    "3-digit code",
+    "4-digit code",
+    "prüfnummer",
+    "pruefnummer",
+    "kartenprüfnummer",
+    "sicherheitscode",
+    "cryptogramme",
+    "code de sécurité",
+    "code de securite",
+    "código de seguridad",
+    "codigo de seguridad",
+    "código de segurança",
+    "codigo de seguranca",
+    "codice di sicurezza",
+    "beveiligingscode",
+    "kod bezpieczeństwa",
+    "セキュリティコード",
+    "安全码",
+    "보안 코드",
+];
+
+const CARD_TOKENS: &[&str] = &[
+    "cvv",
+    "cvc",
+    "csc",
+    "ccv",
+    "cvv2",
+    "cvc2",
+    "ccnumber",
+    "cardnumber",
+    "ccexp",
+    "ccexpire",
+    "ccexpiry",
+    "cardexpiry",
+    "cardexp",
+    "cccsc",
+    "cccvc",
+    "cccvv",
+    "cardcvc",
+    "cardcvv",
+];
+
+pub fn classify_autocomplete_tokens(raw: &str) -> Option<SecretKind> {
+    for tok in raw.split_ascii_whitespace() {
+        let lower = tok.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "current-password" | "new-password" | "password" => {
+                return Some(SecretKind::Password);
+            }
+            "one-time-code" | "otp" => return Some(SecretKind::OneTimeCode),
+            "cc-number" | "cc-csc" | "cc-cvc" | "cc-cvv" => return Some(SecretKind::PaymentCard),
+            _ if lower.starts_with("cc-exp") => return Some(SecretKind::PaymentCard),
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn classify_secret_label_or_identifier(raw: &str) -> Option<SecretKind> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = normalize_phrase(trimmed);
+    let tokens = split_identifier_tokens(trimmed);
+    let joined_tokens = tokens.concat();
+
+    // Non-secret code phrases (`postal code`, `zip code`, `promo code`, `coupon code`, etc.)
+    // never match OTP/security-code rules unless explicitly paired with a secret token.
+    for phrase in PASSWORD_PHRASES {
+        if contains_phrase_boundary(&normalized, phrase) {
+            return Some(SecretKind::Password);
+        }
+    }
+    if tokens
+        .iter()
+        .any(|t| PASSWORD_IDENTIFIERS.contains(&t.as_str()))
+        || PASSWORD_IDENTIFIERS.contains(&joined_tokens.as_str())
+    {
+        return Some(SecretKind::Password);
+    }
+
+    for phrase in OTP_PHRASES {
+        if contains_phrase_boundary(&normalized, phrase) {
+            return Some(SecretKind::OneTimeCode);
+        }
+    }
+    if tokens.iter().any(|t| OTP_TOKENS.contains(&t.as_str()))
+        || OTP_TOKENS.contains(&joined_tokens.as_str())
+    {
+        return Some(SecretKind::OneTimeCode);
+    }
+
+    for phrase in CARD_PHRASES {
+        if contains_phrase_boundary(&normalized, phrase) {
+            return Some(SecretKind::PaymentCard);
+        }
+    }
+    if tokens.iter().any(|t| CARD_TOKENS.contains(&t.as_str()))
+        || CARD_TOKENS.contains(&joined_tokens.as_str())
+    {
+        return Some(SecretKind::PaymentCard);
+    }
+    // Compound `cc_number`, `cc-exp-month`, `card_pan`, etc.
+    if tokens.windows(2).any(|pair| {
+        matches!(
+            (pair[0].as_str(), pair[1].as_str()),
+            (
+                "cc" | "card",
+                "number"
+                    | "num"
+                    | "no"
+                    | "pan"
+                    | "exp"
+                    | "expiry"
+                    | "expiration"
+                    | "csc"
+                    | "cvc"
+                    | "cvv"
+            ) | (
+                "exp" | "expiry" | "expiration",
+                "month" | "year" | "mm" | "yy" | "yyyy"
+            ) | ("security" | "verification", "code")
+        )
+    }) {
+        return Some(SecretKind::PaymentCard);
+    }
+    None
+}
+
+fn classify_submit_button_label(raw: &str) -> bool {
+    let norm = normalize_phrase(raw);
+    [
+        "sign in",
+        "log in",
+        "login",
+        "submit",
+        "continue",
+        "next",
+        "pay",
+        "verify",
+        "confirm",
+        "anmelden",
+        "connexion",
+        "se connecter",
+        "iniciar sesión",
+        "entrar",
+    ]
+    .iter()
+    .any(|kw| contains_phrase_boundary(&norm, kw))
+}
+
+fn normalize_phrase(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        let lower = ch.to_lowercase().next().unwrap_or(ch);
+        if lower.is_whitespace() || matches!(lower, '_' | ':' | '*' | '(' | ')' | '[' | ']') {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(lower);
+            prev_space = false;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn contains_phrase_boundary(haystack: &str, phrase: &str) -> bool {
+    if !phrase.is_ascii() {
+        return haystack.contains(phrase);
+    }
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(phrase) {
+        let abs = start + pos;
+        let end = abs + phrase.len();
+        let left_ok = abs == 0
+            || !haystack[..abs]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+        let right_ok = end == haystack.len()
+            || !haystack[end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + phrase.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+fn split_identifier_tokens(raw: &str) -> Vec<String> {
+    // Split camelCase (`cardNumber` -> `["card", "number"]`) and non-alphanumeric separators.
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower_or_digit = false;
+    for ch in raw.chars() {
+        if !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            prev_lower_or_digit = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower_or_digit && !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+        prev_lower_or_digit = ch.is_lowercase() || ch.is_ascii_digit();
+        for lower in ch.to_lowercase() {
+            current.push(lower);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+// ---------------------------------------------------------------------------
+// CDP DOM + AX Tree Joining
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct AxNodeSummary {
+    role: String,
+    accessible_name: String,
+    value: Option<String>,
+    protected: bool,
+    editable: bool,
+    expanded: Option<bool>,
+    checked: Option<bool>,
+    selected: Option<bool>,
+}
+
+fn inspect_active_page(
+    session: &mut BrowserSession,
+    session_id: &str,
+    required_ids: &[u32],
+) -> io::Result<PageInspection> {
+    let documents = read_documents(session.snapshot_query_active(SnapshotQuery::Document)?)?;
+
+    let mut ax_by_backend: HashMap<u32, AxNodeSummary> = HashMap::new();
+    let mut focused_backend_id: Option<u32> = None;
+    let mut has_open_listbox_popup = false;
+
+    for document in &documents {
+        let tree = session.snapshot_query_active(SnapshotQuery::Tree {
+            frame_id: &document.frame_id,
+        })?;
+        let Some(nodes) = tree["nodes"].as_array() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing DevTools accessibility tree",
+            ));
+        };
+        let names = NameTree::new(nodes);
+        for node in nodes {
+            let role = ax_string(node, "role").unwrap_or_default();
+            let ignored = node["ignored"] == true;
+            if !ignored && role == "listbox" && ax_bool_prop(node, "focused").is_some() {
+                has_open_listbox_popup = true;
+            }
+            let Some(backend_id) = node["backendDOMNodeId"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|id| *id != 0)
+            else {
+                continue;
+            };
+            let focused = ax_bool_prop(node, "focused") == Some(true);
+            if focused && !ignored {
+                focused_backend_id = Some(backend_id);
+            }
+            let expanded = ax_bool_prop(node, "expanded");
+            if expanded == Some(true) && matches!(role, "combobox" | "textbox" | "searchbox") {
+                has_open_listbox_popup = true;
+            }
+            let summary = AxNodeSummary {
+                role: role.to_owned(),
+                accessible_name: names.accessible_name(node).to_owned(),
+                value: ax_string(node, "value").map(str::to_owned),
+                protected: ax_bool_prop(node, "protected") == Some(true),
+                editable: crate::snapshot::has_editable_value(node),
+                expanded,
+                checked: ax_checked_prop(node),
+                selected: ax_bool_prop(node, "selected"),
+            };
+            // Prefer non-ignored AX node when multiple AX wrappers reference the same DOM node.
+            if !ax_by_backend.contains_key(&backend_id) || !ignored {
+                ax_by_backend.insert(backend_id, summary);
+            }
+        }
+    }
+
+    let dom_doc = session.send_command(
+        "DOM.getDocument",
+        json!({"depth": -1, "pierce": true}),
+        Some(session_id),
+    )?;
+    let root = dom_doc
+        .get("root")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing root in DOM.getDocument",
+            )
+        })?;
+
+    let mut builder = InspectionBuilder {
+        ax_by_backend: &ax_by_backend,
+        controls: HashMap::new(),
+        forms: HashMap::new(),
+        next_scope_seed: 1,
+    };
+    builder.walk_scope(root);
+
+    // Out-of-process iframe fallback: describe any target node not embedded under `DOM.getDocument`.
+    for &req_id in required_ids {
+        if !builder.controls.contains_key(&req_id) {
+            let described = session.send_command(
+                "DOM.describeNode",
+                json!({"backendNodeId": req_id, "depth": -1, "pierce": true}),
+                Some(session_id),
+            )?;
+            if let Some(node) = described.get("node").filter(|v| v.is_object()) {
+                builder.walk_scope(node);
+            }
+        }
+    }
+
+    builder.finalize_forms();
+
+    Ok(PageInspection {
+        documents,
+        controls: builder.controls,
+        forms: builder.forms,
+        focused_backend_id,
+        has_open_listbox_popup,
+    })
+}
+
+fn ax_bool_prop(node: &Value, prop_name: &str) -> Option<bool> {
+    node["properties"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"] == prop_name)?["value"]["value"]
+        .as_bool()
+}
+
+fn ax_checked_prop(node: &Value) -> Option<bool> {
+    let val = &node["properties"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"] == "checked")?["value"]["value"];
+    if let Some(b) = val.as_bool() {
+        return Some(b);
+    }
+    match val.as_str() {
+        Some("true" | "mixed") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    }
+}
+
+struct InspectionBuilder<'a> {
+    ax_by_backend: &'a HashMap<u32, AxNodeSummary>,
+    controls: HashMap<u32, ControlInfo>,
+    forms: HashMap<FormScopeId, FormMeta>,
+    next_scope_seed: u32,
+}
+
+impl<'a> InspectionBuilder<'a> {
+    fn walk_scope(&mut self, scope_root: &Value) {
+        let scope_seed = self
+            .next_scope_seed
+            .checked_add(1)
+            .unwrap_or(self.next_scope_seed);
+        self.next_scope_seed = scope_seed;
+        let unformed = FormScopeId::Unformed(scope_seed);
+        self.forms.entry(unformed).or_default();
+
+        let mut form_ids: HashMap<String, FormScopeId> = HashMap::new();
+        let mut elements_by_id: HashMap<String, Value> = HashMap::new();
+        self.collect_form_and_element_ids(scope_root, &mut form_ids, &mut elements_by_id);
+        self.walk_node(scope_root, None, unformed, &form_ids, &elements_by_id);
+    }
+
+    fn collect_form_and_element_ids(
+        &mut self,
+        node: &Value,
+        form_ids: &mut HashMap<String, FormScopeId>,
+        elements_by_id: &mut HashMap<String, Value>,
+    ) {
+        let node_type = node["nodeType"].as_u64().unwrap_or(0);
+        if node_type == 1 {
+            let tag = dom_tag(node);
+            let attrs = dom_attributes(node);
+            if let Some(id_val) = attrs.get("id").filter(|s| !s.is_empty()) {
+                elements_by_id
+                    .entry(id_val.clone())
+                    .or_insert_with(|| node.clone());
+            }
+            if let Some(backend_id) = dom_backend_id(node) {
+                if tag == "form" {
+                    let scope = FormScopeId::Container(backend_id);
+                    let meta = self.forms.entry(scope).or_default();
+                    meta.action = attrs.get("action").cloned();
+                    meta.method = attrs.get("method").cloned();
+                    if let Some(id_val) = attrs.get("id").filter(|s| !s.is_empty()) {
+                        form_ids.entry(id_val.clone()).or_insert(scope);
+                    }
+                } else if is_aria_form_container(&tag, &attrs, self.ax_by_backend.get(&backend_id))
+                {
+                    let scope = FormScopeId::Container(backend_id);
+                    self.forms.entry(scope).or_default();
+                }
+            }
+        }
+        if let Some(children) = node["children"].as_array() {
+            for child in children {
+                self.collect_form_and_element_ids(child, form_ids, elements_by_id);
+            }
+        }
+    }
+
+    fn walk_node(
+        &mut self,
+        node: &Value,
+        ancestor_container: Option<FormScopeId>,
+        unformed: FormScopeId,
+        form_ids: &HashMap<String, FormScopeId>,
+        elements_by_id: &HashMap<String, Value>,
+    ) {
+        let node_type = node["nodeType"].as_u64().unwrap_or(0);
+        let mut current_container = ancestor_container;
+
+        if node_type == 1 {
+            let tag = dom_tag(node);
+            let attrs = dom_attributes(node);
+            if let Some(backend_id) = dom_backend_id(node) {
+                let ax = self.ax_by_backend.get(&backend_id);
+                if tag == "form" || is_aria_form_container(&tag, &attrs, ax) {
+                    current_container = Some(FormScopeId::Container(backend_id));
+                }
+
+                let effective_scope = attrs
+                    .get("form")
+                    .and_then(|fid| form_ids.get(fid).copied())
+                    .or(current_container)
+                    .unwrap_or(unformed);
+
+                let select_options = if tag == "select" {
+                    collect_select_options(node, self.ax_by_backend)
+                } else if matches!(ax.map(|a| a.role.as_str()), Some("combobox" | "listbox")) {
+                    let mut opts = collect_aria_options(node, self.ax_by_backend);
+                    if opts.is_empty() {
+                        for attr_key in ["aria-controls", "aria-owns"] {
+                            if let Some(ids) = attrs.get(attr_key) {
+                                for ref_id in ids.split_ascii_whitespace() {
+                                    if let Some(popup_node) = elements_by_id.get(ref_id) {
+                                        opts.extend(collect_aria_options(
+                                            popup_node,
+                                            self.ax_by_backend,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    opts
+                } else {
+                    Vec::new()
+                };
+
+                let role = ax
+                    .map(|a| a.role.clone())
+                    .filter(|r| !r.is_empty())
+                    .or_else(|| attrs.get("role").cloned())
+                    .unwrap_or_default();
+                let accessible_name = ax.map(|a| a.accessible_name.clone()).unwrap_or_default();
+                let ctrl = ControlInfo {
+                    backend_node_id: backend_id,
+                    tag,
+                    attributes: attrs,
+                    role,
+                    accessible_name,
+                    ax_value: ax.and_then(|a| a.value.clone()),
+                    ax_protected: ax.is_some_and(|a| a.protected),
+                    ax_editable: ax.is_some_and(|a| a.editable),
+                    ax_expanded: ax.and_then(|a| a.expanded),
+                    ax_checked: ax.and_then(|a| a.checked),
+                    form_scope: effective_scope,
+                    select_options,
+                };
+                self.controls.insert(backend_id, ctrl);
+            }
+        }
+
+        if let Some(children) = node["children"].as_array() {
+            for child in children {
+                self.walk_node(child, current_container, unformed, form_ids, elements_by_id);
+            }
+        }
+        if let Some(shadows) = node["shadowRoots"].as_array() {
+            for shadow in shadows {
+                self.walk_scope(shadow);
+            }
+        }
+        if let Some(content_doc) = node.get("contentDocument").filter(|v| v.is_object()) {
+            self.walk_scope(content_doc);
+        }
+    }
+
+    fn finalize_forms(&mut self) {
+        let mut sorted_ids: Vec<u32> = self.controls.keys().copied().collect();
+        sorted_ids.sort_unstable();
+        for id in sorted_ids {
+            let ctrl = &self.controls[&id];
+            if !ctrl.is_field_candidate() {
+                continue;
+            }
+            let meta = self.forms.entry(ctrl.form_scope).or_default();
+            meta.field_ids.push(id);
+            if ctrl.secret_kind().is_some() {
+                meta.has_any_secret = true;
+                if ctrl.is_filled() {
+                    meta.has_filled_secret = true;
+                }
+            }
+        }
+    }
+}
+
+fn is_aria_form_container(
+    tag: &str,
+    attrs: &HashMap<String, String>,
+    ax: Option<&AxNodeSummary>,
+) -> bool {
+    if tag == "dialog" {
+        return true;
+    }
+    let attr_role = attrs.get("role").map(|s| s.trim().to_ascii_lowercase());
+    let ax_role = ax.map(|a| a.role.as_str());
+    matches!(
+        attr_role.as_deref(),
+        Some("form" | "dialog" | "alertdialog")
+    ) || matches!(ax_role, Some("form" | "dialog" | "alertdialog"))
+}
+
+fn dom_backend_id(node: &Value) -> Option<u32> {
+    node["backendNodeId"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|id| *id != 0)
+}
+
+fn dom_tag(node: &Value) -> String {
+    node["localName"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| node["nodeName"].as_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn dom_attributes(node: &Value) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if let Some(arr) = node["attributes"].as_array() {
+        for pair in arr.chunks_exact(2) {
+            if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
+                map.insert(k.to_ascii_lowercase(), v.to_owned());
+            }
+        }
+    }
+    map
+}
+
+fn dom_text_content(node: &Value) -> String {
+    let mut out = String::new();
+    append_dom_text(node, &mut out);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn append_dom_text(node: &Value, out: &mut String) {
+    if node["nodeType"].as_u64() == Some(3)
+        && let Some(text) = node["nodeValue"].as_str()
+    {
+        out.push_str(text);
+        return;
+    }
+    if let Some(children) = node["children"].as_array() {
+        for child in children {
+            append_dom_text(child, out);
+        }
+    }
+}
+
+fn collect_select_options(
+    select_node: &Value,
+    ax_by_backend: &HashMap<u32, AxNodeSummary>,
+) -> Vec<SelectOptionInfo> {
+    let mut out = Vec::new();
+    collect_select_options_inner(select_node, false, ax_by_backend, &mut out);
+    out
+}
+
+fn collect_select_options_inner(
+    node: &Value,
+    group_disabled: bool,
+    ax_by_backend: &HashMap<u32, AxNodeSummary>,
+    out: &mut Vec<SelectOptionInfo>,
+) {
+    let Some(children) = node["children"].as_array() else {
+        return;
+    };
+    for child in children {
+        if child["nodeType"].as_u64() != Some(1) {
+            continue;
+        }
+        let tag = dom_tag(child);
+        let attrs = dom_attributes(child);
+        let disabled = group_disabled || attrs.contains_key("disabled");
+        if tag == "optgroup" {
+            collect_select_options_inner(child, disabled, ax_by_backend, out);
+        } else if tag == "option"
+            && let Some(backend_id) = dom_backend_id(child)
+        {
+            let ax = ax_by_backend.get(&backend_id);
+            let text = dom_text_content(child);
+            let text = if text.is_empty() {
+                ax.map(|a| a.accessible_name.clone()).unwrap_or_default()
+            } else {
+                text
+            };
+            let selected = ax
+                .and_then(|a| a.selected)
+                .unwrap_or_else(|| attrs.contains_key("selected"));
+            out.push(SelectOptionInfo {
+                backend_node_id: backend_id,
+                value_attr: attrs.get("value").cloned(),
+                label_attr: attrs.get("label").cloned(),
+                text,
+                disabled,
+                selected,
+            });
+        }
+    }
+}
+
+fn collect_aria_options(
+    root: &Value,
+    ax_by_backend: &HashMap<u32, AxNodeSummary>,
+) -> Vec<SelectOptionInfo> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Value> = root["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .collect();
+    while let Some(node) = stack.pop() {
+        if node["nodeType"].as_u64() == Some(1)
+            && let Some(backend_id) = dom_backend_id(node)
+        {
+            let attrs = dom_attributes(node);
+            let ax = ax_by_backend.get(&backend_id);
+            let is_opt = ax.is_some_and(|a| matches!(a.role.as_str(), "option" | "menuListOption"))
+                || attrs
+                    .get("role")
+                    .is_some_and(|r| r.eq_ignore_ascii_case("option"));
+            if is_opt {
+                let text = ax
+                    .map(|a| a.accessible_name.clone())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| dom_text_content(node));
+                let disabled = attrs.contains_key("disabled")
+                    || attrs
+                        .get("aria-disabled")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                let selected = ax.and_then(|a| a.selected).unwrap_or_else(|| {
+                    attrs
+                        .get("aria-selected")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+                });
+                out.push(SelectOptionInfo {
+                    backend_node_id: backend_id,
+                    value_attr: attrs
+                        .get("data-value")
+                        .or_else(|| attrs.get("value"))
+                        .cloned(),
+                    label_attr: attrs.get("aria-label").cloned(),
+                    text,
+                    disabled,
+                    selected,
+                });
+                continue;
+            }
+        }
+        if let Some(children) = node["children"].as_array() {
+            stack.extend(children.iter().rev());
+        }
+    }
+    out
+}
+
+fn verify_same_documents(
+    session: &mut BrowserSession,
+    expected: &[crate::snapshot::Document],
+) -> io::Result<()> {
+    let current = read_documents(session.snapshot_query_active(SnapshotQuery::Document)?)?;
+    if current != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            crate::snapshot::STALE_REF,
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// CDP Input Execution (`click`, `type`, `fill_form`, `select`, `press`)
+// ---------------------------------------------------------------------------
+
+fn click_backend_node(
+    session: &mut BrowserSession,
+    session_id: &str,
+    backend_node_id: u32,
+    modifiers: u32,
+) -> io::Result<()> {
+    session.send_command(
+        "DOM.scrollIntoViewIfNeeded",
+        json!({"backendNodeId": backend_node_id}),
+        Some(session_id),
+    )?;
+    let box_model = session.send_command(
+        "DOM.getBoxModel",
+        json!({"backendNodeId": backend_node_id}),
+        Some(session_id),
+    )?;
+    let (x, y) = compute_click_center(&box_model)?;
+    session.send_command(
+        "Input.dispatchMouseEvent",
+        json!({
+            "type": "mouseMoved",
+            "x": x,
+            "y": y,
+            "button": "none",
+            "modifiers": modifiers,
+        }),
+        Some(session_id),
+    )?;
+    session.send_command(
+        "Input.dispatchMouseEvent",
+        json!({
+            "type": "mousePressed",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "buttons": 1,
+            "clickCount": 1,
+            "modifiers": modifiers,
+        }),
+        Some(session_id),
+    )?;
+    session.send_command(
+        "Input.dispatchMouseEvent",
+        json!({
+            "type": "mouseReleased",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "buttons": 0,
+            "clickCount": 1,
+            "modifiers": modifiers,
+        }),
+        Some(session_id),
+    )?;
+    Ok(())
+}
+
+fn compute_click_center(box_model: &Value) -> io::Result<(f64, f64)> {
+    let quad = box_model["model"]["content"]
+        .as_array()
+        .or_else(|| box_model["model"]["border"].as_array())
+        .filter(|arr| arr.len() == 8)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing 8-coordinate quad in DOM.getBoxModel",
+            )
+        })?;
+    let mut coords = [0.0f64; 8];
+    for (idx, item) in quad.iter().enumerate() {
+        coords[idx] = item.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "non-finite box coordinate")
+        })?;
+    }
+    let xs = [coords[0], coords[2], coords[4], coords[6]];
+    let ys = [coords[1], coords[3], coords[5], coords[7]];
+    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
+    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.into_iter().fold(f64::INFINITY, f64::min);
+    let max_y = ys.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    if max_x - min_x <= 0.0 || max_y - min_y <= 0.0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "element is not visible or has zero clickable area",
+        ));
+    }
+    let cx = (xs[0] + xs[1] + xs[2] + xs[3]) / 4.0;
+    let cy = (ys[0] + ys[1] + ys[2] + ys[3]) / 4.0;
+    Ok((cx, cy))
+}
+
+fn sanitize_text_for_input(text: &str, single_line: bool) -> String {
+    if !single_line {
+        return text.to_owned();
+    }
+    // Single-line `<input>` never receives raw CR/LF unless `submit: true` explicitly sends Enter.
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
+fn focus_clear_and_insert_text(
+    session: &mut BrowserSession,
+    session_id: &str,
+    backend_node_id: u32,
+    text: &str,
+) -> io::Result<()> {
+    session.send_command(
+        "DOM.scrollIntoViewIfNeeded",
+        json!({"backendNodeId": backend_node_id}),
+        Some(session_id),
+    )?;
+    session.send_command(
+        "DOM.focus",
+        json!({"backendNodeId": backend_node_id}),
+        Some(session_id),
+    )?;
+    // Platform-independent select-all via Blink editor command + Backspace to replace prior text.
+    session.send_command(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "rawKeyDown",
+            "key": "a",
+            "code": "KeyA",
+            "windowsVirtualKeyCode": 65,
+            "commands": ["selectAll"],
+        }),
+        Some(session_id),
+    )?;
+    session.send_command(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyUp",
+            "key": "a",
+            "code": "KeyA",
+            "windowsVirtualKeyCode": 65,
+        }),
+        Some(session_id),
+    )?;
+    let backspace = ParsedKey::parse("Backspace").expect("Backspace is valid");
+    dispatch_parsed_key(session, session_id, &backspace)?;
+    if !text.is_empty() {
+        session.send_command("Input.insertText", json!({"text": text}), Some(session_id))?;
+    }
+    Ok(())
+}
+
+enum FillOperation {
+    Text {
+        backend_node_id: u32,
+        text: String,
+    },
+    Toggle {
+        backend_node_id: u32,
+        should_click: bool,
+    },
+    Select(SelectPlan),
+}
+
+fn plan_fill_operation(
+    inspection: &PageInspection,
+    ctrl: &ControlInfo,
+    value: &str,
+) -> Result<FillOperation, String> {
+    if value.len() > MAX_TYPED_BYTES {
+        return Err("field value exceeds maximum allowed length".to_owned());
+    }
+    if ctrl.is_disabled() {
+        return Err("target field is disabled".to_owned());
+    }
+    if ctrl.tag == "select" {
+        let plan = plan_select_operation(inspection, ctrl, &[value.to_owned()])?;
+        return Ok(FillOperation::Select(plan));
+    }
+    let itype = ctrl.input_type_lower();
+    if matches!(itype.as_str(), "checkbox" | "radio")
+        || matches!(ctrl.role.as_str(), "checkbox" | "radio" | "switch")
+    {
+        if ctrl.is_readonly() {
+            return Err("target field is read-only".to_owned());
+        }
+        let desired = parse_toggle_value(value)?;
+        let current = ctrl
+            .ax_checked
+            .unwrap_or_else(|| ctrl.attributes.contains_key("checked"));
+        if !desired && (itype == "radio" || ctrl.role == "radio") && current {
+            return Err("cannot uncheck a selected radio button directly".to_owned());
+        }
+        return Ok(FillOperation::Toggle {
+            backend_node_id: ctrl.backend_node_id,
+            should_click: desired != current,
+        });
+    }
+    ctrl.validate_typeable()?;
+    Ok(FillOperation::Text {
+        backend_node_id: ctrl.backend_node_id,
+        text: sanitize_text_for_input(value, ctrl.is_single_line_input()),
+    })
+}
+
+fn parse_toggle_value(raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "checked" => Ok(true),
+        "false" | "0" | "no" | "off" | "unchecked" => Ok(false),
+        _ => Err(format!(
+            "invalid boolean toggle value `{raw}`: expected true or false"
+        )),
+    }
+}
+
+fn execute_fill_operation(
+    session: &mut BrowserSession,
+    session_id: &str,
+    op: FillOperation,
+) -> io::Result<()> {
+    match op {
+        FillOperation::Text {
+            backend_node_id,
+            text,
+        } => focus_clear_and_insert_text(session, session_id, backend_node_id, &text),
+        FillOperation::Toggle {
+            backend_node_id,
+            should_click,
+        } => {
+            if should_click {
+                click_backend_node(session, session_id, backend_node_id, 0)
+            } else {
+                Ok(())
+            }
+        }
+        FillOperation::Select(plan) => execute_select_operation(session, session_id, plan),
+    }
+}
+
+enum SelectPlan {
+    NativeSingle {
+        select_backend_id: u32,
+        enabled_index: usize,
+    },
+    NativeMultiple {
+        option_backend_ids: Vec<u32>,
+        clear_selected_first: Option<u32>,
+    },
+    AriaOptions {
+        combobox_to_open: Option<u32>,
+        option_backend_ids: Vec<u32>,
+    },
+}
+
+fn plan_select_operation(
+    _inspection: &PageInspection,
+    ctrl: &ControlInfo,
+    values: &[String],
+) -> Result<SelectPlan, String> {
+    if ctrl.is_disabled() {
+        return Err("select element is disabled".to_owned());
+    }
+    let is_native_select = ctrl.tag == "select";
+    let is_aria_select = matches!(ctrl.role.as_str(), "combobox" | "listbox");
+    if !is_native_select && !is_aria_select {
+        return Err(format!(
+            "target element (`<{}>`, role `{}`) is not a selectable control",
+            ctrl.tag, ctrl.role
+        ));
+    }
+    if ctrl.select_options.is_empty() {
+        return Err("select element has no available options".to_owned());
+    }
+
+    let is_multiple = ctrl.attributes.contains_key("multiple")
+        || ctrl
+            .attr("aria-multiselectable")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+
+    if !is_multiple && values.len() != 1 {
+        return Err(
+            "single-value select element requires exactly one option in `values`".to_owned(),
+        );
+    }
+
+    let mut matched_indices = Vec::with_capacity(values.len());
+    for wanted in values {
+        let Some(idx) = find_matching_option(&ctrl.select_options, wanted) else {
+            return Err(format!("option `{wanted}` not found in select element"));
+        };
+        if ctrl.select_options[idx].disabled {
+            return Err(format!("option `{wanted}` is disabled"));
+        }
+        if !matched_indices.contains(&idx) {
+            matched_indices.push(idx);
+        }
+    }
+
+    if is_native_select {
+        if !is_multiple {
+            let target_idx = matched_indices[0];
+            let enabled_index = ctrl.select_options[..target_idx]
+                .iter()
+                .filter(|opt| !opt.disabled)
+                .count();
+            Ok(SelectPlan::NativeSingle {
+                select_backend_id: ctrl.backend_node_id,
+                enabled_index,
+            })
+        } else {
+            let option_backend_ids: Vec<u32> = matched_indices
+                .iter()
+                .map(|&idx| ctrl.select_options[idx].backend_node_id)
+                .collect();
+            let clear_selected_first = if option_backend_ids.is_empty() {
+                ctrl.select_options
+                    .iter()
+                    .find(|o| o.selected && !o.disabled)
+                    .map(|o| o.backend_node_id)
+            } else {
+                None
+            };
+            Ok(SelectPlan::NativeMultiple {
+                option_backend_ids,
+                clear_selected_first,
+            })
+        }
+    } else {
+        let combobox_to_open = if ctrl.role == "combobox" && ctrl.ax_expanded == Some(false) {
+            Some(ctrl.backend_node_id)
+        } else {
+            None
+        };
+        let option_backend_ids = matched_indices
+            .iter()
+            .map(|&idx| ctrl.select_options[idx].backend_node_id)
+            .collect();
+        Ok(SelectPlan::AriaOptions {
+            combobox_to_open,
+            option_backend_ids,
+        })
+    }
+}
+
+fn find_matching_option(options: &[SelectOptionInfo], wanted: &str) -> Option<usize> {
+    if let Some(pos) = options.iter().position(|opt| {
+        opt.value_attr.as_deref() == Some(wanted)
+            || opt.label_attr.as_deref() == Some(wanted)
+            || opt.text == wanted
+    }) {
+        return Some(pos);
+    }
+    let trimmed = wanted.trim();
+    options.iter().position(|opt| {
+        opt.value_attr.as_deref().map(str::trim) == Some(trimmed)
+            || opt.label_attr.as_deref().map(str::trim) == Some(trimmed)
+            || opt.text.trim() == trimmed
+    })
+}
+
+fn multi_select_toggle_modifier() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        4 // Meta
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        2 // Control
+    }
+}
+
+fn execute_select_operation(
+    session: &mut BrowserSession,
+    session_id: &str,
+    plan: SelectPlan,
+) -> io::Result<()> {
+    match plan {
+        SelectPlan::NativeSingle {
+            select_backend_id,
+            enabled_index,
+        } => {
+            session.send_command(
+                "DOM.scrollIntoViewIfNeeded",
+                json!({"backendNodeId": select_backend_id}),
+                Some(session_id),
+            )?;
+            session.send_command(
+                "DOM.focus",
+                json!({"backendNodeId": select_backend_id}),
+                Some(session_id),
+            )?;
+            let home = ParsedKey::parse("Home").expect("Home is valid");
+            dispatch_parsed_key(session, session_id, &home)?;
+            let down = ParsedKey::parse("ArrowDown").expect("ArrowDown is valid");
+            for _ in 0..enabled_index {
+                dispatch_parsed_key(session, session_id, &down)?;
+            }
+            Ok(())
+        }
+        SelectPlan::NativeMultiple {
+            option_backend_ids,
+            clear_selected_first,
+        } => {
+            let toggle_mod = multi_select_toggle_modifier();
+            if option_backend_ids.is_empty() {
+                if let Some(first_sel) = clear_selected_first {
+                    click_backend_node(session, session_id, first_sel, 0)?;
+                    click_backend_node(session, session_id, first_sel, toggle_mod)?;
+                }
+                return Ok(());
+            }
+            for (idx, opt_id) in option_backend_ids.into_iter().enumerate() {
+                let mods = if idx == 0 { 0 } else { toggle_mod };
+                click_backend_node(session, session_id, opt_id, mods)?;
+            }
+            Ok(())
+        }
+        SelectPlan::AriaOptions {
+            combobox_to_open,
+            option_backend_ids,
+        } => {
+            if let Some(combo_id) = combobox_to_open {
+                click_backend_node(session, session_id, combo_id, 0)?;
+            }
+            for opt_id in option_backend_ids {
+                click_backend_node(session, session_id, opt_id, 0)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Key Parsing & §6.1 `browser_press` Refusal Rules
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BaseKey {
+    Enter,
+    NumpadEnter,
+    Tab,
+    Escape,
+    Backspace,
+    Delete,
+    Space,
+    ArrowDown,
+    ArrowUp,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Function(u8),
+    Character(char),
+}
+
+struct ParsedKey {
+    modifiers: u32,
+    base: BaseKey,
+    key: String,
+    code: String,
+    virtual_key: u32,
+    text: Option<String>,
+}
+
+impl ParsedKey {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return Err("invalid `key`: empty or contains control characters".to_owned());
+        }
+        // Single space `" "` is valid as Space.
+        if raw == " " {
+            return Ok(Self {
+                modifiers: 0,
+                base: BaseKey::Space,
+                key: " ".to_owned(),
+                code: "Space".to_owned(),
+                virtual_key: 32,
+                text: Some(" ".to_owned()),
+            });
+        }
+
+        let parts: Vec<&str> = if trimmed == "+" {
+            vec!["+"]
+        } else {
+            trimmed.split('+').collect()
+        };
+        if parts.is_empty() || parts.iter().any(|p| p.is_empty()) {
+            return Err(format!("invalid key chord `{trimmed}`"));
+        }
+
+        let mut modifiers = 0u32;
+        for &mod_part in &parts[..parts.len() - 1] {
+            match mod_part.to_ascii_lowercase().as_str() {
+                "alt" | "option" => modifiers |= 1,
+                "control" | "ctrl" => modifiers |= 2,
+                "meta" | "command" | "cmd" | "super" => modifiers |= 4,
+                "shift" => modifiers |= 8,
+                _ => return Err(format!("unknown key modifier `{mod_part}`")),
+            }
+        }
+
+        let key_part = parts[parts.len() - 1];
+        let has_cmd_mod = (modifiers & (1 | 2 | 4)) != 0;
+
+        let (base, key, code, vk, raw_text) = match key_part {
+            "Enter" | "Return" => (
+                BaseKey::Enter,
+                "Enter".to_owned(),
+                "Enter".to_owned(),
+                13,
+                Some("\r".to_owned()),
+            ),
+            "NumpadEnter" => (
+                BaseKey::NumpadEnter,
+                "Enter".to_owned(),
+                "NumpadEnter".to_owned(),
+                13,
+                Some("\r".to_owned()),
+            ),
+            "Tab" => (BaseKey::Tab, "Tab".to_owned(), "Tab".to_owned(), 9, None),
+            "Escape" | "Esc" => (
+                BaseKey::Escape,
+                "Escape".to_owned(),
+                "Escape".to_owned(),
+                27,
+                None,
+            ),
+            "Backspace" => (
+                BaseKey::Backspace,
+                "Backspace".to_owned(),
+                "Backspace".to_owned(),
+                8,
+                None,
+            ),
+            "Delete" => (
+                BaseKey::Delete,
+                "Delete".to_owned(),
+                "Delete".to_owned(),
+                46,
+                None,
+            ),
+            "Space" => (
+                BaseKey::Space,
+                " ".to_owned(),
+                "Space".to_owned(),
+                32,
+                Some(" ".to_owned()),
+            ),
+            "ArrowDown" => (
+                BaseKey::ArrowDown,
+                "ArrowDown".to_owned(),
+                "ArrowDown".to_owned(),
+                40,
+                None,
+            ),
+            "ArrowUp" => (
+                BaseKey::ArrowUp,
+                "ArrowUp".to_owned(),
+                "ArrowUp".to_owned(),
+                38,
+                None,
+            ),
+            "ArrowLeft" => (
+                BaseKey::ArrowLeft,
+                "ArrowLeft".to_owned(),
+                "ArrowLeft".to_owned(),
+                37,
+                None,
+            ),
+            "ArrowRight" => (
+                BaseKey::ArrowRight,
+                "ArrowRight".to_owned(),
+                "ArrowRight".to_owned(),
+                39,
+                None,
+            ),
+            "Home" => (
+                BaseKey::Home,
+                "Home".to_owned(),
+                "Home".to_owned(),
+                36,
+                None,
+            ),
+            "End" => (BaseKey::End, "End".to_owned(), "End".to_owned(), 35, None),
+            "PageUp" => (
+                BaseKey::PageUp,
+                "PageUp".to_owned(),
+                "PageUp".to_owned(),
+                33,
+                None,
+            ),
+            "PageDown" => (
+                BaseKey::PageDown,
+                "PageDown".to_owned(),
+                "PageDown".to_owned(),
+                34,
+                None,
+            ),
+            "Insert" => (
+                BaseKey::Insert,
+                "Insert".to_owned(),
+                "Insert".to_owned(),
+                45,
+                None,
+            ),
+            f if f.starts_with('F')
+                && f[1..]
+                    .parse::<u8>()
+                    .ok()
+                    .is_some_and(|n| (1..=12).contains(&n)) =>
+            {
+                let n: u8 = f[1..].parse().unwrap();
+                (
+                    BaseKey::Function(n),
+                    f.to_owned(),
+                    f.to_owned(),
+                    111 + u32::from(n),
+                    None,
+                )
+            }
+            single if single.chars().count() == 1 => {
+                let ch = single.chars().next().unwrap();
+                let (code, vk) = if ch.is_ascii_alphabetic() {
+                    let upper = ch.to_ascii_uppercase();
+                    (format!("Key{upper}"), u32::from(upper as u8))
+                } else if ch.is_ascii_digit() {
+                    (format!("Digit{ch}"), u32::from(ch as u8))
+                } else {
+                    (String::new(), 0)
+                };
+                (
+                    BaseKey::Character(ch),
+                    ch.to_string(),
+                    code,
+                    vk,
+                    Some(ch.to_string()),
+                )
+            }
+            other => return Err(format!("unsupported key `{other}`")),
+        };
+
+        Ok(Self {
+            modifiers,
+            base,
+            key,
+            code,
+            virtual_key: vk,
+            text: if has_cmd_mod { None } else { raw_text },
+        })
+    }
+
+    fn can_submit_form(&self) -> bool {
+        matches!(self.base, BaseKey::Enter | BaseKey::NumpadEnter)
+    }
+
+    fn can_activate_button(&self) -> bool {
+        matches!(
+            self.base,
+            BaseKey::Enter | BaseKey::NumpadEnter | BaseKey::Space
+        )
+    }
+
+    fn is_suggestion_key(&self) -> bool {
+        matches!(
+            self.base,
+            BaseKey::ArrowDown
+                | BaseKey::ArrowUp
+                | BaseKey::ArrowLeft
+                | BaseKey::ArrowRight
+                | BaseKey::Enter
+                | BaseKey::NumpadEnter
+                | BaseKey::Tab
+        )
+    }
+}
+
+fn check_press_refusal(
+    inspection: &PageInspection,
+    parsed_key: &ParsedKey,
+) -> Option<&'static str> {
+    let focused = inspection
+        .focused_backend_id
+        .and_then(|id| inspection.controls.get(&id));
+
+    if let Some(ctrl) = focused {
+        // 1. Pressing any key while a secret field itself is focused is refused (§4.2, §6.1).
+        if ctrl.secret_kind().is_some() {
+            if parsed_key.can_submit_form() && inspection.scope_has_filled_secret(ctrl.form_scope) {
+                return Some(SECRET_SUBMIT_REFUSAL);
+            }
+            return Some(SECRET_FIELD_REFUSAL);
+        }
+
+        // 2. Submitting via Enter (or Space/Enter on a submit button) when the form carries a
+        //    filled secret field is refused (§6.1).
+        let submits_here = parsed_key.can_submit_form()
+            || (parsed_key.can_activate_button() && ctrl.is_submit_control(inspection));
+        if submits_here && inspection.scope_has_filled_secret(ctrl.form_scope) {
+            return Some(SECRET_SUBMIT_REFUSAL);
+        }
+
+        // 3. Suggestion-accepting / navigating keys are refused on any field of a form with a
+        //    secret field, on autofill-popup-triggering fields (`username`, `webauthn`, `cc-*`),
+        //    and while an autofill/suggestion popup is open (§6.1, BU1 P0.12).
+        if parsed_key.is_suggestion_key()
+            && (inspection.scope_has_any_secret(ctrl.form_scope)
+                || ctrl.triggers_autofill_popup()
+                || (inspection.has_open_listbox_popup && inspection.any_scope_has_any_secret()))
+        {
+            return Some(SUGGESTION_KEY_REFUSAL);
+        }
+    } else {
+        // No specific element reports focus: fail closed if the document holds a secret field
+        // and the key could submit or accept a suggestion.
+        if parsed_key.can_submit_form() && inspection.any_scope_has_filled_secret() {
+            return Some(SECRET_SUBMIT_REFUSAL);
+        }
+        if parsed_key.is_suggestion_key() && inspection.any_scope_has_any_secret() {
+            return Some(SUGGESTION_KEY_REFUSAL);
+        }
+    }
+    None
+}
+
+fn dispatch_parsed_key(
+    session: &mut BrowserSession,
+    session_id: &str,
+    parsed: &ParsedKey,
+) -> io::Result<()> {
+    let mut down = json!({
+        "type": if parsed.text.is_some() { "keyDown" } else { "rawKeyDown" },
+        "key": parsed.key,
+        "code": parsed.code,
+        "windowsVirtualKeyCode": parsed.virtual_key,
+        "modifiers": parsed.modifiers,
+    });
+    if let Some(text) = &parsed.text {
+        down["text"] = json!(text);
+        down["unmodifiedText"] = json!(text);
+    }
+    session.send_command("Input.dispatchKeyEvent", down, Some(session_id))?;
+    session.send_command(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "keyUp",
+            "key": parsed.key,
+            "code": parsed.code,
+            "windowsVirtualKeyCode": parsed.virtual_key,
+            "modifiers": parsed.modifiers,
+        }),
+        Some(session_id),
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Argument Helpers
+// ---------------------------------------------------------------------------
+
+fn non_empty_str_arg<'a>(arguments: &'a Value, key: &str) -> Option<&'a str> {
+    arguments
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn optional_bool_arg(arguments: &Value, key: &str) -> Result<Option<bool>, String> {
+    match arguments.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(format!("`{key}` must be a boolean")),
+    }
+}
+
+fn parse_fill_form_fields(arguments: &Value) -> Result<Vec<(String, String)>, String> {
+    let Some(arr) = arguments.get("fields").and_then(Value::as_array) else {
+        return Err("browser_fill_form requires array argument `fields`".to_owned());
+    };
+    if arr.is_empty() {
+        return Err("browser_fill_form `fields` must not be empty".to_owned());
+    }
+    if arr.len() > MAX_FORM_FILL_FIELDS {
+        return Err(format!(
+            "browser_fill_form `fields` exceeds maximum of {MAX_FORM_FILL_FIELDS} entries"
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(format!("`fields[{idx}]` must be an object"));
+        };
+        if obj.keys().any(|k| k != "ref" && k != "value") {
+            return Err(format!(
+                "`fields[{idx}]` may only contain `ref` and `value`"
+            ));
+        }
+        let Some(reference) = obj
+            .get("ref")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(format!("`fields[{idx}].ref` must be a non-empty string"));
+        };
+        let Some(value) = obj.get("value").and_then(Value::as_str) else {
+            return Err(format!("`fields[{idx}].value` must be a string"));
+        };
+        out.push((reference.to_owned(), value.to_owned()));
+    }
+    Ok(out)
+}
+
+fn parse_select_values(arguments: &Value) -> Result<Vec<String>, String> {
+    let Some(arr) = arguments.get("values").and_then(Value::as_array) else {
+        return Err("browser_select requires array argument `values`".to_owned());
+    };
+    if arr.len() > MAX_SELECT_VALUES {
+        return Err(format!(
+            "browser_select `values` exceeds maximum of {MAX_SELECT_VALUES} entries"
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(val) = item.as_str() else {
+            return Err(format!("`values[{idx}]` must be a string"));
+        };
+        out.push(val.to_owned());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::devtools::DevToolsPipe;
+    use crate::elicit::{DENIED_BY_USER_MESSAGE, NEEDS_APPROVAL_MESSAGE};
+    use crate::mcp::run_with_elicitor;
+    use crate::read_tools::{BrowserRuntime, ConfigNavigationGate, is_read_tool};
+    use crate::snapshot::STALE_REF;
+    use crate::tools;
+    use crate::turn;
+    use std::collections::HashSet;
+    use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct FakeTurnOwner {
+        path: PathBuf,
+        stop: Arc<AtomicBool>,
+        watchers: Arc<Mutex<Vec<UnixStream>>>,
+        join: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeTurnOwner {
+        fn start(channel: &str, turn_id: &str) -> Self {
+            let path = turn::socket_path(channel, turn_id).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let listener = UnixListener::bind(&path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let watchers = Arc::new(Mutex::new(Vec::new()));
+            let stop_bg = Arc::clone(&stop);
+            let watchers_bg = Arc::clone(&watchers);
+            let path_bg = path.clone();
+            let join = std::thread::spawn(move || {
+                while !stop_bg.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let mut cmd = [0u8; 1];
+                            if stream.read_exact(&mut cmd).is_ok() {
+                                match cmd[0] {
+                                    turn::WATCH => {
+                                        let _ = stream.write_all(&[turn::WATCH]);
+                                        watchers_bg.lock().unwrap().push(stream);
+                                    }
+                                    turn::CHECK => {
+                                        let _ = stream.write_all(&[turn::CHECK]);
+                                    }
+                                    turn::INTERRUPT => {
+                                        let _ = std::fs::remove_file(&path_bg);
+                                        watchers_bg.lock().unwrap().clear();
+                                        let _ = stream.write_all(&[turn::INTERRUPT]);
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = std::fs::remove_file(&path_bg);
+                watchers_bg.lock().unwrap().clear();
+            });
+            Self {
+                path,
+                stop,
+                watchers,
+                join: Some(join),
+            }
+        }
+    }
+
+    impl Drop for FakeTurnOwner {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = std::fs::remove_file(&self.path);
+            self.watchers.lock().unwrap().clear();
+            if let Some(join) = self.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+
+    fn channel_in(dir: &Path) -> String {
+        dir.join("0123456789abcdef01234567")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[derive(Clone)]
+    struct MockPage {
+        url: String,
+        title: String,
+        loader_id: String,
+        ax_nodes: Vec<Value>,
+        dom_root: Value,
+        focused_id: Option<u32>,
+        field_values: HashMap<u32, String>,
+        checked_ids: HashSet<u32>,
+        selected_options: HashMap<u32, Vec<u32>>,
+        click_navigations: HashMap<u32, String>,
+        click_labels: HashMap<u32, String>,
+        zero_box_ids: HashSet<u32>,
+    }
+
+    impl MockPage {
+        fn sync_dynamic_state(&self) -> (Vec<Value>, Value) {
+            let mut ax = self.ax_nodes.clone();
+            if let Some(root) = ax.first_mut()
+                && ax_string(root, "role") == Some("RootWebArea")
+            {
+                root["name"] = json!({"value": self.title});
+            }
+            for node in &mut ax {
+                let Some(bid) = node["backendDOMNodeId"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                else {
+                    continue;
+                };
+                if let Some(new_label) = self.click_labels.get(&bid) {
+                    node["name"] = json!({
+                        "value": new_label,
+                        "sources": [{
+                            "type": "attribute",
+                            "attribute": "aria-label",
+                            "value": {"type": "computedString", "value": new_label}
+                        }]
+                    });
+                }
+                if let Some(val) = self.field_values.get(&bid) {
+                    let is_pwd = node["properties"].as_array().is_some_and(|props| {
+                        props
+                            .iter()
+                            .any(|p| p["name"] == "protected" && p["value"]["value"] == true)
+                    });
+                    let shown = if is_pwd && !val.is_empty() {
+                        "••••".to_owned()
+                    } else {
+                        val.clone()
+                    };
+                    node["value"] = json!({"value": shown});
+                }
+                let mut props: Vec<Value> = node["properties"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|p| {
+                        p["name"] != "focused" && p["name"] != "checked" && p["name"] != "selected"
+                    })
+                    .collect();
+                if self.focused_id == Some(bid) {
+                    props.push(json!({"name": "focused", "value": {"value": true}}));
+                }
+                if ax_string(node, "role") == Some("checkbox")
+                    || ax_string(node, "role") == Some("radio")
+                {
+                    props.push(json!({
+                        "name": "checked",
+                        "value": {"value": self.checked_ids.contains(&bid)}
+                    }));
+                }
+                if ax_string(node, "role") == Some("option") {
+                    let is_sel = self.selected_options.values().any(|ids| ids.contains(&bid));
+                    props.push(json!({"name": "selected", "value": {"value": is_sel}}));
+                }
+                if !props.is_empty() {
+                    node["properties"] = Value::Array(props);
+                }
+            }
+            (ax, self.dom_root.clone())
+        }
+    }
+
+    type RecordedCalls = Arc<Mutex<Vec<(Option<String>, String, Value)>>>;
+
+    struct ActMockState {
+        pages_by_url: HashMap<String, MockPage>,
+        current_page: Option<MockPage>,
+        target_id: String,
+        session_id: String,
+        recorded: RecordedCalls,
+        option_owner: HashMap<u32, (u32, bool, Vec<u32>)>,
+        next_loader_seq: u64,
+    }
+
+    impl ActMockState {
+        fn spawn(
+            pages: HashMap<String, MockPage>,
+        ) -> (BrowserRuntime, Arc<Mutex<Self>>, RecordedCalls) {
+            let (browser_read, client_write) = io::pipe().unwrap();
+            let (client_read, browser_write) = io::pipe().unwrap();
+            let pipe = DevToolsPipe::from_pipes(client_read, client_write).unwrap();
+            let recorded: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+            let state = Arc::new(Mutex::new(Self {
+                pages_by_url: pages,
+                current_page: None,
+                target_id: "agent-target-1".to_owned(),
+                session_id: "agent-session-1".to_owned(),
+                recorded: Arc::clone(&recorded),
+                option_owner: HashMap::new(),
+                next_loader_seq: 1,
+            }));
+            let bg_state = Arc::clone(&state);
+            std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
+            (
+                BrowserRuntime::Pipe {
+                    pipe,
+                    attached: false,
+                },
+                state,
+                recorded,
+            )
+        }
+
+        fn run_loop(state: Arc<Mutex<Self>>, reader: PipeReader, mut writer: PipeWriter) {
+            let mut reader = BufReader::new(reader);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(0, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if buf.last() == Some(&0) {
+                    buf.pop();
+                }
+                let Ok(cmd) = serde_json::from_slice::<Value>(&buf) else {
+                    break;
+                };
+                let id = cmd["id"].as_u64().unwrap_or(0);
+                let method = cmd["method"].as_str().unwrap_or_default().to_owned();
+                let session_id = cmd
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let params = cmd.get("params").cloned().unwrap_or_else(|| json!({}));
+
+                let mut guard = state.lock().unwrap();
+                guard.recorded.lock().unwrap().push((
+                    session_id.clone(),
+                    method.clone(),
+                    params.clone(),
+                ));
+                if method == "Browser.close" {
+                    let _ = write!(writer, "{}\0", json!({"id": id, "result": {}}));
+                    break;
+                }
+                let reply =
+                    guard.handle_cmd(id, &method, session_id.as_deref(), &params, &mut writer);
+                drop(guard);
+                if write!(writer, "{reply}\0").is_err() {
+                    break;
+                }
+            }
+        }
+
+        fn navigate_to(&mut self, url: &str, writer: &mut PipeWriter) -> (String, String) {
+            self.next_loader_seq += 1;
+            let loader_id = format!("loader-{}", self.next_loader_seq);
+            let mut page = self
+                .pages_by_url
+                .get(url)
+                .cloned()
+                .unwrap_or_else(|| MockPage {
+                    url: url.to_owned(),
+                    title: format!("Page {url}"),
+                    loader_id: loader_id.clone(),
+                    ax_nodes: vec![ax_root("Page")],
+                    dom_root: dom_doc(vec![]),
+                    focused_id: None,
+                    field_values: HashMap::new(),
+                    checked_ids: HashSet::new(),
+                    selected_options: HashMap::new(),
+                    click_navigations: HashMap::new(),
+                    click_labels: HashMap::new(),
+                    zero_box_ids: HashSet::new(),
+                });
+            page.loader_id = loader_id.clone();
+            let final_url = page.url.clone();
+            self.index_select_options(&page.dom_root);
+            self.current_page = Some(page);
+            let _ = write!(
+                writer,
+                "{}\0",
+                json!({
+                    "method": "Page.frameNavigated",
+                    "sessionId": self.session_id,
+                    "params": {"frame": {"id": "main-frame", "url": final_url}},
+                })
+            );
+            (final_url, loader_id)
+        }
+
+        fn index_select_options(&mut self, root: &Value) {
+            self.option_owner.clear();
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if node["nodeType"].as_u64() == Some(1) && dom_tag(node) == "select" {
+                    if let Some(sel_id) = dom_backend_id(node) {
+                        let attrs = dom_attributes(node);
+                        let multiple = attrs.contains_key("multiple");
+                        let enabled_opts: Vec<u32> = collect_select_options(node, &HashMap::new())
+                            .into_iter()
+                            .filter(|o| !o.disabled)
+                            .map(|o| o.backend_node_id)
+                            .collect();
+                        for &opt_id in &enabled_opts {
+                            self.option_owner
+                                .insert(opt_id, (sel_id, multiple, enabled_opts.clone()));
+                        }
+                        self.option_owner
+                            .insert(sel_id, (sel_id, multiple, enabled_opts));
+                    }
+                }
+                if let Some(children) = node["children"].as_array() {
+                    stack.extend(children.iter());
+                }
+            }
+        }
+
+        fn handle_cmd(
+            &mut self,
+            id: u64,
+            method: &str,
+            session_id: Option<&str>,
+            params: &Value,
+            writer: &mut PipeWriter,
+        ) -> Value {
+            match (session_id, method) {
+                (None, "Target.createTarget") => {
+                    json!({"id": id, "result": {"targetId": self.target_id}})
+                }
+                (None, "Target.attachToTarget") => {
+                    json!({"id": id, "result": {"sessionId": self.session_id}})
+                }
+                (None, "Target.activateTarget" | "Target.closeTarget") => {
+                    json!({"id": id, "result": {"success": true}})
+                }
+                (Some(sid), "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable") => {
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (Some(sid), "Page.navigate") => {
+                    let url = params["url"].as_str().unwrap_or("about:blank");
+                    let (_, loader_id) = self.navigate_to(url, writer);
+                    json!({
+                        "id": id,
+                        "sessionId": sid,
+                        "result": {"frameId": "main-frame", "loaderId": loader_id},
+                    })
+                }
+                (Some(sid), "Page.getFrameTree") => {
+                    let page = self.current_page.as_ref().unwrap();
+                    json!({
+                        "id": id,
+                        "sessionId": sid,
+                        "result": {
+                            "frameTree": {
+                                "frame": {
+                                    "id": "main-frame",
+                                    "loaderId": page.loader_id,
+                                    "url": page.url,
+                                }
+                            }
+                        }
+                    })
+                }
+                (Some(sid), "Accessibility.getFullAXTree") => {
+                    let page = self.current_page.as_ref().unwrap();
+                    let (ax, _) = page.sync_dynamic_state();
+                    json!({"id": id, "sessionId": sid, "result": {"nodes": ax}})
+                }
+                (Some(sid), "Accessibility.getPartialAXTree") => {
+                    let backend_id = params["backendNodeId"].as_u64().unwrap_or(0);
+                    let page = self.current_page.as_ref().unwrap();
+                    let (ax, _) = page.sync_dynamic_state();
+                    let target = ax
+                        .iter()
+                        .find(|n| n["backendDOMNodeId"].as_u64() == Some(backend_id))
+                        .cloned();
+                    let mut ordered = Vec::new();
+                    if let Some(node) = target {
+                        ordered.push(node);
+                        for n in &ax {
+                            if n["backendDOMNodeId"].as_u64() != Some(backend_id) {
+                                ordered.push(n.clone());
+                            }
+                        }
+                    }
+                    json!({"id": id, "sessionId": sid, "result": {"nodes": ordered}})
+                }
+                (Some(sid), "DOM.getDocument") => {
+                    let page = self.current_page.as_ref().unwrap();
+                    let (_, dom) = page.sync_dynamic_state();
+                    json!({"id": id, "sessionId": sid, "result": {"root": dom}})
+                }
+                (Some(sid), "DOM.describeNode") => {
+                    let page = self.current_page.as_ref().unwrap();
+                    json!({"id": id, "sessionId": sid, "result": {"node": page.dom_root}})
+                }
+                (Some(sid), "DOM.scrollIntoViewIfNeeded") => {
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (Some(sid), "DOM.focus") => {
+                    if let Some(bid) = params["backendNodeId"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        && let Some(page) = self.current_page.as_mut()
+                    {
+                        page.focused_id = Some(bid);
+                    }
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (Some(sid), "DOM.getBoxModel") => {
+                    let bid = params["backendNodeId"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0);
+                    let is_zero = self
+                        .current_page
+                        .as_ref()
+                        .is_some_and(|p| p.zero_box_ids.contains(&bid));
+                    let quad = if is_zero {
+                        json!([10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+                    } else {
+                        let base = f64::from(bid) * 10.0;
+                        json!([
+                            base,
+                            100.0,
+                            base + 100.0,
+                            100.0,
+                            base + 100.0,
+                            140.0,
+                            base,
+                            140.0
+                        ])
+                    };
+                    json!({
+                        "id": id,
+                        "sessionId": sid,
+                        "result": {"model": {"content": quad}},
+                    })
+                }
+                (Some(sid), "Input.dispatchMouseEvent") => {
+                    if params["type"].as_str() == Some("mouseReleased") {
+                        let x = params["x"].as_f64().unwrap_or(0.0);
+                        let clicked_bid = ((x - 50.0) / 10.0).round() as u32;
+                        let mods = params["modifiers"].as_u64().unwrap_or(0);
+                        let nav_url = self
+                            .current_page
+                            .as_ref()
+                            .and_then(|p| p.click_navigations.get(&clicked_bid).cloned());
+                        if let Some(url) = nav_url {
+                            self.navigate_to(&url, writer);
+                        } else if let Some((sel_id, multiple, _)) =
+                            self.option_owner.get(&clicked_bid).cloned()
+                        {
+                            if sel_id != clicked_bid
+                                && let Some(page) = self.current_page.as_mut()
+                            {
+                                let entry = page.selected_options.entry(sel_id).or_default();
+                                if multiple && mods != 0 {
+                                    if let Some(pos) = entry.iter().position(|&x| x == clicked_bid)
+                                    {
+                                        entry.remove(pos);
+                                    } else {
+                                        entry.push(clicked_bid);
+                                    }
+                                } else {
+                                    *entry = vec![clicked_bid];
+                                }
+                            }
+                        } else if let Some(page) = self.current_page.as_mut() {
+                            if page.checked_ids.contains(&clicked_bid) {
+                                page.checked_ids.remove(&clicked_bid);
+                            } else {
+                                page.checked_ids.insert(clicked_bid);
+                            }
+                            page.click_labels
+                                .entry(clicked_bid)
+                                .and_modify(|lbl| *lbl = format!("{lbl} (clicked)"));
+                        }
+                    }
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (Some(sid), "Input.insertText") => {
+                    let text = params["text"].as_str().unwrap_or_default().to_owned();
+                    if let Some(page) = self.current_page.as_mut()
+                        && let Some(fid) = page.focused_id
+                    {
+                        page.field_values.entry(fid).or_default().push_str(&text);
+                    }
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (Some(sid), "Input.dispatchKeyEvent") => {
+                    let ev_type = params["type"].as_str().unwrap_or_default();
+                    let key = params["key"].as_str().unwrap_or_default();
+                    if matches!(ev_type, "keyDown" | "rawKeyDown") {
+                        let focused = self.current_page.as_ref().and_then(|p| p.focused_id);
+                        if key == "Backspace" {
+                            if let Some(page) = self.current_page.as_mut()
+                                && let Some(fid) = focused
+                            {
+                                page.field_values.insert(fid, String::new());
+                            }
+                        } else if (key == "Home" || key == "ArrowDown")
+                            && let Some(fid) = focused
+                            && let Some((sel_id, false, enabled_opts)) =
+                                self.option_owner.get(&fid).cloned()
+                            && !enabled_opts.is_empty()
+                            && let Some(page) = self.current_page.as_mut()
+                        {
+                            let entry = page.selected_options.entry(sel_id).or_default();
+                            if key == "Home" || entry.is_empty() {
+                                *entry = vec![enabled_opts[0]];
+                            } else if let Some(cur_pos) = enabled_opts
+                                .iter()
+                                .position(|x| Some(*x) == entry.first().copied())
+                            {
+                                let next_pos = (cur_pos + 1).min(enabled_opts.len() - 1);
+                                *entry = vec![enabled_opts[next_pos]];
+                            }
+                        }
+                    }
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                _ => json!({
+                    "id": id,
+                    "error": {"code": -32601, "message": format!("unhandled {method}")}
+                }),
+            }
+        }
+    }
+
+    fn ax_root(title: &str) -> Value {
+        json!({
+            "nodeId": "root",
+            "frameId": "main-frame",
+            "ignored": false,
+            "role": {"value": "RootWebArea"},
+            "name": {"value": title},
+            "childIds": [],
+        })
+    }
+
+    fn ax_labeled(id: u32, role: &str, label: &str, editable: bool, children: &[&str]) -> Value {
+        let mut props = vec![json!({"name": "focusable", "value": {"value": true}})];
+        if editable {
+            props.push(
+                json!({"name": "editable", "value": {"type": "token", "value": "plaintext"}}),
+            );
+        }
+        json!({
+            "nodeId": id.to_string(),
+            "parentId": "root",
+            "backendDOMNodeId": id,
+            "ignored": false,
+            "role": {"value": role},
+            "name": {
+                "value": label,
+                "sources": [{
+                    "type": "attribute",
+                    "attribute": "aria-label",
+                    "value": {"type": "computedString", "value": label}
+                }]
+            },
+            "properties": props,
+            "childIds": children,
+        })
+    }
+
+    fn dom_el(id: u32, tag: &str, attrs: &[(&str, &str)], children: Vec<Value>) -> Value {
+        let mut flat_attrs = Vec::with_capacity(attrs.len() * 2);
+        for (k, v) in attrs {
+            flat_attrs.push(Value::String((*k).to_owned()));
+            flat_attrs.push(Value::String((*v).to_owned()));
+        }
+        json!({
+            "nodeId": id,
+            "backendNodeId": id,
+            "nodeType": 1,
+            "nodeName": tag.to_ascii_uppercase(),
+            "localName": tag,
+            "attributes": flat_attrs,
+            "children": children,
+        })
+    }
+
+    fn dom_text(text: &str) -> Value {
+        json!({
+            "nodeType": 3,
+            "nodeName": "#text",
+            "nodeValue": text,
+        })
+    }
+
+    fn dom_doc(body_children: Vec<Value>) -> Value {
+        json!({
+            "nodeId": 1,
+            "backendNodeId": 1,
+            "nodeType": 9,
+            "nodeName": "#document",
+            "localName": "",
+            "children": [dom_el(2, "html", &[], [dom_el(3, "body", &[], body_children)].into())],
+        })
+    }
+
+    fn run_single_tool<A: ActionGate + 'static>(
+        read_dispatcher: Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        act_dispatcher: Arc<ActDispatcher<A>>,
+        channel: &str,
+        turn_id: &str,
+        tool_name: &str,
+        arguments: Value,
+    ) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": arguments,
+                "_meta": {
+                    "threadId": "thr-act",
+                    "x-codex-turn-metadata": {
+                        "thread_id": "thr-act",
+                        "turn_id": turn_id,
+                    }
+                }
+            }
+        });
+        let input = format!("{req}\n");
+        let mut out = Vec::new();
+        run_with_elicitor(
+            input.as_bytes(),
+            &mut out,
+            Some(channel.to_owned()),
+            Duration::from_secs(2),
+            |name, args, call| {
+                read_dispatcher
+                    .dispatch_read_tool(name, args, call)
+                    .or_else(|| {
+                        act_dispatcher.dispatch_act_tool(&read_dispatcher, name, args, call)
+                    })
+                    .unwrap_or_else(|| ToolOutput::error("unhandled"))
+            },
+        )
+        .unwrap();
+        let line = String::from_utf8(out).unwrap();
+        serde_json::from_str(line.lines().next().unwrap()).unwrap()
+    }
+
+    fn assert_no_forbidden_cdp_methods(recorded: &RecordedCalls) {
+        for (_, method, _) in recorded.lock().unwrap().iter() {
+            assert!(
+                !matches!(
+                    method.as_str(),
+                    "Runtime.evaluate"
+                        | "Runtime.callFunctionOn"
+                        | "Target.getTargets"
+                        | "Network.getCookies"
+                        | "Network.getAllCookies"
+                        | "Storage.getCookies"
+                ),
+                "forbidden CDP method sent: {method}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_sixteen_tools_partition_cleanly_between_read_and_act() {
+        let mut read_count = 0;
+        let mut act_count = 0;
+        for tool in tools::all() {
+            let r = is_read_tool(tool.name);
+            let a = is_act_tool(tool.name);
+            assert!(
+                r ^ a,
+                "tool `{}` must belong to exactly one of read_tools or act_tools",
+                tool.name
+            );
+            if r {
+                read_count += 1;
+            }
+            if a {
+                act_count += 1;
+            }
+        }
+        assert_eq!(read_count, 10);
+        assert_eq!(act_count, 6);
+    }
+
+    #[test]
+    fn secret_classifier_covers_autocomplete_and_multilingual_labels_without_false_positives() {
+        assert_eq!(
+            classify_autocomplete_tokens("section-login current-password webauthn"),
+            Some(SecretKind::Password)
+        );
+        assert_eq!(
+            classify_autocomplete_tokens("new-password"),
+            Some(SecretKind::Password)
+        );
+        assert_eq!(
+            classify_autocomplete_tokens("one-time-code"),
+            Some(SecretKind::OneTimeCode)
+        );
+        for token in [
+            "cc-number",
+            "billing cc-exp",
+            "cc-exp-month",
+            "cc-exp-year",
+            "cc-csc",
+        ] {
+            assert_eq!(
+                classify_autocomplete_tokens(token),
+                Some(SecretKind::PaymentCard),
+                "{token}"
+            );
+        }
+
+        for pwd in [
+            "Password",
+            "Passwort",
+            "Mot de passe",
+            "Contraseña",
+            "Senha",
+            "Wachtwoord",
+            "Hasło",
+            "Lösenord",
+            "パスワード",
+            "密码",
+            "비밀번호",
+            "user_password",
+        ] {
+            assert_eq!(
+                classify_secret_label_or_identifier(pwd),
+                Some(SecretKind::Password),
+                "{pwd}"
+            );
+        }
+        for otp in [
+            "One-time code",
+            "Verification code",
+            "Authenticator code",
+            "2FA code",
+            "Einmalcode",
+            "Code de vérification",
+            "Código de verificación",
+            "認証コード",
+            "验证码",
+            "otp_token",
+        ] {
+            assert_eq!(
+                classify_secret_label_or_identifier(otp),
+                Some(SecretKind::OneTimeCode),
+                "{otp}"
+            );
+        }
+        for card in [
+            "Card number",
+            "Kartennummer",
+            "Numéro de carte",
+            "Expiration date",
+            "MM/YY",
+            "Card security code",
+            "CVV",
+            "CVC",
+            "Prüfnummer",
+            "Cryptogramme",
+            "カード番号",
+            "cardNumber",
+        ] {
+            assert_eq!(
+                classify_secret_label_or_identifier(card),
+                Some(SecretKind::PaymentCard),
+                "{card}"
+            );
+        }
+
+        for benign in [
+            "Username",
+            "Email address",
+            "Search documentation",
+            "Postal code",
+            "Zip code",
+            "Promo code",
+            "Coupon code",
+            "Country code",
+            "Error code",
+            "Cardholder name",
+        ] {
+            assert_eq!(
+                classify_secret_label_or_identifier(benign),
+                None,
+                "unexpected secret match for `{benign}`"
+            );
+        }
+    }
+
+    #[test]
+    fn click_validates_ref_and_label_dispatches_mouse_and_frames_untrusted_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Demo </page> Title");
+        root["childIds"] = json!(["10", "11"]);
+        let btn = ax_labeled(10, "button", "Save changes", false, &[]);
+        let hidden_btn = ax_labeled(11, "button", "Zero box", false, &[]);
+
+        let mut click_labels = HashMap::new();
+        click_labels.insert(10, "Save changes".to_owned());
+        let mut zero_box_ids = HashSet::new();
+        zero_box_ids.insert(11);
+
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/app".to_owned(),
+            title: "Demo </page> Title".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, btn, hidden_btn],
+            dom_root: dom_doc(vec![
+                dom_el(
+                    10,
+                    "button",
+                    &[("type", "button"), ("aria-label", "Save changes")],
+                    vec![],
+                ),
+                dom_el(
+                    11,
+                    "button",
+                    &[("type", "button"), ("aria-label", "Zero box")],
+                    vec![],
+                ),
+            ]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels,
+            zero_box_ids,
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+
+        let opened = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/app"}),
+        );
+        assert_eq!(opened["result"]["isError"], false);
+
+        // Label mismatch is refused before any mouse event is sent.
+        let mismatch = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e1", "element": "Delete account"}),
+        );
+        assert_eq!(mismatch["result"]["isError"], true);
+        assert!(
+            mismatch["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("element label does not match the accessible name")
+        );
+
+        // Unknown / stale ref fails with STALE_REF.
+        let stale = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e999", "element": "Save changes"}),
+        );
+        assert_eq!(stale["result"]["isError"], true);
+        assert_eq!(stale["result"]["content"][0]["text"], STALE_REF);
+
+        // Zero-area element is refused cleanly without clicking.
+        let zero = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e2", "element": "Zero box"}),
+        );
+        assert_eq!(zero["result"]["isError"], true);
+        assert!(
+            zero["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("zero clickable area")
+        );
+
+        let mouse_before = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m, _)| m == "Input.dispatchMouseEvent")
+            .count();
+        assert_eq!(mouse_before, 0);
+
+        // Matching ref + label clicks and returns fresh untrusted snapshot with escaped `</page>`.
+        let clicked = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e1", "element": "Save changes"}),
+        );
+        assert_eq!(clicked["result"]["isError"], false);
+        let text = clicked["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("<page origin=\"http://127.0.0.1:8080\" untrusted>\n"));
+        assert!(text.ends_with("\n</page>"));
+        assert!(text.contains("&lt;/page>"));
+        assert!(text.contains("Save changes (clicked)"));
+
+        // Previous ref `e1` was superseded by the fresh snapshot returned by `browser_click`.
+        let old_ref = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e1", "element": "Save changes"}),
+        );
+        assert_eq!(old_ref["result"]["isError"], true);
+        assert_eq!(old_ref["result"]["content"][0]["text"], STALE_REF);
+
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    #[test]
+    fn type_fill_form_and_select_refuse_secret_fields_and_fill_regular_controls_without_submitting()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Checkout");
+        root["childIds"] = json!(["10", "11", "12", "13", "14", "15", "16", "20"]);
+        let name_ax = ax_labeled(10, "textbox", "Full name", true, &[]);
+        let zip_ax = ax_labeled(11, "textbox", "Postal code", true, &[]);
+        let agree_ax = ax_labeled(12, "checkbox", "Remember shipping", false, &[]);
+        let pwd_ax = ax_labeled(13, "textbox", "Account password", true, &[]);
+        let otp_ax = ax_labeled(14, "textbox", "Enter code", true, &[]);
+        let cc_ax = ax_labeled(15, "textbox", "Number", true, &[]);
+        let exp_ax = ax_labeled(16, "combobox", "Expiry month", false, &["17", "18"]);
+        let mut opt1_ax = ax_labeled(17, "option", "01", false, &[]);
+        opt1_ax["parentId"] = json!("16");
+        let mut opt2_ax = ax_labeled(18, "option", "02", false, &[]);
+        opt2_ax["parentId"] = json!("16");
+
+        let country_ax = ax_labeled(20, "combobox", "Country", false, &["21", "22"]);
+        let mut c1_ax = ax_labeled(21, "option", "Germany", false, &[]);
+        c1_ax["parentId"] = json!("20");
+        let mut c2_ax = ax_labeled(22, "option", "Portugal", false, &[]);
+        c2_ax["parentId"] = json!("20");
+
+        let shipping_form = dom_el(
+            5,
+            "form",
+            &[("id", "shipping")],
+            vec![
+                dom_el(
+                    10,
+                    "input",
+                    &[("type", "text"), ("name", "full_name")],
+                    vec![],
+                ),
+                dom_el(
+                    11,
+                    "input",
+                    &[("type", "text"), ("name", "postal_code")],
+                    vec![],
+                ),
+                dom_el(
+                    12,
+                    "input",
+                    &[("type", "checkbox"), ("name", "remember")],
+                    vec![],
+                ),
+                dom_el(
+                    20,
+                    "select",
+                    &[("name", "country")],
+                    vec![
+                        dom_el(21, "option", &[("value", "DE")], vec![dom_text("Germany")]),
+                        dom_el(22, "option", &[("value", "PT")], vec![dom_text("Portugal")]),
+                    ],
+                ),
+            ],
+        );
+        let secret_form = dom_el(
+            6,
+            "form",
+            &[("id", "payment")],
+            vec![
+                dom_el(
+                    13,
+                    "input",
+                    &[("type", "password"), ("name", "secret")],
+                    vec![],
+                ),
+                dom_el(
+                    14,
+                    "input",
+                    &[("type", "text"), ("autocomplete", "one-time-code")],
+                    vec![],
+                ),
+                dom_el(
+                    15,
+                    "input",
+                    &[("type", "tel"), ("autocomplete", "billing cc-number")],
+                    vec![],
+                ),
+                dom_el(
+                    16,
+                    "select",
+                    &[("autocomplete", "cc-exp-month")],
+                    vec![
+                        dom_el(17, "option", &[("value", "01")], vec![dom_text("01")]),
+                        dom_el(18, "option", &[("value", "02")], vec![dom_text("02")]),
+                    ],
+                ),
+            ],
+        );
+
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/checkout".to_owned(),
+            title: "Checkout".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![
+                root, name_ax, zip_ax, agree_ax, pwd_ax, otp_ax, cc_ax, exp_ax, opt1_ax, opt2_ax,
+                country_ax, c1_ax, c2_ax,
+            ],
+            dom_root: dom_doc(vec![shipping_form, secret_form]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+
+        let (runtime, state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+
+        let open_res = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/checkout"}),
+        );
+        let snap_text = open_res["result"]["content"][0]["text"].as_str().unwrap();
+        // Extract refs from initial snapshot:
+        // e1=Full name(10), e2=Postal code(11), e3=Remember shipping(12),
+        // e4=Account password(13), e5=Enter code(14), e6=Number(15),
+        // e7=Expiry month(16), e8=01, e9=02, e10=Country(20)
+        assert!(snap_text.contains("textbox \"Full name\" [ref=e1]"));
+        assert!(snap_text.contains("combobox \"Country\" [ref=e10]"));
+
+        // 1. Secret fields are refused in `browser_type` (password, OTP, cc-number).
+        for secret_ref in ["e4", "e5", "e6"] {
+            let refused = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                "browser_type",
+                json!({"ref": secret_ref, "text": "123456"}),
+            );
+            assert_eq!(refused["result"]["isError"], true, "{secret_ref}");
+            assert_eq!(
+                refused["result"]["content"][0]["text"], SECRET_FIELD_REFUSAL,
+                "{secret_ref}"
+            );
+        }
+
+        // 2. Card-expiry `<select autocomplete="cc-exp-month">` is refused in `browser_select`.
+        let sel_refused = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_select",
+            json!({"ref": "e7", "values": ["02"]}),
+        );
+        assert_eq!(sel_refused["result"]["isError"], true);
+        assert_eq!(
+            sel_refused["result"]["content"][0]["text"],
+            SECRET_FIELD_REFUSAL
+        );
+
+        // 3. `browser_fill_form` with a mixed `[regular, secret]` list refuses atomically
+        //    BEFORE modifying the first field!
+        let mixed_refused = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_fill_form",
+            json!({
+                "fields": [
+                    {"ref": "e1", "value": "ShouldNotBeWritten"},
+                    {"ref": "e4", "value": "hunter2"},
+                ]
+            }),
+        );
+        assert_eq!(mixed_refused["result"]["isError"], true);
+        assert_eq!(
+            mixed_refused["result"]["content"][0]["text"],
+            SECRET_FIELD_REFUSAL
+        );
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .current_page
+                .as_ref()
+                .unwrap()
+                .field_values
+                .is_empty(),
+            "atomic pre-validation must not write earlier fields when any field is secret"
+        );
+
+        // 4. `browser_fill_form` on non-secret fields (including `"Postal code"`, checkbox, select)
+        //    succeeds and NEVER sends an Enter key!
+        let filled = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_fill_form",
+            json!({
+                "fields": [
+                    {"ref": "e1", "value": "Ada\nLovelace"},
+                    {"ref": "e2", "value": "10115"},
+                    {"ref": "e3", "value": "true"},
+                    {"ref": "e10", "value": "PT"},
+                ]
+            }),
+        );
+        assert_eq!(filled["result"]["isError"], false);
+        {
+            let guard = state.lock().unwrap();
+            let cur = guard.current_page.as_ref().unwrap();
+            // Single-line input strips `\n` so embedded newline can never submit.
+            assert_eq!(
+                cur.field_values.get(&10).map(String::as_str),
+                Some("Ada Lovelace")
+            );
+            assert_eq!(cur.field_values.get(&11).map(String::as_str), Some("10115"));
+            assert!(cur.checked_ids.contains(&12));
+            assert_eq!(cur.selected_options.get(&20), Some(&vec![22]));
+        }
+        let enter_sent =
+            recorded.lock().unwrap().iter().any(|(_, m, p)| {
+                m == "Input.dispatchKeyEvent" && p["key"].as_str() == Some("Enter")
+            });
+        assert!(!enter_sent, "browser_fill_form must never send Enter");
+
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    #[test]
+    fn filled_secret_blocks_submit_and_press_blocks_autofill_suggestion_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Sign In");
+        root["childIds"] = json!(["10", "11", "12", "20"]);
+        let user_ax = ax_labeled(10, "textbox", "Email", true, &[]);
+        let mut pwd_ax = ax_labeled(11, "textbox", "Password", true, &[]);
+        pwd_ax["properties"] = json!([
+            {"name": "focusable", "value": {"value": true}},
+            {"name": "editable", "value": {"type": "token", "value": "plaintext"}},
+            {"name": "protected", "value": {"value": true}},
+        ]);
+        let submit_ax = ax_labeled(12, "button", "Sign in", false, &[]);
+        let search_ax = ax_labeled(20, "searchbox", "Site search", true, &[]);
+
+        let login_form = dom_el(
+            5,
+            "form",
+            &[("id", "login"), ("action", "/session"), ("method", "post")],
+            vec![
+                dom_el(
+                    10,
+                    "input",
+                    &[
+                        ("type", "email"),
+                        ("name", "email"),
+                        ("autocomplete", "username"),
+                    ],
+                    vec![],
+                ),
+                dom_el(
+                    11,
+                    "input",
+                    &[("type", "password"), ("name", "password")],
+                    vec![],
+                ),
+            ],
+        );
+        // Submit button outside `<form>` associated via HTML5 `form="login"` attribute!
+        let external_submit = dom_el(
+            12,
+            "button",
+            &[("type", "submit"), ("form", "login")],
+            vec![dom_text("Sign in")],
+        );
+        let search_form = dom_el(
+            6,
+            "form",
+            &[("id", "search"), ("action", "/search"), ("method", "get")],
+            vec![dom_el(
+                20,
+                "input",
+                &[("type", "search"), ("name", "q")],
+                vec![],
+            )],
+        );
+
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/login".to_owned(),
+            title: "Sign In".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, user_ax, pwd_ax, submit_ax, search_ax],
+            dom_root: dom_doc(vec![login_form, external_submit, search_form]),
+            focused_id: Some(10),
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+
+        let (runtime, state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+
+        run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/login"}),
+        );
+
+        // Unfilled password form: suggestion keys (`ArrowDown`, `ArrowUp`, `Enter`, `Tab`) on
+        // the focused username input are refused (§6.1 + BU1 P0.12).
+        for suggestion_key in ["ArrowDown", "ArrowUp", "Enter", "Tab", "Shift+ArrowDown"] {
+            let res = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                "browser_press",
+                json!({"key": suggestion_key}),
+            );
+            assert_eq!(res["result"]["isError"], true, "{suggestion_key}");
+            assert!(
+                res["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(SECRET_FIELD_REFUSAL),
+                "{suggestion_key}"
+            );
+        }
+
+        // Escape on the non-secret username field is NOT a suggestion or submit key -> allowed.
+        let esc = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "Escape"}),
+        );
+        assert_eq!(esc["result"]["isError"], false);
+
+        // Now simulate browser password-manager autofill populating field 11 (`password`), and
+        // focus moving to password field 11 first: ANY key on a focused secret field is refused.
+        {
+            let mut guard = state.lock().unwrap();
+            let cur = guard.current_page.as_mut().unwrap();
+            cur.field_values.insert(11, "autofilled-secret".to_owned());
+            cur.focused_id = Some(11);
+        }
+        let press_on_pwd = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "a"}),
+        );
+        assert_eq!(press_on_pwd["result"]["isError"], true);
+        assert_eq!(
+            press_on_pwd["result"]["content"][0]["text"],
+            SECRET_FIELD_REFUSAL
+        );
+
+        let enter_on_pwd = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "Enter"}),
+        );
+        assert_eq!(enter_on_pwd["result"]["isError"], true);
+        assert_eq!(
+            enter_on_pwd["result"]["content"][0]["text"],
+            SECRET_SUBMIT_REFUSAL
+        );
+
+        // Focus back on username (10): `Enter` via `browser_press`, `browser_type(..., submit: true)`,
+        // AND `browser_click` on external `<button form="login">` ALL refuse with `SECRET_SUBMIT_REFUSAL`!
+        {
+            state
+                .lock()
+                .unwrap()
+                .current_page
+                .as_mut()
+                .unwrap()
+                .focused_id = Some(10);
+        }
+        // Refresh snapshot to get live refs (`e5`=Email, `e7`=Sign in, `e8`=Site search).
+        let snap_res = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        let snap_str = snap_res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(snap_str.contains("textbox \"Email\" [ref=e9]"));
+        assert!(snap_str.contains("button \"Sign in\" [ref=e11]"));
+        assert!(snap_str.contains("searchbox \"Site search\" [ref=e12]"));
+
+        let press_enter = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "Enter"}),
+        );
+        assert_eq!(press_enter["result"]["isError"], true);
+        assert_eq!(
+            press_enter["result"]["content"][0]["text"],
+            SECRET_SUBMIT_REFUSAL
+        );
+
+        let type_submit = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_type",
+            json!({"ref": "e9", "text": "alice@example.com", "submit": true}),
+        );
+        assert_eq!(type_submit["result"]["isError"], true);
+        assert_eq!(
+            type_submit["result"]["content"][0]["text"],
+            SECRET_SUBMIT_REFUSAL
+        );
+
+        let click_submit = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e11", "element": "Sign in"}),
+        );
+        assert_eq!(click_submit["result"]["isError"], true);
+        assert_eq!(
+            click_submit["result"]["content"][0]["text"],
+            SECRET_SUBMIT_REFUSAL
+        );
+
+        // Meanwhile, typing and submitting in the separate `#search` form on the SAME page succeeds!
+        let search_ok = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_type",
+            json!({"ref": "e12", "text": "ragon docs", "submit": true}),
+        );
+        assert_eq!(search_ok["result"]["isError"], false);
+
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    #[test]
+    fn select_supports_multi_select_and_aria_combobox_and_validates_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Filters");
+        root["childIds"] = json!(["10", "20", "30"]);
+        let tags_ax = ax_labeled(10, "listbox", "Tags", false, &["11", "12", "13"]);
+        let mut t1 = ax_labeled(11, "option", "Rust", false, &[]);
+        t1["parentId"] = json!("10");
+        let mut t2 = ax_labeled(12, "option", "Python", false, &[]);
+        t2["parentId"] = json!("10");
+        let mut t3 = ax_labeled(13, "option", "Archived", false, &[]);
+        t3["parentId"] = json!("10");
+
+        let mut combo_ax = ax_labeled(20, "combobox", "Priority", false, &[]);
+        combo_ax["properties"] = json!([
+            {"name": "focusable", "value": {"value": true}},
+            {"name": "expanded", "value": {"value": false}},
+        ]);
+        let popup_ax = ax_labeled(30, "listbox", "Priority options", false, &["31", "32"]);
+        let mut p1 = ax_labeled(31, "option", "High", false, &[]);
+        p1["parentId"] = json!("30");
+        let mut p2 = ax_labeled(32, "option", "Low", false, &[]);
+        p2["parentId"] = json!("30");
+
+        let dom = dom_doc(vec![
+            dom_el(
+                10,
+                "select",
+                &[("multiple", "multiple"), ("name", "tags")],
+                vec![
+                    dom_el(11, "option", &[("value", "rs")], vec![dom_text("Rust")]),
+                    dom_el(12, "option", &[("value", "py")], vec![dom_text("Python")]),
+                    dom_el(
+                        13,
+                        "option",
+                        &[("value", "old"), ("disabled", "disabled")],
+                        vec![dom_text("Archived")],
+                    ),
+                ],
+            ),
+            dom_el(
+                20,
+                "div",
+                &[("role", "combobox"), ("aria-controls", "prio-popup")],
+                vec![],
+            ),
+            dom_el(
+                30,
+                "ul",
+                &[("id", "prio-popup"), ("role", "listbox")],
+                vec![
+                    dom_el(
+                        31,
+                        "li",
+                        &[("role", "option"), ("data-value", "high")],
+                        vec![dom_text("High")],
+                    ),
+                    dom_el(
+                        32,
+                        "li",
+                        &[("role", "option"), ("data-value", "low")],
+                        vec![dom_text("Low")],
+                    ),
+                ],
+            ),
+        ]);
+
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/filters".to_owned(),
+            title: "Filters".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, tags_ax, t1, t2, t3, combo_ax, popup_ax, p1, p2],
+            dom_root: dom,
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+
+        let (runtime, state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+
+        let opened = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/filters"}),
+        );
+        let snap = opened["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(snap.contains("listbox \"Tags\" [ref=e1]"));
+        assert!(snap.contains("combobox \"Priority\" [ref=e5]"));
+
+        // Disabled option is rejected before clicking.
+        let disabled_err = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_select",
+            json!({"ref": "e1", "values": ["rs", "old"]}),
+        );
+        assert_eq!(disabled_err["result"]["isError"], true);
+        assert!(
+            disabled_err["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("disabled")
+        );
+
+        // Multi-select chooses both `rs` and `py`.
+        let multi_ok = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_select",
+            json!({"ref": "e1", "values": ["rs", "Python"]}),
+        );
+        assert_eq!(multi_ok["result"]["isError"], false);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .current_page
+                .as_ref()
+                .unwrap()
+                .selected_options
+                .get(&10),
+            Some(&vec![11, 12])
+        );
+
+        // Refresh snapshot to get ARIA combobox ref (`e13`).
+        let snap2 = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        let snap2_text = snap2["result"]["content"][0]["text"].as_str().unwrap();
+        let prio_ref = snap2_text
+            .lines()
+            .find(|l| l.contains("combobox \"Priority\""))
+            .and_then(|l| l.split("[ref=").nth(1))
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap();
+
+        let aria_ok = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_select",
+            json!({"ref": prio_ref, "values": ["High"]}),
+        );
+        assert_eq!(aria_ok["result"]["isError"], false);
+
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    #[test]
+    fn handoff_refuses_headless_immediately_and_runs_go_done_cancel_when_headed() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut login_root = ax_root("Portal Sign-In");
+        login_root["childIds"] = json!(["10"]);
+        let login_heading = ax_labeled(10, "heading", "Please sign in", false, &[]);
+
+        let mut authed_root = ax_root("Account Dashboard");
+        authed_root["childIds"] = json!(["20"]);
+        let authed_heading = ax_labeled(20, "heading", "Welcome back", false, &[]);
+
+        let login_page = MockPage {
+            url: "http://127.0.0.1:8080/signin".to_owned(),
+            title: "Portal Sign-In".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![login_root, login_heading],
+            dom_root: dom_doc(vec![]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let authed_page = MockPage {
+            url: "http://127.0.0.1:8080/dashboard".to_owned(),
+            title: "Account Dashboard".to_owned(),
+            loader_id: "l2".to_owned(),
+            ax_nodes: vec![authed_root, authed_heading],
+            dom_root: dom_doc(vec![]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(login_page.url.clone(), login_page);
+
+        let (runtime, state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+
+        // 1. Headless / no-display session fails immediately without sending any elicitation!
+        let headless_act = Arc::new(ActDispatcher::with_action_gate_and_display(
+            AllowActionGate,
+            || false,
+        ));
+        let no_disp = run_single_tool(
+            Arc::clone(&read_disp),
+            headless_act,
+            &channel,
+            "turn-1",
+            "browser_handoff",
+            json!({"reason": "enter 2FA code"}),
+        );
+        assert_eq!(no_disp["result"]["isError"], true);
+        assert_eq!(
+            no_disp["result"]["content"][0]["text"],
+            NO_DISPLAY_HANDOFF_REFUSAL
+        );
+
+        // Open the sign-in page for headed tests.
+        let headed_act = Arc::new(ActDispatcher::with_action_gate_and_display(
+            AllowActionGate,
+            || true,
+        ));
+        run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&headed_act),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/signin"}),
+        );
+
+        // 2. Headed Go -> Done flow over bidirectional MCP stream.
+        {
+            let (mut client_write, server_read) = UnixStream::pair().unwrap();
+            let (server_write, client_read) = UnixStream::pair().unwrap();
+            client_read
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut client_reader = BufReader::new(client_read);
+            let rd = Arc::clone(&read_disp);
+            let ad = Arc::clone(&headed_act);
+            let ch = channel.clone();
+            let server_thread = std::thread::spawn(move || {
+                run_with_elicitor(
+                    BufReader::new(server_read),
+                    server_write,
+                    Some(ch),
+                    Duration::from_secs(5),
+                    move |name, args, call| {
+                        rd.dispatch_read_tool(name, args, call)
+                            .or_else(|| ad.dispatch_act_tool(&rd, name, args, call))
+                            .unwrap()
+                    },
+                )
+                .unwrap();
+            });
+
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser_handoff",
+                        "arguments": {"reason": "enter password and OTP"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-1"}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+
+            // Expect Step 1 (`Go`) elicitation.
+            let mut line = String::new();
+            client_reader.read_line(&mut line).unwrap();
+            let step1: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(step1["method"], "elicitation/create");
+            assert_eq!(
+                step1["params"]["message"],
+                "The agent asks you to sign in to http://127.0.0.1:8080: enter password and OTP"
+            );
+            assert_eq!(
+                step1["params"]["requestedSchema"]["properties"]["decision"]["enum"],
+                json!(["cancel", "go"])
+            );
+
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": step1["id"],
+                    "result": {"action": "accept", "content": {"decision": "go"}}
+                })
+            )
+            .unwrap();
+
+            // Expect Step 2 (`Done`) elicitation while the user completes sign-in.
+            line.clear();
+            client_reader.read_line(&mut line).unwrap();
+            let step2: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(step2["method"], "elicitation/create");
+            assert_eq!(
+                step2["params"]["requestedSchema"]["properties"]["decision"]["enum"],
+                json!(["cancel", "done"])
+            );
+
+            // Simulate the user completing sign-in in the visible browser window.
+            state.lock().unwrap().current_page = Some(authed_page);
+
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": step2["id"],
+                    "result": {"action": "accept", "content": {"decision": "done"}}
+                })
+            )
+            .unwrap();
+
+            line.clear();
+            client_reader.read_line(&mut line).unwrap();
+            let final_reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(final_reply["id"], 10);
+            assert_eq!(final_reply["result"]["isError"], false);
+            let body = final_reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap();
+            assert!(body.starts_with("<page origin=\"http://127.0.0.1:8080\" untrusted>\n"));
+            assert!(body.contains("Welcome back"));
+
+            drop(client_write);
+            server_thread.join().unwrap();
+        }
+
+        // 3. Headed Cancel on `Go` returns `DENIED_BY_USER_MESSAGE`.
+        {
+            let (mut client_write, server_read) = UnixStream::pair().unwrap();
+            let (server_write, client_read) = UnixStream::pair().unwrap();
+            let mut client_reader = BufReader::new(client_read);
+            let rd = Arc::clone(&read_disp);
+            let ad = Arc::clone(&headed_act);
+            let ch = channel.clone();
+            let server_thread = std::thread::spawn(move || {
+                run_with_elicitor(
+                    BufReader::new(server_read),
+                    server_write,
+                    Some(ch),
+                    Duration::from_secs(5),
+                    move |name, args, call| {
+                        rd.dispatch_read_tool(name, args, call)
+                            .or_else(|| ad.dispatch_act_tool(&rd, name, args, call))
+                            .unwrap()
+                    },
+                )
+                .unwrap();
+            });
+
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser_handoff",
+                        "arguments": {"reason": "sign in"},
+                        "_meta": {
+                            "threadId": "thr-1",
+                            "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-1"}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+
+            let mut line = String::new();
+            client_reader.read_line(&mut line).unwrap();
+            let step1: Value = serde_json::from_str(&line).unwrap();
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": step1["id"],
+                    "result": {"action": "accept", "content": {"decision": "cancel"}}
+                })
+            )
+            .unwrap();
+
+            line.clear();
+            client_reader.read_line(&mut line).unwrap();
+            let cancelled_reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(cancelled_reply["result"]["isError"], true);
+            assert_eq!(
+                cancelled_reply["result"]["content"][0]["text"],
+                DENIED_BY_USER_MESSAGE
+            );
+
+            drop(client_write);
+            server_thread.join().unwrap();
+        }
+
+        // 4. Timeout fails closed with `NEEDS_APPROVAL_MESSAGE`.
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "browser_handoff",
+                "arguments": {"reason": "sign in"},
+                "_meta": {
+                    "threadId": "thr-1",
+                    "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-1"}
+                }
+            }
+        });
+        let mut out = Vec::new();
+        run_with_elicitor(
+            format!("{req}\n").as_bytes(),
+            &mut out,
+            Some(channel),
+            Duration::ZERO,
+            |name, args, call| {
+                read_disp
+                    .dispatch_read_tool(name, args, call)
+                    .or_else(|| headed_act.dispatch_act_tool(&read_disp, name, args, call))
+                    .unwrap()
+            },
+        )
+        .unwrap();
+        let timed_out: Value =
+            serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+        assert_eq!(timed_out["result"]["isError"], true);
+        assert_eq!(
+            timed_out["result"]["content"][0]["text"],
+            NEEDS_APPROVAL_MESSAGE
+        );
+
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    #[test]
+    fn action_gate_seam_masks_secrets_can_block_click_and_post_click_navigation_is_validated() {
+        struct RecordingGate {
+            seen: Arc<Mutex<Vec<PlannedAction>>>,
+            deny_delete: bool,
+        }
+
+        impl ActionGate for RecordingGate {
+            fn before_action<W: Write>(
+                &self,
+                _session: &Mutex<BrowserSession>,
+                _session_id: &str,
+                _page_url: &str,
+                action: &PlannedAction,
+                _call: &Call<'_, W>,
+            ) -> Result<(), ToolOutput> {
+                self.seen.lock().unwrap().push(action.clone());
+                if self.deny_delete
+                    && let PlannedAction::Click { target, .. } = action
+                    && target.accessible_name.contains("Delete")
+                {
+                    return Err(ToolOutput::error(DENIED_BY_USER_MESSAGE));
+                }
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Settings");
+        root["childIds"] = json!(["10", "11", "12", "13"]);
+        let note_ax = ax_labeled(10, "textbox", "Note", true, &[]);
+        let mut pwd_ax = ax_labeled(11, "textbox", "Current password", true, &[]);
+        pwd_ax["properties"] = json!([
+            {"name": "focusable", "value": {"value": true}},
+            {"name": "editable", "value": {"type": "token", "value": "plaintext"}},
+            {"name": "protected", "value": {"value": true}},
+        ]);
+        let del_ax = ax_labeled(12, "button", "Delete item", false, &[]);
+        let evil_link_ax = ax_labeled(13, "link", "Open browser settings", false, &[]);
+
+        let form = dom_el(
+            5,
+            "form",
+            &[("action", "/note"), ("method", "post")],
+            vec![
+                dom_el(10, "input", &[("type", "text"), ("name", "note")], vec![]),
+                dom_el(
+                    11,
+                    "input",
+                    &[
+                        ("type", "password"),
+                        ("name", "current_password"),
+                        ("value", "TopSecret!"),
+                    ],
+                    vec![],
+                ),
+            ],
+        );
+        let mut click_navs = HashMap::new();
+        click_navs.insert(13, "chrome://settings/passwords".to_owned());
+
+        let mut field_values = HashMap::new();
+        field_values.insert(11, "TopSecret!".to_owned());
+
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/settings".to_owned(),
+            title: "Settings".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, note_ax, pwd_ax, del_ax, evil_link_ax],
+            dom_root: dom_doc(vec![
+                form,
+                dom_el(
+                    12,
+                    "button",
+                    &[("type", "button")],
+                    vec![dom_text("Delete item")],
+                ),
+                dom_el(13, "a", &[("href", "chrome://settings/passwords")], vec![]),
+            ]),
+            focused_id: None,
+            field_values,
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: click_navs,
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let seen_actions = Arc::new(Mutex::new(Vec::new()));
+        let act_disp = Arc::new(ActDispatcher::with_action_gate(RecordingGate {
+            seen: Arc::clone(&seen_actions),
+            deny_delete: true,
+        }));
+
+        run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/settings"}),
+        );
+
+        // Typing into `note` (submit: false) passes masked `FormField`s to `ActionGate`, never leaking raw `TopSecret!`.
+        let typed = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_type",
+            json!({"ref": "e1", "text": "hello", "submit": false}),
+        );
+        assert_eq!(typed["result"]["isError"], false);
+        {
+            let actions = seen_actions.lock().unwrap();
+            let PlannedAction::Type { target, .. } = &actions[0] else {
+                panic!("expected PlannedAction::Type");
+            };
+            let pwd_field = target
+                .form_fields
+                .iter()
+                .find(|f| f.name == "current_password")
+                .unwrap();
+            assert!(pwd_field.secret);
+            assert_eq!(pwd_field.value, "[masked]");
+            assert!(!format!("{actions:?}").contains("TopSecret!"));
+        }
+
+        // Refresh refs: `e7` = Delete item, `e8` = Open browser settings.
+        let snap = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        let snap_text = snap["result"]["content"][0]["text"].as_str().unwrap();
+        let del_ref = snap_text
+            .lines()
+            .find(|l| l.contains("button \"Delete item\""))
+            .and_then(|l| l.split("[ref=").nth(1))
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap()
+            .to_owned();
+        let evil_ref = snap_text
+            .lines()
+            .find(|l| l.contains("link \"Open browser settings\""))
+            .and_then(|l| l.split("[ref=").nth(1))
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap()
+            .to_owned();
+
+        // `ActionGate` denies `Delete item` BEFORE `Input.dispatchMouseEvent`.
+        let mouse_before = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m, _)| m == "Input.dispatchMouseEvent")
+            .count();
+        let denied = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": del_ref, "element": "Delete item"}),
+        );
+        assert_eq!(denied["result"]["isError"], true);
+        assert_eq!(
+            denied["result"]["content"][0]["text"],
+            DENIED_BY_USER_MESSAGE
+        );
+        let mouse_after = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m, _)| m == "Input.dispatchMouseEvent")
+            .count();
+        assert_eq!(mouse_before, mouse_after);
+
+        // Clicking a link that navigates to `chrome://settings/passwords` is refused and resets to `about:blank`.
+        let nav_refused = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": evil_ref, "element": "Open browser settings"}),
+        );
+        assert_eq!(nav_refused["result"]["isError"], true);
+        assert!(
+            nav_refused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("refused URL scheme `chrome:`")
+        );
+        assert_eq!(
+            read_disp.session().lock().unwrap().active_url().unwrap(),
+            "about:blank"
+        );
+
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+}

@@ -569,6 +569,16 @@ impl BrowserRuntime {
         }
     }
 
+    pub fn runtime_mode(&self) -> Option<Mode> {
+        match self {
+            Self::Clean(browser) => Some(browser.mode()),
+            Self::Pipe { attached: true, .. } => Some(Mode::Headed),
+            Self::Pipe {
+                attached: false, ..
+            } => None,
+        }
+    }
+
     fn is_attached(&self) -> bool {
         matches!(self, Self::Pipe { attached: true, .. })
     }
@@ -632,6 +642,19 @@ impl BrowserSession {
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
         }
+    }
+
+    pub fn runtime_mode(&self) -> Option<Mode> {
+        self.runtime.as_ref().and_then(BrowserRuntime::runtime_mode)
+    }
+
+    /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
+    pub fn active_target_id(&self) -> io::Result<&str> {
+        let idx = self.active_tab.ok_or_else(no_open_tab)?;
+        self.tabs
+            .get(idx)
+            .map(|tab| tab.target_id.as_str())
+            .ok_or_else(no_open_tab)
     }
 
     /// Active agent tab's flattened DevTools `sessionId`, for `BU9` acting tools.
@@ -1128,6 +1151,118 @@ impl BrowserSession {
             self.handle_event(event);
         }
         Ok((tab_index, session_id, resolved?))
+    }
+
+    /// Resolve a ref on the active agent tab (`BU9` `type`, `fill_form`, `select`).
+    pub fn resolve_active_element(&mut self, reference: &str) -> io::Result<(String, u32)> {
+        let (_, session_id, backend_id) = self.resolve_active_ref(reference)?;
+        Ok((session_id, backend_id))
+    }
+
+    /// Resolve a click's ref and accessible-name label on the active agent tab (`BU9` `click`).
+    pub fn resolve_active_click(
+        &mut self,
+        reference: &str,
+        element: &str,
+    ) -> io::Result<(String, u32)> {
+        let tab_index = self.active_tab.ok_or_else(no_open_tab)?;
+        let session_id = self
+            .tabs
+            .get(tab_index)
+            .ok_or_else(no_open_tab)?
+            .session_id
+            .clone();
+        let deadline = self.deadline();
+        let mut events = Vec::new();
+        let resolved = {
+            let pipe = self
+                .runtime
+                .as_mut()
+                .ok_or_else(|| io::Error::other("browser is not running"))?
+                .devtools();
+            self.snapshots
+                .resolve_click(&session_id, reference, element, |sid, query| {
+                    pipe.snapshot_query(sid, query, deadline, |msg| {
+                        if msg.get("id").is_none() {
+                            events.push(msg);
+                        }
+                    })
+                })
+        };
+        for event in events {
+            self.handle_event(event);
+        }
+        Ok((session_id, resolved?))
+    }
+
+    /// Execute a read-only [`SnapshotQuery`] on the active agent tab while preserving events.
+    pub fn snapshot_query_active(&mut self, query: SnapshotQuery<'_>) -> io::Result<Value> {
+        let tab_index = self.active_tab.ok_or_else(no_open_tab)?;
+        let session_id = self
+            .tabs
+            .get(tab_index)
+            .ok_or_else(no_open_tab)?
+            .session_id
+            .clone();
+        let deadline = self.deadline();
+        let mut events = Vec::new();
+        let result = {
+            let pipe = self
+                .runtime
+                .as_mut()
+                .ok_or_else(|| io::Error::other("browser is not running"))?
+                .devtools();
+            pipe.snapshot_query(&session_id, query, deadline, |msg| {
+                if msg.get("id").is_none() {
+                    events.push(msg);
+                }
+            })
+        };
+        for event in events {
+            self.handle_event(event);
+        }
+        result
+    }
+
+    /// Drain or settle pending events on the active agent tab and capture a fresh snapshot.
+    pub fn settle_and_capture_active_snapshot(
+        &mut self,
+        wait_settle: bool,
+        max_tokens: Option<usize>,
+    ) -> io::Result<(String, String, Snapshot)> {
+        let tab_index = self.active_tab.ok_or_else(no_open_tab)?;
+        let session_id = self
+            .tabs
+            .get(tab_index)
+            .ok_or_else(no_open_tab)?
+            .session_id
+            .clone();
+        if wait_settle {
+            self.wait_for_document_settle(&session_id);
+        } else {
+            self.drain_pending_events();
+        }
+        self.capture_tab_snapshot(tab_index, max_tokens)
+    }
+
+    /// Reset the active agent tab to `about:blank` and forget its snapshot after a refused redirect.
+    pub fn reset_active_tab_to_blank(&mut self) {
+        let Some(tab_index) = self.active_tab else {
+            return;
+        };
+        let Some(session_id) = self.tabs.get(tab_index).map(|t| t.session_id.clone()) else {
+            return;
+        };
+        self.snapshots.forget(&session_id);
+        let _ = self.send_command(
+            "Page.navigate",
+            json!({"url": "about:blank"}),
+            Some(&session_id),
+        );
+        if let Some(tab) = self.tabs.get_mut(tab_index) {
+            tab.url = "about:blank".to_owned();
+            tab.title.clear();
+        }
     }
 
     fn read_tab_markdown(
@@ -2114,7 +2249,12 @@ fn no_open_tab() -> io::Error {
     )
 }
 
-fn format_snapshot_frame(origin: &str, url: &str, title: Option<&str>, snap: &Snapshot) -> String {
+pub(crate) fn format_snapshot_frame(
+    origin: &str,
+    url: &str,
+    title: Option<&str>,
+    snap: &Snapshot,
+) -> String {
     let mut body = String::new();
     body.push_str(&format!("url: {url}\n"));
     if let Some(title) = title.filter(|t| !t.is_empty()) {
@@ -2308,7 +2448,7 @@ fn required_tab_index(arguments: &Value) -> Result<usize, String> {
         .ok_or_else(|| "`index` is required for this browser_tabs action".to_owned())
 }
 
-fn default_clean_mode() -> Mode {
+pub(crate) fn default_clean_mode() -> Mode {
     #[cfg(target_os = "macos")]
     {
         Mode::Headed

@@ -1,6 +1,8 @@
 //! Browser use for `ragon` (specs/DREAMFERENCE_RAGON_BROWSER_USE.md).
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod act_tools;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod clean;
 pub mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
