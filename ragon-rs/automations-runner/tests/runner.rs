@@ -1347,3 +1347,230 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
     assert_eq!(turns[0]["turnTrigger"], "automation_heartbeat_scheduled");
     assert!(turns[0]["input"][0]["text"].as_str().unwrap().contains("<heartbeat>"));
 }
+
+#[test]
+fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Self check.", RunMode::Local);
+
+    let (to_server, from_client) = mpsc::channel::<Value>();
+    let (to_client, from_server) = mpsc::channel::<Value>();
+    let responses = Arc::new(Mutex::new(Vec::new()));
+    let seen_responses = responses.clone();
+    let proj = fx.project.clone();
+    let stub = thread::spawn(move || {
+        while let Ok(msg) = from_client.recv() {
+            if msg.get("method").is_none()
+                && let Some(id) = msg.get("id").and_then(Value::as_i64)
+                && (920..=925).contains(&id)
+            {
+                seen_responses.lock().unwrap().push(msg);
+                continue;
+            }
+            let (Some(m), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id")) else {
+                continue;
+            };
+            match m {
+                "initialize" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"userAgent": "stub"}}));
+                }
+                "configRequirements/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"requirements": null}}));
+                }
+                "thread/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"thread": {"id": "thr-x", "cwd": proj, "status": {"type": "idle"}}}}));
+                }
+                "thread/resume" => {
+                    let _ = to_client.send(json!({
+                        "id": id,
+                        "result": {
+                            "thread": {"id": "thr-x", "cwd": proj, "status": {"type": "idle"}},
+                            "cwd": proj,
+                            "sandbox": {"type": "workspaceWrite", "networkAccess": false},
+                            "approvalPolicy": "never"
+                        }
+                    }));
+                }
+                "config/read" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}}));
+                }
+                "turn/start" => {
+                    let _ = to_client.send(json!({"id": id, "result": {"turn": {"id": "t1", "status": "inProgress"}}}));
+                    // 920: another thread's dynamic tool call on the shared server -> never answered
+                    let _ = to_client.send(json!({
+                        "id": 920,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-other",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "prompt": "hijacked"}
+                        }
+                    }));
+                    // 921: another thread's approval request -> neither answered nor denied
+                    let _ = to_client.send(json!({
+                        "id": 921,
+                        "method": "item/commandExecution/requestApproval",
+                        "params": {"threadId": "thr-other", "command": "ls"}
+                    }));
+                    // 922: own thread asks to change cwds of the heartbeat -> refused
+                    let _ = to_client.send(json!({
+                        "id": 922,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "cwds": ["/tmp"]}
+                        }
+                    }));
+                    // 923: own thread, own prompt -> allowed
+                    let _ = to_client.send(json!({
+                        "id": 923,
+                        "method": "item/tool/call",
+                        "params": {
+                            "threadId": "thr-x",
+                            "namespace": "codex_app",
+                            "tool": "automation_update",
+                            "arguments": {"mode": "update", "id": "daily-check", "prompt": "Updated self check."}
+                        }
+                    }));
+                    let _ = to_client.send(json!({
+                        "method": "item/completed",
+                        "params": {"threadId": "thr-x", "item": {"type": "agentMessage", "text": "NO_FINDINGS"}}
+                    }));
+                    let _ = to_client.send(json!({
+                        "method": "turn/completed",
+                        "params": {"threadId": "thr-x", "turn": {"id": "t1", "status": "completed"}}
+                    }));
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let input = RunInput {
+        store: &fx.store,
+        automation: &beat,
+        run_id: "run-scope-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(
+        &input,
+        &FakeHost { airgapped: false },
+        |_, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
+    );
+    assert_eq!(rec.state, RunState::Done);
+    // The client is dropped with `run`, which closes the channel and ends the stub.
+    stub.join().unwrap();
+    let replies = responses.lock().unwrap();
+    assert!(replies.iter().all(|m| m["id"] != 920 && m["id"] != 921), "foreign requests answered: {replies:?}");
+    assert_eq!(replies.iter().find(|m| m["id"] == 922).unwrap()["result"]["success"], false);
+    assert_eq!(replies.iter().find(|m| m["id"] == 923).unwrap()["result"]["success"], true);
+    let saved = fx.store.load("daily-check").unwrap().file.unwrap();
+    assert_eq!(saved.prompt, "Updated self check.");
+    assert_eq!(saved.cwds, vec![fx.project.to_string_lossy().into_owned()], "cwds changed");
+}
+
+#[test]
+fn heartbeat_skips_when_the_connector_finds_no_live_app_server() {
+    let fx = fixture();
+    let beat = automation(&fx, AutomationKind::Heartbeat, "Self check.", RunMode::Local);
+    let input = RunInput {
+        store: &fx.store,
+        automation: &beat,
+        run_id: "run-nolive-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: Some("node-a".to_owned()),
+        limits: Limits::new(None, None),
+        deadline_override: None,
+    };
+    let rec = run(&input, &FakeHost { airgapped: false }, |_, _| {
+        Err::<Client<ChannelTransport>, _>("no live app-server".to_owned())
+    });
+    assert_eq!(rec.state, RunState::Skipped, "error: {:?}", rec.error);
+    assert_eq!(rec.skip_reason.as_deref(), Some("no live app-server"));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_one_heartbeat_without_a_reachable_socket_skips_and_never_spawns_an_app_server() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use ragon_automations::RunRecord;
+
+    let fx = fixture();
+    let bin_dir = fx._tmp.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let marker = fx._tmp.path().join("spawned");
+    let ragon_stub = bin_dir.join("ragon");
+    std::fs::write(
+        &ragon_stub,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"airgapped\" ]; then echo '{{\"level\":\"off\"}}'; exit 0; fi\ntouch {}\nexit 1\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ragon_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let hb_file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("chat-hb".to_owned()),
+            kind: AutomationKind::Heartbeat,
+            name: "Chat heartbeat".to_owned(),
+            prompt: "Ping bound thread.".to_owned(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=MINUTELY;INTERVAL=5".to_owned(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-live-1".to_owned()),
+            destination: Some("thread".to_owned()),
+            extra: Default::default(),
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    fx.store
+        .create(&hb_file, Some(&Sidecar { node: Some("node-a".to_owned()), ..Sidecar::default() }))
+        .unwrap();
+    let starting = RunRecord::starting(
+        "run-nosock-1",
+        "chat-hb",
+        1_799_999_000_000,
+        1_799_999_000_500,
+        Some("node-a".to_owned()),
+    );
+    fx.store.save_run(&starting).unwrap();
+
+    // One socket path that is absent, one that is stale (the file exists, nobody listens).
+    let stale = fx._tmp.path().join("stale.sock");
+    drop(UnixListener::bind(&stale).unwrap());
+    for (n, sock) in [fx._tmp.path().join("absent.sock"), stale].into_iter().enumerate() {
+        let run_id = if n == 0 { "run-nosock-1" } else { "run-nosock-2" };
+        if n == 1 {
+            fx.store
+                .save_run(&RunRecord::starting(run_id, "chat-hb", 1_799_999_100_000, 1_799_999_100_500, Some("node-a".to_owned())))
+                .unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_ragon-automation-run-one"))
+            .arg(run_id)
+            .env("CODEX_HOME", &fx.codex_home)
+            .env("HOME", fx._tmp.path())
+            .env("RAGON_BIN", &ragon_stub)
+            .env("RAGON_APP_SERVER_SOCKET", &sock)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "run-one failed: {out:?}");
+        let saved = fx.store.load_run("chat-hb", run_id).unwrap();
+        assert_eq!(saved.state, RunState::Skipped, "error: {:?}", saved.error);
+        assert_eq!(saved.skip_reason.as_deref(), Some("no live app-server"));
+    }
+    assert!(!marker.exists(), "a private app-server was spawned");
+}

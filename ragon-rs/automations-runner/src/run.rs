@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::appserver::{Client, Incoming, RpcError, Transport};
 use crate::limits::Limits;
 use crate::permissions::{
-    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, approval_policy_param,
+    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
     describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
 };
 use crate::worktree;
@@ -570,6 +570,7 @@ where
     let initial_airgapped = ctx.host.airgapped_on(&initial_cwd);
     let mut client = match connect(&initial_cwd, initial_airgapped) {
         Ok(c) => c,
+        Err(e) if e == SKIP_NO_LIVE_APP_SERVER => return ctx.skip(SKIP_NO_LIVE_APP_SERVER),
         Err(e) => return ctx.fail(format!("could not start the app-server: {e}")),
     };
     let init = json!({
@@ -1180,6 +1181,9 @@ fn handle_in_run_tool_call(ctx: &Ctx<'_>, params: &Value) -> Value {
                 }
                 patch.rrule = Some(rrule.trim().to_owned());
             }
+            if current.kind == AutomationKind::Heartbeat && args.contains_key("cwds") {
+                return reply(false, "a heartbeat automation cannot change cwds".to_owned());
+            }
             if let Some(cwds) = args.get("cwds").and_then(Value::as_array) {
                 let mut parsed_cwds = Vec::with_capacity(cwds.len());
                 for item in cwds {
@@ -1283,6 +1287,10 @@ fn wait_for_turn<T: Transport>(
                 _ => {}
             },
             Ok(Incoming::Request { id, method, params }) => {
+                // On a shared app-server another thread's requests are not ours to answer or deny.
+                if params.get("threadId").and_then(Value::as_str).is_some_and(|t| t != thread_id) {
+                    continue;
+                }
                 if method == "item/tool/call" {
                     let result = handle_in_run_tool_call(ctx, &params);
                     let _ = client.respond(&id, result);

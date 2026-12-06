@@ -15,6 +15,7 @@ use ragon_automations::{
 use crate::appserver::{ChildTransport, Client, RuntimeTransport, SocketTransport};
 use crate::env::run_env;
 use crate::limits::Limits;
+use crate::permissions::SKIP_NO_LIVE_APP_SERVER;
 use crate::limits::scope_unit;
 use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
 
@@ -176,14 +177,17 @@ pub fn main_with(args: &[String]) -> i32 {
     let unit = scope_unit(&input.run_id);
     let spawned_scope = Cell::new(false);
     let record = run(&input, &host, |cwd, airgapped| {
-        if is_heartbeat
-            && let Some(sock) = SocketTransport::connect_for_home(
+        if is_heartbeat {
+            // A heartbeat never spawns a private app-server: it could not see another process's
+            // live turn on the bound thread and would write into a rollout in use.
+            return match SocketTransport::connect_for_home(
                 &parsed.codex_home,
                 home.as_deref(),
                 explicit_socket.as_deref(),
-            )
-        {
-            return Ok(Client::new(RuntimeTransport::Socket(sock)));
+            ) {
+                Some(sock) => Ok(Client::new(RuntimeTransport::Socket(sock))),
+                None => Err(SKIP_NO_LIVE_APP_SERVER.to_owned()),
+            };
         }
         let env = run_env(&parsed.codex_home, &automation_id, vllm_host.as_deref(), airgapped);
         // On Linux the memory and time limits are not optional: without a scope no run starts.

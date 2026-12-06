@@ -33,6 +33,7 @@ pub const REASON_BUSY: &str = "node busy";
 pub const REASON_MODEL_DOWN: &str = "model down";
 pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
 pub const REASON_THREAD_MID_TURN: &str = "the target thread is mid-turn";
+pub const REASON_NO_LIVE_APP_SERVER: &str = "no live app-server";
 pub const REASON_MISSED_WHILE_OFF: &str = "the machine or the scheduler was off at the due time";
 pub const REASON_INTERRUPTED: &str = "interrupted";
 pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
