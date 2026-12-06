@@ -11,9 +11,10 @@ Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DG
 
 [Ragon product page →](https://ragon.dreamference.ai/) · The source is on [GitHub](https://github.com/dreamference/ragon).
 
-Your own AI coding agent. On your desk. Nothing leaves. Ragon turns an NVIDIA DGX Spark, or a compatible
-machine, into a private AI that codes, searches and answers for you, with no account, no API
-bill and no telemetry.
+Your own AI coding agent. On your desk. Nothing leaves. Ragon turns a supported machine into a private AI that codes, searches and answers for you, with no cloud account, no API bill and no telemetry.
+
+!!! note "0.9.10 is coming on 20 December 2026"
+    Until 0.9.10 is tagged, the release installer installs **0.9.9.2** (DGX Spark nodes, plus Linux, macOS and Windows clients). Everything arriving with 0.9.10 — Apple silicon Mac, Windows 11 on AMD Ryzen AI Max and Linux on AMD Ryzen AI Max nodes, Admin mode, the VS Code extension, Scheduled Automations and Desk work — carries a <span class="new-0910">New in 0.9.10</span> badge across these docs.
 
 ## Main paths { .visually-hidden }
 
@@ -25,7 +26,7 @@ bill and no telemetry.
 
     ---
 
-    Install a release on a DGX Spark, load the model and start your first session.
+    Install a release on your node, load the model and start your first session.
 
 -   <samp class="card-sample">cd ~/project<br>ragon</samp>
 
@@ -34,7 +35,7 @@ bill and no telemetry.
     ---
 
     `ragon` reads your code, runs commands and tests, and makes changes in your repository, asking
-    before anything risky. Its model is the one on your machine.
+    before anything risky. Its model is the one on your node.
 
 -   <samp class="card-sample">ragon web start<br>ragon web open</samp>
 
@@ -42,25 +43,24 @@ bill and no telemetry.
 
     ---
 
-    Ask and Work in a browser (`ragon web`): questions with web search, image search and dictation, and
+    Ask, Work and Admin (<span class="new-0910">New in 0.9.10</span>) in a browser (`ragon web`): questions with web search, image search and dictation, and
     agent sessions on your projects, all answered by the same local model.
 
--   <samp class="card-sample">ragon-app<br>Ask  ·  Work</samp>
+-   <samp class="card-sample">ragon-app<br>Ask  ·  Work  ·  Admin</samp>
 
     **[Desktop app](apps/desktop/use.md)**
 
     ---
 
-    `ragon-app` shows the same Ask and Work in a window of its own, with approvals, diffs and undo for
-    agent sessions.
+    `ragon-app` shows the same views in a window of its own, with approvals, diffs and undo; <span class="new-0910">New in 0.9.10</span> adds the [VS Code extension](ide.md) and Desk work for Office and PDF files.
 
--   <samp class="card-sample">/night list<br>/night show &lt;id&gt;</samp>
+-   <samp class="card-sample">/night list<br>ragon automations list</samp>
 
     **[Night Shift](night-shift/overview.md)**
 
     ---
 
-    Queue tasks during the day; each runs in its own branch overnight, and a report waits in the morning.
+    Queue tasks during the day or schedule recurring automations (<span class="new-0910">New in 0.9.10</span>); each runs in its own branch, and a report waits in the morning.
 
 -   <samp class="card-sample">ragon-admin node list<br>ragon-admin node status</samp>
 
@@ -68,35 +68,35 @@ bill and no telemetry.
 
     ---
 
-    Sign-in, other computers, access from away and the node's own health checks.
+    Supported node platforms, local sign-in, other computers, access from away and the node's own health checks.
 
 </div>
 
-Ragon serves a strong open model on one DGX Spark machine (128 GB of unified memory) and puts its
-agent in front of it: in a terminal, in a browser, in a desktop window and on your phone.
+Ragon serves a strong open model on your own node — an NVIDIA DGX Spark today, joined in 0.9.10 (<span class="new-0910">New in 0.9.10</span>) by Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and AMD Ryzen AI Max machines on Windows 11 systems and Ubuntu 24.04 LTS (64 GB+) — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
 
 ## Choose where to start
 
 | Path | Use it when | Where it runs |
 |---|---|---|
-| [Installation](get-started/installation.md) | You have a DGX Spark and want Ragon on it | The DGX Spark |
-| [Terminal agent](terminal/overview.md) | You work in a repository from a shell | The DGX Spark, or a laptop that uses its model |
-| [Web UI](apps/web.md) and [desktop app](apps/desktop/use.md) | You want Ask and Work in a window | A browser, or `ragon-app` on Linux, a Mac or Windows |
-| [Phone messengers](apps/messengers/overview.md) | You want to ask from your phone | Signal, Matrix, Telegram or Discord, answered by the DGX Spark |
-| [Night Shift](night-shift/overview.md) | You want queued tasks done overnight | The DGX Spark, while you are away |
+| [Installation](get-started/installation.md) | You want to install Ragon on a node or client | DGX Spark today; Mac, Windows AMD and Linux AMD nodes <span class="new-0910">New in 0.9.10</span> |
+| [Will it run on your machine?](get-started/will-it-run.md) | You want to check your chip, OS and memory before installing | `fit.sh` / `fit.ps1` (<span class="new-0910">New in 0.9.10</span>) or [System requirements](get-started/system-requirements.md) |
+| [Terminal agent](terminal/overview.md) | You work in a repository from a shell | Any node, or a Linux, Mac or Windows client |
+| [Web UI](apps/web.md), [desktop app](apps/desktop/use.md) and [VS Code](ide.md) | You want Ask, Work and Admin in a window or editor | Browser, `ragon-app` on Linux/macOS/Windows, or VS Code (<span class="new-0910">New in 0.9.10</span>) |
+| [Phone messengers](apps/messengers/overview.md) | You want to ask from your phone | Signal, Matrix, Telegram or Discord, answered by your node |
+| [Night Shift](night-shift/overview.md) | You want queued tasks or recurring schedules run unattended | Your node, while you are away |
 
 New to Ragon? The [Quick start](get-started/quickstart.md) picks a path with you.
 
 ## Why Ragon
 
-- **Confidential, and you can prove it.** Inference runs on your DGX Spark, nothing in Ragon phones
+- **Confidential, and you can prove it.** Inference runs on your own node, nothing in Ragon phones
   home, and `ragon-admin audit egress` traces a real session and lists every connection it made.
   `/airgapped on` takes the network away from every command the agent runs. See
   [Privacy & security](reference/privacy.md) for exactly what can leave the machine, and when.
-- **Fast, with no rate limits.** The default model, Qwen3.8-27B with speculative decoding, runs on a DGX Spark with a
-  262K-token context. Run several agents at once: there is no quota and no bill. See [Models](models/overview.md); each release's measured result is on the [Benchmarks](reference/benchmarks.md) page.
-- **Easy.** One installer, no tuning, and the model load is guarded so it cannot freeze the
-  machine: on the DGX Spark the GPU and the system share one pool of memory, so Ragon checks the host
+- **Fast, with no rate limits.** The default model, Qwen3.8-27B with speculative decoding, runs with up to a
+  262K-token context (196,608 per session in the default setup). Run several agents at once: there is no quota and no bill. See [Models](models/overview.md); measured results are on the [Benchmarks](reference/benchmarks.md) page.
+- **Easy and host-safe.** One installer, no tuning, and the model load is guarded so it cannot freeze the
+  machine: on unified-memory machines the GPU and the system share memory, so Ragon checks the host
   before loading and watches memory pressure while it loads. See [Architecture](reference/architecture.md).
 
 ## Quick links
@@ -104,7 +104,7 @@ New to Ragon? The [Quick start](get-started/quickstart.md) picks a path with you
 With Ragon installed (see [Installation](get-started/installation.md)):
 
 ```bash
-ragon-admin server start     # load the model (several minutes the first time)
+ragon-admin server start     # load the model on a Linux node (several minutes the first time)
 cd ~/my-project && ragon     # start the terminal agent in a repository
 ```
 

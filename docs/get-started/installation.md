@@ -3,6 +3,9 @@
 Ragon runs AI on your own machine: no cloud account is needed. Pick your system below. Each section has
 one command, what happens next, and the first command to run.
 
+!!! note "Release version today"
+    0.9.10 is coming on 20 December 2026; until it is tagged, the installer installs 0.9.9.2. Sections and options that arrive with 0.9.10 carry a <span class="new-0910">New in 0.9.10</span> badge below.
+
 !!! info "Before you paste a command"
     - **Signed checksums.** `install.sh` and `install.ps1` verify an Ed25519 signature on the release's
       `SHA256SUMS` and refuse a release that is not signed.
@@ -15,7 +18,7 @@ one command, what happens next, and the first command to run.
 ### The node: DGX Spark and compatible machines {#install-node}
 
 The node serves the model: Ragon's server and the model, about 20 GB. Run this on the DGX Spark or a
-compatible machine (the Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with GB10, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert).
+compatible machine (the Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert).
 
 ``` { .bash .install-cmd }
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
@@ -37,7 +40,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 What happens next:
 
-1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out.)
+1. The installer installs the terminal client and the desktop app, and finds your node on the network. (`--no-app` leaves the desktop app out; <span class="new-0910">New in 0.9.10</span> adds the `amd64` desktop `.deb` beside `arm64`.)
 2. Then run this in a project: `cd ~/project && ragon`
 
 ### macOS: the client and desktop app {#install-macos}
@@ -67,28 +70,36 @@ What happens next:
 1. The installer installs the client and the desktop app for you alone, with no administrator rights. (`-NoApp` leaves the desktop app out.)
 2. Then run this in a project: `cd ~/project && ragon`
 
-### Windows and Mac nodes: Coming in 0.9.10 {#install-coming}
+### Mac, Windows and Linux on AMD nodes: Coming in 0.9.10 {#install-coming}
 
-Coming in 0.9.10: serving the model from a Mac or a Windows machine. Today, install the client on
-that system and point it at a node on a DGX Spark.
+<span class="new-0910">New in 0.9.10</span> Coming in 0.9.10 (0.9.10 is coming on 20 December 2026): serving the model from an Apple silicon Mac, a Windows 11 machine on AMD Ryzen AI Max, or Ubuntu 24.04 on AMD Ryzen AI Max. Until 0.9.10 is tagged, the release installer gives 0.9.9.2, where you install the client on those systems and point it at a DGX Spark node.
 
-A Linux node on an AMD Ryzen AI Max is also coming in 0.9.10. Read its setup guide first, including the
-graphics memory setting the machine needs: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
+Before installing a node in 0.9.10, you can check your hardware offline with `fit.sh` or `fit.ps1`: see [Will it run on your machine?](will-it-run.md). Machines with **32 GiB** of memory are client-only; starting the model server there exits with a plain-words refusal naming the installed memory, the host reserve and what the model requires.
+
+- **Apple silicon Mac node** (<span class="new-0910">New in 0.9.10</span>, full support): a Mac mini, Mac Studio or MacBook Pro with an **Apple M5 Max or M5 Pro** chip and **64 GB or more of unified memory** (128 GB full tier) runs `ragon-serve` natively on Metal with Q4 projections and the Neural Engine enabled by default (node installer integration and final benchmark table in final testing; image input on Mac arrives in 0.9.11, and 0.9.10 answers image requests with a clear HTTP 400 refusal). See [Nodes overview](../nodes/overview.md).
+- **Windows 11 on AMD Ryzen AI Max node** (<span class="new-0910">New in 0.9.10</span>, in final testing): a Windows 11 x64 PC with an **AMD Ryzen AI Max+ 395** (Radeon 8060S) and **64 GB or more of memory** (128 GB full tier) installs the node service and native HIP `ragon-serve.exe` in an elevated PowerShell window once 0.9.10 is tagged (Smart App Control must be off, and image requests are refused with an HTTP 400 error):
+
+    ```powershell
+    irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
+    .\install.ps1 -Role node
+    ```
+
+- **Linux on AMD Ryzen AI Max node** (<span class="new-0910">New in 0.9.10</span>, in final testing): an Ubuntu 24.04 x86-64 machine with an **AMD Ryzen AI Max+ 395** and **64 GB or more of memory** (with the firmware graphics memory carve-out set to **64 GB** on a 128 GB machine or **36 to 40 GB** on a 64 GB machine, never `Auto`) installs with `--role node` once 0.9.10 is tagged. Read its setup guide first: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
 
 ## Install from a checkout
 
 The steps below install from a checkout, which is what you want for changing Ragon itself.
 
 ## Prerequisites
-- **A DGX Spark or a compatible machine**: the NVIDIA DGX Spark, or the Acer Veriton GN100, ASUS Ascent GX10, Dell
-  Pro Max with GB10, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
+- **A supported node machine**: today in 0.9.9.2, the NVIDIA DGX Spark, or the Acer Veriton GN100, ASUS Ascent GX10, Dell
+  Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node. Mac and Windows nodes: Coming in 0.9.10.
-- **Docker with the NVIDIA Container Toolkit.** The model server runs in a container. DGX OS
+  cannot be a Ragon node. <span class="new-0910">New in 0.9.10</span> (coming on 20 December 2026): Apple silicon Macs (M5 Max and M5 Pro, 64 GB+), Windows 11 on AMD Ryzen AI Max (64 GB+), and Linux on AMD Ryzen AI Max (64 GB+, [setup guide](../nodes/amd-linux.md)).
+- **Docker with the NVIDIA Container Toolkit** (on DGX Spark; plain Docker Engine on Linux on AMD). On Linux nodes the model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
-  with bubblewrap and Avahi, among what to install.
-- **Python 3** (Ragon is developed on 3.12) and **Git**.
+  with bubblewrap and Avahi, among what to install. macOS and Windows nodes run `ragon-serve` natively without Docker.
+- **Python 3** (Ragon is developed on 3.12) and **Git** (Linux node checkouts).
 - **Disk space for model weights.** The default model's weights are tens of gigabytes, downloaded
   from Hugging Face by the first run (`ragon-admin init`) or the first `server start`.
 - **Swap and an out-of-memory guard.** `ragon-admin server start` checks the host before loading a
@@ -195,7 +206,7 @@ After that, `ragon app` also opens it. See [Desktop app](../apps/desktop/use.md)
 
 ## 6. Optional: your laptop as a client
 
-Your other computers can use the DGX Spark's model. On the DGX Spark, let them find it:
+Your other computers can use your node's model. On a Linux node, let them find it:
 
 ```bash
 ragon-admin node enable          # publishes this machine to your local network (asks for sudo once)
@@ -218,14 +229,14 @@ cd ~/my-project && ragon
 ```
 
 The script installs the client: `ragon`, `ragon-search`, `ragon-fetch`, `ragon-code` (and on Linux
-`ragon-docs`), and on a Mac the [desktop app](../apps/desktop/use.md) as well (`--no-app` leaves it
-out). On Windows 11, the same in PowerShell (a preview; Smart App Control must be off):
+`ragon-docs`), plus the [desktop app](../apps/desktop/use.md) (`--no-app` leaves it
+out; <span class="new-0910">New in 0.9.10</span> ships the `amd64` Linux `.deb` alongside `arm64`). On Windows 11, the same in PowerShell (a preview; Smart App Control must be off):
 
 ```powershell
 irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
 ```
 
-A Mac is never installed as a node. `ragon` finds the DGX Spark on the network by itself and asks before
+Without `--role node` (or `-Role node`), the installers set up the client. `ragon` finds your node on the network by itself and asks before
 it uses a node it has not used before; `ragon node list` shows what it found. To name one yourself:
 `RAGON_NODE=<host> ragon`.
 
@@ -235,7 +246,7 @@ Administrator rights: for the sandbox the agent's commands run in, the firewall 
 `ragon` and the app hear nodes announce themselves, and an egress audit. Over SSH there is no
 desktop for that prompt; the script says so and prints the command an administrator runs instead.
 
-A client has no `ragon-admin` (that is the node's tool). To see which node it uses, run `ragon node list`;
+A client has no `ragon-admin` (that is the Linux node's tool). To see which node it uses, run `ragon node list`;
 to pick one, `ragon node use <name or address>`; to check that the model answers, `ragon exec "say hi"`.
 
 **ripgrep is recommended.** The agent searches your code with `rg`, and `ragon doctor` warns "search
