@@ -1760,7 +1760,7 @@ async fn automation_update_on_off_node_chat_is_blocked_at_airgap_on_for_both_too
         }
     );
     settle().await;
-    assert!(rig.log.params("webRequest").is_empty(), "button press at airgap on must not call /api/automations");
+    assert!(rig.log.params("web_request").is_empty(), "button press at airgap on must not call /api/automations");
     assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(501));
     assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], false);
 
@@ -1786,4 +1786,124 @@ async fn automation_update_on_off_node_chat_is_blocked_at_airgap_on_for_both_too
     }
     assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(502));
     assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+}
+
+#[tokio::test]
+async fn automation_update_handles_utf8_until_partial_cron_thread_and_strict_phone_confirmation_binding() {
+    let mut rig = rig("auto-strict-confirm", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "manage my automations")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    // 1. B3: Non-ASCII UTF-8 UNTIL returns a clean validation error without panicking.
+    rig.events
+        .send(json!({
+            "id": 601,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c1",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "create", "name": "Bad UTF8 Until", "prompt": "x", "rrule": "FREQ=DAILY;UNTIL=2026123ä235959" }
+            }
+        }))
+        .unwrap();
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap()[0].0, json!(601));
+    assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], false);
+
+    // 2. B1: Partial update with destination="thread" and 4,000-byte prompt (omitting kind) asks YES/NO rather than failing heartbeat cap.
+    rig.events
+        .send(json!({
+            "id": 602,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c2",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "update", "id": "daily-check", "destination": "thread", "prompt": "p".repeat(4_000) }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: cron_upd_text, .. } = next(&mut rig.telegram).await else {
+        panic!("expected partial update approval card");
+    };
+    assert!(cron_upd_text.contains("daily-check") && cron_upd_text.contains("Reply YES or NO."));
+
+    // Generic aliases ("y", "ok", "approve") and numeric choices ("1") must NOT approve an automation mutation.
+    for rejected in ["y", "ok", "approve", "1"] {
+        rig.inbound.send(text(CHAT, rejected)).unwrap();
+        let _ = notice_containing(&mut rig.telegram, "Reply YES or NO").await;
+    }
+    assert!(rig.log.params("web_request").is_empty(), "aliases/numbers must never mutate automations");
+    assert_eq!(rig.log.params("turn/start").len(), 1, "rejected alias must not start a chat turn");
+
+    // Plain NO declines when single-pending.
+    rig.inbound.send(text(CHAT, "NO")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert_eq!(rig.log.responses.lock().unwrap()[1].0, json!(602));
+    assert_eq!(rig.log.responses.lock().unwrap()[1].1["success"], false);
+
+    // 3. Multiple concurrent pending prompts: command approval + automation mutation.
+    rig.events
+        .send(json!({
+            "id": 603,
+            "method": "item/commandExecution/requestApproval",
+            "params": { "threadId": "th1", "turnId": "tu1", "itemId": "it1", "command": "echo hi" }
+        }))
+        .unwrap();
+    let Outbound::Approval { id: cmd_nonce, .. } = next(&mut rig.telegram).await else { panic!("expected cmd approval") };
+
+    rig.events
+        .send(json!({
+            "id": 604,
+            "method": "item/tool/call",
+            "params": {
+                "threadId": "th1",
+                "turnId": "tu1",
+                "callId": "c4",
+                "namespace": "codex_app",
+                "tool": "automation_update",
+                "arguments": { "mode": "delete", "id": "daily-check" }
+            }
+        }))
+        .unwrap();
+    let Outbound::Approval { text: auto_text, .. } = next(&mut rig.telegram).await else { panic!("expected auto approval") };
+    let code = auto_text
+        .lines()
+        .find_map(|l| l.strip_prefix("Confirmation code: "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("confirmation code in phone question")
+        .to_string();
+
+    // Plain "YES" and "1" while two prompts are open must NOT approve the automation mutation.
+    for ambiguous in ["YES", "1", "ok"] {
+        rig.inbound.send(text(CHAT, ambiguous)).unwrap();
+        let _ = notice_containing(&mut rig.telegram, "Multiple requests were open").await;
+    }
+    assert!(rig.log.params("web_request").is_empty(), "ambiguous plain text must not mutate automations");
+
+    // Even after the command approval is resolved via its button, plain "YES" still requires the code.
+    rig.inbound.send(ragon_chat::hub::Inbound::Answer { chat: CHAT.to_string(), approval: cmd_nonce, choice: 0 }).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    rig.inbound.send(text(CHAT, "YES")).unwrap();
+    let _ = notice_containing(&mut rig.telegram, "Multiple requests were open").await;
+    assert!(rig.log.params("web_request").is_empty());
+
+    // Explicit `YES <code>` approves the exact automation mutation.
+    rig.inbound.send(text(CHAT, &format!("YES {code}"))).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+    assert_eq!(
+        rig.log.params("web_request"),
+        vec![json!({ "method": "DELETE", "path": "/api/automations/daily-check", "body": null })]
+    );
+    assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().0, json!(604));
+    assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], true);
 }
