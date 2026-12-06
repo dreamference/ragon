@@ -3507,6 +3507,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             scopeBucket: selected?.thread.id ?? null,
             readShot: async (rawPath: string) => {
               const codexHome = askRoot ? askRoot.replace(/[\\/]+ask[\\/]*$/, "") : null;
+              if (!codexHome) return null;
               const vetted = vettedBrowserShotPath(rawPath, { codexHome, scopeBucket: selected?.thread.id ?? null });
               if (!vetted) return null;
               const answer = await client.request("fs/readFile", { path: vetted });
@@ -3584,6 +3585,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               request={request}
               airgappedOn={airgap?.level === "on"}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
+              browserCards={HOST !== "web" && view !== "ask"}
               onAnswer={(result) => answer(request, result)}
             />
           </div>
@@ -4365,7 +4367,7 @@ function Diff({ text: diff }: { text: string }) {
   );
 }
 
-function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; onAnswer: (result: unknown) => void }) {
+function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneRepo?: boolean; browserCards?: boolean; onAnswer: (result: unknown) => void }) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
   switch (request.method) {
@@ -4414,7 +4416,7 @@ function Approval(props: { request: PendingRequest; airgappedOn: boolean; phoneR
         </div>
       );
     case "mcpServer/elicitation/request":
-      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} onAnswer={onAnswer} />;
+      return <ElicitationCard params={params} airgappedOn={props.airgappedOn} browserCards={props.browserCards === true} onAnswer={onAnswer} />;
     case "item/tool/requestUserInput":
       return <QuestionCard params={params} onAnswer={onAnswer} />;
     default:

@@ -8,11 +8,12 @@ import { BrowserApprovalCard } from "./BrowserCard";
 import { isBrowserElicitation } from "./browserCard";
 import { elicitationAnswer, elicitationContent, elicitationFields, type ElicitationField } from "./elicitation";
 
-export function ElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; onAnswer: (result: unknown) => void }) {
-  if (isBrowserElicitation(props.params)) {
+/** `browserCards` is true only in Work on the desktop host; Ask and `ragon web` keep the generic card. */
+export function ElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; browserCards?: boolean; onAnswer: (result: unknown) => void }) {
+  if (props.browserCards === true && isBrowserElicitation(props.params)) {
     return <BrowserApprovalCard params={props.params} airgappedOn={props.airgappedOn} onAnswer={props.onAnswer} />;
   }
-  return <GenericElicitationCard {...props} />;
+  return <GenericElicitationCard params={props.params} airgappedOn={props.airgappedOn} onAnswer={props.onAnswer} />;
 }
 
 function GenericElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; onAnswer: (result: unknown) => void }) {

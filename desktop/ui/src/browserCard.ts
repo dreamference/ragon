@@ -526,10 +526,13 @@ export function parseBrowserText(rawText: string, tool = ""): {
 
     outerChunks.push(rawText.slice(cursor, match.index));
     const bodyStart = openRe.lastIndex;
+    // Consume to the LAST closing tag: an unescaped `</page>` inside untrusted text must not end
+    // the frame early and let the rest pass as trusted outer lines.
     const closeRe = /<\/page\s*>/gi;
     closeRe.lastIndex = bodyStart;
-    const closeMatch = closeRe.exec(rawText);
-    const bodyEnd = closeMatch ? closeMatch.index : rawText.length;
+    let lastClose: RegExpExecArray | null = null;
+    for (let m = closeRe.exec(rawText); m; m = closeRe.exec(rawText)) lastClose = m;
+    const bodyEnd = lastClose ? lastClose.index : rawText.length;
     const rawFrameBody = rawText.slice(bodyStart, bodyEnd);
 
     const originAttr = /\borigin\s*=\s*"([^"]*)"/i.exec(attrs);
@@ -550,7 +553,7 @@ export function parseBrowserText(rawText: string, tool = ""): {
       rawFrameBody: stripControlAndBidi(rawFrameBody, true),
     });
 
-    cursor = closeMatch ? closeRe.lastIndex : rawText.length;
+    cursor = lastClose ? lastClose.index + lastClose[0].length : rawText.length;
   }
 
   const outerLines = outerChunks
@@ -658,18 +661,22 @@ export function vettedBrowserShotPath(
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(bucket)) return null;
   if (!/^[1-9][0-9]{0,8}\.png$/.test(file)) return null;
 
-  if (options?.codexHome) {
-    const expectedHome = options.codexHome.replace(/\\/g, "/").replace(/\/+$/, "");
+  // Fail closed: without a known absolute $CODEX_HOME nothing is confined, so nothing is read.
+  const home = options?.codexHome;
+  if (typeof home !== "string" || !home.trim()) return null;
+  if (!home.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(home)) return null;
+  {
+    const expectedHome = home.replace(/\\/g, "/").replace(/\/+$/, "");
     const suffix = `/browser/shots/${bucket}/${file}`;
     if (!normalized.endsWith(suffix)) return null;
     const prefix = normalized.slice(0, normalized.length - suffix.length);
     if (prefix !== expectedHome) return null;
   }
 
-  if (options?.scopeBucket) {
-    const expectedBucket = sanitizedShotBucket(options.scopeBucket);
-    if (bucket !== expectedBucket && bucket !== "session") return null;
-  }
+  // Strict per-thread confinement: a thread reads only its own bucket; the shared "session"
+  // bucket is readable only when there is no thread id.
+  const expectedBucket = options?.scopeBucket ? sanitizedShotBucket(options.scopeBucket) : "session";
+  if (bucket !== expectedBucket) return null;
 
   return trimmed;
 }
@@ -939,9 +946,9 @@ export function browserCardView(
 const DEFAULT_CHOICE_LABELS: Record<string, { label: string; title: string }> = {
   deny: { label: "Deny", title: "Block this action; nothing is sent" },
   once: { label: "Allow once", title: "Allow this action once" },
-  turn: { label: "This turn", title: "Allow for the rest of this turn" },
-  thread: { label: "This chat", title: "Allow for the rest of this chat" },
-  always: { label: "Always", title: "Remember this site allowance in your browser policy" },
+  turn: { label: "Allow for turn", title: "Allow for the rest of this turn" },
+  thread: { label: "Allow for chat", title: "Allow for the rest of this chat" },
+  always: { label: "Always allow", title: "Remember this site allowance in your browser policy" },
   cancel: { label: "Cancel", title: "Cancel sign-in and return control without proceeding" },
   go: { label: "Go", title: "Open or focus the browser window so you can sign in" },
   done: { label: "Done", title: "Finished signing in; let the agent continue" },
@@ -1049,11 +1056,10 @@ export function parseBrowserElicitation(params: unknown): BrowserElicitationView
     const choices: BrowserElicitationChoice[] = [];
     for (const key of HANDOFF_ORDER) {
       if (!byValue.has(key)) continue;
-      const given = byValue.get(key) ?? "";
       const fallback = DEFAULT_CHOICE_LABELS[key];
       choices.push({
         value: key,
-        label: given && given !== key ? given : fallback.label,
+        label: fallback.label, // fixed canonical label: a server label must not relabel a decision
         title: fallback.title,
         safeDefault: key === "cancel",
       });
@@ -1080,11 +1086,10 @@ export function parseBrowserElicitation(params: unknown): BrowserElicitationView
   const choices: BrowserElicitationChoice[] = [];
   for (const key of APPROVAL_ORDER) {
     if (!byValue.has(key)) continue;
-    const given = byValue.get(key) ?? "";
     const fallback = DEFAULT_CHOICE_LABELS[key];
     choices.push({
       value: key,
-      label: given && given !== key ? given : fallback.label,
+      label: fallback.label, // fixed canonical label: a server label must not relabel a decision
       title: fallback.title,
       safeDefault: key === "deny",
     });
