@@ -223,12 +223,15 @@ class Chrome:
             os.dup2(reads, 3)
             os.dup2(writes, 4)
 
+        # Never ask an interactive desktop's locked keyring/Keychain during headless navigation.
         args = [
             binary,
             "--headless=new",
             "--remote-debugging-pipe",
             "--no-first-run",
             "--no-default-browser-check",
+            "--password-store=basic",
+            "--use-mock-keychain",
             "--disable-extensions",
             "--disable-background-networking",
             "--disable-component-update",
