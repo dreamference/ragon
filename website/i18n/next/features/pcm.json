@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "Automations wey dey run by schedule",
+  "features.c7_a": "Tasks wey dey run by schedule, without you, for their own working copy.",
+  "features.c7_b": "Every result dey wait for Scheduled: apply am for your project, or throw am away.",
+  "features.c7_link": "Docs: automation"
 }

@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "الأتمتة المجدولة",
+  "features.c7_a": "مهام تعمل وفق جدول زمني دون حضورك، في نسختها الخاصة من العمل.",
+  "features.c7_b": "تنتظر كل نتيجة في قسم «المجدولة»: طبّقها على مشروعك، أو تجاهلها.",
+  "features.c7_link": "الوثائق: الأتمتة"
 }

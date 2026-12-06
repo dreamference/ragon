@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "Zamanlanmış otomasyonlar",
+  "features.c7_a": "Zamanlamaya göre, siz olmadan, kendi çalışma kopyasında çalışan görevler.",
+  "features.c7_b": "Her sonuç Zamanlanmış bölümünde bekler: projenize uygulayın ya da atın.",
+  "features.c7_link": "Belgeler: otomasyonlar"
 }

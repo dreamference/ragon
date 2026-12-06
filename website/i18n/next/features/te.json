@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "షెడ్యూల్ చేసిన ఆటోమేషన్లు",
+  "features.c7_a": "షెడ్యూల్ ప్రకారం నడిచే పనులు, మీరు లేకుండా, వాటి స్వంత పని ప్రతిలో.",
+  "features.c7_b": "ప్రతి ఫలితం 'షెడ్యూల్' లో వేచి ఉంటుంది: దాన్ని మీ ప్రాజెక్ట్‌కు వర్తింపజేయండి, లేదా తొలగించండి.",
+  "features.c7_link": "డాక్స్: ఆటోమేషన్లు"
 }
