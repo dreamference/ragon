@@ -321,10 +321,64 @@ function atomicWrite(target: string, text: string): void {
   fs.renameSync(tmp, target);
 }
 
+const PYTHON_FLOCK_SCRIPT = [
+  "import fcntl, sys, time",
+  "deadline = time.monotonic() + float(sys.argv[1])",
+  "while True:",
+  "    try:",
+  "        fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+  "        sys.exit(0)",
+  "    except BlockingIOError:",
+  "        if time.monotonic() >= deadline:",
+  "            sys.exit(75)",
+  "        time.sleep(0.02)",
+].join("\n");
+
+const PERL_FLOCK_SCRIPT =
+  'use Fcntl qw(:flock); use Time::HiRes qw(time sleep); open(my $fh, "<&=", 3) or exit 2; my $d = time() + $ARGV[0]; while (1) { exit 0 if flock($fh, LOCK_EX | LOCK_NB); exit 75 if time() >= $d; sleep(0.02); }';
+
+export interface StoreLockTestOptions {
+  timeoutMs?: number;
+  commands?: Array<[string, string[]]>;
+}
+
+let storeLockTestOptions: StoreLockTestOptions | null = null;
+
+/** Overrides store lock timeout or candidate helpers in Vitest tests; pass `null` to restore defaults. */
+export function setStoreLockOptionsForTests(options: StoreLockTestOptions | null): void {
+  storeLockTestOptions = options;
+}
+
+function posixLockCommands(): Array<[string, string[]]> {
+  if (storeLockTestOptions?.commands) return storeLockTestOptions.commands;
+  const timeoutMs = storeLockTestOptions?.timeoutMs ?? 5_000;
+  const timeoutSec = Math.max(0.05, timeoutMs / 1_000);
+  const timeoutArg = String(timeoutSec);
+  const candidates: Array<[string, string[]]> = [];
+  if (Number.isInteger(timeoutSec) && timeoutSec >= 1) {
+    candidates.push(["flock", ["-x", "-w", String(timeoutSec), "3"]]);
+  }
+  candidates.push(["python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]]);
+  if (process.platform === "linux") {
+    candidates.push(["/usr/bin/python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]]);
+  } else {
+    candidates.push(
+      ["/opt/homebrew/bin/python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]],
+      ["/usr/local/bin/python3", ["-c", PYTHON_FLOCK_SCRIPT, timeoutArg]],
+    );
+  }
+  candidates.push(
+    ["perl", ["-e", PERL_FLOCK_SCRIPT, timeoutArg]],
+    ["/usr/bin/perl", ["-e", PERL_FLOCK_SCRIPT, timeoutArg]],
+  );
+  return candidates;
+}
+
 /**
  * Acquires an exclusive `flock(LOCK_EX)` on `$CODEX_HOME/ragon-automations/.lock` (§3.1), matching
- * `ragon_automations::AutomationStore::acquire_lock`. Because `flock(2)` locks the kernel open file
- * description, `flock -x -w 5 3` on inherited fd 3 leaves `fd` locked in this process until closed.
+ * `ragon_automations::AutomationStore::acquire_lock` on Linux and macOS. Because `flock(2)` locks
+ * the kernel open file description, acquiring `LOCK_EX` on inherited fd 3 leaves `fd` locked in
+ * this process until closed, failing closed (503) if the lock times out or cannot be acquired.
  */
 function openStoreLockFd(codexHome: string): number {
   const sidecars = path.join(codexHome, "ragon-automations");
@@ -337,12 +391,27 @@ function withStoreLock<T>(codexHome: string, alreadyLocked: boolean, fn: () => T
   if (alreadyLocked) return fn();
   const fd = openStoreLockFd(codexHome);
   try {
-    if (process.platform === "linux") {
-      const res = spawnSync("flock", ["-x", "-w", "5", "3"], {
-        stdio: ["ignore", "ignore", "ignore", fd],
-      });
-      if (!res.error && res.status !== 0) {
-        throw new HttpStatusError(503, "automations store lock timed out");
+    if (process.platform !== "win32") {
+      let locked = false;
+      for (const [cmd, args] of posixLockCommands()) {
+        const res = spawnSync(cmd, args, {
+          stdio: ["ignore", "ignore", "ignore", fd],
+        });
+        if (res.error) {
+          const code = (res.error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT" || code === "EACCES") continue;
+          throw new HttpStatusError(503, "automations store lock failed");
+        }
+        if (res.status === 0) {
+          locked = true;
+          break;
+        }
+        if ((cmd === "flock" && res.status === 1) || res.status === 75) {
+          throw new HttpStatusError(503, "automations store lock timed out");
+        }
+      }
+      if (!locked) {
+        throw new HttpStatusError(503, "automations store lock unavailable");
       }
     }
     return fn();
@@ -355,23 +424,49 @@ function withStoreLock<T>(codexHome: string, alreadyLocked: boolean, fn: () => T
   }
 }
 
+function runLockCommandAsync(cmd: string, args: string[], fd: number): Promise<"locked" | "missing" | "timed_out" | "failed"> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      stdio: ["ignore", "ignore", "ignore", fd],
+    });
+    let settled = false;
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
+      if (err.code === "ENOENT" || err.code === "EACCES") resolve("missing");
+      else resolve("failed");
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) resolve("locked");
+      else if ((cmd === "flock" && code === 1) || code === 75) resolve("timed_out");
+      else resolve("missing");
+    });
+  });
+}
+
 async function withStoreLockAsync<T>(codexHome: string, fn: () => T): Promise<T> {
   const fd = openStoreLockFd(codexHome);
   try {
-    if (process.platform === "linux") {
-      await new Promise<void>((resolve, reject) => {
-        const child = spawn("flock", ["-x", "-w", "5", "3"], {
-          stdio: ["ignore", "ignore", "ignore", fd],
-        });
-        child.on("error", (err: NodeJS.ErrnoException) => {
-          if (err.code === "ENOENT") resolve();
-          else reject(err);
-        });
-        child.on("close", (code) => {
-          if (code === 0) resolve();
-          else reject(new HttpStatusError(503, "automations store lock timed out"));
-        });
-      });
+    if (process.platform !== "win32") {
+      let locked = false;
+      for (const [cmd, args] of posixLockCommands()) {
+        const outcome = await runLockCommandAsync(cmd, args, fd);
+        if (outcome === "locked") {
+          locked = true;
+          break;
+        }
+        if (outcome === "timed_out") {
+          throw new HttpStatusError(503, "automations store lock timed out");
+        }
+        if (outcome === "failed") {
+          throw new HttpStatusError(503, "automations store lock failed");
+        }
+      }
+      if (!locked) {
+        throw new HttpStatusError(503, "automations store lock unavailable");
+      }
     }
     return fn();
   } finally {

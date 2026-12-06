@@ -216,6 +216,18 @@ describe("automation_update tool client logic", () => {
     expect(
       parseAutomationCall({ mode: "update", id: "hb", kind: "heartbeat", prompt: "a".repeat(3323) }, null, null).ok,
     ).toBe(false);
+    // Partial update omitting `kind` does NOT infer heartbeat from `destination: "thread"` (B1).
+    const partialCron = parseAutomationCall(
+      { mode: "update", id: "cron-job", destination: "thread", prompt: "a".repeat(4_000) },
+      null,
+      null,
+    );
+    expect(partialCron.ok).toBe(true);
+    if (partialCron.ok && partialCron.op.mode === "update") {
+      expect(partialCron.op.body.kind).toBeUndefined();
+      expect(partialCron.op.body.destination).toBe("thread");
+      expect((partialCron.op.body.prompt as string).length).toBe(4_000);
+    }
   });
 
   it("enforces RFC 5545 ranges, combinations, lowercase rrule: prefix, and nested permission checks (B2/B3)", () => {
