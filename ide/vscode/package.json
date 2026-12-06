@@ -51,8 +51,53 @@
       {
         "command": "ragon.openInTab",
         "title": "Ragon: Open in editor tab"
+      },
+      {
+        "command": "ragon.diff.accept",
+        "title": "Ragon: Accept changes",
+        "shortTitle": "Accept",
+        "icon": "$(check)",
+        "enablement": "!ragon.approvalDirtyBlocked"
+      },
+      {
+        "command": "ragon.diff.decline",
+        "title": "Ragon: Decline changes",
+        "shortTitle": "Decline",
+        "icon": "$(close)"
+      },
+      {
+        "command": "ragon.reviewChanges",
+        "title": "Ragon: Review changes"
+      },
+      {
+        "command": "ragon.undoTurnChanges",
+        "title": "Ragon: Undo turn's changes"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "ragon.diff.accept",
+          "when": "ragon.approvalPending && ragon.diffActive && resourceScheme == ragon-proposed",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ragon.diff.decline",
+          "when": "ragon.approvalPending && ragon.diffActive && resourceScheme == ragon-proposed",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "ragon.diff.accept",
+          "when": "false"
+        },
+        {
+          "command": "ragon.diff.decline",
+          "when": "false"
+        }
+      ]
+    },
     "configuration": {
       "title": "Ragon",
       "properties": {

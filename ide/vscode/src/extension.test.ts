@@ -26,7 +26,7 @@ test("the manifest names the extension and its floor", () => {
 test("the manifest declares the view and the command that activation registers", () => {
   const views = Object.values(manifest.contributes.views).flat() as { id: string; type: string }[];
   expect(views).toEqual([expect.objectContaining({ id: VIEW_ID, type: "webview" })]);
-  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([OPEN_TAB_COMMAND]);
+  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toContain(OPEN_TAB_COMMAND);
 });
 
 test("activation registers the panel view and the editor-tab command", () => {
