@@ -192,6 +192,8 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `monitor.status` | read | yes | none |
 | `monitor.history` | read | yes | `window`: `duration`; `item`: `pick:monitor.items?` |
 | `audit.egress` | read | yes | `surface`: `tui|app|web|compat|docs|sync`; `prompt`: `text?` |
+| `airgap.status` | read | yes | none |
+| `airgap.set` | change | no (`noKey`) | `level`: `off|on` |
 | `searxng.start` | change | yes | none |
 | `searxng.status` | read | yes | none |
 | `google.start` | change | yes | none |
