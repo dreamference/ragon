@@ -9,6 +9,8 @@ import { describe, expect, it } from "vitest";
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
 import {
   APP_SERVER_ARGS,
+  AppServer,
+  HOST_ID_PREFIX,
   INSTALL_COMMAND,
   RELEASE_PAGE,
   WINDOWS_INSTALL_COMMAND,
@@ -336,4 +338,91 @@ describe("POSIX executable check on candidate binaries (I2-f1)", () => {
       }
     },
   );
+});
+
+describe("AppServer (Requester + PolicyFilter)", () => {
+  function fakeSpawn() {
+    const written: unknown[] = [];
+    let eventsRef: { line(l: string): void; stderr(l: string): void; exit(c: number | null): void } | null = null;
+    let isRunning = false;
+    let stoppedCount = 0;
+    const spawn = (_found: { path: string; via: "setting" | "path" | "install" }, events: typeof eventsRef) => {
+      eventsRef = events;
+      return {
+        get running() {
+          return isRunning;
+        },
+        start() {
+          isRunning = true;
+        },
+        write(message: unknown) {
+          if (!isRunning) return false;
+          written.push(message);
+          return true;
+        },
+        stop() {
+          if (!isRunning) return;
+          isRunning = false;
+          stoppedCount += 1;
+          eventsRef?.exit(null);
+        },
+      };
+    };
+    return {
+      spawn,
+      written,
+      stopped: () => stoppedCount,
+      emitLine: (obj: unknown) => eventsRef?.line(typeof obj === "string" ? obj : JSON.stringify(obj)),
+      emitExit: (code: number | null) => {
+        isRunning = false;
+        eventsRef?.exit(code);
+      },
+    };
+  }
+
+  it("correlates host requests without delivering their answers to the panel, and rejects when stopped", async () => {
+    const delivered: unknown[] = [];
+    const exits: (number | null)[] = [];
+    const child = fakeSpawn();
+    const server = new AppServer(
+      {
+        message: (m) => delivered.push(m),
+        protocolError: () => undefined,
+        stderr: () => undefined,
+        exit: (c) => exits.push(c),
+      },
+      { spawn: child.spawn as never, env: { HOME: "/tmp/no-home" } },
+    );
+
+    await expect(server.request("account/logout", undefined)).rejects.toThrow("not running");
+
+    expect(server.start({ path: "/opt/ragon/bin/ragon", via: "setting" }).started).toBe(true);
+    expect(server.start({ path: "/opt/ragon/bin/ragon", via: "setting" }).started).toBe(false);
+
+    const pending = server.request("account/ragon/signIn", { mode: "signIn", username: "ada", password: "pw" });
+    expect(child.written).toHaveLength(1);
+    const sent = child.written[0] as { id: string; method: string; params: unknown };
+    expect(sent.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+    expect(sent.method).toBe("account/ragon/signIn");
+
+    // A server notification passes to the panel; the host request's own response stays inside AppServer.
+    child.emitLine({ method: "account/updated", params: {} });
+    child.emitLine({ id: sent.id, result: { type: "ragon", username: "ada", role: "admin" } });
+    expect(await pending).toEqual({ id: sent.id, result: { type: "ragon", username: "ada", role: "admin" } });
+    expect(delivered).toEqual([{ method: "account/updated", params: {} }]);
+
+    // Reserved host request ids cannot be forged from the panel.
+    await expect(server.send({ id: `${HOST_ID_PREFIX}1`, method: "thread/list", params: {} })).rejects.toThrow(
+      "reserved",
+    );
+
+    // Unexpected child exit rejects in-flight host requests immediately.
+    const doomed = server.request("account/logout", undefined);
+    child.emitExit(1);
+    await expect(doomed).rejects.toThrow("exited");
+    expect(exits).toEqual([1]);
+
+    server.stop();
+    expect(server.running).toBe(false);
+  });
 });
