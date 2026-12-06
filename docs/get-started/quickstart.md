@@ -1,31 +1,37 @@
 # Quick start
 
-Pick the path that matches what you have. Each one starts from a DGX Spark with Ragon installed, or shows you how to get there.
+Pick the path that matches what you have. 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2 (DGX Spark nodes, plus Linux, macOS and Windows clients).
 
 <div class="grid cards" markdown>
 
--   **[Install Ragon on a DGX Spark](installation.md)**
+-   **[Check your machine](will-it-run.md)**
 
     ---
 
-    Run the release installer, load the model and start your first session.
+    <span class="new-0910">New in 0.9.10</span> Run `fit.sh` or `fit.ps1` (or read [System requirements](system-requirements.md)) to see if your machine is a full node, an entry node or client only.
 
--   **[Code in a terminal](../terminal/overview.md)**
+-   **[Install Ragon on a node](installation.md)**
 
     ---
 
-    `cd` into a repository and run `ragon`.
+    Run the release installer on a DGX Spark today, or on an Apple silicon Mac, Windows 11 AMD Ryzen AI Max or Linux AMD Ryzen AI Max node (<span class="new-0910">New in 0.9.10</span>).
+
+-   **[Code in a terminal or VS Code](../terminal/overview.md)**
+
+    ---
+
+    `cd` into a repository and run `ragon`, or open the [VS Code extension](../ide.md) (<span class="new-0910">New in 0.9.10</span>).
 
 -   **[Use a browser or a window](../apps/overview.md)**
 
     ---
 
-    Ask and Work with `ragon web` or the desktop app, or ask from your phone.
+    Ask, Work and Admin (<span class="new-0910">New in 0.9.10</span>) with `ragon web` or `ragon-app`, or ask from your phone.
 
--   **[Use the DGX Spark from your laptop](../nodes/connect.md)**
+-   **[Connect from another computer](../nodes/connect.md)**
 
     ---
 
-    Install the client on Linux, a Mac or Windows and let it find the node.
+    Install the client on Linux, a Mac or Windows 11 and let it find your node on the network.
 
 </div>

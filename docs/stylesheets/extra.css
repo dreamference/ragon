@@ -249,3 +249,18 @@
   font-size: 0.8rem;
   color: var(--md-default-fg-color--light);
 }
+
+/* Visible pill badge for pages and sections describing features that arrive in 0.9.10. */
+.md-typeset .new-0910 {
+  display: inline-block;
+  vertical-align: baseline;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-weight: bold;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: var(--color-accent-ink);
+  background: var(--tint);
+  border: 1px solid var(--color-accent-ink);
+  border-radius: 999px;
+}
