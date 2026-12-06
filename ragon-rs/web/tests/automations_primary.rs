@@ -908,6 +908,44 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         .0,
         StatusCode::UNAUTHORIZED
     );
+    // Primary-local P5 `automation_update` mutations with `sk-ragon-bk1` succeed on unscoped local routes.
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "POST",
+                "/api/automations",
+                "sk-ragon-bk1",
+                Some(standalone_create("bridge-local", &repo, None)),
+            )
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req(
+                "PATCH",
+                "/api/automations/bridge-local",
+                "sk-ragon-bk1",
+                Some(json!({ "prompt": "updated after phone YES" })),
+            )
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call_router(
+            &primary,
+            bearer_req("DELETE", "/api/automations/bridge-local", "sk-ragon-bk1", None)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
 
     // Cross-account isolation: pairing bound to account `8` is invisible & forbidden to account `7`.
     save_owner_pairing(
