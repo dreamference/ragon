@@ -16,7 +16,7 @@ from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
 from dreamference.forge.forge_phone import ForgePhone
 from dreamference.forge.forge_settings import ForgeSettings
-from dreamference.hardware.support_bundle import SupportBundle
+from dreamference.hardware.support_bundle import MAX_FILE_BYTES, SupportBundle
 from dreamference.hardware.support_bundle_error import SupportBundleError
 from dreamference.node.node_identity import NodeIdentity
 
@@ -42,12 +42,33 @@ PLANTED_SECRETS: Final[tuple[str, ...]] = (
     "SampleTomlApiKey9988776655",
     "SampleBotTokenLiteral99887766",
     "SamplePassphraseLiteral998877",
+    "SampleTomlAuthTableValue998877",
     "SampleUrlPass998877",
     "SampleQueryToken998877",
     "SampleForgeMirrorSecret998877",
     "SamplePrivateRsaBodyLine9988776655",
     "SampleOpenSshBodyLine9988776655",
+    "SampleAdminKeyHashVerifier99887766554433221100",
+    "SampleCamelAccessToken99887766",
+    "SampleCamelClientSecret99887766",
+    "SampleCamelRefreshToken99887766",
+    "SampleCamelKeyHash99887766",
+    "SampleCamelSessionToken99887766",
+    "SampleSessionPairSecret99887766",
+    "SampleSidPairSecret99887766",
+    "SamplePwPairSecret99887766",
+    "SampleNestedJsonTokenVal99887766",
+    "SampleNestedJsonListVal99887766",
+    "SampleEscapedJsonKeyVal99887766",
+    "SampleBackslashJsonKeyVal99887766",
+    "SampleYamlSecretsListOne99887766",
+    "SampleYamlSecretsListTwo99887766",
+    "SampleTelegramBotPathTok99887766",
+    "SampleMidCutSecretHead99887766",
+    "SampleMidCutSecretTail99887766",
+    "SampleMidCutPemFragment99887766",
 )
+OVERSIZED_TAIL_SENTINEL: Final[str] = "OVERSIZED_LOG_TAIL_SENTINEL_OK"
 
 
 class FakeSystemd:
@@ -86,13 +107,18 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
     )
     (cfg_dir / "config.toml").write_text(
         'model_alias = "qwen3.8-27b-nvfp4-dflash2"\n'
+        "session_count = 4\n"
+        "sessions_in_use = 2\n"
         'api_key = "SampleTomlApiKey9988776655"\n'
         'bot_token = "SampleBotTokenLiteral99887766"\n'
-        'passphrase = "SamplePassphraseLiteral998877"\n',
+        'passphrase = "SamplePassphraseLiteral998877"\n'
+        "\n[auth]\n"
+        'provider_id = "SampleTomlAuthTableValue998877"\n',
         encoding="utf-8",
     )
 
-    state_logs = home / ".local" / "state" / "dreamference" / "logs"
+    state_root = home / ".local" / "state" / "dreamference"
+    state_logs = state_root / "logs"
     state_logs.mkdir(parents=True, exist_ok=True)
     sentinel_line = "DIAGNOSTIC_LOG_SENTINEL_MARKER_OK"
     (state_logs / "server.log").write_text(
@@ -109,6 +135,22 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         "Cookie: session=SampleCookieSecret9988776655\n"
         "X-API-Key: SampleHeaderApiKey9988776655\n"
         "url=https://sample_user:SampleUrlPass998877@forge.example/repo?access_token=SampleQueryToken998877\n"
+        "tg=https://api.telegram.org/bot123456789:SampleTelegramBotPathTok99887766/getUpdates\n"
+        'camel_json={"accessToken":"SampleCamelAccessToken99887766",'
+        '"keyHash":"SampleCamelKeyHash99887766",'
+        '"sessionToken":"SampleCamelSessionToken99887766"}\n'
+        "clientSecret=SampleCamelClientSecret99887766\n"
+        "refreshToken: SampleCamelRefreshToken99887766\n"
+        "session=SampleSessionPairSecret99887766\n"
+        "sid=SampleSidPairSecret99887766\n"
+        "pw=SamplePwPairSecret99887766\n"
+        'nested={"token": {"value": "SampleNestedJsonTokenVal99887766", '
+        '"items": ["SampleNestedJsonListVal99887766"]}}\n'
+        'escaped={"access\\u0054oken": "SampleEscapedJsonKeyVal99887766", '
+        '"api\\_key": "SampleBackslashJsonKeyVal99887766"}\n'
+        "secrets:\n"
+        "  - SampleYamlSecretsListOne99887766\n"
+        '  - "SampleYamlSecretsListTwo99887766"\n'
         "raw_forge=SampleForgeMirrorSecret998877\n"
         "-----BEGIN RSA PRIVATE KEY-----\n"
         "SamplePrivateRsaBodyLine9988776655\n"
@@ -118,8 +160,22 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
         "-----END OPENSSH PRIVATE KEY-----\n",
         encoding="utf-8",
     )
+    _write_oversized_mid_secret_log(state_logs / "oversized.log")
 
     # Prohibited files that must never enter the archive at all.
+    (state_root / "admin-keys.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "k-1",
+                    "username": "ana",
+                    "keyHash": "SampleAdminKeyHashVerifier99887766554433221100",
+                }
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     ssh_dir = home / ".ssh"
     ssh_dir.mkdir(parents=True, exist_ok=True)
     (ssh_dir / "id_ed25519").write_text("UNTOUCHED_SSH_KEY_FILE\n", encoding="utf-8")
@@ -144,6 +200,26 @@ def _seed_node_with_planted_secrets(home: Path, monkeypatch: pytest.MonkeyPatch)
     return sentinel_line
 
 
+def _write_oversized_mid_secret_log(path: Path) -> None:
+    """Create a >256 KiB log where the 256 KiB tail cut lands right inside a secret token."""
+    cut_head = b"auth=sk-ragon-SampleMidCutSecretHead99887766_"
+    cut_tail = b"SampleMidCutSecretTail99887766\n"
+    orphan_pem = b"SampleMidCutPemFragment99887766\n-----END RSA PRIVATE KEY-----\n"
+    filler_line = b"2026-12-06T01:00:01Z INFO routine_diagnostic_padding_line=ok\n"
+    tail_sentinel = f"2026-12-06T01:00:02Z INFO {OVERSIZED_TAIL_SENTINEL}\n".encode()
+    tail_body = cut_tail + orphan_pem + filler_line * 64 + tail_sentinel
+    assert len(tail_body) < MAX_FILE_BYTES
+    pad_needed = MAX_FILE_BYTES - len(tail_body)
+    tail_bytes = (
+        cut_tail + orphan_pem + (b"x" * (pad_needed - 1) + b"\n") + filler_line * 64 + tail_sentinel
+    )
+    assert len(tail_bytes) == MAX_FILE_BYTES
+    prefix = b"2026-12-06T00:59:59Z INFO head_before_cut\n" + cut_head
+    full_payload = prefix + tail_bytes
+    assert len(full_payload) > MAX_FILE_BYTES
+    path.write_bytes(full_payload)
+
+
 def _assert_archive_scrubbed_and_anonymous(
     archive_path: Path, bundle_meta: dict[str, object], sentinel_line: str
 ) -> None:
@@ -158,7 +234,14 @@ def _assert_archive_scrubbed_and_anonymous(
         assert "host-checks.json" in names
         assert "config/config.toml" in names
         assert "logs/state/logs/server.log" in names
-        for forbidden_file in ("id_ed25519", "server.key", "accounts.db", "auth.json"):
+        assert "logs/state/logs/oversized.log" in names
+        for forbidden_file in (
+            "id_ed25519",
+            "server.key",
+            "accounts.db",
+            "auth.json",
+            "admin-keys.json",
+        ):
             assert not any(forbidden_file in name for name in names)
 
         combined_members: list[str] = []
@@ -176,6 +259,9 @@ def _assert_archive_scrubbed_and_anonymous(
 
     joined_archive = "\n".join(combined_members)
     assert sentinel_line in joined_archive
+    assert OVERSIZED_TAIL_SENTINEL in joined_archive
+    assert "session_count = 4" in joined_archive
+    assert "sessions_in_use = 2" in joined_archive
     for forbidden_marker in (
         "UNTOUCHED_SSH_KEY_FILE",
         "UNTOUCHED_TLS_KEY_FILE",
@@ -234,6 +320,7 @@ def test_t37_planted_secrets_absent_and_bundle_offered_as_download_only(
     assert "data" not in bundle_meta
     assert "dataBase64" not in bundle_meta
     assert status_reply["record"]["result"]["fields"]["downloadOnly"] is True
+    assert status_reply["record"]["result"]["fields"]["redactedCount"] > 0
 
     serialized_surfaces = [
         json.dumps(started),
@@ -370,16 +457,123 @@ def test_t37_fail_closed_on_wrong_node_unowned_job_and_redaction_failure(
     assert failed_dl.get("refused") == "failed"
 
 
-def test_t37_verify_clean_rejects_surviving_secret_shapes() -> None:
-    """Direct unit checks on `SupportBundle.verify_clean` and `redact_text`."""
+def _build_single_member_archive(path: Path, member_name: str, content: str) -> None:
+    encoded = content.encode("utf-8")
+    with tarfile.open(path, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+        info = tarfile.TarInfo(name=member_name)
+        info.size = len(encoded)
+        info.mode = 0o600
+        info.uid = 0
+        info.gid = 0
+        info.uname = ""
+        info.gname = ""
+        info.mtime = 0
+        archive.addfile(info, io.BytesIO(encoded))
+
+
+def test_t37_verify_clean_rejects_surviving_secret_shapes(tmp_path: Path) -> None:
+    """Direct unit checks on `SupportBundle.verify_clean`, `verify_archive`, and `redact_text`."""
+    unredacted_cases = (
+        "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+        "orphanFragment\n-----END RSA PRIVATE KEY-----",
+        "Bearer survivor: sk-ragon-SurvivorToken987654321",
+        '{"accessToken": "UnredactedCamelAccessToken"}',
+        '{"keyHash": "UnredactedAdminKeyHashVerifier"}',
+        "clientSecret=UnredactedCamelClientSecret",
+        "refreshToken: UnredactedCamelRefreshToken",
+        "session=UnredactedSessionCookieVal",
+        "pw=UnredactedShortPwVal",
+        '{"token": {"value": "UnredactedNestedTokenVal"}}',
+        '{"access\\u0054oken": "UnredactedEscapedKeyVal"}',
+        "secrets:\n  - UnredactedYamlListItem\n",
+        '[auth]\nprovider_val = "UnredactedTomlAuthVal"\n',
+        "https://api.telegram.org/bot123456789:UnredactedTelegramBotTok/getUpdates",
+    )
+    for idx, unredacted in enumerate(unredacted_cases):
+        with pytest.raises(SupportBundleError):
+            SupportBundle.verify_clean(unredacted)
+        bad_archive = tmp_path / f"unredacted-{idx}.tar.gz"
+        _build_single_member_archive(bad_archive, "logs/state/sample.log", unredacted)
+        with pytest.raises(SupportBundleError):
+            SupportBundle.verify_archive(bad_archive)
+
+    denied_member_archive = tmp_path / "admin-keys-member.tar.gz"
+    _build_single_member_archive(
+        denied_member_archive, "logs/state/admin-keys.json", '{"username": "ana"}\n'
+    )
     with pytest.raises(SupportBundleError):
-        SupportBundle.verify_clean("-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----")
+        SupportBundle.verify_archive(denied_member_archive)
+
+    oversized_member_archive = tmp_path / "oversized-member.tar.gz"
+    _build_single_member_archive(
+        oversized_member_archive,
+        "logs/state/oversized.log",
+        "safe_line\n" * ((MAX_FILE_BYTES // 10) + 16),
+    )
     with pytest.raises(SupportBundleError):
-        SupportBundle.verify_clean("Bearer survivor: sk-ragon-SurvivorToken987654321")
-    scrubbed, count = SupportBundle.redact_text(
+        SupportBundle.verify_archive(oversized_member_archive)
+
+    raw_sample = (
         'password_hash = "$argon2id$v=19$m=65536$abc$def"\n'
         'client_secret: "SampleClientSecret12345"\n'
+        'camel = {"accessToken": "SampleDirectAccessTok", "session_count": 7}\n'
+        "clientSecret=SampleDirectClientSecret\n"
+        "refreshToken: SampleDirectRefreshTok\n"
+        "session=SampleDirectSessionVal\n"
+        "pw=SampleDirectPwVal\n"
+        'nested = {"token": {"value": "SampleDirectNestedVal"}}\n'
+        'escaped = {"access\\u0054oken": "SampleDirectEscapedVal"}\n'
+        "secrets:\n  - SampleDirectYamlItem\n"
+        "tg = https://api.telegram.org/bot987654:SampleDirectTgTok/getUpdates\n"
+        "\n[auth]\n"
+        'issuer_id = "SampleDirectTomlAuthVal"\n'
     )
-    assert count >= 2
-    assert "SampleClientSecret12345" not in scrubbed
-    assert "$argon2id$" not in scrubbed
+    scrubbed, count = SupportBundle.redact_text(raw_sample)
+    assert count >= 11
+    for secret in (
+        "SampleClientSecret12345",
+        "$argon2id$",
+        "SampleDirectAccessTok",
+        "SampleDirectClientSecret",
+        "SampleDirectRefreshTok",
+        "SampleDirectSessionVal",
+        "SampleDirectPwVal",
+        "SampleDirectNestedVal",
+        "SampleDirectEscapedVal",
+        "SampleDirectYamlItem",
+        "SampleDirectTgTok",
+        "SampleDirectTomlAuthVal",
+    ):
+        assert secret not in scrubbed
+    assert '"session_count": 7' in scrubbed
+    SupportBundle.verify_clean(scrubbed)
+
+
+def test_t37_secret_key_name_camel_escaped_and_safe_counts() -> None:
+    """`secret_key_name` matches camelCase, escaped keys, and session/sid/pw while sparing counts."""
+    for secret_name in (
+        "keyHash",
+        "accessToken",
+        "clientSecret",
+        "refreshToken",
+        "sessionToken",
+        "APIKey",
+        "session",
+        "sid",
+        "pw",
+        r"access\u0054oken",
+        r"client\_secret",
+        "--access-token",
+    ):
+        assert SupportBundle.secret_key_name(secret_name) is True
+    for safe_name in (
+        "session_count",
+        "sessionCount",
+        "sessions_in_use",
+        "redactedCount",
+        "entryCount",
+        "nodeId",
+        "username",
+        "model_alias",
+    ):
+        assert SupportBundle.secret_key_name(safe_name) is False
