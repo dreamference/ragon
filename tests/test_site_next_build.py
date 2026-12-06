@@ -188,7 +188,7 @@ def test_size_budget_names_the_page_and_its_size(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     (tmp_path / "assets").mkdir()
-    (tmp_path / "assets" / "big.bin").write_bytes(b"x" * (201 * 1024))
+    (tmp_path / "assets" / "big.bin").write_bytes(b"x" * (221 * 1024))
     _page_with_reference(monkeypatch, "/assets/big.bin")
     with pytest.raises(ValueError) as info:
         BUILDER.build_next(tmp_path)
@@ -196,7 +196,7 @@ def test_size_budget_names_the_page_and_its_size(
     first = f"next/{CODES[0]}/index.html"
     assert first in message, message
     assert re.search(rf"{first} with its assets is \d{{6,}} bytes", message), message
-    assert "KB" in message and "250" in message, message
+    assert "KB" in message and "270" in message, message
     assert not (tmp_path / "next" / CODES[0] / "index.html").exists()
 
 
@@ -212,7 +212,7 @@ def test_size_budget_is_checked_before_any_page_is_written(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     (tmp_path / "assets").mkdir()
-    (tmp_path / "assets" / "big.bin").write_bytes(b"x" * (201 * 1024))
+    (tmp_path / "assets" / "big.bin").write_bytes(b"x" * (221 * 1024))
     _page_with_reference(monkeypatch, "/assets/big.bin")
     with pytest.raises(ValueError, match="over the"):
         BUILDER.build_next(tmp_path)
