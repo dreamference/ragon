@@ -619,3 +619,58 @@ fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thr
     *stop.lock().unwrap() = true;
     let _ = ws_thread.join();
 }
+
+#[test]
+fn host_machine_heartbeat_skips_with_no_live_app_server_when_the_socket_is_absent_or_stale() {
+    use std::os::unix::net::UnixListener;
+
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-nosock".to_string()),
+            kind: AutomationKind::Heartbeat,
+            name: "hb".to_string(),
+            prompt: "Check thread.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-ok".to_string()),
+            destination: Some("thread".to_string()),
+            extra: Default::default(),
+        },
+        1_796_000_000_000,
+    )
+    .unwrap();
+
+    // Absent socket.
+    let absent = dir.path().join("absent.sock");
+    let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(absent));
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("no live app-server")
+    );
+    assert!(!machine.thread_mid_turn("thr-ok"));
+
+    // Stale socket: the file exists, nobody listens.
+    let stale = dir.path().join("stale.sock");
+    drop(UnixListener::bind(&stale).unwrap());
+    assert!(stale.exists());
+    let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(stale));
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("no live app-server")
+    );
+}

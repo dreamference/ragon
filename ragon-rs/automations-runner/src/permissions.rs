@@ -10,6 +10,8 @@ use serde_json::Value;
 /// Why a run is skipped at `/airgapped on` with full access (Q12).
 pub const SKIP_FULL_ACCESS_AIRGAPPED: &str = "full access is off at /airgapped on";
 /// Why a run is skipped when requirements switch automations off (row 2 of §1).
+/// A heartbeat runs only on a shared, reachable app-server; a private one cannot see a live turn.
+pub const SKIP_NO_LIVE_APP_SERVER: &str = "no live app-server";
 pub const SKIP_FEATURE_OFF: &str = "automations are off by requirements";
 
 /// What `configRequirements/read` says that matters to a run.

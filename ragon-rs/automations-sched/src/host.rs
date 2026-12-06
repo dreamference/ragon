@@ -14,7 +14,7 @@ use ragon_automations::{
 };
 use serde_json::{Value, json};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
+use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_NO_LIVE_APP_SERVER};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -556,7 +556,9 @@ impl HostMachine {
                     None
                 }
             }
-            None => None,
+            // No shared app-server answers: the mid-turn state of the thread cannot be seen, and a
+            // private server would race on the rollout another process may be writing.
+            None => Some(REASON_NO_LIVE_APP_SERVER.to_string()),
         }
     }
 }
