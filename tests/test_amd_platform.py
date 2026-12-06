@@ -84,6 +84,15 @@ def test_only_strix_cuts_the_recipe_from_the_gpu_memory(monkeypatch):
     assert platform_ragon_plan(10, 32768, 196608, PLATFORM_STRIX_HALO_LINUX) == (3, 9996, 159808)
 
 
+def test_the_strix_recipe_starts_without_the_vision_tower_the_hip_build_lacks(monkeypatch):
+    monkeypatch.setattr(gpu_platform, "strix_usable_gpu_gb", lambda: 68.7)
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_STRIX_HALO_LINUX)
+    cut = VLLMServerManager.with_platform_plan({"engine": "ragon", "sessions": 10, "vision": True})
+    assert cut["vision"] is False and cut["sessions"] == 3
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
+    assert VLLMServerManager.with_platform_plan({"engine": "ragon", "vision": True}) is None
+
+
 def test_the_gpu_memory_is_the_reserved_carve_out_never_the_gtt(tmp_path, monkeypatch):
     dev = tmp_path / "card1" / "device"
     dev.mkdir(parents=True)
@@ -187,6 +196,66 @@ def test_start_on_strix_refuses_below_one_session(monkeypatch, capsys):
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
     assert "sessions" not in calls
     assert "Not enough GPU memory for one ragon-serve session" in capsys.readouterr().out
+
+
+def _start_on_strix_with_host(monkeypatch, plan_extra, available_gb):
+    """A Strix start whose engine plans the production layout (46.2 GB) with `available_gb` of host RAM."""
+    from dreamference.hardware.hardware_telemetry import HardwareTelemetry
+
+    mgr, calls = _start_on_strix(monkeypatch, 68.7)
+    monkeypatch.setattr(
+        mgr,
+        "ragon_serve_plan",
+        lambda *a, **k: {
+            "sessions": a[2]["sessions"],
+            "batch": a[2]["batch"],
+            "max_context": 160064,
+            "planned_bytes": 46_200_000_000,
+            **plan_extra,
+        },
+    )
+    monkeypatch.setattr(
+        "dreamference.hardware.hardware_manager.HardwareManager.detect_gb10_hardware",
+        classmethod(
+            lambda cls: HardwareTelemetry(
+                is_gb10=False,
+                gpu_name="AMD Radeon 8060S",
+                driver_version="0",
+                arch="x86_64",
+                total_unified_memory_gb=65.5,
+                available_memory_gb=available_gb,
+                used_memory_gb=65.5 - available_gb,
+                vram_gb=68.7,
+            )
+        ),
+    )
+    return mgr, calls
+
+
+def test_a_strix_start_counts_only_the_host_part_of_the_plan_against_host_ram(monkeypatch, capsys):
+    # A 128 GB Strix Halo after host setup: 51.4 GB available. The engine's plan lives in the carve-out
+    # (host_planned_bytes 0), so host RAM needs the reserve, the load peak and the forge only.
+    mgr, calls = _start_on_strix_with_host(monkeypatch, {"host_planned_bytes": 0}, 51.4)
+    with pytest.raises(TypeError):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
+    assert calls["sessions"] == 3
+    assert "Not enough memory" not in capsys.readouterr().out
+
+
+def test_a_plan_without_a_host_part_is_all_host_memory_as_on_the_gb10(monkeypatch, capsys):
+    mgr, calls = _start_on_strix_with_host(monkeypatch, {}, 51.4)
+    with pytest.raises(SystemExit):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
+    assert "Not enough memory to start ragon-serve" in capsys.readouterr().out
+
+
+def test_a_strix_start_still_refuses_when_host_ram_cannot_keep_the_reserve(monkeypatch, capsys):
+    mgr, _ = _start_on_strix_with_host(monkeypatch, {"host_planned_bytes": 0}, 15.0)
+    with pytest.raises(SystemExit):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
+    out = capsys.readouterr().out
+    assert "Not enough memory to start ragon-serve" in out
+    assert "46.20 GB of it in the GPU's carve-out, not host memory" in out
 
 
 def test_the_strix_compatibility_check_uses_the_measured_gpu_memory(monkeypatch, strix):

@@ -1197,7 +1197,7 @@ def _pass_all_host_checks(monkeypatch):
         "_sysctl_int",
         staticmethod(
             lambda name: {
-                "vm.min_free_kbytes": vsm.MIN_FREE_KBYTES,
+                "vm.min_free_kbytes": vsm.MAX_MIN_FREE_KBYTES,
                 "vm.watermark_scale_factor": vsm.WATERMARK_SCALE_FACTOR,
             }[name]
         ),
