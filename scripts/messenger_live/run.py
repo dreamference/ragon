@@ -221,7 +221,10 @@ def link_signal(qr: Path, minutes: float) -> int:
 
 
 def pair_sender(
-    scratch: bridge.ScratchBridge, suite: telegram_suite.TelegramSuite, user_id: int
+    scratch: bridge.ScratchBridge,
+    suite: telegram_suite.TelegramSuite,
+    user_id: int,
+    username: str | None = None,
 ) -> None:
     """Pairs the test account to a node user when the bridge holds no binding for it.
 
@@ -229,7 +232,7 @@ def pair_sender(
         telegram_account.NeedsOwner: A prerequisite of the pairing is missing; the message is the
             owner's one step, and the run reports Telegram as blocked, not as a bridge failure.
     """
-    if pairing.is_bound(scratch.codex_home, "telegram", user_id):
+    if pairing.is_bound(scratch.codex_home, "telegram", user_id, username):
         return
     started = time.monotonic()
 
@@ -249,6 +252,7 @@ def pair_sender(
             "telegram",
             lambda code: suite.driver.send_text(code),
             confirmed,
+            has_service_key=bool(scratch.service_key),
         )
     except pairing.Unpairable as err:
         raise telegram_account.NeedsOwner(str(err)) from err
@@ -270,14 +274,26 @@ def run_telegram(
             for pid in others:
                 os.kill(pid, signal.SIGTERM)
             time.sleep(3)
-        scratch.prepare(int(me["id"]))
+        sender_id = int(me["id"])
+        scratch.prepare(sender_id)
+        try:
+            test_user = pairing.prepare_home(
+                bridge.RAGON,
+                scratch.codex_home,
+                scratch.env,
+                "telegram",
+                sender_id,
+                has_service_key=bool(scratch.service_key),
+            )
+        except pairing.Unpairable as err:
+            raise telegram_account.NeedsOwner(str(err)) from err
         username = scratch.start()
         chat = telegram_account.BotChat(client, username)
         suite = telegram_suite.TelegramSuite(
             client, chat.chat_id, chat.bot_user_id, scratch.sessions(), cache, run
         )
         try:
-            pair_sender(scratch, suite, int(me["id"]))
+            pair_sender(scratch, suite, sender_id, test_user)
             suite.run_all()
         finally:
             if debug is not None:

@@ -41,11 +41,12 @@ night_repos = ["~/night-repo"]
 
 
 def scratch_env(home: Path) -> dict[str, str]:
-    """The environment of every process of the scratch bridge."""
+    """The environment of the scratch home's user processes (`ragon web`, `ragon login`, `ragon pair`)."""
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("XDG_", "DBUS_", "CODEX_", "DREAMFERENCE_"))
+        if not key.startswith(("XDG_", "DBUS_", "CODEX_", "DREAMFERENCE_", "RAGON_"))
+        and key not in pairing.API_KEY_VARS
     }
     run = home.parent / "run"
     env.update(
@@ -123,12 +124,17 @@ class ScratchBridge:
         """
         self.home = private_dir(cache_dir() / "home")
         self.codex_home = self.home / ".ragon"
+        self.service_key = pairing.service_key()
         self.env = scratch_env(self.home)
-        if key := pairing.service_key():
-            self.env["RAGON_API_KEY"] = key  # the bridge redeems pairing codes with it
         self.log = log
         self.token = (config_dir() / "telegram-test-bot-token").read_text().strip()
         self.processes: list[subprocess.Popen[bytes]] = []
+
+    def bridge_env(self) -> dict[str, str]:
+        """The environment of `ragon chat serve`: `self.env` plus the node's service key for redeeming codes."""
+        if not self.service_key:
+            return dict(self.env)
+        return {**self.env, "RAGON_API_KEY": self.service_key}
 
     def prepare(self, user_id: int) -> None:
         """Writes the scratch home's config, pairing and Night Shift checkout (idempotent)."""
@@ -171,11 +177,13 @@ class ScratchBridge:
             subprocess.run([*git, "add", "README.md"], check=True, env=self.env)
             subprocess.run([*git, "commit", "-q", "-m", "scratch"], check=True, env=self.env)
 
-    def _spawn(self, args: list[str], tag: str) -> subprocess.Popen[bytes]:
+    def _spawn(
+        self, args: list[str], tag: str, env: dict[str, str] | None = None
+    ) -> subprocess.Popen[bytes]:
         process = subprocess.Popen(
             args,
             cwd=self.home,
-            env=self.env,
+            env=self.env if env is None else env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -219,13 +227,13 @@ class ScratchBridge:
             raise RuntimeError(
                 f"another bridge answers as the test bot (pid {', '.join(map(str, others))}); stop it first"
             )
-        self._spawn([str(RAGON), "web", "serve", "--port", str(WEB_PORT)], "web")
+        self._spawn([str(RAGON), "web", "serve", "--port", str(WEB_PORT)], "web", self.env)
         deadline = time.monotonic() + timeout
         while not self.web_answers():
             if time.monotonic() > deadline or self.processes[0].poll() is not None:
                 raise RuntimeError("the scratch ragon web did not come up")
             time.sleep(1)
-        self._spawn([str(RAGON), "chat", "serve"], "bridge")
+        self._spawn([str(RAGON), "chat", "serve"], "bridge", self.bridge_env())
         while (username := answering_as(self.log.read_text(errors="replace"))) is None:
             if time.monotonic() > deadline or self.processes[-1].poll() is not None:
                 raise RuntimeError("the scratch bridge did not reach Telegram")

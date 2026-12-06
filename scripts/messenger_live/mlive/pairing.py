@@ -26,6 +26,11 @@ from .paths import config_dir
 CODE_PATTERN: Final = re.compile(r"Pairing code for \w+: ([A-Za-z0-9]{6})\b")
 CONFIRMATION: Final = "Paired to"
 KEY_PREFIX: Final = "sk-ragon-"
+API_KEY_VARS: Final = ("RAGON_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY")
+SERVED_ACCOUNT_FILE: Final = "served-account.json"
+NOT_SIGNED_IN: Final = "Not signed in"
+USING_API_KEY: Final = "Using API key"
+SIGNED_IN_AS: Final = "Signed in as "
 COMMAND_TIMEOUT_S: Final = 120
 CONFIRM_TIMEOUT_S: Final = 60.0
 
@@ -82,34 +87,100 @@ def service_key(home: Path | None = None) -> str | None:
     return key if key.startswith(KEY_PREFIX) else None
 
 
-def is_bound(codex_home: Path, kind: str, identity: int) -> bool:
-    """Whether the bridge's `bindings.json` holds a binding for the chat identity."""
+def user_env(env: dict[str, str]) -> dict[str, str]:
+    """`env` without API-key overrides, so `ragon login` and `ragon pair` act on `auth.json`."""
+    return {key: value for key, value in env.items() if key not in API_KEY_VARS}
+
+
+def has_served_account(codex_home: Path) -> bool:
+    """Whether `ragon web` can resolve the account `codex_home` serves (`served-account.json` or `auth.json`)."""
+    for candidate in (codex_home / "web" / SERVED_ACCOUNT_FILE, codex_home / "auth.json"):
+        try:
+            document = json.loads(candidate.read_text())
+        except (OSError, ValueError):
+            continue
+        if candidate.name == SERVED_ACCOUNT_FILE:
+            user_id = document.get("user_id") if isinstance(document, dict) else None
+            if user_id not in (None, ""):
+                return True
+            continue
+        active = document.get("active") if isinstance(document, dict) else None
+        entries = document.get("entries") if isinstance(document, dict) else None
+        entry = (
+            entries.get(active) if isinstance(active, str) and isinstance(entries, dict) else None
+        )
+        tokens = entry.get("tokens") if isinstance(entry, dict) else None
+        account_id = tokens.get("account_id") if isinstance(tokens, dict) else None
+        if isinstance(account_id, str) and account_id:
+            return True
+    return False
+
+
+def bound_user(codex_home: Path, kind: str, identity: int) -> str | None:
+    """The node user name `bindings.json` records for the chat identity, or None."""
     try:
         document = json.loads((codex_home / "chat" / "bindings.json").read_text())
     except (OSError, ValueError):
+        return None
+    bindings = document.get("bindings") if isinstance(document, dict) else None
+    entry = bindings.get(f"{kind}:{identity}") if isinstance(bindings, dict) else None
+    user = entry.get("username") if isinstance(entry, dict) else None
+    key = entry.get("key") if isinstance(entry, dict) else None
+    if isinstance(user, str) and user and isinstance(key, str) and key:
+        return user
+    return None
+
+
+def is_bound(codex_home: Path, kind: str, identity: int, username: str | None = None) -> bool:
+    """Whether the bridge's `bindings.json` holds a binding for the chat identity (to `username`, when named)."""
+    found = bound_user(codex_home, kind, identity)
+    return found is not None and (username is None or found == username)
+
+
+def unbind(codex_home: Path, kind: str, identity: int) -> bool:
+    """Drops an identity's entry from `bindings.json` (mode 0600) so the bot accepts a fresh code."""
+    target = codex_home / "chat" / "bindings.json"
+    try:
+        document = json.loads(target.read_text())
+    except (OSError, ValueError):
         return False
     bindings = document.get("bindings") if isinstance(document, dict) else None
-    return isinstance(bindings, dict) and f"{kind}:{identity}" in bindings
+    if not isinstance(bindings, dict) or bindings.pop(f"{kind}:{identity}", None) is None:
+        return False
+    part = target.with_suffix(".part")
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write(json.dumps(document, indent=2) + "\n")
+    part.replace(target)
+    return True
 
 
-def signed_in(ragon: Path, env: dict[str, str]) -> bool:
-    """Whether the scratch home has a session (`ragon login status` exits 0)."""
+def signed_in(ragon: Path, env: dict[str, str], username: str | None = None) -> bool:
+    """Whether the scratch home has an active user session (`auth.json` + `ragon login status`)."""
+    clean = user_env(env)
+    if (codex_home := clean.get("CODEX_HOME")) and not has_served_account(Path(codex_home)):
+        return False
     done = subprocess.run(
         [str(ragon), "login", "status"],
-        env=env,
+        env=clean,
         capture_output=True,
         text=True,
         timeout=COMMAND_TIMEOUT_S,
         check=False,
     )
-    return done.returncode == 0 and "Not signed in" not in done.stdout + done.stderr
+    output = done.stdout + done.stderr
+    if done.returncode != 0 or NOT_SIGNED_IN in output or USING_API_KEY in output:
+        return False
+    if username is not None and SIGNED_IN_AS in done.stdout:
+        return f"{SIGNED_IN_AS}{username} (" in done.stdout
+    return True
 
 
 def sign_in(ragon: Path, env: dict[str, str], user: str, password: str) -> None:
     """Signs the test user in to the scratch home (`ragon login --username U --password-stdin`)."""
     done = subprocess.run(
         [str(ragon), "login", "--username", user, "--password-stdin"],
-        env=env,
+        env=user_env(env),
         input=password + "\n",
         capture_output=True,
         text=True,
@@ -126,7 +197,7 @@ def request_code(ragon: Path, env: dict[str, str], kind: str) -> str:
     """Asks the node for a pairing code (`ragon pair <kind>`) and returns it."""
     done = subprocess.run(
         [str(ragon), "pair", kind],
-        env=env,
+        env=user_env(env),
         capture_output=True,
         text=True,
         timeout=COMMAND_TIMEOUT_S,
@@ -139,33 +210,77 @@ def request_code(ragon: Path, env: dict[str, str], kind: str) -> str:
     return found.group(1)
 
 
+def prepare_home(
+    ragon: Path,
+    codex_home: Path,
+    env: dict[str, str],
+    kind: str,
+    identity: int,
+    *,
+    has_service_key: bool = True,
+) -> str | None:
+    """Signs the scratch home in before `ragon web` starts, and drops any binding to another user.
+
+    Args:
+        ragon: The tested build's `ragon`.
+        codex_home: The scratch `CODEX_HOME`.
+        env: The scratch home's user environment.
+        kind: The chat kind (`telegram`).
+        identity: The sender's numeric chat user id.
+        has_service_key: Whether the node's service key is available for the bridge.
+
+    Returns:
+        The test user's name when `messenger-live-login` is present, else None.
+
+    Raises:
+        Unpairable: A prerequisite is missing, or sign-in failed.
+    """
+    if not has_service_key:
+        raise Unpairable(NO_SERVICE_KEY)
+    login = credentials()
+    username = login[0] if login is not None else None
+    clean = user_env(env)
+    if not signed_in(ragon, clean, username):
+        if login is None:
+            raise Unpairable(OWNER_STEP)
+        sign_in(ragon, clean, *login)
+    if username is not None and not is_bound(codex_home, kind, identity, username):
+        unbind(codex_home, kind, identity)
+    return username
+
+
 def pair(
     ragon: Path,
     env: dict[str, str],
     kind: str,
     send: Callable[[str], None],
     confirmed: Callable[[float], bool],
+    *,
+    has_service_key: bool | None = None,
 ) -> None:
     """Pairs the sender: sign in if needed, get a code, send it, wait for "Paired to".
 
     Args:
         ragon: The tested build's `ragon`.
-        env: The scratch home's environment, with the node's service key.
+        env: The scratch home's environment.
         kind: The chat kind (`telegram`).
         send: Sends a text from the test account into the bot's chat.
         confirmed: Waits up to the given seconds for the bot's confirmation; True when it came.
+        has_service_key: Whether the bridge has the node's service key; defaults to `RAGON_API_KEY` in `env`.
 
     Raises:
         Unpairable: A prerequisite is missing (the message says what), or the bot did not confirm.
     """
-    if not env.get("RAGON_API_KEY"):
+    if not (bool(env.get("RAGON_API_KEY")) if has_service_key is None else has_service_key):
         raise Unpairable(NO_SERVICE_KEY)
-    if not signed_in(ragon, env):
-        login = credentials()
+    login = credentials()
+    username = login[0] if login is not None else None
+    clean = user_env(env)
+    if not signed_in(ragon, clean, username):
         if login is None:
             raise Unpairable(OWNER_STEP)
-        sign_in(ragon, env, *login)
-    code = request_code(ragon, env, kind)
+        sign_in(ragon, clean, *login)
+    code = request_code(ragon, clean, kind)
     send(code)
     if not confirmed(CONFIRM_TIMEOUT_S):
         raise Unpairable(
