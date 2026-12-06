@@ -1,0 +1,102 @@
+{
+  "box": "puffin-studio-1",
+  "chip": "M5 Max",
+  "candidate_sha": "DRAFT-fixture",
+  "splash_version": "1.7.4",
+  "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
+  "draft": true,
+  "source": "fixture built from rel10-gpu-gates-2 numbers of 2026-12-06; replaced by the row 25 re-measure",
+  "rows": [
+    {
+      "row": "S3",
+      "label": "Read a 2K-token prompt",
+      "unit": "tok/s",
+      "ours": 732,
+      "splash_default": 1280,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "12-01 gate-3c row",
+      "chip": "M5 Max"
+    },
+    {
+      "row": "S4",
+      "label": "First token after a 2K prompt",
+      "unit": "s",
+      "ours": 2.82,
+      "splash_default": 1.6,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "12-01 gate-3c row",
+      "chip": "M5 Max"
+    },
+    {
+      "row": "S6",
+      "label": "Read a 100K-token prompt",
+      "unit": "tok/s",
+      "ours": 680,
+      "splash_default": 885,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "12-01 gate-3c row",
+      "chip": "M5 Max"
+    },
+    {
+      "row": "S8",
+      "label": "Write a short answer",
+      "unit": "tok/s",
+      "ours": 77.7,
+      "splash_default": 153.5,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "gates MAC CRITICAL PATH, shipped fp8",
+      "chip": "M5 Max"
+    },
+    {
+      "row": "S8s",
+      "label": "Write a short answer, sampled (server default temperature)",
+      "unit": "tok/s",
+      "ours": null,
+      "splash_default": null,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "sampled",
+      "reps": 3,
+      "source": "slot: row 45",
+      "chip": "M5 Max"
+    },
+    {
+      "row": "S13",
+      "label": "Four short streams, total write",
+      "unit": "tok/s",
+      "ours": 60.5,
+      "splash_default": 365,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "gates MAC CRITICAL PATH, shipped default",
+      "chip": "M5 Max"
+    },
+    {
+      "row": "S13t",
+      "label": "Four short streams, first token",
+      "unit": "s",
+      "ours": null,
+      "splash_default": 0.46,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "ours pending 3-rep",
+      "chip": "M5 Max"
+    }
+  ]
+}

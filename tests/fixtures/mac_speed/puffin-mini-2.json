@@ -1,0 +1,102 @@
+{
+  "box": "puffin-mini-2",
+  "chip": "M5 Pro",
+  "candidate_sha": "DRAFT-fixture",
+  "splash_version": "1.7.4",
+  "splash_model": "unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M",
+  "draft": true,
+  "source": "fixture built from rel10-gpu-gates-2 numbers of 2026-12-06; replaced by the row 25 re-measure",
+  "rows": [
+    {
+      "row": "S3",
+      "label": "Read a 2K-token prompt",
+      "unit": "tok/s",
+      "ours": 460.6,
+      "splash_default": 685.9,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "ours line 63eded8; rival derived from the 0.95x bar",
+      "chip": "M5 Pro"
+    },
+    {
+      "row": "S4",
+      "label": "First token after a 2K prompt",
+      "unit": "s",
+      "ours": 4.477,
+      "splash_default": 3.0,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "ours line 63eded8; rival derived from the bar",
+      "chip": "M5 Pro"
+    },
+    {
+      "row": "S6",
+      "label": "Read a 100K-token prompt",
+      "unit": "tok/s",
+      "ours": null,
+      "splash_default": null,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "not measured on M5 Pro yet",
+      "chip": "M5 Pro"
+    },
+    {
+      "row": "S8",
+      "label": "Write a short answer",
+      "unit": "tok/s",
+      "ours": 63.9,
+      "splash_default": 88.9,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "gates MAC CRITICAL PATH",
+      "chip": "M5 Pro"
+    },
+    {
+      "row": "S8s",
+      "label": "Write a short answer, sampled (server default temperature)",
+      "unit": "tok/s",
+      "ours": null,
+      "splash_default": null,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "sampled",
+      "reps": 3,
+      "source": "slot: row 45",
+      "chip": "M5 Pro"
+    },
+    {
+      "row": "S13",
+      "label": "Four short streams, total write",
+      "unit": "tok/s",
+      "ours": null,
+      "splash_default": 205.9,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "ours default arm pending",
+      "chip": "M5 Pro"
+    },
+    {
+      "row": "S13t",
+      "label": "Four short streams, first token",
+      "unit": "s",
+      "ours": null,
+      "splash_default": 0.653,
+      "splash_matched": null,
+      "llama": null,
+      "mode": "greedy",
+      "reps": 3,
+      "source": "ours pending",
+      "chip": "M5 Pro"
+    }
+  ]
+}

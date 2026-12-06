@@ -1,0 +1,174 @@
+{
+  "series": [
+    {
+      "id": "mac-m5-pro",
+      "chip": "M5 Pro",
+      "release": "0.9.10",
+      "draft": true,
+      "candidate_sha": "DRAFT-fixture",
+      "rival": "Splash 1.7.4",
+      "method": "Median of 3 repetitions; greedy rows send temperature 0.",
+      "columns": [
+        "ragon-serve",
+        "Splash (default)"
+      ],
+      "rows": [
+        {
+          "label": "S3 Read a 2K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            460.6,
+            685.9
+          ],
+          "comparison": "slower by 33 %"
+        },
+        {
+          "label": "S4 First token after a 2K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            4.477,
+            3.0
+          ],
+          "comparison": "slower by 33 %"
+        },
+        {
+          "label": "S6 Read a 100K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            null,
+            null
+          ],
+          "comparison": "pending"
+        },
+        {
+          "label": "S8 Write a short answer",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            63.9,
+            88.9
+          ],
+          "comparison": "slower by 28 %"
+        },
+        {
+          "label": "S8s Write a short answer, sampled (server default temperature)",
+          "unit": "tok/s",
+          "mode": "sampled",
+          "values": [
+            null,
+            null
+          ],
+          "comparison": "pending"
+        },
+        {
+          "label": "S13 Four short streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            null,
+            205.9
+          ],
+          "comparison": "pending"
+        },
+        {
+          "label": "S13t Four short streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            null,
+            0.653
+          ],
+          "comparison": "pending"
+        }
+      ]
+    },
+    {
+      "id": "mac-m5-max",
+      "chip": "M5 Max",
+      "release": "0.9.10",
+      "draft": true,
+      "candidate_sha": "DRAFT-fixture",
+      "rival": "Splash 1.7.4",
+      "method": "Median of 3 repetitions; greedy rows send temperature 0.",
+      "columns": [
+        "ragon-serve",
+        "Splash (default)"
+      ],
+      "rows": [
+        {
+          "label": "S3 Read a 2K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            732,
+            1280
+          ],
+          "comparison": "slower by 43 %"
+        },
+        {
+          "label": "S4 First token after a 2K prompt",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            2.82,
+            1.6
+          ],
+          "comparison": "slower by 43 %"
+        },
+        {
+          "label": "S6 Read a 100K-token prompt",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            680,
+            885
+          ],
+          "comparison": "slower by 23 %"
+        },
+        {
+          "label": "S8 Write a short answer",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            77.7,
+            153.5
+          ],
+          "comparison": "slower by 49 %"
+        },
+        {
+          "label": "S8s Write a short answer, sampled (server default temperature)",
+          "unit": "tok/s",
+          "mode": "sampled",
+          "values": [
+            null,
+            null
+          ],
+          "comparison": "pending"
+        },
+        {
+          "label": "S13 Four short streams, total write",
+          "unit": "tok/s",
+          "mode": "greedy",
+          "values": [
+            60.5,
+            365
+          ],
+          "comparison": "slower by 83 %"
+        },
+        {
+          "label": "S13t Four short streams, first token",
+          "unit": "s",
+          "mode": "greedy",
+          "values": [
+            null,
+            0.46
+          ],
+          "comparison": "pending"
+        }
+      ]
+    }
+  ]
+}

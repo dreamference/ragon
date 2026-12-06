@@ -14,15 +14,18 @@ See [how to install a node](installation.md#install-node).
 
 ## Run the model on more machines
 
+| Platform | Hardware |
+| --- | --- |
+| macOS | Apple silicon (M5 Max, M5 Pro) in a Mac mini, Mac Studio or MacBook Pro: [Mac node](../nodes/mac.md) |
+
 **Coming in 0.9.10**
 
 | Platform | Hardware |
 | --- | --- |
-| macOS | Apple silicon in a Mac mini, Mac Studio or MacBook Pro |
 | Windows 11 | AMD Ryzen AI Max |
 | Linux | AMD Ryzen AI Max |
 
-These nodes will support **64 GB or more of unified or shared memory**. The full tier needs
+Mac and Linux nodes support **64 GB or more of unified or shared memory**. The full tier needs
 **128 GB**. Support for **32 GB** is coming later.
 
 The Linux AMD node has its own setup guide, including the firmware memory setting it needs: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).

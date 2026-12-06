@@ -18,6 +18,8 @@
 /docs/get-started/system-requirements.md        @dreamference/docs
 /docs/get-started/will-it-run.md                @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
+/docs/nodes/mac.md                             @dreamference/docs
+/docs/speed-mac.json                            @dreamference/docs
 /docs/dev/amd-linux-node.md                      @dreamference/docs
 /docs/javascripts/copy-markdown.js              @dreamference/docs
 /docs/javascripts/navigation.js                 @dreamference/docs
@@ -115,6 +117,10 @@
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
+/scripts/mac_speed_table.py                    @dreamference/release
+/specs/DREAMFERENCE_MAC_NOTES_0.9.10.md          @dreamference/release
+/tests/test_mac_speed_table.py                 @dreamference/release
+/tests/fixtures/mac_speed/                     @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release

@@ -4,7 +4,7 @@
 
 ### Is a DGX Spark needed? {#do-i-need-a-gb10}
 
-A DGX Spark or a compatible machine, to run the model (Mac and Windows nodes: Coming in 0.9.10). Your other computers use it as clients: Linux (Intel/AMD or Arm) and macOS (Apple silicon or Intel), set up by the same install command. A Windows 11 client is available as an unsigned preview and needs Smart App Control off. See [Installation](../get-started/installation.md#6-optional-your-laptop-as-a-client).
+A DGX Spark or a compatible machine, to run the model (a Mac with an M5 Max or M5 Pro chip and 64 GB or more can be a node, see [Mac node](../nodes/mac.md); a Windows node is coming in 0.9.10). Your other computers use it as clients: Linux (Intel/AMD or Arm) and macOS (Apple silicon or Intel), set up by the same install command. A Windows 11 client is available as an unsigned preview and needs Smart App Control off. See [Installation](../get-started/installation.md#6-optional-your-laptop-as-a-client).
 
 ### What is needed besides the machine? {#what-do-i-need-besides-the-machine}
 

@@ -67,10 +67,28 @@ What happens next:
 1. The installer installs the client and the desktop app for you alone, with no administrator rights. (`-NoApp` leaves the desktop app out.)
 2. Then run this in a project: `cd ~/project && ragon`
 
-### Windows and Mac nodes: Coming in 0.9.10 {#install-coming}
+### The node: Apple silicon Mac {#install-mac-node}
 
-Coming in 0.9.10: serving the model from a Mac or a Windows machine. Today, install the client on
-that system and point it at a node on a DGX Spark.
+A Mac with an Apple M5 Max or M5 Pro chip and 64 GB or more of unified memory can be a node, like a DGX Spark. The
+model server runs on the Mac's GPU. Read [Mac node](../nodes/mac.md) first: it has the measured speeds against
+Splash, the fastest competing Mac server we measured, row by row.
+
+``` { .bash .install-cmd }
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
+```
+
+<!-- {{TBD release job: confirm the Mac node install command and the model download size before 0.9.10 ships}} -->
+
+What happens next:
+
+1. The installer may ask for your sudo password once, before anything is downloaded.
+2. It downloads the model and starts serving it.
+3. Then run this in a project: `cd ~/project && ragon`
+
+### Windows node: Coming in 0.9.10 {#install-coming}
+
+Coming in 0.9.10: serving the model from a Windows machine. Today, install the client on
+that system and point it at a node on a DGX Spark or a Mac.
 
 A Linux node on an AMD Ryzen AI Max is also coming in 0.9.10. Read its setup guide first, including the
 graphics memory setting the machine needs: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
@@ -84,7 +102,7 @@ The steps below install from a checkout, which is what you want for changing Rag
   Pro Max with GB10, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node. Mac and Windows nodes: Coming in 0.9.10.
+  cannot be a Ragon node. A Mac with an M5 Max or M5 Pro chip and 64 GB or more can be a node ([Mac node](../nodes/mac.md)); a Windows node is coming in 0.9.10.
 - **Docker with the NVIDIA Container Toolkit.** The model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
   with bubblewrap and Avahi, among what to install.
@@ -225,7 +243,7 @@ out). On Windows 11, the same in PowerShell (a preview; Smart App Control must b
 irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
 ```
 
-A Mac is never installed as a node. `ragon` finds the DGX Spark on the network by itself and asks before
+On a Mac this installs the client; to make the Mac a node, use [the node install above](#install-mac-node). `ragon` finds the DGX Spark on the network by itself and asks before
 it uses a node it has not used before; `ragon node list` shows what it found. To name one yourself:
 `RAGON_NODE=<host> ragon`.
 
