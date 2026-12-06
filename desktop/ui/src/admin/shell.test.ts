@@ -61,6 +61,19 @@ describe("T15 shared renderer", () => {
           expect(html).toContain("Show command");
           continue;
         }
+        if (area === "settings") {
+          expect(html).toContain("Enable Developer area");
+          continue;
+        }
+        if (area === "developer") {
+          expect(html).toContain("This node offers no actions in this area.");
+          const enabledHtml = render(
+            h(AdminPage, { area, node, session: admin, transport, openJob: noop, developerEnabled: true }),
+          );
+          expect(enabledHtml).toContain(`<h2>Developer · ${node.name}</h2>`);
+          expect(enabledHtml).toContain("Show command");
+          continue;
+        }
         const entries = transport.catalogue(node.id).filter(action => action.area === area);
         for (const action of area === "energy" ? [] : entries) {
           expect(html).toContain(action.label);
@@ -302,5 +315,32 @@ describe("A52 Forge mount in AdminPage", () => {
       area: "forge", node: withoutForge.nodes[0], session: admin, transport: withoutForge, openJob: noop,
     }));
     expect(fallback).toContain("This node offers no actions in this area.");
+  });
+});
+
+describe("A55 Developer mount in AdminShell", () => {
+  it("keeps Developer hidden until switched on in Settings and hides both on nodes lacking source", () => {
+    const mixed = mockPrimary({ developer: { member: { hasSource: false } } });
+    const offHtml = render(h(AdminLayout, { session: admin, modes: null, transport: mixed, phone: false }));
+    expect(offHtml).not.toContain(">Developer</button>");
+
+    const primaryOn = render(
+      h(AdminLayout, { session: admin, modes: null, transport: mixed, phone: false, initialDeveloper: true }),
+    );
+    expect(primaryOn).toContain(">Developer</button>");
+
+    const memberOn = render(
+      h(AdminLayout, {
+        session: admin,
+        modes: null,
+        transport: mixed,
+        phone: false,
+        initialNode: "member",
+        initialDeveloper: true,
+        initialArea: "developer",
+      }),
+    );
+    expect(memberOn).not.toContain(">Developer</button>");
+    expect(memberOn).toContain("Dashboard on Member");
   });
 });

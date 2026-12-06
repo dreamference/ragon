@@ -1,0 +1,215 @@
+import { createElement as h } from "react";
+import { renderToStaticMarkup as render } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { AdminLayout, AdminPage } from "../../AdminShell";
+import { connectAdmin } from "../../production";
+import { mockPrimary, type Session } from "../../transport";
+import {
+  allowsDeveloperAction,
+  developerActions,
+  parseInstancesInput,
+  parseSourceCapability,
+  validateDeveloperInputs,
+} from "./developer";
+import { DeveloperPage, DeveloperSettings } from "./DeveloperPage";
+
+const admin: Session = {
+  reachable: true,
+  accounts: true,
+  local: false,
+  signedIn: true,
+  user: "ana",
+  role: "admin",
+  apiKey: false,
+};
+const noop = () => {};
+
+describe("A55 Developer area, Settings switch, and source-capability gate", () => {
+  it("parses source capability fail-closed and scopes codex vs desktop actions", () => {
+    expect(parseSourceCapability(null)).toBeNull();
+    expect(parseSourceCapability({})).toBeNull();
+    expect(parseSourceCapability({ hasSource: true, sources: "spoofed" })).toBeNull();
+    expect(parseSourceCapability({ sources: { codex: true, desktop: "bad" } })).toBeNull();
+
+    const codexOnly = parseSourceCapability({ hasSource: false, sources: { codex: true, desktop: false } });
+    expect(codexOnly).toEqual({ hasSource: true, codex: true, desktop: false });
+    expect(allowsDeveloperAction("codex.build", codexOnly)).toBe(true);
+    expect(allowsDeveloperAction("audit.egress", codexOnly)).toBe(true);
+    expect(allowsDeveloperAction("swe-bench.run", codexOnly)).toBe(true);
+    expect(allowsDeveloperAction("desktop.build", codexOnly)).toBe(false);
+
+    const desktopOnly = parseSourceCapability({ sources: { codex: false, desktop: true } });
+    expect(allowsDeveloperAction("desktop.build", desktopOnly)).toBe(true);
+    expect(allowsDeveloperAction("codex.build", desktopOnly)).toBe(false);
+    expect(allowsDeveloperAction("swe-bench.status", null)).toBe(false);
+  });
+
+  it("keeps the Developer area off by default and hides Settings switch, nav, and actions without source or when unknown", () => {
+    const withSource = mockPrimary();
+    const defaultShell = render(h(AdminLayout, { session: admin, modes: null, transport: withSource, phone: false }));
+    expect(defaultShell).not.toContain(">Developer</button>");
+
+    const enabledShell = render(
+      h(AdminLayout, { session: admin, modes: null, transport: withSource, phone: false, initialDeveloper: true }),
+    );
+    expect(enabledShell).toContain(">Developer</button>");
+
+    const sourceless = mockPrimary({
+      developer: { primary: { hasSource: false }, member: { hasSource: null } },
+    });
+    for (const target of ["primary", "member"]) {
+      const shell = render(
+        h(AdminLayout, {
+          session: admin,
+          modes: null,
+          transport: sourceless,
+          phone: false,
+          initialNode: target,
+          initialDeveloper: true,
+          initialArea: "developer",
+        }),
+      );
+      expect(shell).not.toContain(">Developer</button>");
+      expect(shell).toContain(`Dashboard on ${target === "primary" ? "Primary" : "Member"}`);
+
+      const settingsHtml = render(
+        h(AdminPage, {
+          area: "settings",
+          node: sourceless.nodes.find(item => item.id === target)!,
+          session: admin,
+          transport: sourceless,
+          openJob: noop,
+          developerEnabled: true,
+        }),
+      );
+      expect(settingsHtml).not.toContain("Enable Developer area");
+      expect(settingsHtml).toContain("This node offers no actions in this area.");
+
+      const devHtml = render(
+        h(AdminPage, {
+          area: "developer",
+          node: sourceless.nodes.find(item => item.id === target)!,
+          session: admin,
+          transport: sourceless,
+          openJob: noop,
+          developerEnabled: true,
+        }),
+      );
+      expect(devHtml).toContain("This node offers no actions in this area.");
+      expect(sourceless.catalogue(target).filter(action => action.area === "developer")).toEqual([]);
+    }
+  });
+
+  it("renders Settings switch and Developer sections on source-capable installs and enforces backend refusals", async () => {
+    const transport = mockPrimary({
+      developer: { member: { hasSource: false } },
+    });
+    const settingsOff = render(
+      h(DeveloperSettings, { node: transport.nodes[0], enabled: false, onChange: noop }),
+    );
+    expect(settingsOff).toContain("Enable Developer area");
+    expect(settingsOff).toContain("Developer area is off.");
+    expect(settingsOff).not.toContain("checked=\"\"");
+
+    const devPage = render(
+      h(DeveloperPage, { node: transport.nodes[0], session: admin, transport, openJob: noop, openArea: noop }),
+    );
+    expect(devPage).toContain("Egress audit");
+    expect(devPage).toContain("Builds from source");
+    expect(devPage).toContain("Codex tests");
+    expect(devPage).toContain("SWE-bench");
+    expect(devPage).toContain("Open Jobs page");
+    for (const action of developerActions) {
+      expect(devPage).toContain(action.label);
+    }
+
+    await expect(transport.run({ node: "member", action: "codex.build", inputs: {} })).rejects.toThrow();
+    const jobReply = await transport.run({ node: "primary", action: "audit.egress", inputs: { surface: "web" } });
+    expect("job" in jobReply && typeof jobReply.job === "string").toBe(true);
+    expect(transport.jobs("primary")).toHaveLength(1);
+  });
+
+  it("validates SWE-bench oneOf/atMostOne rules and gates production catalogue per node after dashboard.summary", async () => {
+    expect(parseInstancesInput("astropy__astropy-12907, django__django-11099")).toEqual({
+      items: ["astropy__astropy-12907", "django__django-11099"],
+    });
+    expect("error" in parseInstancesInput("not-an-instance")).toBe(true);
+    expect(validateDeveloperInputs("swe-bench.pin-images", { new: false })).toBeTruthy();
+    expect(validateDeveloperInputs("swe-bench.pin-images", { accept: ["img1"], new: true })).toBeTruthy();
+    expect(validateDeveloperInputs("swe-bench.pin-images", { new: true })).toBeNull();
+    expect(validateDeveloperInputs("swe-bench.run", { instances: ["a__b-1"], subset: "slice.txt" })).toBeTruthy();
+
+    const PRIMARY = "11111111-1111-4111-8111-111111111111";
+    const MEMBER = "22222222-2222-4222-8222-222222222222";
+    const prod = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") {
+        return {
+          status: 200,
+          body: {
+            primary: PRIMARY,
+            nodes: [
+              { id: PRIMARY, name: "Primary", state: "online" },
+              { id: MEMBER, name: "Member", state: "online" },
+            ],
+          },
+        };
+      }
+      if (message.type === "admin/catalogue") {
+        return {
+          status: 200,
+          body: {
+            actions: {
+              "dashboard.summary": { risk: "read" },
+              "audit.egress": { risk: "read", long: true },
+              "codex.build": { risk: "change", long: true },
+              "desktop.build": { risk: "change", long: true },
+              "codex.test": { risk: "change", long: true },
+              "swe-bench.status": { risk: "read" },
+            },
+          },
+        };
+      }
+      if (message.type === "admin/run" && message.action === "dashboard.summary") {
+        const sources = message.node === PRIMARY
+          ? { codex: true, desktop: false }
+          : { codex: false, desktop: false };
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            risk: "read",
+            result: { ok: true, fields: { nodeId: message.node, hasSource: sources.codex, sources } },
+          },
+        };
+      }
+      if (message.type === "admin/run" && message.node === MEMBER) {
+        return { status: 403, body: { ok: false, refused: "no_source", error: "No source" } };
+      }
+      throw new Error(`unexpected ${JSON.stringify(message)}`);
+    }, true);
+
+    // Unknown before probing -> hidden on both nodes.
+    expect(prod.sourceCapability!(PRIMARY)).toBeNull();
+    expect(prod.catalogue(PRIMARY).filter(item => item.area === "developer")).toEqual([]);
+
+    expect(await prod.probeSourceCapability!(PRIMARY)).toEqual({
+      hasSource: true,
+      codex: true,
+      desktop: false,
+    });
+    expect(prod.catalogue(PRIMARY).filter(item => item.area === "developer").map(item => item.id)).toEqual([
+      "audit.egress",
+      "codex.build",
+      "codex.test",
+      "swe-bench.status",
+    ]);
+
+    expect(await prod.probeSourceCapability!(MEMBER)).toEqual({
+      hasSource: false,
+      codex: false,
+      desktop: false,
+    });
+    expect(prod.catalogue(MEMBER).filter(item => item.area === "developer")).toEqual([]);
+    await expect(prod.run({ node: MEMBER, action: "codex.build", inputs: {} })).rejects.toThrow();
+  });
+});

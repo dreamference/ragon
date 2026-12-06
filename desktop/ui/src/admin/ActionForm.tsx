@@ -142,7 +142,7 @@ export function ActionForm({ action, node, session, transport, openJob }: {
       <button disabled={busy || greyed}>{action.label}</button>
     </form>
     <details><summary>{en.command}</summary><code>{action.command(Object.fromEntries(
-      Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : typeof value === "object" ? "<file>" : value])
+      Object.entries(inputs).map(([key, value]) => [key, String(action.inputs[key].kind).startsWith("secret") ? "<secret>" : Array.isArray(value) ? value : typeof value === "object" ? "<file>" : value])
     ))}</code></details>
     {summary && <p role="status">{summary}</p>}
     {pending && <Confirmation action={action} inputs={pending.inputs} node={node} accounts={session.accounts} stepUp={required}

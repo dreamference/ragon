@@ -3,6 +3,15 @@ import { en, type Area } from "./english";
 import { helpEn } from "./help/helpText";
 import { mockAudit, type AuditQuery } from "./pages/audit/auditSource";
 import { forgeText } from "./pages/forge/english";
+import {
+  allowsDeveloperAction,
+  developerActions,
+  isDeveloperActionId,
+  LONG_DEVELOPER_ACTIONS,
+  NETWORK_DEVELOPER_ACTIONS,
+  registerDeveloperHelp,
+  type SourceCapability,
+} from "./pages/developer/developer";
 import { mockLabs, type LabsSource } from "./pages/labs/labsSource";
 
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
@@ -31,8 +40,14 @@ export async function webSession(): Promise<Session | null> {
     role: profile.role, user: profile.username };
 }
 
-export type Inputs = Record<string, string | boolean | number | File>;
-export interface NodeInfo { id: string; name: string; state: "online" | "offline" | "unknown" }
+export type Inputs = Record<string, string | boolean | number | File | string[]>;
+export interface NodeInfo {
+  id: string;
+  name: string;
+  state: "online" | "offline" | "unknown";
+  hasSource?: boolean;
+  sources?: { codex: boolean; desktop: boolean };
+}
 export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
   inputs: Record<string, { label: string; kind: string | string[] }>;
@@ -62,6 +77,9 @@ export interface AdminTransport {
   cancel(id: string): void;
   /** Reads the selected node's structured catalogue fields. */
   read(node: string, action: string, args: Record<string, string | number | boolean>): Promise<unknown>;
+  sourceCapability?(node: string): SourceCapability | null;
+  watchSourceCapability?(listener: () => void): () => void;
+  probeSourceCapability?(node: string): Promise<SourceCapability | null>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -81,6 +99,7 @@ helpEn.actionHelp["forge.status"] ??= forgeText.statusHelp;
 helpEn.actionHelp["forge.storage"] ??= forgeText.storageHelp;
 helpEn.actionHelp["forge.on"] ??= forgeText.onHelp;
 helpEn.actionHelp["forge.off"] ??= forgeText.offHelp;
+registerDeveloperHelp(helpEn);
 
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
@@ -116,6 +135,7 @@ const actions: Action[] = [
     effect: forgeText.turnOnEffect, command: () => "ragon-admin forge on" },
   { id: "forge.off", area: "forge", label: forgeText.turnOff, risk: "risky", inputs: {},
     effect: forgeText.turnOffEffect, command: () => "ragon-admin forge off" },
+  ...developerActions,
 ];
 
 const sampleSeries = (seed: number) => Array.from({ length: 12 }, (_, idx) => ({
@@ -143,18 +163,50 @@ export interface MockForgeNode {
   platformRefusal?: string;
 }
 
+export interface MockDeveloperNode {
+  hasSource?: boolean | null;
+  codex?: boolean;
+  desktop?: boolean;
+  airgapped?: boolean;
+  platformRefusal?: string;
+  sweRuns?: string[];
+  sweLists?: string[];
+  sweFiles?: string[];
+  sweImages?: string[];
+}
+
 // One in-memory primary per signed-in shell. No IPC, HTTP, storage or process execution.
 // `overlay` stands in for the primary's own arrival-interface check: a risky action then needs step-up too.
 export function mockPrimary(options: {
   overlay?: boolean;
   energy?: Record<string, MockEnergyNode>;
   forge?: Record<string, MockForgeNode>;
+  developer?: Record<string, MockDeveloperNode>;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
   const proofs = new Map<string, string>();
+  const resolveMockSource = (nodeId: string): SourceCapability | null => {
+    const cfg = options.developer?.[nodeId];
+    if (cfg?.hasSource === null) return null;
+    if (cfg?.codex !== undefined || cfg?.desktop !== undefined) {
+      const codex = cfg.codex ?? (cfg.hasSource !== false);
+      const desktop = cfg.desktop ?? (cfg.hasSource !== false);
+      return { hasSource: codex || desktop, codex, desktop };
+    }
+    if (typeof cfg?.hasSource === "boolean") {
+      return { hasSource: cfg.hasSource, codex: cfg.hasSource, desktop: cfg.hasSource };
+    }
+    return { hasSource: true, codex: true, desktop: true };
+  };
+  const makeNode = (id: string, name: string): NodeInfo => {
+    const cap = resolveMockSource(id);
+    return cap
+      ? { id, name, state: "online", hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } }
+      : { id, name, state: "online" };
+  };
   const nodes: NodeInfo[] = [
-    { id: "primary", name: en.primary, state: "online" }, { id: "member", name: en.member, state: "online" },
+    makeNode("primary", en.primary), makeNode("member", en.member),
   ];
   const tagMap = new Map<string, string[]>([["primary", ["core", "gb10"]], ["member", ["gb10"]]]);
   const energyState = new Map(nodes.map(node => {
@@ -236,10 +288,27 @@ export function mockPrimary(options: {
   };
   return {
     nodes, primary: nodes[0].id, preview: true,
-    catalogue: node => node === nodes[0].id ? actions :
-      actions.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false })),
-    picks: (_node, list) => list === "node.list" ? nodes.map(item => item.id) :
-      list === "node.user.list" ? [en.sampleAccount] : list === "node.user.channels" ? [en.sampleChannel] : [],
+    sourceCapability: node => nodes.some(item => item.id === node) ? resolveMockSource(node) : null,
+    catalogue: node => {
+      const cap = resolveMockSource(node);
+      const scoped = actions.filter(action => allowsDeveloperAction(action.id, cap));
+      return node === nodes[0].id
+        ? scoped
+        : scoped.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false }));
+    },
+    picks: (node, list) => {
+      if (list === "node.list") return nodes.map(item => item.id);
+      if (list === "node.user.list") return [en.sampleAccount];
+      if (list === "node.user.channels") return [en.sampleChannel];
+      const cap = resolveMockSource(node);
+      if (!cap?.codex) return [];
+      const devCfg = options.developer?.[node];
+      if (list === "swe-bench.runs") return devCfg?.sweRuns ?? ["sample-run"];
+      if (list === "swe-bench.lists") return devCfg?.sweLists ?? ["sample-slice.txt"];
+      if (list === "swe-bench.files") return devCfg?.sweFiles ?? ["default", "high-swe"];
+      if (list === "swe-bench.images") return devCfg?.sweImages ?? ["astropy-astropy-12907"];
+      return [];
+    },
     async stepUp(request, proof) {
       if (!proof) throw new Error(en.failed);
       const token = String(++sequence);
@@ -253,6 +322,10 @@ export function mockPrimary(options: {
         const { switch: name, on } = request.inputs;
         if (!source || typeof name !== "string" || typeof on !== "boolean") throw new Error(en.failed);
         return { summary: await source.set(name, on) };
+      }
+      if (isDeveloperActionId(request.action)) {
+        const cap = resolveMockSource(request.node);
+        if (!allowsDeveloperAction(request.action, cap)) throw new Error(en.failed);
       }
       const action = this.catalogue(request.node).find(entry => entry.id === request.action);
       if (!nodes.some(node => node.id === request.node) || !action) throw new Error(en.failed);
@@ -363,6 +436,43 @@ export function mockPrimary(options: {
         jobs.push(job);
         return { summary: en.started, job: job.id };
       }
+      if (isDeveloperActionId(action.id)) {
+        const devCfg = options.developer?.[request.node];
+        if (devCfg?.airgapped && NETWORK_DEVELOPER_ACTIONS.has(action.id)) {
+          throw new Error(en.failed);
+        }
+        if (devCfg?.platformRefusal && action.id !== "desktop.build") {
+          return { ok: false, greyed: true, summary: devCfg.platformRefusal };
+        }
+        if (action.id === "swe-bench.status") {
+          return {
+            ok: true,
+            summary: action.label,
+            fields: {
+              runs: devCfg?.sweRuns ?? ["sample-run"],
+              lists: devCfg?.sweLists ?? ["sample-slice.txt"],
+              files: devCfg?.sweFiles ?? ["default", "high-swe"],
+              images: devCfg?.sweImages ?? ["astropy-astropy-12907"],
+              validatedCount: 12,
+              rejectedCount: 1,
+              smokePassed: true,
+              harnessVersion: "5.0.2",
+            },
+          };
+        }
+        if (LONG_DEVELOPER_ACTIONS.has(action.id)) {
+          const job: Job = {
+            id: String(++sequence),
+            node: request.node,
+            label: action.id,
+            state: "running",
+            log: [`Running ${action.id} on ${request.node}`],
+          };
+          jobs.push(job);
+          return { summary: en.started, job: job.id };
+        }
+        return { ok: true, summary: `${action.label} complete.` };
+      }
       const node = nodes.find(item => item.id === request.node)!;
       return { summary: en.page(en[node.state], node.name) };
     },
@@ -374,9 +484,12 @@ export function mockPrimary(options: {
         const primaryNode = node === nodes[0].id;
         const series = sampleSeries(primaryNode ? 1 : 3);
         const fleetTags = Object.fromEntries(Array.from(tagMap.entries()));
+        const cap = resolveMockSource(node);
+        const devCfg = options.developer?.[node];
         return {
           nodeId: node, up: target.state === "online", version: "0.9.10", platform: "Linux",
-          airgapped: false, model: "qwen3.8-27b-nvfp4-dflash2", serverUp: target.state === "online",
+          ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
+          airgapped: devCfg?.airgapped === true, model: "qwen3.8-27b-nvfp4-dflash2", serverUp: target.state === "online",
           sessions: primaryNode ? 2 : 1,
           memory: { usedGb: primaryNode ? 84 : 76, totalGb: 128, availableGb: primaryNode ? 44 : 52 },
           gpu: { name: "NVIDIA GB10", inUse: true },

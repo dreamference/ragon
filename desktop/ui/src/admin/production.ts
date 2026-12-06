@@ -3,6 +3,14 @@ import { accountsText } from "./pages/accounts/english";
 import { parseNames, parseStatus } from "./pages/backups/backups";
 import { backupsText } from "./pages/backups/english";
 import { forgeText } from "./pages/forge/english";
+import {
+  allowsDeveloperAction,
+  capabilityFromNode,
+  developerActions,
+  isDeveloperActionId,
+  parseSourceCapability,
+  type SourceCapability,
+} from "./pages/developer/developer";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 type ObjectValue = Record<string, unknown>;
@@ -60,7 +68,13 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
     const node = object(raw);
     if (typeof node.id !== "string" || typeof node.name !== "string") throw new Error(en.failed);
     const state = node.state === "offline" || node.state === "online" ? node.state : "unknown";
-    return { id: node.id, name: node.name, state };
+    const cap = parseSourceCapability(node);
+    return {
+      id: node.id,
+      name: node.name,
+      state,
+      ...(cap ? { hasSource: cap.hasSource, sources: { codex: cap.codex, desktop: cap.desktop } } : {}),
+    };
   });
 }
 
@@ -170,6 +184,7 @@ const forgeActions: Action[] = [
 
 function allowsOnce(request: Request): boolean {
   if (
+    isDeveloperActionId(request.action) ||
     request.action.startsWith("backup.") ||
     request.action.startsWith("node.group.") ||
     (request.action.startsWith("forge.") && request.action !== "forge.password")
@@ -192,10 +207,30 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   if (nodes.length === 0) throw new Error(en.failed);
   const primary = nodes.some(node => node.id === inventory.primary) ? String(inventory.primary) : nodes[0].id;
   const actions = object(catalogue.actions);
-  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions].filter(action =>
+  const available = [summary, ...backupActions, ...accountsActions, ...forgeActions, ...developerActions].filter(action =>
     Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk);
   const picks = new Map<string, string[]>();
   const jobs = new Map<string, Job>();
+  const nodeSources = new Map<string, SourceCapability | null>();
+  for (const node of nodes) {
+    const seeded = capabilityFromNode(node);
+    if (seeded) nodeSources.set(node.id, seeded);
+  }
+  const sourceListeners = new Set<() => void>();
+  const sourceInFlight = new Map<string, Promise<SourceCapability | null>>();
+  const recordSource = (node: string, next: SourceCapability | null) => {
+    const prev = nodeSources.get(node);
+    if (
+      prev?.hasSource === next?.hasSource &&
+      prev?.codex === next?.codex &&
+      prev?.desktop === next?.desktop &&
+      nodeSources.has(node)
+    ) {
+      return;
+    }
+    nodeSources.set(node, next);
+    for (const listener of sourceListeners) listener();
+  };
   const known = (node: string) => {
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
@@ -206,13 +241,42 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   };
   const read = async (node: string, action: string, inputs: Record<string, string | number | boolean>) => {
     if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
-    const body = successful(await submit({ node, action, inputs }));
-    if (body.ok !== true) throw new Error(en.failed);
-    return object(body.result).fields;
+    try {
+      const body = successful(await submit({ node, action, inputs }));
+      if (body.ok !== true) throw new Error(en.failed);
+      const fields = object(body.result).fields;
+      if (action === "dashboard.summary") {
+        recordSource(node, parseSourceCapability(fields));
+      }
+      return fields;
+    } catch (error) {
+      if (action === "dashboard.summary" && !nodeSources.has(node)) {
+        recordSource(node, null);
+      }
+      throw error;
+    }
   };
   return {
     nodes, primary,
-    catalogue: () => available,
+    sourceCapability: node => nodeSources.get(node) ?? null,
+    watchSourceCapability(listener) {
+      sourceListeners.add(listener);
+      return () => { sourceListeners.delete(listener); };
+    },
+    async probeSourceCapability(node) {
+      known(node);
+      if (nodeSources.has(node)) return nodeSources.get(node) ?? null;
+      if (!Object.hasOwn(actions, "dashboard.summary")) return null;
+      const existing = sourceInFlight.get(node);
+      if (existing) return existing;
+      const pending = read(node, "dashboard.summary", {})
+        .then(fields => parseSourceCapability(fields))
+        .catch(() => null)
+        .finally(() => { sourceInFlight.delete(node); });
+      sourceInFlight.set(node, pending);
+      return pending;
+    },
+    catalogue: node => available.filter(action => allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);

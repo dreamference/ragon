@@ -146,6 +146,53 @@ describe("the forwarder checks in the main process", () => {
     })).rejects.toBeInstanceOf(AdminRefusal);
     expect(seen).toHaveLength(4);
   });
+
+  it("forwards selected-node Developer actions and swe-bench picks while rejecting invalid surfaces and unlisted runs", async () => {
+    const member = "323e4567-e89b-42d3-a456-426614174222";
+    const seen: AdminRequest[] = [];
+    const forwarder = new AdminForwarder(async () => TARGET, async request => {
+      seen.push(request);
+      if (request.url.includes("/api/admin/pick")) {
+        return { status: 200, body: JSON.stringify({ items: ["nightly-run-1"] }) };
+      }
+      return { status: 200, body: JSON.stringify({ ok: true }) };
+    }, async () => CA);
+
+    await forwarder.forward({ type: "admin/pick", node: member, list: "swe-bench.runs" });
+    for (const [action, inputs] of [
+      ["audit.egress", { surface: "web" }],
+      ["codex.build", { force: true, noAudit: false }],
+      ["desktop.build", {}],
+      ["codex.test", { filter: "admin" }],
+      ["swe-bench.eval", { run: "nightly-run-1", dropTestHunks: false, removeImages: false }],
+    ] as const) {
+      const reply = await forwarder.forward({
+        type: "admin/run",
+        node: member,
+        action,
+        inputs,
+        nonce: NONCE,
+      });
+      expect(reply.status).toBe(200);
+    }
+    expect(seen).toHaveLength(6);
+
+    await expect(forwarder.forward({
+      type: "admin/run",
+      node: member,
+      action: "audit.egress",
+      inputs: { surface: "unlisted" },
+      nonce: NONCE,
+    })).rejects.toBeInstanceOf(AdminRefusal);
+    await expect(forwarder.forward({
+      type: "admin/run",
+      node: member,
+      action: "swe-bench.eval",
+      inputs: { run: "unlisted-run", dropTestHunks: false, removeImages: false },
+      nonce: NONCE,
+    })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(6);
+  });
 });
 
 describe("the session and the trust root", () => {

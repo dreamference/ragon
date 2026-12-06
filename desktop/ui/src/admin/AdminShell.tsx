@@ -1,10 +1,12 @@
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionForm, Dialog } from "./ActionForm";
 import { areas, en, type Area } from "./english";
 import type { AdminTransport, NodeInfo, Session } from "./transport";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
+import { DeveloperPage, DeveloperSettings } from "./pages/developer/DeveloperPage";
+import { nodeSourceCapability } from "./pages/developer/developer";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
 import { BackupsPage } from "./pages/backups/BackupsPage";
 import { EnergyPage } from "./pages/energy/EnergyPage";
@@ -32,13 +34,25 @@ export function ModeSwitch({ view, admin, select, children }: {
   </nav>;
 }
 
-export function AdminPage({ area, node, session, transport, openJob, openArea, phone = false, save = downloadFile }: {
+function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
+  const cap = nodeSourceCapability(transport, node);
+  if (!cap) return "unknown";
+  return `${cap.hasSource ? 1 : 0}:${cap.codex ? 1 : 0}:${cap.desktop ? 1 : 0}`;
+}
+
+export function AdminPage({
+  area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
+  developerEnabled = false, onDeveloperChange,
+}: {
   area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
+  developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
   const actions = transport.catalogue(node.id).filter(action => action.area === area);
   const jobs = transport.jobs(node.id);
   const labs = useMemo(() => transportLabs(transport, node.id), [transport, node.id]);
+  const sourceCap = nodeSourceCapability(transport, node);
+  const nodeHasSource = sourceCap?.hasSource === true;
   return <><h1>{en.page(areas[area], node.name)}</h1>
     {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
     : area === "jobs" ? jobs.length ? jobs.map(job => <button key={job.id} onClick={() => openJob(job.id)}>
@@ -56,32 +70,63 @@ export function AdminPage({ area, node, session, transport, openJob, openArea, p
       ? <ForgePage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>
     : area === "server" ? <ServerPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "labs" ? <LabsPage key={node.id} source={labs} />
+    : area === "settings" ? (nodeHasSource
+      ? <>
+          <DeveloperSettings key={`dev-settings-${node.id}`} node={node} enabled={developerEnabled} onChange={onDeveloperChange ?? (() => {})} />
+          {actions.map(action =>
+            <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}
+        </>
+      : actions.length ? actions.map(action =>
+          <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>)
+    : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
+      ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
+      : <p>{en.unavailable}</p>)
     : actions.length ? actions.map(action =>
       <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />) : <p>{en.unavailable}</p>}
   </>;
 }
 
-export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode }: {
+export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode, initialDeveloper = false }: {
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
-  initialArea?: Area; initialNode?: string;
+  initialArea?: Area; initialNode?: string; initialDeveloper?: boolean;
 }) {
   const [area, setArea] = useState<Area>(initialArea);
   const [target, setTarget] = useState(initialNode ?? transport.primary);
   const [expanded, setExpanded] = useState(false);
   const [jobId, setJobId] = useState<string>();
+  const [developerOn, setDeveloperOn] = useState(initialDeveloper);
   const node = transport.nodes.find(item => item.id === target) ?? transport.nodes[0];
+  const subscribeSources = useMemo(
+    () => transport.watchSourceCapability ?? (() => () => {}),
+    [transport],
+  );
+  const sourceKey = useSyncExternalStore(
+    subscribeSources,
+    () => sourceSnapshotKey(transport, node),
+    () => sourceSnapshotKey(transport, node),
+  );
+  void sourceKey;
+  useEffect(() => {
+    if (node.state === "offline" || nodeSourceCapability(transport, node) !== null) return;
+    void transport.probeSourceCapability?.(node.id);
+  }, [node, transport]);
+  const nodeHasSource = nodeSourceCapability(transport, node)?.hasSource === true;
+  const developerVisible = developerOn && nodeHasSource;
+  const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
+  const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
   const job = transport.jobs(node.id).find(item => item.id === jobId);
   return <div className="admin-shell">
     <aside>{modes}
       {phone && <button className="admin-menu" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{en.menu}</button>}
-      {(!phone || expanded) && <nav aria-label={en.menu}>{(Object.keys(areas) as Area[]).map(id =>
-        <button key={id} aria-current={area === id ? "page" : undefined}
+      {(!phone || expanded) && <nav aria-label={en.menu}>{visibleAreas.map(id =>
+        <button key={id} aria-current={activeArea === id ? "page" : undefined}
           onClick={() => { setArea(id); setExpanded(false); }}>{areas[id]}</button>)}</nav>}
     </aside>
     <main><label>{en.node} <select value={node.id} onChange={event => { setTarget(event.target.value); setJobId(undefined); }}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
-      <AdminPage key={JSON.stringify([area, node.id])} {...{ area, node, session, transport, phone }}
+      <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
+        area={activeArea} developerEnabled={developerOn} onDeveloperChange={setDeveloperOn}
         openJob={setJobId} openArea={(next, nodeId) => {
           if (nodeId && transport.nodes.some(item => item.id === nodeId)) setTarget(nodeId);
           setArea(next);

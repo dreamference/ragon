@@ -1060,3 +1060,359 @@ for (const host of ["web", "electron"]) {
     }
   });
 }
+
+const UNKNOWN_MEMBER = "44444444-4444-4444-8444-444444444444";
+
+function syntheticDeveloperAdmin({ primaryHasSource = true } = {}) {
+  let jobCounter = 0;
+  let airgappedPrimary = false;
+  const calls = [];
+  const jobs = [];
+  const answer = message => {
+    calls.push(message);
+    const ok = body => ({ status: 200, body });
+    switch (message.type) {
+      case "admin/nodes":
+        return ok({
+          primary: PRIMARY,
+          nodes: [
+            { id: PRIMARY, name: "Primary", state: "online" },
+            { id: MEMBER, name: "Member", state: "online" },
+            { id: UNKNOWN_MEMBER, name: "UnknownMember", state: "online" },
+            { id: MAC_MEMBER, name: "MacMember", state: "online" },
+          ],
+        });
+      case "admin/catalogue":
+        return ok({
+          actions: {
+            "dashboard.summary": { risk: "read" },
+            "audit.egress": { risk: "read", long: true },
+            "codex.build": { risk: "change", long: true, network: true },
+            "desktop.build": { risk: "change", long: true, network: true },
+            "codex.test": { risk: "change", long: true },
+            "swe-bench.status": { risk: "read" },
+            "swe-bench.smoke": { risk: "risky", long: true },
+            "swe-bench.setup": { risk: "change", long: true, network: true },
+            "swe-bench.build-images": { risk: "change", long: true, network: true },
+            "swe-bench.run": { risk: "risky", long: true },
+            "swe-bench.eval": { risk: "change", long: true },
+            "swe-bench.report": { risk: "read" },
+            "swe-bench.clean": { risk: "risky", long: true },
+            "swe-bench.pin-images": { risk: "risky" },
+            "swe-bench.shard": { risk: "change" },
+            "swe-bench.merge": { risk: "change" },
+          },
+        });
+      case "admin/pick": {
+        if (message.node === MEMBER || message.node === UNKNOWN_MEMBER || (message.node === PRIMARY && !primaryHasSource)) {
+          return { status: 403, body: { ok: false, refused: "no_source", error: "This node was installed without the source tree." } };
+        }
+        if (message.node === MAC_MEMBER) return ok({ items: [] });
+        const map = {
+          "swe-bench.runs": ["nightly-20261205"],
+          "swe-bench.lists": ["verified-slice.txt"],
+          "swe-bench.files": ["default", "high-swe"],
+          "swe-bench.images": ["astropy-astropy-12907"],
+        };
+        return ok({ items: map[message.list] ?? [] });
+      }
+      case "admin/stepUp":
+        assert.equal(message.action, "swe-bench.clean");
+        assert.equal(message.password, "sample-dev-proof");
+        return ok({ token: `dev-step-up:${message.node}:${message.inputsHash}` });
+      case "admin/run": {
+        assert.match(message.nonce, /^[a-f0-9-]{36}$/);
+        if (message.action === "dashboard.summary") {
+          if (message.node === UNKNOWN_MEMBER) {
+            return ok({ ok: true, risk: "read", result: { ok: true, fields: { nodeId: UNKNOWN_MEMBER, up: true, version: "0.9.9" } } });
+          }
+          const sources = message.node === PRIMARY
+            ? { codex: primaryHasSource, desktop: primaryHasSource }
+            : message.node === MAC_MEMBER
+              ? { codex: true, desktop: true }
+              : { codex: false, desktop: false };
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              fields: {
+                nodeId: message.node,
+                up: true,
+                version: "0.9.10",
+                platform: message.node === MAC_MEMBER ? "macOS" : "Linux",
+                hasSource: sources.codex || sources.desktop,
+                sources,
+                airgapped: message.node === PRIMARY && airgappedPrimary,
+              },
+            },
+          });
+        }
+        const nodeHasSource = (message.node === PRIMARY && primaryHasSource) || message.node === MAC_MEMBER;
+        if (!nodeHasSource) {
+          return {
+            status: 403,
+            body: { ok: false, refused: "no_source", error: "This node was installed without the source tree." },
+          };
+        }
+        if (message.node === MAC_MEMBER && message.action !== "desktop.build") {
+          return ok({
+            ok: false,
+            result: {
+              ok: false,
+              greyed: true,
+              reason: "This node runs macOS; this action needs Linux for now.",
+            },
+          });
+        }
+        if (message.node === PRIMARY && airgappedPrimary && ["codex.build", "desktop.build", "swe-bench.setup", "swe-bench.build-images"].includes(message.action)) {
+          return ok({
+            ok: false,
+            result: { ok: false, refused: "airgapped", summary: "This node is air-gapped." },
+          });
+        }
+        if (message.action === "swe-bench.status") {
+          return ok({
+            ok: true,
+            risk: "read",
+            result: {
+              ok: true,
+              summary: "SWE-bench ready",
+              fields: {
+                runs: ["nightly-20261205"],
+                lists: ["verified-slice.txt"],
+                files: ["default", "high-swe"],
+                images: ["astropy-astropy-12907"],
+                validatedCount: 39,
+                rejectedCount: 2,
+                smokePassed: true,
+                harnessVersion: "5.0.2",
+              },
+            },
+          });
+        }
+        if (message.action === "swe-bench.clean" && message.inputs.images === true && !message.stepUp) {
+          return { status: 428, body: { stepUp: "required", risk: "danger" } };
+        }
+        const jobId = String(++jobCounter).padStart(16, "0");
+        jobs.push({ id: jobId, node: message.node, action: message.action });
+        return { status: 202, body: { ok: true, job: jobId, risk: "change" } };
+      }
+      default:
+        throw new Error(`Unexpected admin message ${message.type}`);
+    }
+  };
+  return {
+    answer,
+    calls,
+    jobs,
+    setAirgappedPrimary(next) { airgappedPrimary = next; },
+  };
+}
+
+for (const host of ["web", "electron"]) {
+  test(`T15 Developer switch, source gate, ineligible member switch, and A19/A4 jobs in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticDeveloperAdmin({ primaryHasSource: true });
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerDeveloperAdmin", fixture.answer);
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(host => {
+        window.ragonWindowType = host;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (host === "web" && message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+            return;
+          }
+          if (message.type === "account/state") {
+            return {
+              reachable: true, accounts: true, signedIn: true, user: "ana",
+              role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+            };
+          }
+          if (host === "electron" && message.type.startsWith("admin/")) return window.answerDeveloperAdmin(message);
+          throw new Error(`Unexpected host message ${message.type}`);
+        } };
+      }, host);
+
+      await page.goto(`${origin}/`);
+      const button = name => page.getByRole("button", { name, exact: true });
+      const nav = page.getByRole("navigation", { name: "Areas" });
+      const dialog = page.getByRole("dialog");
+      const target = page.getByLabel("Target node");
+
+      await button("Admin").click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+
+      // RQ-26.1: Developer area is off by default in navigation even when Primary has source.
+      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+
+      // Settings on Primary offers the Developer switch (unchecked by default); enabling reveals Developer.
+      await nav.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Settings on Primary" }).waitFor();
+      const devSwitch = page.getByLabel("Enable Developer area");
+      assert.equal(await devSwitch.isChecked(), false);
+      await devSwitch.check();
+      await page.getByText("Developer area is shown in the navigation menu.").waitFor();
+      await nav.getByRole("button", { name: "Developer", exact: true }).click();
+
+      // RQ-26.2: Developer holds egress audit, builds from source, Codex tests, and SWE-bench; logs use Jobs.
+      await page.getByRole("heading", { name: "Developer on Primary", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Egress audit", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Builds from source", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Codex tests", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "SWE-bench", exact: true }).waitFor();
+      await page.getByText("swebench 5.0.2").waitFor();
+      await page.getByText("39 validated · 2 rejected").waitFor();
+
+      // Run egress audit -> starts A19/A4 job and opens job drawer; Open Jobs page lists the job.
+      await page.getByLabel("Surface").selectOption("web");
+      await button("Run egress audit").click();
+      await dialog.getByRole("heading", { name: "audit.egress on Primary" }).waitFor();
+      await button("Close").click();
+      await button("Open Jobs page").click();
+      await page.getByRole("heading", { name: "Jobs on Primary" }).waitFor();
+      await page.getByRole("button", { name: "audit.egress · Running" }).waitFor();
+
+      // Return to Developer: swe-bench.clean with images raises risk to danger and requires password step-up.
+      await nav.getByRole("button", { name: "Developer", exact: true }).click();
+      await page.getByLabel("Also remove instance images").check();
+      await button("Clean SWE-bench artefacts").click();
+      await dialog.getByLabel("Enter a sample password").fill("sample-dev-proof");
+      await dialog.getByRole("button", { name: "Clean SWE-bench artefacts on Primary" }).click();
+      await dialog.getByRole("heading", { name: "swe-bench.clean on Primary" }).waitFor();
+      await button("Close").click();
+
+      // Air-gapped Net gate refuses network-marked Developer action without creating a job.
+      fixture.setAirgappedPrimary(true);
+      const jobsBeforeAirgap = fixture.jobs.length;
+      await button("Build Ragon from source").click();
+      await page.getByText("The action could not be completed.").waitFor();
+      assert.equal(fixture.jobs.length, jobsBeforeAirgap);
+      fixture.setAirgappedPrimary(false);
+
+      // Non-Linux source node greys Linux-only actions while preserving desktop.build.
+      await target.selectOption(MAC_MEMBER);
+      await page.getByRole("heading", { name: "Developer on MacMember" }).waitFor();
+      await page.getByText("This node runs macOS; this action needs Linux for now.").waitFor();
+      await button("Run Codex test suite").click();
+      assert.equal(await button("Run Codex test suite").isDisabled(), true);
+
+      // Switching to ineligible source-less Member hides Developer nav, steps off Developer view, and hides Settings switch.
+      await target.selectOption(MEMBER);
+      await page.getByRole("heading", { name: "Dashboard on Member" }).waitFor();
+      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "Build Ragon from source" }).count(), 0);
+      await nav.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Settings on Member" }).waitFor();
+      await page.getByText("This node offers no actions in this area.").waitFor();
+      assert.equal(await page.getByLabel("Enable Developer area").count(), 0);
+
+      // Unknown capability member also keeps Developer nav and Settings switch hidden.
+      await target.selectOption(UNKNOWN_MEMBER);
+      await page.getByRole("heading", { name: "Settings on UnknownMember" }).waitFor();
+      await page.getByText("This node offers no actions in this area.").waitFor();
+      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+      assert.equal(await page.getByLabel("Enable Developer area").count(), 0);
+
+      // Forged direct backend request against source-less Member fails closed with 403 no_source and zero jobs.
+      const jobsBeforeForged = fixture.jobs.length;
+      const forgedStatus = await page.evaluate(async ({ hostName, memberId }) => {
+        const payload = {
+          node: memberId,
+          action: "codex.build",
+          inputs: { force: true, noAudit: true },
+          nonce: "123e4567-e89b-42d3-a456-426614174999",
+        };
+        if (hostName === "electron") {
+          const reply = await window.electronBridge.sendMessageFromView({ type: "admin/run", ...payload });
+          return reply.status;
+        }
+        const reply = await fetch("/api/admin/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        return reply.status;
+      }, { hostName: host, memberId: MEMBER });
+      assert.equal(forgedStatus, 403);
+      assert.equal(fixture.jobs.length, jobsBeforeForged);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test(`T15 mocked source-less install hides Developer Settings switch and area in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const fixture = syntheticDeveloperAdmin({ primaryHasSource: false });
+    page.setDefaultTimeout(25000);
+    try {
+      await page.exposeFunction("answerSourcelessAdmin", fixture.answer);
+      await page.route("**/*", route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+        if (url.pathname.startsWith("/api/admin/") && host === "web") {
+          const { status, body } = fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+          return route.fulfill({ status, json: body });
+        }
+        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+        return route.continue();
+      });
+      await page.addInitScript(host => {
+        window.ragonWindowType = host;
+        localStorage.setItem("ragon.account.token", "sample-session");
+        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+        window.electronBridge = { async sendMessageFromView(message) {
+          if (message.type === "prefs/read") return { welcomed: true };
+          if (host === "web" && message.type === "work/start") return { started: true, served_model: null };
+          if (message.type === "work/send") {
+            const { id } = message.message;
+            if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+            return;
+          }
+          if (message.type === "account/state") {
+            return {
+              reachable: true, accounts: true, signedIn: true, user: "ana",
+              role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+            };
+          }
+          if (host === "electron" && message.type.startsWith("admin/")) return window.answerSourcelessAdmin(message);
+          throw new Error(`Unexpected host message ${message.type}`);
+        } };
+      }, host);
+
+      await page.goto(`${origin}/`);
+      const nav = page.getByRole("navigation", { name: "Areas" });
+      await page.getByRole("button", { name: "Admin", exact: true }).click();
+      await page.getByRole("heading", { name: "Dashboard on Primary" }).waitFor();
+      assert.equal(await nav.getByRole("button", { name: "Developer", exact: true }).count(), 0);
+      await nav.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Settings on Primary" }).waitFor();
+      await page.getByText("This node offers no actions in this area.").waitFor();
+      assert.equal(await page.getByLabel("Enable Developer area").count(), 0);
+    } finally {
+      await page.close();
+    }
+  });
+}
