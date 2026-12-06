@@ -1,0 +1,4 @@
+interface:
+  display_name: "Slide decks"
+  short_description: "Build and edit .pptx decks from notes and check every slide"
+  default_prompt: "Use $slides to build a deck from the notes I give and check every slide."

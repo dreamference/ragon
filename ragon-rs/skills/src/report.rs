@@ -71,6 +71,7 @@ pub fn list(plan: &Plan, machine: &Machine, settings: &Settings, all: bool) -> V
         None => format!("Skills the model is offered: {offered} ({} catalogue tokens)", grouped(plan.used())),
     });
 
+    let overlaps = overlaps(plan);
     let width = plan.entries.iter().map(|entry| entry.skill.name.chars().count()).max().unwrap_or(0).min(32);
     let mut groups: Vec<(Origin, String)> = vec![
         (Origin::Repository, "This repository (.agents/skills, .codex/skills)".to_string()),
@@ -80,6 +81,7 @@ pub fn list(plan: &Plan, machine: &Machine, settings: &Settings, all: bool) -> V
     for agent in AGENTS {
         let title = match agent.scope {
             Scope::Home => format!("{} (~/{}, linked as from-{})", agent.product, agent.folder, agent.id),
+            Scope::Builtin => format!("{} (linked as from-{})", agent.product, agent.id),
             Scope::Repository => {
                 let capitalised = agent.product.replacen("this", "This", 1);
                 format!("{capitalised} (linked as from-{}, because the repository is trusted)", agent.id)
@@ -102,6 +104,9 @@ pub fn list(plan: &Plan, machine: &Machine, settings: &Settings, all: bool) -> V
                 extras.push(provenance);
             }
             extras.extend(entry.notes.iter().cloned());
+            if let Some(overlap) = overlaps.get(entry.skill.name.as_str()) {
+                extras.push(overlap.clone());
+            }
             let extras = if extras.is_empty() { String::new() } else { format!("  [{}]", extras.join("; ")) };
             lines.push(format!(
                 "  {:<width$}  {}{extras}",
@@ -170,6 +175,44 @@ pub fn list(plan: &Plan, machine: &Machine, settings: &Settings, all: bool) -> V
         ));
     }
     printable(lines)
+}
+
+/// The file types the overlap mark looks for.
+const OFFICE_EXTENSIONS: [&str; 6] = [".docx", ".xlsx", ".csv", ".tsv", ".pptx", ".pdf"];
+
+/// The office and PDF extensions a description names, in the order above.
+fn office_extensions(description: &str) -> Vec<&'static str> {
+    let text = description.to_lowercase();
+    let named = |extension: &str| {
+        text.match_indices(extension)
+            .any(|(at, found)| !text[at + found.len()..].chars().next().is_some_and(|next| next.is_alphanumeric()))
+    };
+    OFFICE_EXTENSIONS.into_iter().filter(|extension| named(extension)).collect()
+}
+
+/// For each offered skill, a note when another offered skill of a different name names the same
+/// office or PDF extensions: `overlaps docx on .docx`. The model picks between them by
+/// description, and `ragon skill disable <name>` keeps one (desk-work spec §3.2).
+fn overlaps(plan: &Plan) -> std::collections::BTreeMap<&str, String> {
+    let found: Vec<(&str, Vec<&'static str>)> = plan
+        .offered()
+        .map(|entry| (entry.skill.name.as_str(), office_extensions(entry.skill.description())))
+        .filter(|(_, extensions)| !extensions.is_empty())
+        .collect();
+    let mut notes = std::collections::BTreeMap::new();
+    for (name, extensions) in &found {
+        let mut parts: Vec<String> = Vec::new();
+        for (other, other_extensions) in &found {
+            let shared: Vec<&str> = extensions.iter().copied().filter(|extension| other_extensions.contains(extension)).collect();
+            if other != name && !shared.is_empty() {
+                parts.push(format!("{other} on {}", shared.join(", ")));
+            }
+        }
+        if !parts.is_empty() {
+            notes.insert(*name, format!("overlaps {}", parts.join("; ")));
+        }
+    }
+    notes
 }
 
 /// `on`, `off`, `not trusted` or `on, no folder` for the repository's foreign skill folders.
@@ -485,5 +528,37 @@ mod tests {
         #[cfg(unix)]
         assert!(text.contains("scripts/run\\u{1b}[3A.sh"), "{text}");
         assert_eq!(printable(vec!["a\tb\nc".to_string()]), vec!["a\tb\nc".to_string()]);
+    }
+
+    fn described(fixture: &Fixture, relative: &str, name: &str, description: &str) {
+        let dir = fixture.home.join(relative);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: {description}\n---\nbody\n")).unwrap();
+    }
+
+    #[test]
+    fn the_list_marks_skills_of_different_names_that_cover_the_same_file_types() {
+        let fixture = Fixture::new("report-overlap");
+        crate::builtin::materialise(&fixture.codex_home).unwrap();
+        described(&fixture, ".claude/skills/docx", "docx", "Create and edit Word files (.docx) with tracked changes.");
+        described(&fixture, ".claude/skills/xlsx", "xlsx", "Work on spreadsheets: .xlsx, .csv and .tsv.");
+        described(&fixture, ".claude/skills/notes", "notes", "Keep notes in plain text, never .docxy things.");
+        let machine = fixture.machine();
+        let settings = Settings::default();
+        let plan = plan(&machine, &settings);
+        let text = list(&plan, &machine, &settings, false).join("\n");
+        let line = |name: &str| text.lines().find(|line| line.trim_start().starts_with(&format!("{name} "))).unwrap_or_default().to_string();
+        assert!(line("doc").contains("[overlaps docx on .docx]"), "{text}");
+        assert!(line("docx").contains("[overlaps doc on .docx]"), "{text}");
+        assert!(line("spreadsheet").contains("overlaps xlsx on .xlsx, .csv, .tsv"), "{text}");
+        assert!(line("pdf").contains("overlap") == false, "{text}");
+        assert!(!line("notes").contains("overlap"), "{text}");
+
+        // Switching one off removes the mark from the other.
+        let settings = Settings { disabled: ["docx".to_string()].into(), ..Settings::default() };
+        let plan = crate::catalog::plan(&machine, &settings);
+        let text = list(&plan, &machine, &settings, true).join("\n");
+        assert!(!text.contains("[overlaps docx"), "{text}");
+        assert!(text.contains("Ragon's built-in skills (linked as from-ragon)"), "{text}");
     }
 }

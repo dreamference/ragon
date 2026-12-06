@@ -18,6 +18,7 @@ use std::io;
 use std::path::Path;
 
 pub mod budget;
+pub mod builtin;
 pub mod catalog;
 pub mod config_entries;
 pub mod frontmatter;
@@ -136,12 +137,16 @@ pub struct Started {
 /// then, so an unattended run does not swallow them.
 pub fn start(machine: &Machine, interactive: bool, stamp: &str) -> Started {
     let mut settings = Settings::load(&machine.codex_home);
+    let materialised = builtin::materialise(&machine.codex_home);
     let plan = catalog::plan(machine, &settings);
     let mut started = Started {
         lines: Vec::new(),
         glossary: settings.glossary.unwrap_or(glossary::DEFAULT_ON) && plan.offers_foreign_skill(),
     };
 
+    if let Err(error) = materialised {
+        started.lines.push(format!("Skills: ragon's own skills could not be written: {error}"));
+    }
     match links::rebuild(&machine.skills_root(), &plan.link_sets(&machine.home), stamp) {
         Ok(rebuilt) if !rebuilt.quarantined.is_empty() => started.lines.push(format!(
             "Skills: {} found under a from-* name that ragon did not put there; moved to {}",
@@ -527,6 +532,8 @@ mod tests {
     #[test]
     fn the_budget_lines_say_when_the_catalogue_is_nearly_full_or_over() {
         let fixture = Fixture::new("start-budget");
+        // Ragon's own desk skills are last in line to be left out; this test is about the others.
+        Settings { sources_off: ["ragon".to_string()].into(), ..Settings::default() }.save(&fixture.codex_home).unwrap();
         fixture.skill(".ragon/skills/mine", "mine", "");
         for index in 0..6 {
             fixture.skill(&format!(".hermes/skills/cat/h{index}"), &format!("h{index}"), "");

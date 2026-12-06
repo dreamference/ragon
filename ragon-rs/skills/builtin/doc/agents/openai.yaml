@@ -1,0 +1,4 @@
+interface:
+  display_name: "Word documents"
+  short_description: "Read, write and edit .docx files and check every page"
+  default_prompt: "Use $doc to write the document I describe as a .docx file and check its pages."
