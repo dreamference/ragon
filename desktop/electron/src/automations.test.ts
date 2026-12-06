@@ -409,6 +409,36 @@ describe("run records may only name what Ragon created (apply, discard, diff sha
     await t.call("POST", "/api/automations/runs/run-5/apply", {}).catch(() => undefined);
     expect(fs.existsSync(out)).toBe(false);
   });
+
+  it("refuses hostile Night task JSON (unmanaged branch, bad base, odd repo) in persisted and synthesized runs", async () => {
+    const t = await rig("run-6");
+    gitCmd(t.repo, ["branch", "develop"]);
+    const tasks = path.join(t.codexHome, "night", "tasks");
+    fs.mkdirSync(tasks, { recursive: true });
+    const out = path.join(t.repo, "pwned");
+    const hostile = ["-D", "develop", "night/../develop", "night/a b", "night/x.lock", "night/"];
+    hostile.forEach((branch, n) => {
+      const id = `20261205-0400-h0${n}`;
+      fs.writeFileSync(
+        path.join(tasks, `${id}.json`),
+        JSON.stringify({ id, repo: n % 2 ? "-C" : "relative/repo", base: `--output=${out}`, branch, status: "done", task: "x", result: { branch, last_message: "m" } }),
+        "utf8",
+      );
+    });
+    const listed = (await t.call("GET", "/api/automations/runs")) as { runs: Array<{ run_id: string; branch?: string | null }> };
+    for (const run of listed.runs) {
+      expect(run.branch ?? null).toBeNull();
+      for (const [method, verb] of [["POST", "discard"], ["POST", "apply"], ["GET", "diff"]] as const) {
+        await t.call(method, `/api/automations/runs/${run.run_id}/${verb}`, method === "POST" ? {} : undefined).catch(() => undefined);
+      }
+    }
+    // A persisted record naming a task branch that is not Night's managed shape is refused as well.
+    fs.writeFileSync(path.join(tasks, "t2.json"), JSON.stringify({ repo: t.repo, result: { branch: "develop" } }), "utf8");
+    t.save({ night_task_id: "t2", branch: "develop" });
+    await t.all();
+    expect(gitCmd(t.repo, ["branch", "--list", "develop"])).not.toBe("");
+    expect(fs.existsSync(out)).toBe(false);
+  });
 });
 
 describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {

@@ -818,7 +818,7 @@ function synthesizeNightRunForTask(codexHome: string, taskId: string, machine = 
     }
   })();
   const branchRaw = (typeof result.branch === "string" && result.branch) || (typeof parsed.branch === "string" && parsed.branch) || "";
-  const branch = status === "done" && !dropped && branchRaw ? branchRaw : undefined;
+  const branch = status === "done" && !dropped && isNightBranch(branchRaw) ? branchRaw : undefined;
   const diffStat = typeof result.diff_stat === "string" && result.diff_stat.trim() ? result.diff_stat.trim() : undefined;
   const lastMsg = typeof result.last_message === "string" && result.last_message.trim()
     ? result.last_message.trim()
@@ -1017,10 +1017,18 @@ function nightTaskMeta(codexHome: string, record: LocalRunRecord): { repo: strin
   const best = res?.best_of && typeof res.best_of === "object" ? (res.best_of as Record<string, unknown>) : null;
   const chosen = best && typeof best.chosen === "number" && Number.isInteger(best.chosen) && best.chosen >= 1 ? best.chosen : null;
   return {
-    repo: typeof parsed.repo === "string" && parsed.repo ? parsed.repo : null,
+    repo: typeof parsed.repo === "string" && path.isAbsolute(parsed.repo) ? parsed.repo : null,
     base: typeof parsed.base === "string" && OBJECT_ID_RE.test(parsed.base) ? parsed.base : null,
     chosen,
   };
+}
+
+/** A branch Night Shift manages: `night/<name>` in `git check-ref-format` shape (matches the scheduler's check). */
+function isNightBranch(s: string): boolean {
+  if (!s.startsWith("night/") || s.length > 200 || s.endsWith(".") || s.includes("..") || s.includes("@{")) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f~^:?*[\\]/.test(s)) return false;
+  return s.slice(6).split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
 const OBJECT_ID_RE = /^[0-9a-f]{40,64}$/;
@@ -1031,7 +1039,7 @@ function nightTaskBranch(codexHome: string, record: LocalRunRecord): string | nu
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(codexHome, "night", "tasks", `${record.night_task_id}.json`), "utf8")) as { result?: { branch?: unknown } };
     const branch = parsed.result?.branch;
-    return typeof branch === "string" && branch ? branch : null;
+    return typeof branch === "string" && isNightBranch(branch) ? branch : null;
   } catch {
     return null;
   }
@@ -1084,7 +1092,7 @@ async function validateRunPaths(codexHome: string, record: LocalRunRecord, linke
   }
   if (record.branch) {
     const ok = record.night_task_id
-      ? nightTaskBranch(codexHome, record) === record.branch
+      ? isNightBranch(record.branch) && nightTaskBranch(codexHome, record) === record.branch
       : record.branch === `automation/${record.automation_id}/${record.run_id}`;
     if (!ok) refuse("branch");
   }
