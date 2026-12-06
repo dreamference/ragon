@@ -1,6 +1,7 @@
 """Per-agent installers and runners, and the ragon build."""
 
 from dreamference.runner.agent_privilege_guard import AgentPrivilegeGuard
+from dreamference.runner.clean_browser_installer import CleanBrowserInstaller
 from dreamference.runner.cline_installer import ClineInstaller
 from dreamference.runner.cline_runner import ClineRunner
 from dreamference.runner.codex_installer import CodexInstaller
@@ -14,6 +15,7 @@ from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 
 __all__ = [
     "AgentPrivilegeGuard",
+    "CleanBrowserInstaller",
     "ClineInstaller",
     "ClineRunner",
     "CodexInstaller",

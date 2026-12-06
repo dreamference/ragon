@@ -157,6 +157,7 @@ _ARG_AUDIT: Final[str] = "audit"
 _ARG_AUTHORIZE: Final[str] = "authorize"
 _ARG_BANG: Final[str] = "!"
 _ARG_BENCHMARK_SERVER: Final[str] = "benchmark_server"
+_ARG_BROWSER: Final[str] = "browser"
 _ARG_PROFILE: Final[str] = "profile"
 _ARG_CANCEL: Final[str] = "cancel"
 _ARG_CHECK: Final[str] = "check"
@@ -2283,6 +2284,7 @@ class DreamferenceCLIController:
             "setup",
             help="Install codebase-memory-mcp, the scip CLI and the language indexers, each checked against its pin",
         )
+        browser_parser = cls._add_browser_parser(subparsers)
 
         # Command: ragon-admin host (the settings a model load is refused without)
         host_parser = subparsers.add_parser(
@@ -3204,6 +3206,7 @@ class DreamferenceCLIController:
             "desktop": (desktop_parser, "desktop_command"),
             "searxng": (searxng_parser, "searxng_command"),
             "docs": (docs_parser, "docs_command"),
+            _ARG_BROWSER: (browser_parser, "browser_command"),
             "google": (google_parser, "google_command"),
             "images": (images_parser, "images_command"),
             ADAPTER_COMMAND: (adapter_parser, "adapter_command"),
@@ -3218,6 +3221,70 @@ class DreamferenceCLIController:
                 "diffusion_model_command",
             )
         return parser
+
+    @classmethod
+    def _add_browser_parser(
+        cls,
+        subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    ) -> argparse.ArgumentParser:
+        """Add `ragon-admin browser` subcommands (`install`/`setup`, `status`).
+
+        Args:
+            subparsers: Top-level subparsers action.
+
+        Returns:
+            argparse.ArgumentParser: The `browser` group parser.
+        """
+        browser_parser = subparsers.add_parser(
+            _ARG_BROWSER,
+            help="Install or inspect the pinned clean Chromium build used by ragon-browser",
+        )
+        browser_subparsers = browser_parser.add_subparsers(
+            dest="browser_command",
+            help="Clean browser commands",
+        )
+        install_parser = browser_subparsers.add_parser(
+            _ARG_INSTALL,
+            aliases=[_ARG_SETUP],
+            help="Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin",
+        )
+        install_parser.add_argument(
+            "--from",
+            dest="archive",
+            default=None,
+            metavar="ARCHIVE",
+            help="Unpack from a local Chrome for Testing .zip archive (offline / air-gapped)",
+        )
+        install_parser.add_argument(
+            "--force",
+            action="store_true",
+            help="Reinstall even if the pinned clean browser is already installed",
+        )
+        browser_subparsers.add_parser(
+            _ARG_STATUS,
+            help="Show pinned clean-browser installation, system candidates and sandbox status",
+        )
+        return browser_parser
+
+    @classmethod
+    def _run_browser(cls, args: argparse.Namespace) -> int:
+        """Execute `ragon-admin browser install|setup|status`.
+
+        Args:
+            args: Parsed CLI namespace.
+
+        Returns:
+            int: Process exit code.
+        """
+        from dreamference.runner.clean_browser_installer import CleanBrowserInstaller
+
+        command = getattr(args, "browser_command", None)
+        if command in (_ARG_INSTALL, _ARG_SETUP):
+            return 0 if CleanBrowserInstaller.install(archive=args.archive, force=args.force) else 1
+        if command == _ARG_STATUS:
+            return CleanBrowserInstaller.status()
+        print("usage: ragon-admin browser {install,status}")
+        return 2
 
     @classmethod
     def night_every_shorthand(cls, argv: list[str]) -> list[str]:
@@ -5430,6 +5497,9 @@ class DreamferenceCLIController:
 
         elif args.command == MONITOR_COMMAND:
             sys.exit(MonitorCommand.run(args))
+
+        elif args.command == _ARG_BROWSER:
+            sys.exit(cls._run_browser(args))
 
         elif args.command == _ARG_VOICE:
             sys.exit(cls._run_voice(args.voice_command))
