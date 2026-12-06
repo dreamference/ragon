@@ -684,13 +684,13 @@ class HostRootHelper:
         )
         from dreamference.vllm_server.vllm_server_manager import (
             EARLYOOM_ARGS,
-            MIN_FREE_KBYTES,
             MIN_SWAP_GB,
             WATERMARK_SCALE_FACTOR,
+            VLLMServerManager,
         )
 
         sysctls = {
-            "vm.min_free_kbytes": MIN_FREE_KBYTES,
+            "vm.min_free_kbytes": VLLMServerManager.min_free_kbytes(),
             "vm.watermark_scale_factor": WATERMARK_SCALE_FACTOR,
         }
         values = {
