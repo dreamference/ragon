@@ -16,7 +16,7 @@ export const registered = {
   panels: [] as MockPanel[],
   language: "en",
   configuration: new Map<string, unknown>(),
-  workspaceFolders: undefined as { uri: Uri }[] | undefined,
+  workspaceFolders: undefined as { uri: Uri; name?: string; index?: number }[] | undefined,
 };
 
 export class FakeWebview {
@@ -93,7 +93,7 @@ export const env = {
 };
 
 export const workspace = {
-  get workspaceFolders(): { uri: Uri }[] | undefined {
+  get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
   getConfiguration(section?: string) {
