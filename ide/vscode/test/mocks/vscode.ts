@@ -193,6 +193,13 @@ export interface FakeTabGroup {
   activeTab?: FakeTab;
 }
 
+/** The slice of a text editor the context collector reads. */
+export interface FakeEditor {
+  document: { uri: Uri; getText(range?: unknown): string };
+  selection: Range;
+  selections: Range[];
+}
+
 export interface FakeTextDocument {
   uri: Uri;
   isDirty: boolean;
@@ -266,6 +273,7 @@ export const registered = {
   workspaceFolders: undefined as { uri: Uri; name?: string; index?: number }[] | undefined,
   textDocuments: [] as FakeTextDocument[],
   tabGroups: [] as FakeTabGroup[],
+  activeEditor: undefined as FakeEditor | undefined,
 };
 
 export const env = {
@@ -275,6 +283,10 @@ export const env = {
 };
 
 export const workspace = {
+  asRelativePath(uri: Uri): string {
+    const folder = registered.workspaceFolders?.find((f) => uri.fsPath.startsWith(f.uri.fsPath + "/"));
+    return folder ? uri.fsPath.slice(folder.uri.fsPath.length + 1) : uri.fsPath;
+  },
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
@@ -333,7 +345,19 @@ export class FakeWebviewView {
   }
 }
 
+export const languages = {
+  getDiagnostics(): readonly unknown[] {
+    return [];
+  },
+};
+
 export const window = {
+  get activeTextEditor(): FakeEditor | undefined {
+    return registered.activeEditor;
+  },
+  get visibleTextEditors(): readonly FakeEditor[] {
+    return registered.activeEditor ? [registered.activeEditor] : [];
+  },
   registerWebviewViewProvider(id: string, provider: unknown, options: unknown): Disposable {
     registered.views.push({ id, provider, options });
     return { dispose() {} };
@@ -463,6 +487,7 @@ export function reset(): void {
   registered.language = "en";
   registered.configuration.clear();
   registered.textDocuments.length = 0;
+  registered.activeEditor = undefined;
   registered.tabGroups.length = 0;
   didChangeDocEmitter.dispose();
   didSaveDocEmitter.dispose();

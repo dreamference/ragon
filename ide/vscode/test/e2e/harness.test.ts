@@ -9,10 +9,10 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { received, writeStandIn } from "../../../../desktop/electron/e2e/stand-in";
-import { type FakeTextDocument, FakeWebviewView, registered, reset, Uri } from "../mocks/vscode";
-import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "../../src/approvals";
+import { type FakeTextDocument, FakeWebviewView, Range, registered, reset, Uri } from "../mocks/vscode";
+import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "../../src/diff";
 import { activate } from "../../src/extension";
-import { CONTEXT_HEADER } from "../../src/context";
+import { CONTEXT_HEADER, REQUEST_DELIMITER } from "../../src/context";
 import { STRINGS } from "../../src/strings";
 
 const preloadSource = readFileSync(new URL("../../media/preload.js", import.meta.url), "utf8");
@@ -105,11 +105,11 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function startExtension(ragonPath: string) {
+function startExtension(ragonPath: string, folder: string = workspace) {
   activate({ extensionUri: new Uri("/ext"), subscriptions } as never, {
     env: { CODEX_HOME: home, PATH: process.env.PATH ?? "/usr/bin" },
     executableSetting: () => ragonPath,
-    workspaceFolder: () => workspace,
+    workspaceFolder: () => folder,
     dirExists: () => true,
     watch: () => ({ close() {} }) as never,
     authSettleMs: 0,
@@ -135,12 +135,17 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     expect(turn.id).toBe(101);
   });
 
-  // Scenario 1 of T7 (editor selection → context at the stand-in) needs the panel to attach the
-  // §4.1 block to outgoing turns. No row on this base does that yet (context.ts has no caller in
-  // the panel path). Expected to fail until that wiring lands; it flips to red when it does, so
-  // the next author removes `.fails` here.
-  test.fails("sends the editor selection as the §4.1 context block ahead of the user's text", async () => {
+  // Scenario 1 of T7: the editor selection reaches the app-server as the §4.1 context block (I5).
+  test("sends the editor selection as the §4.1 context block ahead of the user's text", async () => {
     const ragonPath = writeStandIn(home, home);
+    registered.workspaceFolders = [{ uri: Uri.file(path.join(home, "src")) }];
+    const selected = "for attempt in range(attempts):";
+    const selection = new Range(11, 0, 11, selected.length);
+    registered.activeEditor = {
+      document: { uri: Uri.file(path.join(workspace, "client.py")), getText: () => selected },
+      selection,
+      selections: [selection],
+    };
     startExtension(ragonPath);
     const view = openSidebarView();
     const { bridge } = connectPreload(view.webview);
@@ -151,8 +156,11 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     });
     const turn = await waitForReceived(home, (line) => line.method === "turn/start");
     const text = JSON.stringify(turn.params);
-    expect(text).toContain(CONTEXT_HEADER);
+    const sent = (turn.params as { input: { text: string }[] }).input[0].text;
+    expect(sent.startsWith(CONTEXT_HEADER)).toBe(true);
     expect(text).toContain("fetcher/client.py");
+    expect(text).toContain(selected);
+    expect(sent.endsWith(`${REQUEST_DELIMITER}\nWhy does the loop return None?`)).toBe(true);
   });
 
   test("a file change waiting for approval reaches the panel", async () => {
@@ -168,13 +176,10 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     await vi.waitFor(() => expect(JSON.stringify(events)).toContain("item/fileChange/requestApproval"), { timeout: 4_000 });
   });
 
-  // Accept on the proposed diff needs the approval's `ragon-proposed:` diff to open. Nothing in
-  // ide/vscode opens it: `ApprovalManager.openFileDiff` has no caller, and no command or panel message
-  // reaches it. Expected to fail until that wiring lands; then the next author removes `.fails`.
-  test.fails("Accept on the proposed diff answers the app-server with accept", async () => {
+  test("Accept on the proposed diff answers the app-server with accept", async () => {
     const ragonPath = writeStandIn(home, home);
     startExtension(ragonPath);
-    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true); // I7: activation never calls registerDiffAndApprovals
+    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true);
     const view = openSidebarView();
     const { bridge, events } = connectPreload(view.webview);
     await bridge.sendMessageFromView({ type: "work/start" });
@@ -189,12 +194,11 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     expect(String(answer.id)).toMatch(/^approve-file-/);
   });
 
-  // The same wiring gap, for the dirty-buffer guard: Accept must be refused, with the panel's
-  // "Save or revert ... first", and the buffer keeps what the user typed.
-  test.fails("Accept is refused while the target has unsaved edits and the buffer keeps its text", async () => {
+  // The dirty-buffer guard: Accept is refused, with the panel's "Save or revert ... first", and the buffer keeps what the user typed.
+  test("Accept is refused while the target has unsaved edits and the buffer keeps its text", async () => {
     const ragonPath = writeStandIn(home, home);
     startExtension(ragonPath);
-    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true); // I7: activation never calls registerDiffAndApprovals
+    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true);
     const view = openSidebarView();
     const { bridge, events } = connectPreload(view.webview);
     const dirtyText = "# typed but not saved\n";
@@ -211,11 +215,29 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     expect(dirtyDoc.getText()).toBe(dirtyText);
   });
 
-  // The root cause of the two gaps above: `ragon.diff.accept` is in the manifest, but activation never
-  // registers it (`registerDiffAndApprovals` in approvals.ts has no caller in extension.ts).
-  test.fails("activation registers ragon.diff.accept and ragon.diff.decline (I7 wiring)", () => {
+  test("activation registers ragon.diff.accept and ragon.diff.decline", () => {
     startExtension(writeStandIn(home, home));
     expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true);
     expect(registered.commands.has(DECLINE_DIFF_COMMAND)).toBe(true);
+  });
+
+  // An unapproved file change that lands on a buffer with unsaved edits (spec §6): the warning
+  // offers "Compare", and the buffer keeps what the user typed.
+  test("a completed file change on a dirty buffer warns with Compare and keeps the buffer", async () => {
+    const ragonPath = writeStandIn(home, home);
+    startExtension(ragonPath, os.tmpdir()); // the stand-in writes its report.md into /tmp
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    const dirtyText = "# typed but not saved\n";
+    const dirtyDoc: FakeTextDocument = { uri: Uri.file(path.join(os.tmpdir(), "report.md")), isDirty: true, getText: () => dirtyText };
+    registered.textDocuments.push(dirtyDoc);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    await bridge.sendMessageFromView({
+      type: "work/send",
+      message: { jsonrpc: "2.0", id: 106, method: "turn/start", params: { threadId: "n-ide-1", input: [{ type: "text", text: "Write the answer with a report", text_elements: [] }] } },
+    });
+    await vi.waitFor(() => expect(JSON.stringify(events)).toContain("diff/dirtyWarning"), { timeout: 4_000 });
+    expect(registered.warnings.some((w) => w.items.includes(STRINGS.compareAction))).toBe(true);
+    expect(dirtyDoc.getText()).toBe(dirtyText);
   });
 });

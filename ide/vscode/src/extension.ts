@@ -18,6 +18,16 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
+import {
+  ApprovalCoordinator,
+  isApprovalIdentity,
+  isCommandApprovalDecision,
+  isFileChangeDecision,
+  registerDiffAndApprovals,
+  type ApprovalHost,
+  type PanelApprovalEvent,
+} from "./approvals";
+import { applyContext, collectContext, type EditorApi } from "./context";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
@@ -58,6 +68,114 @@ interface WebviewSurface {
 
 const activeSessions = new Set<vscode.Disposable>();
 
+export const APPROVAL_CHANNEL = "work://approval";
+
+/** What the shared approval coordinator needs from the one surface that owns it. */
+interface ApprovalOwner {
+  server: AppServer;
+  post(payload: unknown): void;
+}
+
+/**
+ * The extension host registers the diff providers and commands once, so one `ApprovalCoordinator`
+ * serves all windows. It belongs to the window that last started a server; another window's
+ * approvals reach its own panel but never this coordinator, whose request ids could collide.
+ */
+class ApprovalHub {
+  owner: ApprovalOwner | null = null;
+  approvals: ApprovalCoordinator | null = null;
+
+  readonly host: ApprovalHost = {
+    sendResponse: async (response) => {
+      if (!this.owner) throw new Error("the agent's server is not running");
+      await this.owner.server.send(response);
+    },
+    requestServer: async (method, params) => {
+      if (!this.owner) throw new Error("the agent's server is not running");
+      return this.owner.server.request(method, params);
+    },
+    notifyPanel: (event: PanelApprovalEvent) => this.owner?.post({ channel: APPROVAL_CHANNEL, payload: event }),
+  };
+
+  claim(owner: ApprovalOwner): void {
+    if (this.owner === owner) return;
+    if (this.owner) void this.approvals?.reset();
+    this.owner = owner;
+  }
+
+  release(owner: ApprovalOwner): void {
+    if (this.owner !== owner) return;
+    this.owner = null;
+    void this.approvals?.reset();
+  }
+
+  /** Feeds one vetted server frame to the coordinator, then opens the diff a file approval asks for. */
+  async onServerMessage(owner: ApprovalOwner, payload: Record<string, unknown>): Promise<void> {
+    const approvals = this.approvals;
+    if (this.owner !== owner || !approvals) return;
+    try {
+      await approvals.handleServerMessage(payload);
+      const params = isRecord(payload.params) ? payload.params : null;
+      if (
+        payload.method === "item/fileChange/requestApproval" &&
+        params &&
+        typeof params.threadId === "string" &&
+        typeof params.itemId === "string"
+      ) {
+        await approvals.openFileDiff(params.threadId, params.itemId);
+      }
+    } catch {
+      // A frame the coordinator cannot use never stops the panel; the raw frame was already delivered.
+    }
+  }
+
+  coordinatorFor(owner: ApprovalOwner): ApprovalCoordinator {
+    if (this.owner !== owner || !this.approvals) throw new Error("another Ragon window owns the approvals");
+    return this.approvals;
+  }
+}
+
+const utf8 = (text: string): number => Buffer.byteLength(text, "utf8");
+
+/** Shifts the byte ranges of the text elements by the context block put in front of the text. */
+function shiftElements(elements: unknown, by: number): unknown {
+  if (!Array.isArray(elements)) return elements;
+  return elements.map((element) => {
+    if (!isRecord(element)) return element;
+    for (const key of ["byteRange", "byte_range"]) {
+      const range = element[key];
+      if (isRecord(range) && typeof range.start === "number" && typeof range.end === "number") {
+        return { ...element, [key]: { ...range, start: range.start + by, end: range.end + by } };
+      }
+    }
+    return element;
+  });
+}
+
+/** Puts the §4.1 editor context block ahead of the user's text in an outgoing `turn/start`. */
+function withEditorContext(message: unknown): unknown {
+  if (!isRecord(message) || message.method !== "turn/start" || !isRecord(message.params)) return message;
+  const input = message.params.input;
+  if (!Array.isArray(input)) return message;
+  const index = input.findIndex((item) => isRecord(item) && item.type === "text" && typeof item.text === "string");
+  if (index < 0) return message;
+  const item = input[index] as Record<string, unknown>;
+  const original = item.text as string;
+  let text: string;
+  try {
+    text = applyContext(collectContext(vscode as unknown as EditorApi), original);
+  } catch {
+    return message;
+  }
+  if (text === original) return message;
+  const by = utf8(text) - utf8(original);
+  const next = { ...item, text } as Record<string, unknown>;
+  if ("text_elements" in item) next.text_elements = shiftElements(item.text_elements, by);
+  const nextInput = [...input];
+  nextInput[index] = next;
+  return { ...message, params: { ...message.params, input: nextInput } };
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -92,6 +210,7 @@ function attachSurface(
   surface: WebviewSurface,
   extensionUri: vscode.Uri,
   options: ExtensionOptions,
+  hub: ApprovalHub,
   onDisposed?: () => void,
 ): vscode.Disposable {
   fill(surface.webview, extensionUri);
@@ -147,13 +266,17 @@ function attachSurface(
       message: (payload) => {
         ensureAuthWatch();
         post({ channel: "work://message", payload });
+        void hub.onServerMessage(link, payload);
       },
       protocolError: (line) => post({ channel: "work://protocol-error", payload: line }),
       stderr: (line) => {
         ensureAuthWatch();
         post({ channel: "work://stderr", payload: line });
       },
-      exit: (code) => post({ channel: "work://exit", payload: code }),
+      exit: (code) => {
+        if (hub.owner === link) void hub.approvals?.reset();
+        post({ channel: "work://exit", payload: code });
+      },
     },
     {
       env,
@@ -166,6 +289,8 @@ function attachSurface(
       requestTimeoutMs: options.requestTimeoutMs,
     },
   );
+
+  const link: ApprovalOwner = { server, post };
 
   const gate = new AccountGate(
     {
@@ -239,6 +364,7 @@ function attachSurface(
           const found = locateRagon({ setting, env, platform });
           if (!found) throw new Error(notInstalled(setting, platform).message);
           const started = server.start(found);
+          hub.claim(link);
           if (disposed) {
             server.stop();
             throw new Error("the panel is closed");
@@ -248,7 +374,33 @@ function attachSurface(
         }
         case "work/stop":
           server.stop();
+          hub.release(link);
           return null;
+        case "approval/answerFile":
+        case "approval/answerCommand": {
+          if (!isApprovalIdentity(message.identity)) throw new Error("the approval identity is invalid");
+          const coordinator = hub.coordinatorFor(link);
+          if (message.type === "approval/answerFile") {
+            if (!isFileChangeDecision(message.decision)) throw new Error("the decision is invalid");
+            return coordinator.answerFileChange(message.identity, message.decision, "panel");
+          }
+          if (!isCommandApprovalDecision(message.decision)) throw new Error("the decision is invalid");
+          return coordinator.answerCommandExecution(message.identity, message.decision);
+        }
+        case "approval/openDiff": {
+          if (typeof message.threadId !== "string" || typeof message.itemId !== "string") {
+            throw new Error("threadId and itemId must be strings");
+          }
+          if (message.path !== undefined && typeof message.path !== "string") throw new Error("path must be a string");
+          return hub.coordinatorFor(link).openFileDiff(message.threadId, message.itemId, message.path);
+        }
+        case "review/changes":
+          return hub.coordinatorFor(link).reviewChanges(typeof message.threadId === "string" ? message.threadId : undefined);
+        case "undo/turn":
+          return hub.coordinatorFor(link).undoTurnChanges(
+            typeof message.threadId === "string" ? message.threadId : undefined,
+            typeof message.turnId === "string" ? message.turnId : undefined,
+          );
         case "work/target":
           ensureAuthWatch();
           return { cwd: workspaceFolder(), thread: null };
@@ -276,7 +428,7 @@ function attachSurface(
           if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
             throw new Error("work/send carries only type and message");
           }
-          await server.send(message.message);
+          await server.send(withEditorContext(message.message));
           ensureAuthWatch();
           return null;
         }
@@ -286,7 +438,7 @@ function attachSurface(
         }
       }
     }
-    await server.send(message);
+    await server.send(withEditorContext(message));
     ensureAuthWatch();
     return null;
   }
@@ -318,6 +470,7 @@ function attachSurface(
       if (disposed) return;
       disposed = true;
       activeSessions.delete(session);
+      hub.release(link);
       onDisposed?.();
       if (authWatch) {
         authWatch.handle.close();
@@ -337,12 +490,20 @@ function attachSurface(
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
 export function activate(context: vscode.ExtensionContext, options: ExtensionOptions = {}): void {
   let viewSession: vscode.Disposable | null = null;
+  const hub = new ApprovalHub();
+  const workspaceRoots = options.workspaceFolder
+    ? () => {
+        const folder = options.workspaceFolder?.();
+        return folder ? [folder] : [];
+      }
+    : undefined;
+  hub.approvals = registerDiffAndApprovals(context, hub.host, { workspaceRoots }).approvals;
   const tabSessions = new Set<vscode.Disposable>();
 
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
       viewSession?.dispose();
-      viewSession = attachSurface(view, context.extensionUri, options, () => {
+      viewSession = attachSurface(view, context.extensionUri, options, hub, () => {
         viewSession = null;
       });
     },
@@ -356,7 +517,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       enableScripts: true,
       retainContextWhenHidden: true,
     });
-    const tabSession = attachSurface(panel, context.extensionUri, options, () => {
+    const tabSession = attachSurface(panel, context.extensionUri, options, hub, () => {
       tabSessions.delete(tabSession);
     });
     tabSessions.add(tabSession);

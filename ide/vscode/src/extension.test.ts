@@ -73,11 +73,13 @@ test("the manifest declares the view and the command that activation registers",
   expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toContain(OPEN_TAB_COMMAND);
 });
 
-test("activation registers the panel view and the editor-tab command", () => {
+test("activation registers the panel view, the editor-tab command and the diff and approval commands", () => {
   activate(context);
   expect(registered.views.map((v) => v.id)).toEqual([VIEW_ID]);
-  expect([...registered.commands.keys()]).toEqual([OPEN_TAB_COMMAND]);
-  expect(subscriptions).toHaveLength(2);
+  expect([...registered.commands.keys()].sort()).toEqual(
+    [OPEN_TAB_COMMAND, "ragon.diff.accept", "ragon.diff.decline", "ragon.reviewChanges", "ragon.undoTurnChanges"].sort(),
+  );
+  expect(subscriptions.length).toBeGreaterThanOrEqual(2);
   expect(() => deactivate()).not.toThrow();
 });
 
