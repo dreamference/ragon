@@ -213,6 +213,12 @@ impl KeyStore {
         let now = self.clock.now();
         self.lock().values().filter(|record| record.user_id == user_id && now < record.expires).cloned().collect()
     }
+
+    /// Every live admin key across all admins, never a key value.
+    pub fn list_all(&self) -> Vec<KeyRecord> {
+        let now = self.clock.now();
+        self.lock().values().filter(|record| now < record.expires).cloned().collect()
+    }
 }
 
 impl Keys for KeyStore {
@@ -239,6 +245,10 @@ impl Keys for KeyStore {
 
     fn list(&self, user_id: &str) -> Vec<KeyRecord> {
         KeyStore::list(self, user_id)
+    }
+
+    fn list_all(&self) -> Vec<KeyRecord> {
+        KeyStore::list_all(self)
     }
 
     fn revoke(&self, user_id: &str, name: &str, key_hash: &str) -> Result<bool, String> {

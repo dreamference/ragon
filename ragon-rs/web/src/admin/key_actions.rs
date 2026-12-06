@@ -59,7 +59,7 @@ pub async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, act
                 return failed("The accounts service did not list the admin keys.");
             };
             let keys: Vec<Value> = keys.iter().map(KeyRecord::shown).collect();
-            RunAnswer::Done { result: json!({ "ok": true, "keys": keys }) }
+            RunAnswer::Done { result: json!({ "ok": true, "keys": keys, "fields": { "keys": keys } }) }
         }
         "admin.key.mint" => {
             let name = inputs.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -106,6 +106,85 @@ pub async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, act
         }
         _ => failed("Not an admin key action."),
     }
+}
+
+pub(super) async fn live_for_caller(
+    server: &Server,
+    caller: &Caller,
+    headers: &HeaderMap,
+) -> Option<Vec<KeyRecord>> {
+    let token = web_login::bearer(header_str(headers, header::AUTHORIZATION))
+        .filter(|_| !caller.owner && caller.key.is_none())?;
+    live_rules(server, caller, token).await
+}
+
+pub(super) async fn inventory_for_admin(
+    server: &Server,
+    caller: &Caller,
+    headers: &HeaderMap,
+) -> (Vec<Value>, bool) {
+    if caller.owner {
+        return (Vec::new(), false);
+    }
+    if caller.key.is_some() {
+        // `admin.key.list` carries `noKey: true`; an Admin API key never reads admin key rules.
+        return (Vec::new(), true);
+    }
+    let _ = live_for_caller(server, caller, headers).await;
+    let catalogue = &server.policy.admin_actions;
+    let valid_key_name = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 63
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    let valid_ident = |text: &str, max: usize| {
+        !text.is_empty()
+            && text.len() <= max
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let mut records = server.admin.parts().keys.list_all();
+    records.sort_by(|a, b| a.username.cmp(&b.username).then(a.name.cmp(&b.name)));
+    let mut out = Vec::with_capacity(records.len());
+    for record in records {
+        if !valid_key_name(&record.name) {
+            continue;
+        }
+        let username = if valid_ident(&record.username, 32) {
+            record.username.clone()
+        } else {
+            String::new()
+        };
+        let account_id = if valid_ident(&record.user_id, 64) {
+            record.user_id.clone()
+        } else {
+            String::new()
+        };
+        let actions: Vec<String> = record
+            .actions
+            .iter()
+            .filter(|act| catalogue.actions().contains_key(act.as_str()))
+            .cloned()
+            .collect();
+        out.push(json!({
+            "id": format!("{account_id}:{}", record.name),
+            "key": record.name,
+            "name": record.name,
+            "accountId": account_id,
+            "username": username,
+            "actions": actions,
+            "created": record.created,
+            "expires": record.expires,
+            "lastUse": record.last_use,
+            "status": "active",
+            "revocable": !account_id.is_empty() && record.user_id == caller.user_id,
+        }));
+    }
+    (out, false)
 }
 
 fn mint_error(error: &MintError) -> String {

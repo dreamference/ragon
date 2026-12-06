@@ -83,6 +83,10 @@ TEXT: Final[dict[str, str]] = {
     "airgap_resolver_unavailable": "Air-gap stays on: the canonical ragon air-gap reader could not confirm the change.",
     "airgap_unwritable": "Could not update the node air-gap configuration file.",
     "airgap_mismatch": "Air-gap change could not be verified on this node.",
+    "cert_lifecycle_unavailable": (
+        "Certificate renewal and revocation are unavailable pending authoritative provider"
+        " enforcement."
+    ),
 }
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
@@ -249,6 +253,38 @@ GOOGLE_STATUS: Final[str] = "google.status"
 IMAGES_STATUS: Final[str] = "images.status"
 VOICE_STATUS: Final[str] = "voice.status"
 DESKTOP_STATUS: Final[str] = "desktop.status"
+CERT_LIST: Final[str] = "cert.list"
+CERT_RENEW: Final[str] = "cert.renew"
+CERT_REVOKE: Final[str] = "cert.revoke"
+_CERT_STATE_AVAILABLE: Final[str] = "available"
+_OWNER_ACTOR_ID: Final[str] = "owner"
+_CERT_SERVICES: Final[tuple[str, ...]] = (
+    "model_gate_ca",
+    "model_gate",
+    "overlay_ca",
+    "remote_control_plane",
+    "remote_relay",
+)
+_CERT_STATES: Final[frozenset[str]] = frozenset({"available", "not_configured", "unavailable"})
+_CERT_EVIDENCE: Final[frozenset[str]] = frozenset(
+    {"local_trust_anchor", "configured_listener_file", "locally_issued", "last_verified_push"}
+)
+_CERT_REASONS: Final[frozenset[str]] = frozenset(
+    {
+        "node_identity_unavailable",
+        "remote_access_not_configured",
+        "remote_settings_unavailable",
+        "remote_node_binding_unverified",
+        "control_plane_not_configured",
+        "certificate_unverified",
+        "certificate_name_unverified",
+        "public_certificate_binding_unverified",
+    }
+)
+_HEX_64_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
+_UTC_ISO_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$"
+)
 _AIRGAP_TIERS: Final[frozenset[str]] = frozenset(
     {"default", "config", "environment", "session", "sealed", "unavailable"}
 )
@@ -299,6 +335,9 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "second-step.remove",
         "node.user.second-step.reset",
         AIRGAP_SET,
+        CERT_LIST,
+        CERT_RENEW,
+        CERT_REVOKE,
     }
 )
 # Secret inputs the command would put into an argument list that is recorded (docker, ps).
@@ -403,6 +442,7 @@ class AdminRunner:
                 IMAGES_STATUS: cls.images_status,
                 VOICE_STATUS: cls.voice_status,
                 DESKTOP_STATUS: cls.desktop_status,
+                CERT_LIST: cls.cert_list,
             }.get(action)
             or AdminBackups.runner_handlers().get(action)
             or AdminAccounts.runner_handlers().get(action)
@@ -962,6 +1002,8 @@ class AdminRunner:
             resolved["node.list"] = [node_id] if node_id else []
         if action == LABS_SET:
             resolved.setdefault(LABS_LIST, [switch.name for switch in SWITCHES])
+        if action in (CERT_RENEW, CERT_REVOKE):
+            resolved.setdefault(CERT_LIST, list(_CERT_SERVICES))
         if action.startswith(SWE_BENCH_PREFIX):
             for key, items in cls._swe_bench_lists().items():
                 resolved.setdefault(key, items)
@@ -1646,9 +1688,9 @@ class AdminRunner:
         if PLANNED in entry:
             reason = cls._text("planned", spec=str(entry[PLANNED]))
         if reason is None:
-            no_source = cls.source_answer(action)
-            if no_source is not None:
-                return no_source
+            early = cls._cert_mutation_answer(action) or cls.source_answer(action)
+            if early is not None:
+                return early
         grey = cls.platform_answer(action, platform)
         if reason is None and grey is not None:
             return grey
@@ -4062,6 +4104,145 @@ class AdminRunner:
             else "Desktop app is not installed on this node."
         )
         return {"summary": summary, "fields": card}
+
+    @classmethod
+    def _cert_mutation_answer(cls, action: str) -> dict[str, Any] | None:
+        if action not in (CERT_RENEW, CERT_REVOKE):
+            return None
+        lifecycle_reason = cls._text("cert_lifecycle_unavailable")
+        return cls._refused(
+            lifecycle_reason,
+            refused="cert_lifecycle_unavailable",
+            greyed=True,
+            reason=lifecycle_reason,
+        )
+
+    @classmethod
+    def _project_certificate_row(
+        cls, row: Mapping[str, Any], expected_node_id: str
+    ) -> dict[str, Any] | None:
+        """Projects one verified certificate inventory row onto a closed metadata allowlist."""
+        if row.get("node_id") != expected_node_id:
+            return None
+        service = row.get("service")
+        state = row.get("state")
+        if (
+            not isinstance(service, str)
+            or service not in _CERT_SERVICES
+            or not isinstance(state, str)
+            or state not in _CERT_STATES
+        ):
+            return None
+        projected: dict[str, Any] = {
+            "nodeId": expected_node_id,
+            "service": service,
+            "state": state,
+            "renewal": "unavailable",
+            "revocation": "unavailable",
+            "renewable": False,
+            "revocable": False,
+        }
+        if state == _CERT_STATE_AVAILABLE:
+            evidence = row.get("evidence")
+            expires_at = row.get("expires_at")
+            fingerprint = row.get("fingerprint")
+            issuer_fp = row.get("issuer_fingerprint")
+            if (
+                not isinstance(evidence, str)
+                or evidence not in _CERT_EVIDENCE
+                or not isinstance(expires_at, str)
+                or not _UTC_ISO_RE.fullmatch(expires_at)
+                or not isinstance(fingerprint, str)
+                or not _HEX_64_RE.fullmatch(fingerprint)
+                or not isinstance(issuer_fp, str)
+                or not _HEX_64_RE.fullmatch(issuer_fp)
+            ):
+                projected["state"] = "unavailable"
+                projected["reason"] = "certificate_unverified"
+                return projected
+            projected["evidence"] = evidence
+            projected["expiresAt"] = expires_at
+            projected["fingerprint"] = fingerprint
+            projected["issuerFingerprint"] = issuer_fp
+            return projected
+
+        raw_reason = row.get("reason")
+        projected["reason"] = (
+            raw_reason
+            if isinstance(raw_reason, str) and raw_reason in _CERT_REASONS
+            else "certificate_unverified"
+        )
+        return projected
+
+    @classmethod
+    def _read_projected_certificates(
+        cls,
+    ) -> tuple[str | None, bool, str | None, list[dict[str, Any]]]:
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.remote.remote_certificate_inventory import RemoteCertificateInventory
+
+        try:
+            node_id = NodeIdentity.read()
+            raw_rows = RemoteCertificateInventory.read()
+        except Exception:  # noqa: BLE001 - fail closed without leaking exception strings or paths
+            return None, True, "node_identity_unavailable", []
+
+        if not isinstance(node_id, str) or not node_id or len(raw_rows) != len(_CERT_SERVICES):
+            return None, True, "node_identity_unavailable", []
+
+        projected_certs: list[dict[str, Any]] = []
+        seen_services: list[str] = []
+        for item in raw_rows:
+            if not isinstance(item, Mapping):
+                return None, True, "node_identity_unavailable", []
+            projected = cls._project_certificate_row(item, node_id)
+            if projected is None or projected["service"] in seen_services:
+                return None, True, "node_identity_unavailable", []
+            seen_services.append(str(projected["service"]))
+            projected_certs.append(projected)
+        if tuple(seen_services) != _CERT_SERVICES:
+            return None, True, "node_identity_unavailable", []
+        return node_id, False, None, projected_certs
+
+    @classmethod
+    def cert_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """`cert.list`: read-only node TLS certificates and primary all-users API key metadata."""
+        del inputs
+        verified_node_id, certs_unavailable, certs_reason, projected_certs = (
+            cls._read_projected_certificates()
+        )
+        accounts = AdminAccounts()
+        actor = cls.current_admin()
+        regular_keys: list[dict[str, Any]] | None
+        regular_keys_unavailable: bool
+        if not accounts.owns_primary():
+            regular_keys = None
+            regular_keys_unavailable = True
+        elif not accounts.store_path.exists() and (
+            actor is None or actor.get("id") == _OWNER_ACTOR_ID
+        ):
+            regular_keys = []
+            regular_keys_unavailable = False
+        else:
+            regular_keys, regular_keys_unavailable = accounts.regular_keys_for_admin()
+
+        summary = (
+            "Certificate inventory is unavailable for this node."
+            if certs_unavailable
+            else "Certificate and API key inventory ready."
+        )
+        return {
+            "ok": True,
+            "summary": summary,
+            "fields": {
+                "nodeId": verified_node_id,
+                "certificatesUnavailable": certs_unavailable,
+                "certificatesReason": certs_reason,
+                "certificates": projected_certs,
+                "regularKeys": regular_keys,
+                "regularKeysUnavailable": regular_keys_unavailable,
+            },
+        }
 
     # ---- the command ---------------------------------------------------------------------------
 

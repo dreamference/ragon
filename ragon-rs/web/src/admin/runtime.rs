@@ -172,6 +172,18 @@ impl Runner for LocalRuntime {
             {
                 return RunAnswer::Unavailable;
             }
+            if matches!(request.action.as_str(), "cert.renew" | "cert.revoke") {
+                let reason = super::CERT_LIFECYCLE_UNAVAILABLE_REASON;
+                return RunAnswer::Done {
+                    result: json!({
+                        "ok": false,
+                        "greyed": true,
+                        "refused": "cert_lifecycle_unavailable",
+                        "reason": reason,
+                        "summary": reason,
+                    }),
+                };
+            }
             if request.action == "diag.bundle"
                 && request.inputs.get("node").and_then(Value::as_str) != Some(request.node.as_str())
             {

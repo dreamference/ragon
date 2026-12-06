@@ -13,6 +13,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from pathlib import Path
 from typing import Any, ClassVar, Final
 
@@ -69,11 +70,16 @@ ACT_DEMOTE: Final[str] = "node.user.demote"
 SESSIONS_FIELD: Final[str] = "sessions"
 TOKENS_FIELD: Final[str] = "tokensPerDay"
 OWNER_ACTOR_ID: Final[str] = "owner"
+KEY_STATUS_ACTIVE: Final[str] = "active"
+KEY_STATUS_REVOKED: Final[str] = "revoked"
 GROUPS_FILE: Final[str] = "groups.json"
 _PICK_SAFE: Final[re.Pattern[str]] = re.compile(r"^[^\x00-\x1f\x7f-\x9f/\\]{1,256}$")
 _DURATION: Final[re.Pattern[str]] = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
 _KEY_SELECTOR: Final[re.Pattern[str]] = re.compile(r"^([0-9a-f]{32}):([0-9a-f]{32})$")
 _HEX_32: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{32}$")
+_KEY_LABEL_UNSAFE: Final[re.Pattern[str]] = re.compile(
+    r"Bearer\s+\S+|-----BEGIN[^\n]*|[\\/]|[\x00-\x1f\x7f-\x9f]"
+)
 _UNIT_SECONDS: Final[dict[str, int]] = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 TEXT: Final[dict[str, str]] = {
@@ -383,18 +389,11 @@ class AdminAccounts:
 
         removed = self._read_removed(store.db)
         keys_out: list[dict[str, Any]] | None = None
+        regular_keys_out: list[dict[str, Any]] | None = None
         keys_unavailable = False
         try:
-            inventory = store.regular_key_inventory()
-            keys_out = [
-                {
-                    "selector": f"{item['user_id']}:{item['key_ref']}",
-                    "username": item["username"],
-                    "name": item["name"],
-                    "lastUse": item["last_use"],
-                }
-                for item in inventory
-            ]
+            regular_keys_out = self._regular_keys_rows(store.db)
+            keys_out = [row for row in regular_keys_out if row["status"] == KEY_STATUS_ACTIVE]
         except AccountsError:
             keys_unavailable = True
 
@@ -402,6 +401,7 @@ class AdminAccounts:
             "users": users_out,
             "removed": removed,
             "keys": keys_out,
+            "regularKeys": regular_keys_out,
             "keysUnavailable": keys_unavailable,
             "fleetLimits": fleet_limits,
             "groupCount": len(groups_map),
@@ -410,6 +410,99 @@ class AdminAccounts:
             fields["keysError"] = KEY_STORE_UNAVAILABLE
         active_count = sum(1 for item in users_out if not item["service"])
         return {"summary": f"{active_count} account(s)", "fields": fields}
+
+    @staticmethod
+    def _sanitize_key_name(raw: str) -> str:
+        scrubbed = KEY_SECRET_IN_LABEL.sub("[redacted]", raw)
+        scrubbed = _KEY_LABEL_UNSAFE.sub("[redacted]", scrubbed)
+        return scrubbed[:128]
+
+    def _regular_keys_rows(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
+        try:
+            rows = db.execute(
+                "SELECT u.user_id, u.username, u.service, r.key_ref, k.key_name AS name,"
+                " k.created, k.last_use, k.revoked"
+                " FROM keys k JOIN users u USING (user_id)"
+                " LEFT JOIN key_references r USING (key_hash)"
+                " WHERE u.removed IS NULL"
+                " AND k.key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)"
+                " ORDER BY (k.revoked IS NOT NULL), u.username_lower, k.created, r.key_ref"
+            ).fetchall()
+        except sqlite3.Error:
+            raise AccountsError(KEY_STORE_UNAVAILABLE) from None
+
+        out: list[dict[str, Any]] = []
+        revoked_seq = 0
+        for row in rows:
+            uid = row["user_id"]
+            if not AccountsStore._selectable_account_id(uid):
+                raise AccountsError(KEY_STORE_UNAVAILABLE)
+            if row["service"]:
+                continue
+            username = str(row["username"])
+            if not self._valid_pick(username):
+                raise AccountsError(KEY_STORE_UNAVAILABLE)
+            raw_ref = row["key_ref"]
+            revoked_raw = row["revoked"]
+            safe_name = self._sanitize_key_name(str(row["name"]))
+            created = float(row["created"])
+            last_use = float(row["last_use"]) if row["last_use"] is not None else None
+            if revoked_raw is None:
+                if not isinstance(raw_ref, str) or not _HEX_32.fullmatch(raw_ref):
+                    raise AccountsError(KEY_STORE_UNAVAILABLE)
+                out.append(
+                    {
+                        "selector": f"{uid}:{raw_ref}",
+                        "accountId": str(uid),
+                        "username": username,
+                        "keyId": raw_ref,
+                        "name": safe_name,
+                        "created": created,
+                        "lastUse": last_use,
+                        "revokedAt": None,
+                        "status": KEY_STATUS_ACTIVE,
+                        "revocable": True,
+                    }
+                )
+            else:
+                revoked_seq += 1
+                key_id = (
+                    raw_ref
+                    if isinstance(raw_ref, str) and _HEX_32.fullmatch(raw_ref)
+                    else f"revoked-{revoked_seq}"
+                )
+                out.append(
+                    {
+                        "selector": None,
+                        "accountId": str(uid),
+                        "username": username,
+                        "keyId": key_id,
+                        "name": safe_name,
+                        "created": created,
+                        "lastUse": last_use,
+                        "revokedAt": float(revoked_raw),
+                        "status": KEY_STATUS_REVOKED,
+                        "revocable": False,
+                    }
+                )
+        return out
+
+    def regular_keys_for_admin(self) -> tuple[list[dict[str, Any]] | None, bool]:
+        """Reads all accounts' regular API key metadata read-only on the authoritative primary.
+
+        Returns:
+            Tuple of ``(rows, unavailable)`` without creating or mutating ``accounts.db``.
+        """
+        if self._verified_actor() is None:
+            return None, True
+        try:
+            with closing(
+                sqlite3.connect(f"{self.store_path.resolve().as_uri()}?mode=ro", uri=True)
+            ) as db:
+                db.row_factory = sqlite3.Row
+                return self._regular_keys_rows(db), False
+        except (OSError, sqlite3.Error, AccountsError):
+            return None, True
 
     def _read_invites(self, db: sqlite3.Connection) -> list[dict[str, Any]]:
         if not self._table_exists(db, "invites"):

@@ -3247,3 +3247,168 @@ def test_a51_sidecar_secret_scrubbing_fail_closed(tmp_path, monkeypatch):
         "private.person@example.org",
     ):
         assert planted not in combined, planted
+
+
+def _setup_a53_node_fixture(tmp_path, monkeypatch):
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.remote.remote_settings import RemoteSettings
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    node_uuid = "7bf13a7f-0d54-4e56-9c46-50be82abfb5b"
+    box_host = "box.example.test"
+    planted_secret = "SYNTHETIC-ISSUER-SSH-SECRET-9911"
+    id_file = tmp_path / "node-id"
+    id_file.write_text(node_uuid + "\n", encoding="utf-8")
+    monkeypatch.setattr(NodeIdentity, "path", classmethod(lambda cls: id_file))
+    monkeypatch.setattr(RemoteSettings, "folder", classmethod(lambda cls: tmp_path / "remote"))
+    monkeypatch.setattr(ModelGateTls, "directory", classmethod(lambda cls: tmp_path / "tls"))
+    monkeypatch.setattr(
+        ModelGateTls, "names", classmethod(lambda cls: ["node.example.test", "localhost"])
+    )
+    tls_dir = ModelGateTls.ensure()
+    RemoteSettings.write(
+        {
+            "dns_name": box_host,
+            "overlay_name": RemoteSettings.overlay_name(node_uuid),
+            "ssh": planted_secret,
+        }
+    )
+    assert RemoteCertificateAuthority.ensure(box_host)
+    control = RemoteCertificateAuthority.issue("control-plane", [box_host])
+    relay = RemoteCertificateAuthority.issue("relay", [box_host])
+    assert control is not None and relay is not None
+    RemoteSettings.write_private("server/tls.crt", control[0].read_text(encoding="utf-8"))
+    RemoteSettings.write_private("server/tls.key", planted_secret)
+    return node_uuid, box_host, planted_secret, id_file, tls_dir
+
+
+def test_a53_cert_list_binds_node_uuid_and_projects_all_user_keys(tmp_path, monkeypatch):
+    """A53 `cert.list` binds node UUID and projects active/revoked regular keys without secrets."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+
+    from dreamference.accounts.accounts_store import AccountsStore
+    from dreamference.accounts.lifecycle import AccountLifecycle
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT
+
+    node_uuid, box_host, planted_secret, _id_file, tls_dir = _setup_a53_node_fixture(
+        tmp_path, monkeypatch
+    )
+    store_path = Path.home() / ".local" / "share" / "dreamference" / "accounts" / "accounts.db"
+    store = AccountsStore(store_path, audit_sink=lambda _line: None)
+    try:
+        admin_user = store.create_user("root", "strong-admin-pass")
+        store.create_user("ana", "member-pass")
+        raw_live_key = store.mint_key("ana", "ci-runner")
+        store.verify_key(raw_live_key)
+        raw_revoked_key = store.mint_key("root", f"deploy-{raw_live_key}")
+        root_entry = next(
+            item for item in store.regular_key_inventory() if item["username"] == "root"
+        )
+        AccountLifecycle(store).stop_regular_key(
+            root_entry["user_id"], root_entry["key_ref"], "root"
+        )
+    finally:
+        store.db.close()
+
+    actor = {"id": admin_user["user_id"], "username": "root"}
+    out = AdminRunner.run(
+        {"action": "cert.list", "inputs": {}, "admin": actor}, platform="linux", airgapped=False
+    )
+    assert out["ok"] is True
+    fields = out["fields"]
+    assert fields["nodeId"] == node_uuid and fields["certificatesUnavailable"] is False
+    assert fields["regularKeysUnavailable"] is False
+    by_service = {row["service"]: row for row in fields["certificates"]}
+    gate_leaf = x509.load_pem_x509_certificate((tls_dir / SERVER_CERT).read_bytes())
+    gate_ca = x509.load_pem_x509_certificate((tls_dir / CA_CERT).read_bytes())
+    assert by_service["model_gate"] == {
+        "nodeId": node_uuid,
+        "service": "model_gate",
+        "state": "available",
+        "renewal": "unavailable",
+        "revocation": "unavailable",
+        "renewable": False,
+        "revocable": False,
+        "evidence": "configured_listener_file",
+        "expiresAt": gate_leaf.not_valid_after_utc.isoformat(),
+        "fingerprint": gate_leaf.fingerprint(hashes.SHA256()).hex(),
+        "issuerFingerprint": gate_ca.fingerprint(hashes.SHA256()).hex(),
+    }
+    expected_key_count = 2
+    assert len(fields["regularKeys"]) == expected_key_count
+    active_key = next(item for item in fields["regularKeys"] if item["username"] == "ana")
+    revoked_key = next(item for item in fields["regularKeys"] if item["username"] == "root")
+    assert active_key["status"] == "active" and active_key["revocable"] is True
+    assert revoked_key["status"] == "revoked" and revoked_key["name"] == "deploy-[redacted]"
+    wire = json.dumps(out)
+    for forbidden in (
+        planted_secret,
+        raw_live_key,
+        raw_revoked_key,
+        "-----BEGIN",
+        str(tls_dir),
+        box_host,
+    ):
+        assert forbidden not in wire, forbidden
+
+
+def test_a53_cert_list_fail_closed_and_mutations_stay_parked(tmp_path, monkeypatch):
+    """Missing node-id, secondary role, and `cert.renew`/`cert.revoke` fail closed safely."""
+    from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY
+
+    node_uuid, _box_host, _secret, id_file, tls_dir = _setup_a53_node_fixture(tmp_path, monkeypatch)
+    other_uuid = "629ae2cd-4a80-4dcb-ae3f-a3c6b0cef09c"
+    actor = {"id": "0" * 32, "username": "root"}
+
+    id_file.write_bytes(b"\xff")
+    missing_out = AdminRunner.run(
+        {"action": "cert.list", "inputs": {}, "admin": actor}, platform="linux", airgapped=False
+    )
+    assert missing_out["fields"]["certificatesUnavailable"] is True
+    assert missing_out["fields"]["certificatesReason"] == "node_identity_unavailable"
+    assert missing_out["fields"]["certificates"] == [] and missing_out["fields"]["nodeId"] is None
+
+    id_file.write_text(other_uuid + "\n", encoding="utf-8")
+    sec_home = tmp_path / "secondary-home"
+    (sec_home / ".config" / "dreamference").mkdir(parents=True)
+    (sec_home / ".config" / "dreamference" / "node-advertise.json").write_text(
+        json.dumps({"primary": node_uuid, "auth": "secondary"}), encoding="utf-8"
+    )
+    with monkeypatch.context() as sec_ctx:
+        sec_ctx.setenv("HOME", str(sec_home))
+        sec_out = AdminRunner.run({"action": "cert.list", "inputs": {}}, platform="linux")
+    assert sec_out["fields"]["nodeId"] == other_uuid
+    assert (
+        sec_out["fields"]["regularKeys"] is None
+        and sec_out["fields"]["regularKeysUnavailable"] is True
+    )
+    assert not (sec_home / ".local" / "share" / "dreamference" / "accounts").exists()
+
+    id_file.write_text(node_uuid + "\n", encoding="utf-8")
+    for mut_action in ("cert.renew", "cert.revoke"):
+        mut_out = AdminRunner.run(
+            {"action": mut_action, "inputs": {"cert": "model_gate"}, "admin": actor},
+            platform="linux",
+            airgapped=False,
+        )
+        assert mut_out["ok"] is False and mut_out["greyed"] is True
+        assert mut_out["refused"] == "cert_lifecycle_unavailable"
+
+    job_revoke = AdminRunner.run(
+        {
+            "op": "job.start",
+            "node": node_uuid,
+            "action": "cert.revoke",
+            "inputs": {"cert": "model_gate"},
+            "admin": actor,
+            "requestKey": "a" * 64,
+        },
+        platform="linux",
+        airgapped=False,
+    )
+    assert job_revoke["ok"] is False and job_revoke["refused"] == "cert_lifecycle_unavailable"
+    assert (tls_dir / SERVER_CERT).is_file() and (tls_dir / SERVER_KEY).is_file()
+    assert (tls_dir / CA_CERT).is_file() and RemotePublicCertificate.served_files()[0].is_file()

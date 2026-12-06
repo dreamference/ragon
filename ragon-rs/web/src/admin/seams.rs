@@ -143,6 +143,10 @@ pub trait Keys: Send + Sync {
     fn list(&self, _user_id: &str) -> Vec<KeyRecord> {
         Vec::new()
     }
+    /// Every live admin API key across all admins (metadata only; never a raw key).
+    fn list_all(&self) -> Vec<KeyRecord> {
+        Vec::new()
+    }
     /// Drops a key's rules when bound to this exact hash.
     fn revoke(&self, _user_id: &str, _name: &str, _key_hash: &str) -> Result<bool, String> {
         Ok(false)

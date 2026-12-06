@@ -637,7 +637,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
         (&Method::GET, "nodes") => nodes(&server),
         (&Method::GET, "pick") => {
             match Query::<Picker>::try_from_uri(&head.uri) {
-                Ok(Query(query)) => pick(&server, &caller, query).await,
+                Ok(Query(query)) => pick(&server, &caller, &headers, query).await,
                 Err(_) => failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
             }
         }
@@ -651,7 +651,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             if rest == "pick" {
                 return match serde_json::from_slice::<Picker>(&bytes) {
-                    Ok(query) => pick(&server, &caller, query).await,
+                    Ok(query) => pick(&server, &caller, &headers, query).await,
                     Err(_) => failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
                 };
             }
@@ -872,6 +872,433 @@ struct Picker {
 }
 
 const NO_SOURCE_REASON: &str = "This node was installed without the source tree.";
+pub(super) const CERT_LIFECYCLE_UNAVAILABLE_REASON: &str =
+    "Certificate renewal and revocation are unavailable pending authoritative provider enforcement.";
+const CERT_SERVICES: [&str; 5] = [
+    "model_gate_ca",
+    "model_gate",
+    "overlay_ca",
+    "remote_control_plane",
+    "remote_relay",
+];
+const CERT_STATES: [&str; 3] = ["available", "not_configured", "unavailable"];
+const CERT_EVIDENCE: [&str; 4] = [
+    "local_trust_anchor",
+    "configured_listener_file",
+    "locally_issued",
+    "last_verified_push",
+];
+const CERT_REASONS: [&str; 8] = [
+    "node_identity_unavailable",
+    "remote_access_not_configured",
+    "remote_settings_unavailable",
+    "remote_node_binding_unverified",
+    "control_plane_not_configured",
+    "certificate_unverified",
+    "certificate_name_unverified",
+    "public_certificate_binding_unverified",
+];
+
+fn valid_hex_len(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn valid_utc_timestamp(value: &str) -> bool {
+    static UTC_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$")
+            .expect("valid UTC regex")
+    });
+    UTC_RE.is_match(value)
+}
+
+fn sanitize_key_label(raw: &str) -> String {
+    static SECRET_LABEL_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"sk-ragon-[A-Za-z0-9_-]{20,}|[0-9a-fA-F]{64}|Bearer\s+\S+|-----BEGIN[^\n]*|[\\/@]|[\x00-\x1f\x7f-\x9f]",
+        )
+        .expect("valid key label regex")
+    });
+    let replaced = SECRET_LABEL_RE.replace_all(raw, "[redacted]");
+    replaced.chars().take(128).collect()
+}
+
+fn sanitize_certificate_row(
+    row: &Value,
+    expected_node: &str,
+    local_web_leaf: Option<&str>,
+) -> Option<Value> {
+    let obj = row.as_object()?;
+    let reported_node = obj
+        .get("nodeId")
+        .or_else(|| obj.get("node_id"))
+        .and_then(Value::as_str)?;
+    if !crate::policy::admin_node_id(reported_node)
+        || !reported_node.eq_ignore_ascii_case(expected_node)
+    {
+        return None;
+    }
+    let service = obj.get("service").and_then(Value::as_str)?;
+    let state = obj.get("state").and_then(Value::as_str)?;
+    if !CERT_SERVICES.contains(&service) || !CERT_STATES.contains(&state) {
+        return None;
+    }
+    if state == "available" {
+        let evidence = obj.get("evidence").and_then(Value::as_str);
+        let expires_at = obj
+            .get("expiresAt")
+            .or_else(|| obj.get("expires_at"))
+            .and_then(Value::as_str);
+        let fingerprint = obj.get("fingerprint").and_then(Value::as_str);
+        let issuer_fp = obj
+            .get("issuerFingerprint")
+            .or_else(|| obj.get("issuer_fingerprint"))
+            .and_then(Value::as_str);
+        if let (Some(ev), Some(exp), Some(fp), Some(iss)) =
+            (evidence, expires_at, fingerprint, issuer_fp)
+            && CERT_EVIDENCE.contains(&ev)
+            && valid_utc_timestamp(exp)
+            && valid_hex_len(fp, 64)
+            && valid_hex_len(iss, 64)
+        {
+            let mut clean = serde_json::Map::new();
+            clean.insert("nodeId".into(), json!(expected_node));
+            clean.insert("service".into(), json!(service));
+            clean.insert("state".into(), json!("available"));
+            clean.insert("renewal".into(), json!("unavailable"));
+            clean.insert("revocation".into(), json!("unavailable"));
+            clean.insert("renewable".into(), json!(false));
+            clean.insert("revocable".into(), json!(false));
+            clean.insert("evidence".into(), json!(ev));
+            clean.insert("expiresAt".into(), json!(exp));
+            clean.insert("fingerprint".into(), json!(fp));
+            clean.insert("issuerFingerprint".into(), json!(iss));
+            if service == "model_gate"
+                && let Some(web_fp) = local_web_leaf
+            {
+                clean.insert("servesWebListener".into(), json!(web_fp == fp));
+            }
+            return Some(Value::Object(clean));
+        }
+        return Some(json!({
+            "nodeId": expected_node,
+            "service": service,
+            "state": "unavailable",
+            "renewal": "unavailable",
+            "revocation": "unavailable",
+            "renewable": false,
+            "revocable": false,
+            "reason": "certificate_unverified",
+        }));
+    }
+    let reason = obj
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|why| CERT_REASONS.contains(why))
+        .unwrap_or("certificate_unverified");
+    Some(json!({
+        "nodeId": expected_node,
+        "service": service,
+        "state": state,
+        "renewal": "unavailable",
+        "revocation": "unavailable",
+        "renewable": false,
+        "revocable": false,
+        "reason": reason,
+    }))
+}
+
+fn sanitize_regular_keys(fields: &serde_json::Map<String, Value>) -> (Vec<Value>, bool) {
+    if fields.get("regularKeysUnavailable").and_then(Value::as_bool) == Some(true)
+        || fields.get("keysUnavailable").and_then(Value::as_bool) == Some(true)
+    {
+        return (Vec::new(), true);
+    }
+    let raw_value = fields.get("regularKeys").or_else(|| fields.get("keys"));
+    let Some(raw_value) = raw_value else {
+        return (Vec::new(), false);
+    };
+    let Some(items) = raw_value.as_array() else {
+        return (Vec::new(), true);
+    };
+    let valid_username = |u: &str| {
+        !u.is_empty()
+            && u.len() <= 32
+            && u.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let valid_revoked_id = |id: &str| {
+        valid_hex_len(id, 32)
+            || (id.starts_with("revoked-")
+                && id.len() > 8
+                && id.len() <= 16
+                && id[8..].bytes().all(|b| b.is_ascii_digit()))
+    };
+    let finite_nonneg = |v: Option<&Value>| -> Option<f64> {
+        v.and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let Some(map) = entry.as_object() else {
+            return (Vec::new(), true);
+        };
+        let status = map
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("active");
+        let Some(username) = map.get("username").and_then(Value::as_str) else {
+            return (Vec::new(), true);
+        };
+        let Some(raw_name) = map.get("name").and_then(Value::as_str) else {
+            return (Vec::new(), true);
+        };
+        if !valid_username(username) || !matches!(status, "active" | "revoked") {
+            return (Vec::new(), true);
+        }
+        let created = finite_nonneg(map.get("created"));
+        let last_use = finite_nonneg(map.get("lastUse"));
+        let revoked_at = finite_nonneg(map.get("revokedAt"));
+        let safe_name = sanitize_key_label(raw_name);
+        if status == "active" {
+            let Some(selector) = map.get("selector").and_then(Value::as_str) else {
+                return (Vec::new(), true);
+            };
+            if !valid_key_selector(selector) {
+                return (Vec::new(), true);
+            }
+            let (account_id, key_id) = selector.split_once(':').unwrap_or_default();
+            if map
+                .get("accountId")
+                .and_then(Value::as_str)
+                .is_some_and(|aid| aid != account_id)
+                || map
+                    .get("keyId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kid| kid != key_id)
+            {
+                return (Vec::new(), true);
+            }
+            out.push(json!({
+                "selector": selector,
+                "accountId": account_id,
+                "username": username,
+                "keyId": key_id,
+                "name": safe_name,
+                "created": created,
+                "lastUse": last_use,
+                "revokedAt": Value::Null,
+                "status": "active",
+                "revocable": true,
+            }));
+        } else {
+            let Some(account_id) = map.get("accountId").and_then(Value::as_str) else {
+                return (Vec::new(), true);
+            };
+            let Some(key_id) = map.get("keyId").and_then(Value::as_str) else {
+                return (Vec::new(), true);
+            };
+            if !valid_hex_len(account_id, 32) || !valid_revoked_id(key_id) {
+                return (Vec::new(), true);
+            }
+            out.push(json!({
+                "selector": Value::Null,
+                "accountId": account_id,
+                "username": username,
+                "keyId": key_id,
+                "name": safe_name,
+                "created": created,
+                "lastUse": last_use,
+                "revokedAt": revoked_at,
+                "status": "revoked",
+                "revocable": false,
+            }));
+        }
+    }
+    (out, false)
+}
+
+fn local_web_listener_tls(
+    server: &Server,
+    node: &str,
+    primary_id: Option<&str>,
+) -> (Option<&'static str>, Option<String>) {
+    if primary_id != Some(node) {
+        return (None, None);
+    }
+    let Some(home) = server
+        .config
+        .user_config
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    else {
+        return (None, None);
+    };
+    match crate::tls::read_listener_certificate(&home.join(crate::tls::TLS_DIR)) {
+        crate::tls::ListenerCertificate::Absent => (Some("not_configured"), None),
+        crate::tls::ListenerCertificate::Invalid => (Some("invalid"), None),
+        crate::tls::ListenerCertificate::Available {
+            leaf_fingerprint, ..
+        } => (Some("available"), Some(leaf_fingerprint)),
+    }
+}
+
+async fn run_cert_list(
+    server: &Arc<Server>,
+    caller: &Caller,
+    headers: &HeaderMap,
+    selected_node: &str,
+    request: RunRequest,
+) -> RunAnswer {
+    let parts = server.admin.parts();
+    if let Err(reason) = parts.runner.allow_inline(&request).await {
+        return RunAnswer::Failed { reason };
+    }
+    let primary_id = authoritative_primary(parts.fleet.as_ref());
+    let (web_listener_state, local_web_leaf) =
+        local_web_listener_tls(server, selected_node, primary_id.as_deref());
+
+    let cert_answer = parts.runner.run(request).await;
+    let mut certs_unavailable = true;
+    let mut certs_reason: Option<&'static str> = Some("node_disconnected");
+    let mut certificates: Vec<Value> = Vec::new();
+    let mut primary_fields_from_cert: Option<serde_json::Map<String, Value>> = None;
+
+    if let RunAnswer::Done { result } = cert_answer
+        && result.get("ok") == Some(&Value::Bool(true))
+        && let Some(fields) = result.get("fields").and_then(Value::as_object)
+    {
+        if primary_id.as_deref() == Some(selected_node) {
+            primary_fields_from_cert = Some(fields.clone());
+        }
+        let marked_unavail =
+            fields.get("certificatesUnavailable").and_then(Value::as_bool) == Some(true);
+        let reported_node = fields.get("nodeId").and_then(Value::as_str);
+        match (marked_unavail, reported_node) {
+            (true, _) | (false, None) => {
+                certs_unavailable = true;
+                certs_reason = Some("node_identity_unavailable");
+            }
+            (false, Some(reported)) if !reported.eq_ignore_ascii_case(selected_node) => {
+                certs_unavailable = true;
+                certs_reason = Some("node_identity_mismatch");
+            }
+            (false, Some(_)) => match fields.get("certificates").and_then(Value::as_array) {
+                Some(raw_rows) => {
+                    let mut clean_rows = Vec::with_capacity(raw_rows.len());
+                    let mut seen_services = Vec::with_capacity(raw_rows.len());
+                    let mut valid_all = true;
+                    for raw_row in raw_rows {
+                        let Some(clean) = sanitize_certificate_row(
+                            raw_row,
+                            selected_node,
+                            local_web_leaf.as_deref(),
+                        ) else {
+                            valid_all = false;
+                            break;
+                        };
+                        let svc = clean["service"].as_str().unwrap_or_default().to_string();
+                        if seen_services.contains(&svc) {
+                            valid_all = false;
+                            break;
+                        }
+                        seen_services.push(svc);
+                        clean_rows.push(clean);
+                    }
+                    if valid_all {
+                        certs_unavailable = false;
+                        certs_reason = None;
+                        certificates = clean_rows;
+                    } else {
+                        certs_unavailable = true;
+                        certs_reason = Some("node_identity_mismatch");
+                    }
+                }
+                None => {
+                    certs_unavailable = true;
+                    certs_reason = Some("node_identity_unavailable");
+                }
+            },
+        }
+    }
+
+    let (regular_keys, regular_keys_unavailable) = if caller.owner {
+        (Vec::new(), false)
+    } else if primary_id.as_deref() == Some(selected_node) {
+        match primary_fields_from_cert.as_ref() {
+            Some(fields) => sanitize_regular_keys(fields),
+            None => (Vec::new(), true),
+        }
+    } else if let Some(primary) = primary_id.clone() {
+        let primary_req = RunRequest {
+            node: primary,
+            action: "node.user.list".to_string(),
+            inputs: json!({ "sessions": false }),
+            risk: "read".to_string(),
+            job: false,
+            step_up: false,
+            request_key: String::new(),
+            admin_id: caller.user_id.clone(),
+            admin_name: caller.username.clone(),
+        };
+        match parts.runner.run(primary_req).await {
+            RunAnswer::Done { result }
+                if result.get("ok") == Some(&Value::Bool(true))
+                    && result.get("fields").and_then(Value::as_object).is_some() =>
+            {
+                sanitize_regular_keys(result["fields"].as_object().unwrap())
+            }
+            _ => (Vec::new(), true),
+        }
+    } else {
+        (Vec::new(), true)
+    };
+
+    let (admin_keys, admin_keys_unavailable) =
+        key_actions::inventory_for_admin(server, caller, headers).await;
+
+    let summary = if certs_unavailable {
+        "Certificate inventory is unavailable for this node."
+    } else {
+        "Certificate and API key inventory ready."
+    };
+    let mut out_fields = serde_json::Map::new();
+    out_fields.insert(
+        "nodeId".into(),
+        if certs_unavailable {
+            Value::Null
+        } else {
+            json!(selected_node)
+        },
+    );
+    out_fields.insert("certificatesUnavailable".into(), json!(certs_unavailable));
+    out_fields.insert(
+        "certificatesReason".into(),
+        match certs_reason {
+            Some(why) => json!(why),
+            None => Value::Null,
+        },
+    );
+    if let Some(web_state) = web_listener_state {
+        out_fields.insert("webListenerTls".into(), json!(web_state));
+    }
+    out_fields.insert("certificates".into(), Value::Array(certificates));
+    out_fields.insert("regularKeys".into(), Value::Array(regular_keys));
+    out_fields.insert(
+        "regularKeysUnavailable".into(),
+        json!(regular_keys_unavailable),
+    );
+    out_fields.insert("adminKeys".into(), Value::Array(admin_keys));
+    out_fields.insert("adminKeysUnavailable".into(), json!(admin_keys_unavailable));
+
+    RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": summary,
+            "fields": Value::Object(out_fields),
+            "log": [],
+        }),
+    }
+}
 
 fn swe_bench_pick_field(list: &str) -> Option<&'static str> {
     match list {
@@ -910,7 +1337,7 @@ fn project_developer_capability(response: &mut Value) {
 
 /// A picker runs only an explicitly projected read on the requested node. Its result exposes
 /// only picker values, never the action's original fields, log or once-only values.
-async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -> Response {
+async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { node, list }: Picker) -> Response {
     let catalogue = &server.policy.admin_actions;
     let bad = || failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     let message = json!({ "type": "admin/pick", "node": node, "list": list });
@@ -924,6 +1351,26 @@ async fn pick(server: &Server, caller: &Caller, Picker { node, list }: Picker) -
     if list == "node.list" {
         let items: Vec<String> = parts.fleet.nodes().into_iter().map(|known| known.id).collect();
         return answer(StatusCode::OK, json!({ "items": items }));
+    }
+    if list == "cert.list" {
+        // Certificate mutations stay parked pending provider enforcement; no mutable cert IDs exist.
+        return answer(StatusCode::OK, json!({ "items": [] }));
+    }
+    if list == "admin.keys" {
+        if caller.owner || caller.key.is_some() {
+            return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+        }
+        return match key_actions::live_for_caller(server, caller, headers).await {
+            Some(records) => {
+                let items: Vec<String> = records
+                    .into_iter()
+                    .map(|record| record.name)
+                    .filter(|name| valid_pick_item(name))
+                    .collect();
+                answer(StatusCode::OK, json!({ "items": items }))
+            }
+            None => failure(StatusCode::BAD_GATEWAY, text::NOT_READY, json!({})),
+        };
     }
     if is_accounts_pick(&list) {
         if caller.owner {
@@ -1239,7 +1686,9 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
     // A repeated nonce does not run the action again. Its cached answer omits once-only output,
     // and a cached job answer is reconciled against durable receipt and index state first.
     let request_key = caller.request_key(&nonce);
-    let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: effective.long || effective.cuts, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
+    let runs_as_job =
+        (effective.long || effective.cuts) && !matches!(action.as_str(), "cert.renew" | "cert.revoke");
+    let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: inputs.clone(), risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let now = admin.clock.now();
     let claimed = admin.state().peek(&caller.user_id, &nonce, &node, &action, request.job, now);
     match claimed {
@@ -1346,6 +1795,21 @@ async fn run(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: 
             Ok(()) => key_actions::run(server, caller, headers, &action, &inputs).await,
             Err(reason) => RunAnswer::Failed { reason },
         }
+    } else if matches!(action.as_str(), "cert.renew" | "cert.revoke") {
+        match parts.runner.allow_inline(&request).await {
+            Ok(()) => RunAnswer::Done {
+                result: json!({
+                    "ok": false,
+                    "greyed": true,
+                    "refused": "cert_lifecycle_unavailable",
+                    "reason": CERT_LIFECYCLE_UNAVAILABLE_REASON,
+                    "summary": CERT_LIFECYCLE_UNAVAILABLE_REASON,
+                }),
+            },
+            Err(reason) => RunAnswer::Failed { reason },
+        }
+    } else if action == "cert.list" {
+        run_cert_list(server, caller, headers, &node, request).await
     } else {
         parts.runner.run(request).await
     };

@@ -186,10 +186,89 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, SniffingListener>
     }
 }
 
+/// Read-only metadata of the node's local listener certificate (`server.pem` in `dir`).
+///
+/// Inspects only `server.pem` (never `server.key`) and rejects symlinks, distinguishing an absent
+/// certificate from an unreadable or malformed PEM chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListenerCertificate {
+    Absent,
+    Invalid,
+    Available {
+        leaf_fingerprint: String,
+        chain_len: usize,
+    },
+}
+
+pub fn read_listener_certificate(dir: &Path) -> ListenerCertificate {
+    let cert = dir.join(SERVER_CERT);
+    match std::fs::symlink_metadata(&cert) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return ListenerCertificate::Invalid,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return ListenerCertificate::Absent,
+        Err(_) => return ListenerCertificate::Invalid,
+    }
+    let Ok(iter) = CertificateDer::pem_file_iter(&cert) else {
+        return ListenerCertificate::Invalid;
+    };
+    let Ok(chain) = iter.collect::<Result<Vec<_>, _>>() else {
+        return ListenerCertificate::Invalid;
+    };
+    let Some(leaf) = chain.first() else {
+        return ListenerCertificate::Invalid;
+    };
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(leaf.as_ref());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    ListenerCertificate::Available {
+        leaf_fingerprint: hex,
+        chain_len: chain.len(),
+    }
+}
+
 /// Copies the peer's address into the `ConnectInfo<SocketAddr>` a plain listener would give.
 pub async fn peer_as_socket_addr(mut request: Request) -> Request {
     if let Some(ConnectInfo(Peer(addr))) = request.extensions().get::<ConnectInfo<Peer>>().copied() {
         request.extensions_mut().insert(ConnectInfo(addr));
     }
     request
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listener_certificate_distinguishes_absent_invalid_and_available_without_key() {
+        let dir = std::env::temp_dir().join(format!("ragon-tls-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(read_listener_certificate(&dir), ListenerCertificate::Absent);
+
+        std::fs::write(dir.join(SERVER_CERT), "not-a-pem").unwrap();
+        assert_eq!(read_listener_certificate(&dir), ListenerCertificate::Invalid);
+
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let expected = {
+            let digest = <sha2::Sha256 as sha2::Digest>::digest(cert.der().as_ref());
+            digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        std::fs::write(dir.join(SERVER_CERT), cert.pem()).unwrap();
+        // `server.key` is absent on purpose: metadata inspection never opens private keys.
+        assert_eq!(
+            read_listener_certificate(&dir),
+            ListenerCertificate::Available {
+                leaf_fingerprint: expected,
+                chain_len: 1,
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

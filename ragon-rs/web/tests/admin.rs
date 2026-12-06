@@ -1802,3 +1802,296 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     let (mint_status, _) = send(&env, &Spec::post("run", mint)).await;
     assert_eq!(mint_status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn a53_cert_list_binds_selected_node_uuid_merges_primary_keys_and_parks_cert_mutations() {
+    struct NodeDispatchRunner {
+        seen: Arc<Mutex<Vec<(String, String)>>>,
+        member_node_id: Arc<Mutex<Option<String>>>,
+        member_offline: Arc<Mutex<bool>>,
+    }
+
+    impl Runner for NodeDispatchRunner {
+        fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((request.node.clone(), request.action.clone()));
+            let member_id = self.member_node_id.lock().unwrap().clone();
+            let offline = *self.member_offline.lock().unwrap();
+            Box::pin(async move {
+                let fp_a = "a".repeat(64);
+                let fp_b = "b".repeat(64);
+                let uid_ana = "0123456789abcdef0123456789abcdef";
+                let kref_ana = "fedcba9876543210fedcba9876543210";
+                let raw_secret = format!("sk-ragon-{}", "z".repeat(43));
+                let key_hash = "9".repeat(64);
+                match (request.node.as_str(), request.action.as_str()) {
+                    (node, "cert.list") if node == N1 => RunAnswer::Done {
+                        result: json!({
+                            "ok": true,
+                            "summary": format!("leaked {raw_secret} /home/user/.ragon"),
+                            "log": [format!("-----BEGIN PRIVATE KEY----- {raw_secret}")],
+                            "fields": {
+                                "nodeId": N1,
+                                "certificatesUnavailable": false,
+                                "privateKey": "-----BEGIN EC PRIVATE KEY-----",
+                                "path": "/home/user/.local/share/dreamference/tls/server.key",
+                                "certificates": [{
+                                    "nodeId": N1,
+                                    "service": "model_gate",
+                                    "state": "available",
+                                    "evidence": "configured_listener_file",
+                                    "expiresAt": "2027-06-01T00:00:00+00:00",
+                                    "fingerprint": fp_a,
+                                    "issuerFingerprint": fp_b,
+                                    "pem": "-----BEGIN CERTIFICATE-----",
+                                    "host": "secret.internal.test"
+                                }],
+                                "regularKeys": [{
+                                    "selector": format!("{uid_ana}:{kref_ana}"),
+                                    "accountId": uid_ana,
+                                    "username": "ana",
+                                    "keyId": kref_ana,
+                                    "name": format!("build {raw_secret} person@example.org"),
+                                    "created": 1_764_800_000.0,
+                                    "lastUse": 1_764_803_600.0,
+                                    "status": "active",
+                                    "keyHash": key_hash,
+                                    "rawKey": raw_secret
+                                }],
+                                "regularKeysUnavailable": false
+                            }
+                        }),
+                    },
+                    (node, "cert.list") if node == N2 => {
+                        if offline {
+                            return RunAnswer::Failed {
+                                reason: "SSH connection refused".into(),
+                            };
+                        }
+                        match member_id {
+                            Some(reported) => RunAnswer::Done {
+                                result: json!({
+                                    "ok": true,
+                                    "summary": "ok",
+                                    "fields": {
+                                        "nodeId": reported,
+                                        "certificatesUnavailable": false,
+                                        "certificates": [{
+                                            "nodeId": reported,
+                                            "service": "model_gate",
+                                            "state": "available",
+                                            "evidence": "configured_listener_file",
+                                            "expiresAt": "2026-12-15T12:00:00Z",
+                                            "fingerprint": "c".repeat(64),
+                                            "issuerFingerprint": "d".repeat(64)
+                                        }]
+                                    }
+                                }),
+                            },
+                            None => RunAnswer::Done {
+                                result: json!({
+                                    "ok": true,
+                                    "summary": "unavailable",
+                                    "fields": {
+                                        "nodeId": Value::Null,
+                                        "certificatesUnavailable": true,
+                                        "certificates": []
+                                    }
+                                }),
+                            },
+                        }
+                    }
+                    (node, "node.user.list") if node == N1 => RunAnswer::Done {
+                        result: json!({
+                            "ok": true,
+                            "summary": "1 account(s)",
+                            "fields": {
+                                "regularKeys": [{
+                                    "selector": format!("{uid_ana}:{kref_ana}"),
+                                    "accountId": uid_ana,
+                                    "username": "ana",
+                                    "keyId": kref_ana,
+                                    "name": "member-view-key",
+                                    "created": 1_764_800_000.0,
+                                    "lastUse": 1_764_803_600.0,
+                                    "status": "active"
+                                }],
+                                "keysUnavailable": false
+                            }
+                        }),
+                    },
+                    _ => RunAnswer::Unavailable,
+                }
+            })
+        }
+    }
+
+    let env = env("a53-certs-keys", true, &[]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let member_node_id = Arc::new(Mutex::new(Some(N2.to_string())));
+    let member_offline = Arc::new(Mutex::new(false));
+    let key_store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
+    {
+        let runner = Arc::new(NodeDispatchRunner {
+            seen: seen.clone(),
+            member_node_id: member_node_id.clone(),
+            member_offline: member_offline.clone(),
+        });
+        let keys = key_store.clone();
+        env.server.admin.set_parts(move |parts| {
+            parts.runner = runner;
+            parts.keys = keys;
+        });
+    }
+
+    // Mint an admin API key so `cert.list` and `admin.keys` picker include it without exposing its secret.
+    let mut mint = Spec::post(
+        "run",
+        run_body(
+            N1,
+            "admin.key.mint",
+            json!({ "name": "ci-audit", "actions": ["cert.list"], "expires": "7d" }),
+            301,
+        ),
+    );
+    mint.body.as_mut().unwrap()["stepUp"] = json!("good");
+    let (mint_status, mint_body) = send(&env, &mint).await;
+    assert_eq!(mint_status, StatusCode::OK, "{mint_body}");
+    let admin_secret: &'static str = Box::leak(
+        json_of(&mint_body)["result"]["once"]["key"]
+            .as_str()
+            .unwrap()
+            .to_string()
+            .into_boxed_str(),
+    );
+    let admin_hash = ragon_web_server::auth::sha256_hex(admin_secret);
+
+    // 1. Primary `cert.list` scrubs planted PEM/key/hash/path/email from both fresh answer and replay cache.
+    let call_n1 = run_body(N1, "cert.list", json!({}), 302);
+    let (s1, b1) = send(&env, &Spec::post("run", call_n1.clone())).await;
+    assert_eq!(s1, StatusCode::OK, "{b1}");
+    let (_, b1_replay) = send(&env, &Spec::post("run", call_n1)).await;
+    for payload in [&b1, &b1_replay] {
+        assert!(!payload.contains("-----BEGIN"));
+        assert!(!payload.contains("sk-ragon-"));
+        assert!(!payload.contains(&"9".repeat(64)));
+        assert!(!payload.contains(&admin_hash));
+        assert!(!payload.contains(admin_secret));
+        assert!(!payload.contains("/home/user"));
+        assert!(!payload.contains("secret.internal.test"));
+        assert!(!payload.contains("person@example.org"));
+    }
+    let j1 = json_of(&b1);
+    assert_eq!(j1["result"]["fields"]["nodeId"], json!(N1));
+    assert_eq!(j1["result"]["fields"]["certificatesUnavailable"], json!(false));
+    assert_eq!(j1["result"]["fields"]["certificates"][0]["renewable"], json!(false));
+    assert_eq!(j1["result"]["fields"]["certificates"][0]["revocable"], json!(false));
+    assert_eq!(
+        j1["result"]["fields"]["regularKeys"][0]["name"],
+        json!("build [redacted] person[redacted]example.org")
+    );
+    assert_eq!(j1["result"]["fields"]["adminKeys"][0]["name"], json!("ci-audit"));
+    assert_eq!(j1["result"]["fields"]["adminKeys"][0]["revocable"], json!(true));
+    assert_eq!(seen.lock().unwrap().as_slice(), &[(N1.to_string(), "cert.list".to_string())]);
+
+    // 2. An Admin API key calling `cert.list` gets `adminKeysUnavailable: true` (honoring `admin.key.list` `noKey`).
+    let (sk_status, sk_body) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "cert.list", json!({}), 303)).as_token(admin_secret),
+    )
+    .await;
+    assert_eq!(sk_status, StatusCode::OK, "{sk_body}");
+    let sk_json = json_of(&sk_body);
+    assert_eq!(sk_json["result"]["fields"]["adminKeysUnavailable"], json!(true));
+    assert_eq!(sk_json["result"]["fields"]["adminKeys"], json!([]));
+
+    // 3. Member `N2` selected: binds `N2` UUID for certificates and fetches regular keys from primary `N1`.
+    seen.lock().unwrap().clear();
+    let (s2, b2) = send(&env, &Spec::post("run", run_body(N2, "cert.list", json!({}), 304))).await;
+    assert_eq!(s2, StatusCode::OK, "{b2}");
+    let j2 = json_of(&b2);
+    assert_eq!(j2["result"]["fields"]["nodeId"], json!(N2));
+    assert_eq!(j2["result"]["fields"]["certificates"][0]["fingerprint"], json!("c".repeat(64)));
+    assert_eq!(j2["result"]["fields"]["regularKeys"][0]["name"], json!("member-view-key"));
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[
+            (N2.to_string(), "cert.list".to_string()),
+            (N1.to_string(), "node.user.list".to_string()),
+        ]
+    );
+
+    // 4. Mismatched node UUID (`N2` reporting `N1`) fails closed to `node_identity_mismatch` with empty certs.
+    *member_node_id.lock().unwrap() = Some(N1.to_string());
+    let (sm, bm) = send(&env, &Spec::post("run", run_body(N2, "cert.list", json!({}), 305))).await;
+    assert_eq!(sm, StatusCode::OK, "{bm}");
+    let jm = json_of(&bm);
+    assert_eq!(jm["result"]["fields"]["certificatesUnavailable"], json!(true));
+    assert_eq!(jm["result"]["fields"]["certificatesReason"], json!("node_identity_mismatch"));
+    assert_eq!(jm["result"]["fields"]["certificates"], json!([]));
+    assert_eq!(jm["result"]["fields"]["nodeId"], Value::Null);
+    assert_eq!(jm["result"]["fields"]["regularKeys"][0]["name"], json!("member-view-key"));
+
+    // 5. Disconnected member fails closed to `node_disconnected` while primary keys stay readable.
+    *member_offline.lock().unwrap() = true;
+    let (sd, bd) = send(&env, &Spec::post("run", run_body(N2, "cert.list", json!({}), 306))).await;
+    assert_eq!(sd, StatusCode::OK, "{bd}");
+    let jd = json_of(&bd);
+    assert_eq!(jd["result"]["fields"]["certificatesUnavailable"], json!(true));
+    assert_eq!(jd["result"]["fields"]["certificatesReason"], json!("node_disconnected"));
+    assert_eq!(jd["result"]["fields"]["certificates"], json!([]));
+    assert_eq!(jd["result"]["fields"]["regularKeys"][0]["name"], json!("member-view-key"));
+
+    // 6. `/api/admin/pick` serves `admin.keys` (for `admin.key.revoke`) and empty `cert.list`.
+    let (pk_s, pk_b) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N1, "list": "admin.keys" })),
+    )
+    .await;
+    assert_eq!(pk_s, StatusCode::OK, "{pk_b}");
+    assert_eq!(json_of(&pk_b)["items"], json!(["ci-audit"]));
+
+    let (pc_s, pc_b) = send(
+        &env,
+        &Spec::post("pick", json!({ "node": N1, "list": "cert.list" })),
+    )
+    .await;
+    assert_eq!(pc_s, StatusCode::OK, "{pc_b}");
+    assert_eq!(json_of(&pc_b)["items"], json!([]));
+
+    // 7. `cert.renew` and `cert.revoke` stay parked (`cert_lifecycle_unavailable`, zero runner calls),
+    // and `cert.revoke` over the overlay still enforces step-up before answering.
+    seen.lock().unwrap().clear();
+    let (rn_s, rn_b) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "cert.renew", json!({ "cert": "model_gate" }), 307)),
+    )
+    .await;
+    assert_eq!(rn_s, StatusCode::OK, "{rn_b}");
+    assert_eq!(json_of(&rn_b)["ok"], json!(false));
+    assert_eq!(
+        json_of(&rn_b)["result"]["refused"],
+        json!("cert_lifecycle_unavailable")
+    );
+
+    let (rv_ov_s, _) = send(
+        &env,
+        &Spec::post("run", run_body(N1, "cert.revoke", json!({ "cert": "model_gate" }), 308))
+            .from("100.100.100.100"),
+    )
+    .await;
+    assert_eq!(rv_ov_s, StatusCode::PRECONDITION_REQUIRED);
+
+    let mut rv_stepped = run_body(N1, "cert.revoke", json!({ "cert": "model_gate" }), 309);
+    rv_stepped["stepUp"] = json!("good");
+    let (rv_s, rv_b) = send(&env, &Spec::post("run", rv_stepped).from("100.100.100.100")).await;
+    assert_eq!(rv_s, StatusCode::OK, "{rv_b}");
+    assert_eq!(json_of(&rv_b)["ok"], json!(false));
+    assert_eq!(
+        json_of(&rv_b)["result"]["refused"],
+        json!("cert_lifecycle_unavailable")
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
