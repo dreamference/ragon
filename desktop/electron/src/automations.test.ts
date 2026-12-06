@@ -1,0 +1,408 @@
+// Scheduled automations Electron host tests (`desktop/electron/src/automations.ts`,
+// `specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§3, 4.1, 4.6, 4.7).
+
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  AutomationReportPoller,
+  handleAutomationsRequest,
+  isAllowedNodeIp,
+  unreadAutomationInboxCount,
+  type AutomationNotification,
+  type LocalRunRecord,
+} from "./automations";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `ragon-auto-p4-${prefix}-`));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function gitCmd(cwd: string, args: string[]): string {
+  return execFileSync(
+    "git",
+    ["-c", "user.name=Ragon", "-c", "user.email=ragon@localhost", "-c", "commit.gpgsign=false", ...args],
+    { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" },
+  ).trim();
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("node IP allow-list (§4.10)", () => {
+  it("allows loopback, RFC1918 LAN, link-local and NetBird CGNAT, and refuses public IPs", () => {
+    expect(isAllowedNodeIp("127.0.0.1")).toBe(true);
+    expect(isAllowedNodeIp("::1")).toBe(true);
+    expect(isAllowedNodeIp("192.168.1.25")).toBe(true);
+    expect(isAllowedNodeIp("100.64.0.1")).toBe(true);
+    expect(isAllowedNodeIp("8.8.8.8")).toBe(false);
+    expect(isAllowedNodeIp("1.1.1.1")).toBe(false);
+  });
+});
+
+describe("local automations store, apply, diff and discard with snapshot", () => {
+  it("creates, edits preserving comments & unknown keys, lists invalid files, and moves deleted items to trash", async () => {
+    const root = makeTempDir("crud");
+    const codexHome = path.join(root, ".ragon");
+    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+
+    // Invalid RRULE (BYDAY=MON) is refused upfront.
+    await expect(
+      handleAutomationsRequest({
+        codexHome,
+        home: root,
+        env,
+        request: {
+          method: "POST",
+          path: "/api/automations",
+          body: {
+            name: "Bad weekday",
+            prompt: "Check.",
+            rrule: "RRULE:FREQ=WEEKLY;BYDAY=MON;BYHOUR=9;BYMINUTE=0",
+            cwds: [],
+          },
+        },
+      }),
+    ).rejects.toThrow(/MON/);
+
+    const created = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: {
+        method: "POST",
+        path: "/api/automations",
+        body: {
+          id: "daily-check",
+          name: "Daily check",
+          prompt: "Inspect dependencies.",
+          status: "ACTIVE",
+          rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/app"],
+          sidecar: { run_in: "worktree", notify: "findings" },
+        },
+      },
+    })) as { automation: { id: string; owner: string } };
+    expect(created.automation.id).toBe("daily-check");
+    expect(created.automation.owner).toBe("box-a");
+
+    // Inject a comment and an unknown upstream key, then PATCH and verify both survive.
+    const tomlPath = path.join(codexHome, "automations", "daily-check", "automation.toml");
+    const withUnknown = `# Upstream comment\n${fs.readFileSync(tomlPath, "utf8")}future_upstream_key = "kept"\n`;
+    fs.writeFileSync(tomlPath, withUnknown, "utf8");
+
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: {
+        method: "PATCH",
+        path: "/api/automations/daily-check",
+        body: { status: "PAUSED", name: "Daily check paused" },
+      },
+    });
+    const editedRaw = fs.readFileSync(tomlPath, "utf8");
+    expect(editedRaw).toContain("# Upstream comment");
+    expect(editedRaw).toContain('future_upstream_key = "kept"');
+    expect(editedRaw).toContain('status = "PAUSED"');
+
+    // Add a corrupted automation file on disk and verify GET /api/automations surfaces it as invalid.
+    const brokenDir = path.join(codexHome, "automations", "broken-one");
+    fs.mkdirSync(brokenDir, { recursive: true });
+    fs.writeFileSync(path.join(brokenDir, "automation.toml"), 'version = 1\nid = "broken-one"\nkind = "cron"\nname = "Broken"\nprompt = "x"\nstatus = "ACTIVE"\nrrule = "RRULE:BYHOUR=9"\n', "utf8");
+
+    const listed = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "GET", path: "/api/automations" },
+    })) as { automations: { id: string; valid: boolean; validation_error: string | null }[] };
+    expect(listed.automations.find((a) => a.id === "broken-one")?.valid).toBe(false);
+
+    // DELETE moves to automations-trash.
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "DELETE", path: "/api/automations/daily-check" },
+    });
+    expect(fs.existsSync(tomlPath)).toBe(false);
+    expect(fs.readdirSync(path.join(codexHome, "automations-trash")).length).toBe(1);
+  });
+
+  it("applies worktree changes uncommitted, refuses conflicts, snapshots on discard and updates unread counts", async () => {
+    const root = makeTempDir("git");
+    const codexHome = path.join(root, ".ragon");
+    const repo = path.join(root, "project");
+    fs.mkdirSync(repo, { recursive: true });
+    gitCmd(repo, ["init", "-q"]);
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 1;\n", "utf8");
+    gitCmd(repo, ["add", "-A"]);
+    gitCmd(repo, ["commit", "-q", "-m", "init"]);
+
+    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: {
+        method: "POST",
+        path: "/api/automations",
+        body: {
+          id: "fix-v",
+          name: "Fix v",
+          prompt: "Bump v.",
+          status: "ACTIVE",
+          rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: [repo],
+        },
+      },
+    });
+
+    const wt = path.join(codexHome, "session-worktrees", "run-100");
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    const branch = "automation/fix-v/run-100";
+    gitCmd(repo, ["worktree", "add", "-q", wt, "-b", branch, "HEAD"]);
+    fs.writeFileSync(path.join(wt, "app.ts"), "export const v = 2;\n", "utf8");
+    fs.writeFileSync(path.join(wt, "added.txt"), "hello\n", "utf8");
+
+    const runDir = path.join(codexHome, "ragon-automations", "fix-v", "runs");
+    fs.mkdirSync(runDir, { recursive: true });
+    const rec: LocalRunRecord = {
+      run_id: "run-100",
+      automation_id: "fix-v",
+      scheduled_at_ms: 1_796_083_200_000,
+      started_at_ms: 1_796_083_201_000,
+      ended_at_ms: 1_796_083_205_000,
+      state: "done",
+      machine: "box-a",
+      thread_id: "019a-t100",
+      worktree: wt,
+      branch,
+      diff_stat: "1 file changed\n1 untracked file(s)",
+      final_message: "Bumped v to 2.",
+      findings: true,
+      read: false,
+      archived: false,
+      pinned: false,
+    };
+    fs.writeFileSync(path.join(runDir, "run-100.json"), JSON.stringify(rec, null, 2), "utf8");
+
+    expect(unreadAutomationInboxCount(codexHome)).toBe(1);
+
+    // Read diff before apply.
+    const diffBefore = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "GET", path: "/api/automations/runs/run-100/diff" },
+    })) as { diff: string };
+    expect(diffBefore.diff).toContain("+export const v = 2;");
+    expect(diffBefore.diff).toContain("+hello");
+
+    // Conflict in repo refuses apply cleanly without modifying files.
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 99;\n", "utf8");
+    await expect(
+      handleAutomationsRequest({
+        codexHome,
+        home: root,
+        env,
+        request: { method: "POST", path: "/api/automations/runs/run-100/apply", body: {} },
+      }),
+    ).rejects.toThrow(/conflict/i);
+    expect(fs.existsSync(path.join(repo, "added.txt"))).toBe(false);
+
+    // Clean repo applies uncommitted changes without committing.
+    gitCmd(repo, ["checkout", "--", "app.ts"]);
+    const applied = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: "/api/automations/runs/run-100/apply", body: {} },
+    })) as { applied: boolean };
+    expect(applied.applied).toBe(true);
+    expect(fs.readFileSync(path.join(repo, "app.ts"), "utf8")).toBe("export const v = 2;\n");
+    expect(fs.readFileSync(path.join(repo, "added.txt"), "utf8")).toBe("hello\n");
+    expect(gitCmd(repo, ["rev-list", "--count", "HEAD"])).toBe("1");
+
+    // Pin refuses discard; unpin allows discard with snapshot under refs/ragon/snapshots/run-100.
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: "/api/automations/runs/run-100/pin", body: { value: true } },
+    });
+    await expect(
+      handleAutomationsRequest({
+        codexHome,
+        home: root,
+        env,
+        request: { method: "POST", path: "/api/automations/runs/run-100/discard", body: {} },
+      }),
+    ).rejects.toThrow(/pinned/i);
+
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: "/api/automations/runs/run-100/pin", body: { value: false } },
+    });
+    const discarded = (await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: "/api/automations/runs/run-100/discard", body: {} },
+    })) as { discarded: boolean; snapshot_ref: string; run: LocalRunRecord };
+    expect(discarded.discarded).toBe(true);
+    expect(discarded.snapshot_ref).toBe("refs/ragon/snapshots/run-100");
+    expect(fs.existsSync(wt)).toBe(false);
+    expect(gitCmd(repo, ["branch", "--list", branch])).toBe("");
+    expect(gitCmd(repo, ["show", "--stat", "refs/ragon/snapshots/run-100"])).toContain("added.txt");
+
+    // Mark read drops unread count to 0.
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: { method: "POST", path: "/api/automations/runs/run-100/read", body: { value: true } },
+    });
+    expect(unreadAutomationInboxCount(codexHome)).toBe(0);
+  });
+});
+
+describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
+  it("mints a loopback login code when web state exists and forwards /api/automations", async () => {
+    const root = makeTempDir("web");
+    const codexHome = path.join(root, ".ragon");
+    fs.mkdirSync(path.join(codexHome, "web", "logins"), { recursive: true });
+
+    let seenCookie = "";
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/login") {
+        const code = url.searchParams.get("code") ?? "";
+        const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
+        const codeFile = path.join(codexHome, "web", "logins", hash);
+        if (fs.existsSync(codeFile)) {
+          fs.unlinkSync(codeFile);
+          res.writeHead(303, { "Set-Cookie": "ragon_session=tok-123; Path=/; HttpOnly", Location: "/" });
+          res.end();
+          return;
+        }
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      seenCookie = String(req.headers.cookie ?? "");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ machine: "web-node", automations: [] }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const addr = server.address() as { port: number };
+      const res = (await handleAutomationsRequest({
+        codexHome,
+        home: root,
+        env: { ...process.env, RAGON_WEB_PORT: String(addr.port) },
+        request: { method: "GET", path: "/api/automations" },
+      })) as { machine: string };
+      expect(res.machine).toBe("web-node");
+      expect(seenCookie).toBe("ragon_session=tok-123");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("notifies on new findings while open and stays silent at /airgapped on (§4.7)", async () => {
+    const root = makeTempDir("notify");
+    const codexHome = path.join(root, ".ragon");
+    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+
+    await handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env,
+      request: {
+        method: "POST",
+        path: "/api/automations",
+        body: {
+          id: "sec-scan",
+          name: "Security scan",
+          prompt: "Check.",
+          status: "ACTIVE",
+          rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/api"],
+        },
+      },
+    });
+    const runDir = path.join(codexHome, "ragon-automations", "sec-scan", "runs");
+    fs.mkdirSync(runDir, { recursive: true });
+
+    const writeFinding = (runId: string, endedMs: number, msg: string) => {
+      const rec: LocalRunRecord = {
+        run_id: runId,
+        automation_id: "sec-scan",
+        scheduled_at_ms: endedMs - 1000,
+        ended_at_ms: endedMs,
+        state: "done",
+        machine: "box-a",
+        final_message: msg,
+        findings: true,
+        read: false,
+        archived: false,
+        pinned: false,
+      };
+      fs.writeFileSync(path.join(runDir, `${runId}.json`), JSON.stringify(rec), "utf8");
+    };
+
+    // Historical finding before app start does not fire on initial seed tick.
+    writeFinding("run-old", 1000, "Old finding");
+    let now = 2000;
+    let airgapped = false;
+    const delivered: AutomationNotification[] = [];
+    const poller = new AutomationReportPoller({
+      codexHome: () => codexHome,
+      home: root,
+      airgappedOn: async () => airgapped,
+      onNotify: (item) => delivered.push(item),
+      env,
+      now: () => now,
+    });
+
+    await poller.tick();
+    expect(delivered).toHaveLength(0);
+
+    // New finding while open fires OS notification with ragon://automations/<run> link.
+    now = 3000;
+    writeFinding("run-new", 2500, "Found outdated TLS config");
+    await poller.tick();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toEqual({
+      runId: "run-new",
+      automationId: "sec-scan",
+      title: "Security scan (api)",
+      body: "Found outdated TLS config",
+      link: "ragon://automations/run-new",
+    });
+
+    // At /airgapped on, nothing is sent (§4.7).
+    airgapped = true;
+    now = 5000;
+    writeFinding("run-airgapped", 4000, "Suppressed while airgapped");
+    await poller.tick();
+    expect(delivered).toHaveLength(1);
+  });
+});

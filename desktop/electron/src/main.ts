@@ -21,7 +21,8 @@ import { BrowserWindow, app, dialog, globalShortcut, ipcMain, nativeTheme, scree
 import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassembler, chunked, isChunk, type ForView, type FromView } from "./api";
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
-import { auditPreview, type WorkTarget } from "./args";
+import { auditPreview, linkTarget, type WorkTarget } from "./args";
+import { AutomationReportPoller, handleAutomationsRequest, unreadAutomationInboxCount } from "./automations";
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
@@ -263,7 +264,7 @@ export async function main(options: MainOptions): Promise<void> {
       }
       return existing;
     }
-    return openWindow({ kind: "full", view, target: link ? { cwd: link.cwd, thread: link.thread } : undefined });
+    return openWindow({ kind: "full", view, target: link ? (link as WorkTarget) : undefined });
   };
   /** Shows a thread: the window whose composer it is, brought forward, or the most recent full window. */
   const showThread = (thread: string | null) => {
@@ -358,7 +359,13 @@ export async function main(options: MainOptions): Promise<void> {
   const syncNight = () => {
     const home = codexHome();
     try {
-      nightCount = home ? nightUnread(path.join(home, "night"), prefs.read()) : 0;
+      if (!home) {
+        nightCount = 0;
+      } else {
+        const nightDir = path.join(home, "night");
+        const nightTaskIds = new Set(readTasks(nightDir).map((task) => task.id));
+        nightCount = nightUnread(nightDir, prefs.read()) + unreadAutomationInboxCount(home, nightTaskIds);
+      }
     } catch {
       nightCount = 0;
     }
@@ -519,6 +526,27 @@ export async function main(options: MainOptions): Promise<void> {
   installTray(path.join(__dirname, "..", "..", "icons"), { ...actions, quickQuestion: toggleQuick });
   syncNight();
   setInterval(syncNight, 120_000).unref();
+  if (options.audit === null) {
+    const reportPoller = new AutomationReportPoller({
+      codexHome,
+      home: app.getPath("home"),
+      airgappedOn: async () => {
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) return false;
+        return countsAsOn(await airgappedLevel(ragon, null, null));
+      },
+      onNotify: (report) => {
+        syncNight();
+        notify(
+          windows(),
+          { title: report.title, body: report.body, always: true },
+          () => showView("work", linkTarget(report.link)),
+        );
+      },
+    });
+    void reportPoller.tick();
+    setInterval(() => void reportPoller.tick(), 30_000).unref();
+  }
 
   // The one channel from the page.
   const fromView = new Reassembler();
@@ -671,6 +699,19 @@ export async function main(options: MainOptions): Promise<void> {
         } finally {
           adminSession.clear();
         }
+      }
+      case "automations/request": {
+        const ragon = findRagon(resourcesPath());
+        const airgappedNow = ragon ? countsAsOn(await airgappedLevel(ragon, null, null)) : false;
+        const answer = await handleAutomationsRequest({
+          codexHome: codexHome(),
+          home: app.getPath("home"),
+          ragonPath: ragon,
+          airgapped: airgappedNow,
+          request: { method: message.method, path: message.path, body: message.body },
+        });
+        if (message.method !== "GET") syncNight();
+        return answer;
       }
       case "night/list": {
         const home = codexHome();
