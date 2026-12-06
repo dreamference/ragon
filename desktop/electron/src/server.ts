@@ -113,7 +113,11 @@ export class AppServer {
         clearTimeout(timer);
         resolve(answer);
       });
-      child.write({ id, method, params });
+      if (!child.write({ id, method, params })) {
+        clearTimeout(timer);
+        this.own.delete(JSON.stringify(id));
+        reject(new Error("the agent's server is not running"));
+      }
     });
   }
 
