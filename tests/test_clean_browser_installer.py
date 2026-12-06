@@ -1,6 +1,7 @@
 """Unit tests for CleanBrowserInstaller, `ragon-admin browser`, and HostSafetySetup's AppArmor step."""
 
 import hashlib
+import io
 import stat
 import subprocess
 import zipfile
@@ -316,6 +317,284 @@ def test_archive_path_traversal_and_symlink_escape_are_refused(
         is False
     )
     assert CleanBrowserInstaller.is_installed(codex_home, "linux", "x86_64") is False
+
+
+def _build_ordered_zip(
+    zip_path: Path,
+    entries: list[tuple[str, bytes | str, int]],
+) -> str:
+    """Build a zip with exact member ordering (`str` payload = symlink, `bytes` = file/dir)."""
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for member_name, payload, mode in entries:
+            info = zipfile.ZipInfo(member_name)
+            info.external_attr = mode << 16
+            raw = payload.encode("utf-8") if isinstance(payload, str) else payload
+            archive.writestr(info, raw)
+    return hashlib.sha256(zip_path.read_bytes()).hexdigest()
+
+
+def _snapshot_tree(root: Path) -> set[Path]:
+    """Return every existing or broken-symlink path under `root` without following symlinks."""
+    found: set[Path] = set()
+    for dirpath, dirnames, filenames in root.walk(follow_symlinks=False):
+        for name in (*dirnames, *filenames):
+            found.add(dirpath / name)
+    return found
+
+
+@pytest.mark.parametrize(
+    "poc_entries",
+    [
+        # Exact rel11-bu31-review1.md PoC:
+        # top/sub/a -> .., top/sub/a/b/l -> ../../.., top/sub/a/b/l/PWNED
+        [
+            ("{top}/sub/a", "..", stat.S_IFLNK | 0o777),
+            ("{top}/sub/a/b/l", "../../..", stat.S_IFLNK | 0o777),
+            ("{top}/sub/a/b/l/PWNED", b"escaped", 0o100644),
+        ],
+        # Deeper variant where the first symlink stays strictly inside top_dir ({top}/d0),
+        # exercising both the os.lstat ancestry walk and Path.resolve(strict=False) checks.
+        [
+            ("{top}/d0/sub/a", "..", stat.S_IFLNK | 0o777),
+            ("{top}/d0/sub/a/b/l", "../../../..", stat.S_IFLNK | 0o777),
+            ("{top}/d0/sub/a/b/l/PWNED", b"escaped", 0o100644),
+        ],
+        # Write-through into an internal directory via an existing valid symlink.
+        [
+            ("{top}/real/keep.txt", b"keep", 0o100644),
+            ("{top}/sub/alias", "../real", stat.S_IFLNK | 0o777),
+            ("{top}/sub/alias/PWNED", b"through-symlink", 0o100644),
+        ],
+    ],
+)
+def test_chained_symlink_write_through_poc_is_refused_without_escaping_staging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    poc_entries: list[tuple[str, bytes | str, int]],
+) -> None:
+    base_pin = CleanBrowserInstaller.pin_for(system="linux", machine="x86_64")
+    assert base_pin is not None
+    top = base_pin["top_dir"]
+    entries: list[tuple[str, bytes | str, int]] = [
+        (base_pin["relative_executable"], b"#!/bin/sh\necho chrome\n", 0o100755),
+        (f"{top}/libffmpeg.so", b"fake-libffmpeg", 0o100644),
+        *[(name.format(top=top), payload, mode) for name, payload, mode in poc_entries],
+    ]
+    poc_zip = tmp_path / "chained-poc.zip"
+    digest = _build_ordered_zip(poc_zip, entries)
+    pin = _pin_to_synthetic_archive(monkeypatch, "linux", "x86_64", digest)
+
+    # 1. Direct _extract_one_member replay (matching rel11-bu31-review1.md PoC harness).
+    outer_box = tmp_path / "direct-probe"
+    staging_dir = outer_box / "bin" / ".cft-stage-poc"
+    staging_dir.mkdir(parents=True, mode=0o700)
+    with zipfile.ZipFile(poc_zip) as archive:
+        results = [
+            CleanBrowserInstaller._extract_one_member(archive, info, staging_dir, top, pin)
+            for info in archive.infolist()
+        ]
+    assert not all(results)
+    outside_direct = {
+        path
+        for path in _snapshot_tree(outer_box)
+        if path != outer_box / "bin"
+        and path != staging_dir
+        and not path.is_relative_to(staging_dir)
+    }
+    assert outside_direct == set()
+    assert not (outer_box / "bin" / "PWNED").exists()
+    assert not (outer_box / "PWNED").exists()
+
+    # 2. Full CleanBrowserInstaller.install refuses cleanly, removes staging, and creates nothing outside.
+    codex_home = tmp_path / "install-probe" / ".ragon"
+    assert (
+        CleanBrowserInstaller.install(
+            archive=poc_zip,
+            codex_home=codex_home,
+            system="linux",
+            machine="x86_64",
+        )
+        is False
+    )
+    assert CleanBrowserInstaller.is_installed(codex_home, "linux", "x86_64") is False
+    bin_dir = CleanBrowserInstaller.bin_dir(codex_home)
+    assert list(bin_dir.iterdir()) == []
+    assert not (tmp_path / "install-probe" / "PWNED").exists()
+    assert not (codex_home / "PWNED").exists()
+    assert not (codex_home / "browser" / "PWNED").exists()
+
+
+@pytest.mark.parametrize(
+    "bad_chain",
+    [
+        # Reverse-order symlink-to-symlink chain: neither member traverses an existing symlink at
+        # extraction time, yet once both exist s1 resolves above top_dir.
+        [
+            ("{top}/d0/d1/d2/d3/s1", "c/../../..", stat.S_IFLNK | 0o777),
+            ("{top}/d0/d1/d2/d3/c", "../../..", stat.S_IFLNK | 0o777),
+        ],
+        # Mutual symlink cycle inside top_dir.
+        [
+            ("{top}/d0/loop_a", "loop_b", stat.S_IFLNK | 0o777),
+            ("{top}/d0/loop_b", "loop_a", stat.S_IFLNK | 0o777),
+        ],
+    ],
+)
+def test_post_extract_tree_walk_refuses_delayed_symlink_escape_and_cleans_staging(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_chain: list[tuple[str, str, int]],
+) -> None:
+    base_pin = CleanBrowserInstaller.pin_for(system="linux", machine="x86_64")
+    assert base_pin is not None
+    top = base_pin["top_dir"]
+    entries: list[tuple[str, bytes | str, int]] = [
+        (base_pin["relative_executable"], b"#!/bin/sh\necho chrome\n", 0o100755),
+        *[(name.format(top=top), target, mode) for name, target, mode in bad_chain],
+    ]
+    chain_zip = tmp_path / "delayed-chain.zip"
+    digest = _build_ordered_zip(chain_zip, entries)
+    pin = _pin_to_synthetic_archive(monkeypatch, "linux", "x86_64", digest)
+
+    direct_stage = tmp_path / "stage-direct"
+    direct_stage.mkdir(mode=0o700)
+    assert CleanBrowserInstaller._extract_verified_zip(chain_zip, direct_stage, pin) is False
+    assert not direct_stage.exists()
+
+    codex_home = tmp_path / ".ragon"
+    assert (
+        CleanBrowserInstaller.install(
+            archive=chain_zip,
+            codex_home=codex_home,
+            system="linux",
+            machine="x86_64",
+        )
+        is False
+    )
+    assert CleanBrowserInstaller.is_installed(codex_home, "linux", "x86_64") is False
+    assert list(CleanBrowserInstaller.bin_dir(codex_home).iterdir()) == []
+
+
+@pytest.mark.parametrize("forward_link_first", [True, False])
+def test_macos_framework_chained_relative_symlinks_inside_top_dir_succeed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    forward_link_first: bool,
+) -> None:
+    base_pin = CleanBrowserInstaller.pin_for(system="darwin", machine="arm64")
+    assert base_pin is not None
+    top = base_pin["top_dir"]
+    fw_base = (
+        f"{top}/Google Chrome for Testing.app/Contents/Frameworks"
+        "/Google Chrome for Testing Framework.framework"
+    )
+    version = base_pin["version"]
+    link_entries: list[tuple[str, bytes | str, int]] = [
+        (f"{fw_base}/Resources", "Versions/Current/Resources", stat.S_IFLNK | 0o777),
+        (f"{fw_base}/Helpers", "Versions/Current/Helpers", stat.S_IFLNK | 0o777),
+        (f"{fw_base}/Versions/Current", version, stat.S_IFLNK | 0o777),
+    ]
+    if not forward_link_first:
+        link_entries.reverse()
+
+    entries: list[tuple[str, bytes | str, int]] = [
+        (base_pin["relative_executable"], b"#!/bin/sh\necho mac-chrome\n", 0o100755),
+        *link_entries,
+        (f"{fw_base}/Versions/{version}/Resources/Info.plist", b"<plist/>", 0o100644),
+        (f"{fw_base}/Versions/{version}/Helpers/chrome_helper", b"#!/bin/sh\n", 0o100755),
+    ]
+    mac_zip = tmp_path / "mac-framework.zip"
+    digest = _build_ordered_zip(mac_zip, entries)
+    _pin_to_synthetic_archive(monkeypatch, "darwin", "arm64", digest)
+
+    codex_home = tmp_path / ".ragon"
+    assert (
+        CleanBrowserInstaller.install(
+            archive=mac_zip,
+            codex_home=codex_home,
+            system="darwin",
+            machine="arm64",
+        )
+        is True
+    )
+    unpacked_fw = CleanBrowserInstaller.bin_dir(codex_home) / fw_base
+    assert (unpacked_fw / "Versions/Current").is_symlink()
+    assert (unpacked_fw / "Resources").is_symlink()
+    assert (unpacked_fw / "Resources/Info.plist").read_bytes() == b"<plist/>"
+
+
+def test_archive_download_and_uncompressed_size_guards_refuse_oversized_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+) -> None:
+    base_pin = CleanBrowserInstaller.pin_for(system="linux", machine="x86_64")
+    assert base_pin is not None
+    big_zip = tmp_path / "oversized.zip"
+    digest = _build_cft_zip(
+        big_zip,
+        top_dir=base_pin["top_dir"],
+        relative_executable=base_pin["relative_executable"],
+        extra_files={f"{base_pin['top_dir']}/blob.bin": (b"x" * 4096, 0o100644)},
+    )
+    _pin_to_synthetic_archive(monkeypatch, "linux", "x86_64", digest)
+    monkeypatch.setattr(CleanBrowserInstaller, "userns_restricted", classmethod(lambda cls: False))
+
+    codex_home = tmp_path / ".ragon"
+
+    # 1. Local --from archive larger than MAX_ARCHIVE_BYTES is refused before hashing.
+    monkeypatch.setattr(installer_mod, "MAX_ARCHIVE_BYTES", 64)
+    assert (
+        CleanBrowserInstaller.install(
+            archive=big_zip,
+            codex_home=codex_home,
+            system="linux",
+            machine="x86_64",
+        )
+        is False
+    )
+    assert "exceeds" in capsys.readouterr().err
+
+    # 2. Streamed and Content-Length downloads larger than MAX_ARCHIVE_BYTES abort and clean up.
+    class _FakeResponse(io.BytesIO):
+        def __init__(self, body: bytes, content_length: str | None = None) -> None:
+            super().__init__(body)
+            self.headers = {"Content-Length": content_length} if content_length is not None else {}
+
+        def __enter__(self) -> "_FakeResponse":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.close()
+
+    for fake_resp in (_FakeResponse(b"y" * 256), _FakeResponse(b"y", content_length="256")):
+        monkeypatch.setattr(
+            installer_mod.urllib.request,
+            "urlopen",
+            lambda url, timeout=0, _resp=fake_resp: _resp,
+        )
+        assert (
+            CleanBrowserInstaller.install(codex_home=codex_home, system="linux", machine="x86_64")
+            is False
+        )
+        assert list(CleanBrowserInstaller.bin_dir(codex_home).iterdir()) == []
+        capsys.readouterr()
+
+    # 3. Archive within MAX_ARCHIVE_BYTES whose uncompressed payload exceeds MAX_UNCOMPRESSED_BYTES
+    # is refused and leaves no staging directory behind.
+    monkeypatch.setattr(installer_mod, "MAX_ARCHIVE_BYTES", 1024 * 1024)
+    monkeypatch.setattr(installer_mod, "MAX_UNCOMPRESSED_BYTES", 1024)
+    assert (
+        CleanBrowserInstaller.install(
+            archive=big_zip,
+            codex_home=codex_home,
+            system="linux",
+            machine="x86_64",
+        )
+        is False
+    )
+    assert "uncompressed size exceeds" in capsys.readouterr().err
+    assert list(CleanBrowserInstaller.bin_dir(codex_home).iterdir()) == []
 
 
 def test_system_candidates_exclude_confined_snap_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
