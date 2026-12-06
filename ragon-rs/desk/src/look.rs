@@ -10,8 +10,9 @@
 //!   user only), so the answer carries both. A second `Stop` in the same turn, a `Stop` that is
 //!   already a continuation (`stop_hook_active`) and a new turn never remind again.
 //!
-//! The pinned Codex runs no hook for `view_image`, so the viewed pages are read from the session
-//! transcript, from the byte offset the check was recorded at. State lives in
+//! The pinned Codex also runs `PostToolUse` for `view_image` (and may run calls in parallel), so the
+//! hook updates the turn's state under a lock; the viewed pages are additionally read from the
+//! session transcript, from the byte offset the check was recorded at. State lives in
 //! `$CODEX_HOME/desk/look/`, one small file per turn, bounded in number and size. The hook never
 //! fails a turn: every problem is silence and exit code 0.
 
@@ -73,6 +74,8 @@ pub fn handle(input: &Value, dir: &Path) -> Option<Value> {
     let session = input.get("session_id")?.as_str()?;
     let turn = input.get("turn_id")?.as_str()?;
     let file = state_file(dir, session, turn);
+    // Parallel hook processes of one turn serialize their read-modify-write here.
+    let _lock = lock_state(dir);
     match input.get("hook_event_name")?.as_str()? {
         "PostToolUse" => {
             post_tool_use(input, dir, &file);
@@ -86,10 +89,11 @@ pub fn handle(input: &Value, dir: &Path) -> Option<Value> {
 fn post_tool_use(input: &Value, dir: &Path, file: &Path) {
     let tool = input.get("tool_name").and_then(Value::as_str).unwrap_or_default();
     let mut state = read_state(file);
+    let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
     if tool == "view_image" {
         // A Codex that runs this hook for `view_image` makes the transcript scan unnecessary.
         if let Some(path) = input.get("tool_input").and_then(view_path) {
-            state.rendered.retain(|item| !same_page(&item.path, &path));
+            state.rendered.retain(|item| !same_page(&item.path, &path, cwd));
             write_state(dir, file, &state);
         }
         return;
@@ -120,6 +124,7 @@ fn stop(input: &Value, file: &Path) -> Option<Value> {
     if input.get("stop_hook_active").and_then(Value::as_bool) == Some(true) {
         return None;
     }
+    let cwd = input.get("cwd").and_then(Value::as_str).map(Path::new);
     let mut state = read_state(file);
     if state.reminded || state.rendered.is_empty() {
         return None;
@@ -130,7 +135,7 @@ fn stop(input: &Value, file: &Path) -> Option<Value> {
     let unseen: Vec<&Rendered> = state
         .rendered
         .iter()
-        .filter(|item| !views.iter().any(|(at, path)| *at >= item.offset && same_page(&item.path, path)))
+        .filter(|item| !views.iter().any(|(at, path)| *at >= item.offset && same_page(&item.path, path, cwd)))
         .collect();
     if unseen.is_empty() {
         return None;
@@ -216,9 +221,34 @@ fn view_path(arguments: &Value) -> Option<String> {
     }
 }
 
-/// A viewed path (maybe relative to the turn's folder) names a rendered page.
-fn same_page(rendered: &str, viewed: &str) -> bool {
-    rendered == viewed || (!Path::new(viewed).is_absolute() && rendered.ends_with(viewed.trim_start_matches("./")))
+/// A viewed path (maybe relative to the turn's `cwd`) names a rendered page: both are anchored at
+/// the `cwd`, normalized, and compared canonically when they exist on disk.
+fn same_page(rendered: &str, viewed: &str, cwd: Option<&Path>) -> bool {
+    let (Some(rendered), Some(viewed)) = (anchored(rendered, cwd), anchored(viewed, cwd)) else {
+        return false;
+    };
+    if rendered == viewed {
+        return true;
+    }
+    matches!((fs::canonicalize(&rendered), fs::canonicalize(&viewed)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The path made absolute against `cwd` with `.` and `..` folded away; `None` when it stays relative.
+fn anchored(path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    use std::path::Component;
+    let path = Path::new(path);
+    let full = if path.is_absolute() { path.to_path_buf() } else { cwd.filter(|dir| dir.is_absolute())?.join(path) };
+    let mut out = PathBuf::new();
+    for part in full.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
 }
 
 fn transcript_len(input: &Value) -> u64 {
@@ -301,6 +331,22 @@ fn write_state(dir: &Path, file: &Path, state: &TurnState) {
 
 fn persist(file: &Path, state: &TurnState) -> bool {
     let Some(dir) = file.parent() else { return false };
+    if !private_dir(dir) {
+        return false;
+    }
+    let Ok(text) = serde_json::to_string(state) else { return false };
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temporary = file.with_extension(format!("{}.{nanos:x}.{count}.tmp", std::process::id()));
+    let done = fs::write(&temporary, text).is_ok() && fs::rename(&temporary, file).is_ok();
+    if !done {
+        let _ = fs::remove_file(&temporary);
+    }
+    done
+}
+
+fn private_dir(dir: &Path) -> bool {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -308,12 +354,18 @@ fn persist(file: &Path, state: &TurnState) -> bool {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    if builder.create(dir).is_err() {
-        return false;
+    builder.create(dir).is_ok()
+}
+
+/// An exclusive lock on the state directory's sibling `look.lock`, held until the guard drops.
+/// `None` (no lock, best effort) when the file cannot be opened or locked.
+fn lock_state(dir: &Path) -> Option<fs::File> {
+    if !private_dir(dir) {
+        return None;
     }
-    let Ok(text) = serde_json::to_string(state) else { return false };
-    let temporary = file.with_extension("tmp");
-    fs::write(&temporary, text).is_ok() && fs::rename(&temporary, file).is_ok()
+    let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.parent()?.join("look.lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// Keeps the newest [`KEEP_TURNS`] turn files.
@@ -372,7 +424,7 @@ mod tests {
         fn event(&self, name: &str, turn: &str) -> Value {
             json!({
                 "hook_event_name": name, "session_id": "s1", "turn_id": turn,
-                "transcript_path": self.transcript(),
+                "transcript_path": self.transcript(), "cwd": "/data",
             })
         }
 
@@ -561,5 +613,50 @@ mod tests {
         // Hostile ids never reach a path.
         let evil = state_file(&fixture.dir(), "../../x", "/etc/passwd");
         assert_eq!(evil.parent().unwrap(), fixture.dir());
+    }
+
+    #[test]
+    fn same_page_is_anchored_at_the_cwd() {
+        let cwd = Some(Path::new("/data"));
+        let rendered = "/data/render/page-1.png";
+        assert!(same_page(rendered, "render/page-1.png", cwd));
+        assert!(same_page(rendered, "./render/../render/page-1.png", cwd));
+        assert!(same_page(rendered, rendered, cwd));
+        assert!(!same_page(rendered, "page-1.png", cwd));
+        assert!(!same_page(rendered, "xpage-1.png", cwd));
+        assert!(!same_page(rendered, "render/page-1.png", None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_page_follows_symlinks_to_the_same_file() {
+        let root = tempfile::TempDir::new().unwrap();
+        let real = root.path().join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("page-1.png"), b"x").unwrap();
+        std::os::unix::fs::symlink(&real, root.path().join("link")).unwrap();
+        let rendered = real.join("page-1.png");
+        let rendered = rendered.to_str().unwrap();
+        let via_link = root.path().join("link/page-1.png");
+        assert!(same_page(rendered, via_link.to_str().unwrap(), Some(root.path())));
+        assert!(same_page(rendered, "link/page-1.png", Some(root.path())));
+        assert!(!same_page(rendered, "link/page-2.png", Some(root.path())));
+    }
+
+    #[test]
+    fn parallel_post_tool_use_calls_keep_every_update() {
+        let fixture = std::sync::Arc::new(Fixture::new());
+        let handles: Vec<_> = (0..8)
+            .map(|n| {
+                let fixture = fixture.clone();
+                std::thread::spawn(move || {
+                    let out = format!("Report.docx: 1 page\n\n/data/r{n}/page-1.png\n");
+                    fixture.check("t1", "ragon desk check Report.docx", json!(out));
+                })
+            })
+            .collect();
+        handles.into_iter().for_each(|h| h.join().unwrap());
+        let file = state_file(&fixture.dir(), "s1", "t1");
+        assert_eq!(read_state(&file).rendered.len(), 8);
     }
 }
