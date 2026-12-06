@@ -53,6 +53,10 @@ DAEMON_LABEL="ai.dreamference.ragon-node"
 RAGON="${RAGON:-ragon}"
 CURL="${CURL:-curl}"
 UNAME="${UNAME:-uname}"
+SYSCTL="${SYSCTL:-sysctl}"
+LAUNCHCTL="${LAUNCHCTL:-launchctl}"
+FDESETUP="${FDESETUP:-fdesetup}"
+STAT="${STAT:-stat}"
 ENGINE_PID_CMD="${ENGINE_PID_CMD:-pgrep -x ragon-serve}"
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -167,30 +171,43 @@ limit_note() { if [ -n "$1" ]; then printf 'limit %ss' "$1"; else printf 'limit 
 # --- Node-side checks -------------------------------------------------------------------
 check_G1() {
   # Fresh install, restart with nobody logged in: daemon up, health within the limit, FileVault recorded.
-  run G1 sysctl -n hw.optional.arm64
-  run G1 sysctl -n hw.memsize
-  run G1 launchctl print "system/$DAEMON_LABEL"
-  run G1 fdesetup status
-  run G1 stat -f %Su /dev/console
+  run G1 "$SYSCTL" -n hw.optional.arm64
+  run G1 "$SYSCTL" -n hw.memsize
+  run G1 "$LAUNCHCTL" print "system/$DAEMON_LABEL"
+  run G1 "$FDESETUP" status
+  run G1 "$STAT" -f %Su /dev/console
   if [ "$dry_run" -eq 1 ]; then
     if models_ok; then
       record G1 dry "the engine (stand-in) answers /v1/models at $engine_url; macOS probes listed, not run; health $(limit_note "$G1_HEALTH_LIMIT_S")"
     else
-      record G1 fail "no answer from $engine_url/v1/models"
+      record G1 fail "no stand-in engine here (client-only host?): no answer from $engine_url/v1/models"
     fi
     return
   fi
-  local bad="" mem arm console fv boot now
-  arm="$(sysctl -n hw.optional.arm64 2>/dev/null)"
+  local bad="" mem mem_gb arm console fv boot now
+  arm="$("$SYSCTL" -n hw.optional.arm64 2>/dev/null)"
   [ "$arm" = "1" ] || bad="$bad not-apple-silicon"
-  mem="$(sysctl -n hw.memsize 2>/dev/null)"
-  num_ge "${mem:-0}" "$((GATE_MEMORY_GB * 1000 * 1000 * 1000))" || bad="$bad memory=${mem:-?}<${GATE_MEMORY_GB}GB"
-  launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1 || bad="$bad daemon-not-loaded"
-  console="$(stat -f %Su /dev/console 2>/dev/null)"
+  mem="$("$SYSCTL" -n hw.memsize 2>/dev/null)"
+  num_ge "${mem:-0}" "$((GATE_MEMORY_GB * 1000 * 1000 * 1000))" || {
+    case "$mem" in
+      ''|*[!0-9]*) mem_gb="?" ;;
+      *) mem_gb="$((mem / 1073741824))" ;;
+    esac
+    bad="$bad memory=${mem_gb}GB<${GATE_MEMORY_GB}GB"
+  }
+  "$LAUNCHCTL" print "system/$DAEMON_LABEL" >/dev/null 2>&1 || bad="$bad daemon-not-loaded"
+  console="$("$STAT" -f %Su /dev/console 2>/dev/null)"
   [ "$console" = "root" ] || bad="$bad someone-logged-in"
-  fv="$(fdesetup status 2>/dev/null | head -n 1)"
-  limit_unset G1 "$G1_HEALTH_LIMIT_S" && return
-  boot="$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')"
+  fv="$("$FDESETUP" status 2>/dev/null | head -n 1)"
+  if [ -z "$G1_HEALTH_LIMIT_S" ]; then
+    if [ -n "$bad" ]; then
+      record G1 fail "${bad# }; limit not set in the spec; FileVault: $fv"
+    else
+      limit_unset G1 "$G1_HEALTH_LIMIT_S"
+    fi
+    return
+  fi
+  boot="$("$SYSCTL" -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')"
   while ! models_ok; do
     now="$(date +%s)"
     if [ $((now - boot)) -gt "$G1_HEALTH_LIMIT_S" ]; then bad="$bad no-health-within-${G1_HEALTH_LIMIT_S}s"; break; fi

@@ -102,12 +102,14 @@ def _ran(tmp_path: Path) -> str:
     return marker.read_text() if marker.exists() else ""
 
 
-def _gate(tmp_path: Path, *args: str) -> tuple[int, dict[str, tuple[str, str]], str]:
+def _gate(
+    tmp_path: Path, *args: str, env_extra: dict[str, str] | None = None
+) -> tuple[int, dict[str, tuple[str, str]], str]:
     report = tmp_path / "report.md"
     done = subprocess.run(
         ["bash", str(GATE), "--report", str(report), *args],
         cwd=tmp_path,
-        env=_env(tmp_path),
+        env={**_env(tmp_path), **(env_extra or {})},
         capture_output=True,
         text=True,
         timeout=60,
@@ -196,7 +198,50 @@ def test_an_engine_that_does_not_answer_fails_the_run(tmp_path: Path) -> None:
     assert code == 1
     assert list(rows) == ALL_CHECKS
     assert rows["G1"][0] == "fail"
+    assert "no stand-in engine here (client-only host?)" in rows["G1"][1]
     assert "FAIL" in text
+
+
+def _mac_stand_ins(tmp_path: Path, memsize: str, console: str) -> dict[str, str]:
+    """Stand-in macOS probes: a Darwin uname, sysctl, launchctl, fdesetup and stat."""
+    stubs = tmp_path / "stubs"
+    stubs.mkdir(exist_ok=True)
+    bodies = {
+        "UNAME": "echo Darwin",
+        "SYSCTL": f'case "$2" in hw.optional.arm64) echo 1;; hw.memsize) echo {memsize};; esac',
+        "LAUNCHCTL": "exit 0",
+        "FDESETUP": "echo FileVault is On.",
+        "STAT": f"echo {console}",
+    }
+    env = {}
+    for name, body in bodies.items():
+        stub = stubs / f"mac_{name.lower()}"
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+        env[name] = str(stub)
+    return env
+
+
+def test_real_run_g1_reports_hardware_in_gb_before_the_unset_limit(tmp_path: Path) -> None:
+    """An 8 GB host fails G1 on memory, in GB, ahead of the unset-limit reason."""
+    env = _mac_stand_ins(tmp_path, "8589934592", "root")
+    code, rows, _ = _gate(tmp_path, "--stage", "preview", env_extra=env)
+    assert code == 1
+    status, detail = rows["G1"]
+    assert status == "fail"
+    assert "memory=8GB<128GB" in detail
+    assert "8589934592" not in detail
+    assert detail.index("memory=8GB<128GB") < detail.index("limit not set")
+
+
+def test_real_run_g1_on_a_clean_host_still_needs_the_limit(tmp_path: Path) -> None:
+    """A 128 GB, nobody-logged-in host fails G1 only because the limit is unset."""
+    env = _mac_stand_ins(tmp_path, "137438953472", "root")
+    _, rows, _ = _gate(tmp_path, "--stage", "preview", env_extra=env)
+    status, detail = rows["G1"]
+    assert status == "fail"
+    assert "limit not set in the spec" in detail
+    assert "memory=" not in detail
 
 
 def test_a_failing_client_fails_the_run(tmp_path: Path, stand_in: str) -> None:
