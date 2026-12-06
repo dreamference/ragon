@@ -100,7 +100,7 @@ stops with this message. A process that died without releasing its memory has le
 Only a reboot returns it.
 
 ```bash
-docker ps --filter name=ragon-serve      # should print nothing
+docker ps --filter name=dreamference-vllm  # the model server's container; should print nothing
 cat /sys/class/drm/card*/device/mem_info_vram_used
 cat /sys/class/drm/card*/device/mem_info_gtt_used
 sudo reboot

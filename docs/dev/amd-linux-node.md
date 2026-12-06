@@ -60,6 +60,27 @@ The pre-flight refuses a start when memory stays allocated with no engine runnin
 `mem_info_vram_used` or `mem_info_gtt_used` is above `STRIX_STUCK_GPU_MEMORY_BYTES` (8 GiB) and no
 `ragon-serve` is alive. A dead container's allocations are not returned until a reboot.
 
+### Host memory at start (open)
+
+The engine and `ragon-admin server start` both judge a start against the host's `MemAvailable`, as on
+the GB10. On this platform, though, the weights, the KV page pool and the prefix KV store live in the
+carve-out. On a 128 GB machine with a 64 GiB carve-out (62 GB left to Linux), the production layout
+does not fit:
+
+- ragon-serve needs its plan (46.2 GB with vision off, 48.8 GB with vision on) plus `--host-reserve-mb`
+  (16,384 MiB by default).
+- `ragon-admin host setup` writes the GB10's `vm.min_free_kbytes=1048576` and
+  `vm.watermark_scale_factor=200`. On 62 GB these raise the Normal zone's low/high watermarks to
+  about 2.2/3.5 GiB, which takes about 7 GB off `MemAvailable`: 61,256 MiB before host setup, 52,691 MiB
+  after it.
+- The pre-load check in `vllm_server_manager.py` adds the engine's reserve, a load peak of 0.15 x the
+  weights and the side services to the plan: 68.4 GB.
+
+After a load, measured with those checks lowered for a test, `MemAvailable` was still 54.7 GB: the
+engine takes little host RAM. Until the engine and the pre-load check count the carve-out instead of
+host RAM, a start on such a node is refused. `install.sh` still skips the model step on a Strix Halo,
+with a message that predates the pinned `ragon-serve-hip` image.
+
 The kernel floors (6.18.4, HWE 6.17.0-19, OEM 6.14.0-1018) are the KFD fixes for `gfx1151`. The
 installer checks them before any download.
 
