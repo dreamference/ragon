@@ -411,3 +411,4 @@
 /ide/vscode/test/e2e/harness.test.ts          @dreamference/desktop
 /ide/vscode/test/e2e/run.mjs                    @dreamference/desktop
 /ide/vscode/test/e2e/suite/index.cjs          @dreamference/desktop
+/ide/vscode/test/e2e/prepare.test.ts                   @dreamference/desktop

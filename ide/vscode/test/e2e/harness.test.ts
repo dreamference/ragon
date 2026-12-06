@@ -10,7 +10,7 @@ import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { received, writeStandIn } from "../../../../desktop/electron/e2e/stand-in";
 import { type FakeTextDocument, FakeWebviewView, registered, reset, Uri } from "../mocks/vscode";
-import { ACCEPT_DIFF_COMMAND } from "../../src/approvals";
+import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "../../src/approvals";
 import { activate } from "../../src/extension";
 import { CONTEXT_HEADER } from "../../src/context";
 import { STRINGS } from "../../src/strings";
@@ -174,6 +174,7 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
   test.fails("Accept on the proposed diff answers the app-server with accept", async () => {
     const ragonPath = writeStandIn(home, home);
     startExtension(ragonPath);
+    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true); // I7: activation never calls registerDiffAndApprovals
     const view = openSidebarView();
     const { bridge, events } = connectPreload(view.webview);
     await bridge.sendMessageFromView({ type: "work/start" });
@@ -193,6 +194,7 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
   test.fails("Accept is refused while the target has unsaved edits and the buffer keeps its text", async () => {
     const ragonPath = writeStandIn(home, home);
     startExtension(ragonPath);
+    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true); // I7: activation never calls registerDiffAndApprovals
     const view = openSidebarView();
     const { bridge, events } = connectPreload(view.webview);
     const dirtyText = "# typed but not saved\n";
@@ -207,5 +209,13 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     await registered.commands.get(ACCEPT_DIFF_COMMAND)!(await diffTargetUri());
     await vi.waitFor(() => expect(JSON.stringify(events)).toContain(STRINGS.saveOrRevertFirst("client.py")), { timeout: 4_000 });
     expect(dirtyDoc.getText()).toBe(dirtyText);
+  });
+
+  // The root cause of the two gaps above: `ragon.diff.accept` is in the manifest, but activation never
+  // registers it (`registerDiffAndApprovals` in approvals.ts has no caller in extension.ts).
+  test.fails("activation registers ragon.diff.accept and ragon.diff.decline (I7 wiring)", () => {
+    startExtension(writeStandIn(home, home));
+    expect(registered.commands.has(ACCEPT_DIFF_COMMAND)).toBe(true);
+    expect(registered.commands.has(DECLINE_DIFF_COMMAND)).toBe(true);
   });
 });
