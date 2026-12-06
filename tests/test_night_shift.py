@@ -3647,3 +3647,19 @@ def test_night_shift_runner_audit_compactions_reads_code_x_home_and_keeps_a_fail
         NightShiftRunner.audit_compactions(night, NightShiftSettings({"compaction_audit": False}))
         == []
     )
+
+
+def test_two_attempts_of_one_task_never_share_a_scope_name(setup):
+    runs = [
+        NightShiftTaskRun(
+            setup["night"],
+            queue(setup["night"], setup["repo"]),
+            NightShiftSettings({}),
+            setup["ragon"],
+            time.time() + 60,
+            attempt=number,
+        )
+        for number in (1, 2)
+    ]
+    assert runs[0].unit_prefix == "ragon-night-20151001-0100-abc-a1"
+    assert runs[1].unit_prefix == "ragon-night-20151001-0100-abc-a2"
