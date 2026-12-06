@@ -225,7 +225,8 @@ class NightShiftTaskRun:
     @property
     def unit_prefix(self) -> str:
         """The prefix of this task's scope names."""
-        return f"ragon-night-{self.task_id}"
+        attempt = f"-a{self.attempt}" if self.attempt is not None else ""
+        return f"ragon-night-{self.task_id}{attempt}"
 
     def run(self) -> str:
         """Run the task through every step of §5.3.
