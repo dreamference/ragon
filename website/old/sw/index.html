@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki</title>
-<meta name="description" content="Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye DGX Spark (au kompyuta inayooana) yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.">
+<meta name="description" content="Ragon ni wakala wa usimbaji, msaidizi wa gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako na (Mpya katika 0.9.10) kwenye Mac za Apple silicon na Windows 11 au Linux zenye AMD Ryzen AI Max. Hakuna kinachokwenda kwenye wingu: hakuna akaunti ya wingu, malipo ya tokeni wala ufuatiliaji.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/sw/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — AI ya kisasa zaidi kwenye vifaa unavyomiliki.">
-<meta property="og:description" content="Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye DGX Spark (au kompyuta inayooana) yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.">
+<meta property="og:description" content="Ragon ni wakala wa usimbaji, msaidizi wa gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako na (Mpya katika 0.9.10) kwenye Mac za Apple silicon na Windows 11 au Linux zenye AMD Ryzen AI Max. Hakuna kinachokwenda kwenye wingu: hakuna akaunti ya wingu, malipo ya tokeni wala ufuatiliaji.">
 <meta property="og:url" content="https://ragon.dreamference.ai/sw/">
 <meta property="og:locale" content="sw_KE">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>AI ya kisasa zaidi kwenye vifaa unavyomiliki.</h1>
-<p class="lede">Wakala wa uandishi wa msimbo, msaidizi wa mazungumzo na programu ya desktop, vyote vikifanya kazi kikamilifu kwenye DGX Spark (au kompyuta inayooana) yako mwenyewe. Bila cloud. Bila akaunti. Bila bili ya API. Bila telemetry.</p>
+<p class="lede">Ragon ni msaidizi wa msimbo, gumzo na programu ya mezani inayoendeshwa kwenye DGX Spark yako (au mashine inayooana), na — Mpya katika 0.9.10 — kwenye Mac za Apple silicon na Windows 11 au Linux zenye AMD Ryzen AI Max. Hakuna kinachotumwa kwenye wingu: hakuna akaunti ya wingu, bili kwa kila matumizi wala ufuatiliaji.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Sakinisha</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Nyaraka</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># inapakua modeli mara moja (~20 GB), kisha inaihudumia</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># ndiyo yote</span></pre></div>
-<p class="note">Inafanya kazi kwenye NVIDIA DGX Spark na kompyuta zinazooana. Hati hii inakagua kila upakuaji kwa checksum za toleo na inaonyesha kila amri ya <code>sudo</code> kabla ya kuiendesha. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Isome kwanza</a> ukipenda.</p>
+<p class="note">Kisakinishi husakinisha 0.9.9.2 hadi 0.9.10 iwekwe lebo; 0.9.10 inakuja tarehe 20 Desemba 2026. Hufanya kazi leo kwenye NVIDIA DGX Spark na mashine zinazooana, na katika 0.9.10 pia kwenye Mac za Apple silicon na mifumo ya AMD Ryzen AI Max (64 GB awali, 128 GB kamili). Hati hukagua kila upakuaji dhidi ya nambari za uhakiki na huonyesha kila amri ya <code>sudo</code> kabla ya kuiendesha. Unaweza <a href="https://github.com/dreamference/ragon/blob/main/install.sh">kusoma hati kwanza</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Clients za Mac na Linux</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Inafanya kazi kwenye DGX Spark na kompyuta zinazooana</h3>
+<h3>Hufanya kazi kwenye DGX Spark, pamoja na (Mpya katika 0.9.10) Apple silicon na AMD Ryzen AI Max</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">Zinashiriki chipu, kumbukumbu iliyounganishwa ya 128 GB na DGX OS 7, kwa hivyo kisakinishi kimoja kinazihudumia zote. Ragon inatengenezwa na kujaribiwa kila siku kwenye ASUS Ascent GX10; zilizobaki zinashughulikiwa na majaribio.</p>
+<p class="sub flush">DGX Spark na mashine zinazooana hushiriki kumbukumbu iliyounganishwa ya 128 GB na DGX OS 7. Mpya katika 0.9.10 (0.9.10 inakuja tarehe 20 Desemba 2026): Ragon pia hufanya kazi kama nodi kwenye Mac za Apple silicon (M5 Max na M5 Pro) na kwenye Windows 11 au Linux zenye AMD Ryzen AI Max (64 GB awali, 128 GB kamili; mashine za 32 GB hukataliwa kwa ujumbe wa GiB; matoleo ya Apple na AMD hukataa picha katika 0.9.10, picha za Mac zikija katika 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 Siri</h3>
 <p>Modeli, msimbo wako, maelekezo yako na majibu yako vinabaki kwenye mashine vilipo.</p>
 <ul>
-<li>Bila akaunti, bila telemetry</li>
+<li>Hakuna akaunti ya wingu, hakuna ufuatiliaji</li>
 <li>Egress audit unayoweza kuirudia</li>
 <li><code>/airgapped on</code>, inayotekelezwa na kernel</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>Maswali yanayoulizwa mara kwa mara</h2>
 <details><summary>Je, ninahitaji DGX Spark?</summary>
-<p>Ndiyo, ili kuendesha modeli. Kompyuta zako nyingine zinaitumia kama clients: Linux (Arm au x86) na macOS kwa amri ileile ya usakinishaji, Windows (Arm au x86, onyesho) kwa <a href="#install">mstari wa PowerShell</a>. Nodi za Mac na Windows: zinakuja katika 0.9.10.</p></details>
+<p>Leo (0.9.9.2), DGX Spark huendesha modeli. Mpya katika 0.9.10 (0.9.10 inakuja tarehe 20 Desemba 2026): Ragon pia huendesha modeli kwa usaidizi kamili kwenye Mac za Apple silicon (M5 Max na M5 Pro, 64 GB au 128 GB) na kwenye Windows 11 au Linux zenye AMD Ryzen AI Max (64 GB au 128 GB). Kompyuta yoyote ya Linux, macOS au Windows 11 huunganishwa kama mteja (Windows hutumia <a href="#install">mstari wa PowerShell</a>).</p></details>
 <details><summary>Je, ni bure kweli?</summary>
 <p>Ndiyo. Ragon ni chanzo huria chini ya AGPL, na weights za modeli ni bure. Gharama yako pekee ya kuendelea ni umeme.</p></details>
 <details><summary>Ninahitaji nini mbali na mashine?</summary>
-<p>Mfumo wa uendeshaji unaokuja nao (DGX OS 7, au Ubuntu 24.04 pale muuzaji anapoutoa), Docker na NVIDIA Container Toolkit, Python 3 na Git. Kwenye Ubuntu ya kawaida, <code>ragon-admin host check</code> inakuambia kinachokosekana.</p></details>
+<p>Kwenye DGX Spark: DGX OS 7 au Ubuntu 24.04, Docker yenye NVIDIA Container Toolkit, Python 3 na Git. Mpya katika 0.9.10: kwenye Linux yenye AMD Ryzen AI Max, Ubuntu 24.04 yenye mgawanyo wa GPU kwenye firmware na Docker; kwenye Apple silicon Mac, macOS 26 au mpya; kwenye Windows 11 yenye AMD Ryzen AI Max, PowerShell. <code>ragon-admin host check</code> hukuonyesha kinachokosekana.</p></details>
 <details><summary>Je, kuna kitu kinafika mtandaoni?</summary>
 <p>Ni kile tu unachoomba wewe au wakala, kama utafutaji wa wavuti kupitia SearXNG kwenye mashine yako mwenyewe, na upakuaji wa mara ya kwanza. <code>/airgapped on</code> inazima yote.</p></details>
 <details><summary>Inaendesha modeli gani?</summary>
-<p>Qwen3.8-27B katika umbizo la NVFP4 la biti 4 la NVIDIA, inayohudumiwa na injini yetu ragon-serve pamoja na drafter ya DFlash2 (SGLang inabaki kuwa njia mbadala katika 0.9.x yote), iliyochaguliwa na kuboreshwa kwa DGX Spark. Weights za takriban 20 GB; karibu 38 GB za kumbukumbu ya mashine zinabaki huru inapohudumia.</p></details>
+<p>Qwen3.8-27B, ikihudumiwa na injini yetu ragon-serve pamoja na msaidizi mdogo aitwaye drafter (NVFP4 kwenye DGX Spark; Mpya katika 0.9.10: HIP kwenye AMD Ryzen AI Max, na Metal yenye Q4 na Neural Engine kichaguomsingi kwenye Apple silicon; SGLang inabaki mbadala kwenye DGX Spark katika 0.9.x). Mpya katika 0.9.10: KV ya kurasa, mgawanyo halisi na matokeo yenye muundo vimejengwa ndani, na --auto-prefix imezimwa kichaguomsingi.</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Programu ya desktop</a></li>
 <li><a href="#workflows">Jaribu hizi kwanza</a></li>
 <li><a href="#surfaces">Unachopata</a></li>
-<li><a href="#machines">Inafanya kazi kwenye DGX Spark na kompyuta zinazooana</a></li>
+<li><a href="#machines">Hufanya kazi kwenye DGX Spark, pamoja na (Mpya katika 0.9.10) Apple silicon na AMD Ryzen AI Max</a></li>
 </ul>
 </div>
 <div class="footer-col">

@@ -1,6 +1,6 @@
 {
   "fc.heading": "Zai yi aiki a kan kwamfutata?",
-  "fc.lead": "Jeri ɗaya ga kowane dangin guntu da girman ƙwaƙwalwa daga gwaje-gwajen fitarwa, tare da umarnin dubawa na karatu kawai. Wannan shafi ba ya karanta komai daga burauzarka kuma ba ya aika komai.",
+  "fc.lead": "Sabon a 0.9.10: layi ɗaya ga kowane dangin guntu da girman ƙwaƙwalwa daga ma'aunin dacewa (karatun alamu 32K da rubutun alamu 400), tare da umarnin dubawa na karatu kaɗai; gudun asali na 0.9.10 da aka auna a 6 Disamba 2026 yana cikin teburin gwaji a ƙasa. Ana ƙin na'urori masu 32 GB da saƙo a GiB. Wannan shafin ba ya karanta komai daga mashigarka kuma ba ya tura komai.",
   "fc.cmd.availability": "Waɗannan umarnin za su yi aiki idan sabuwar sigar da aka wallafa ya ƙunshi fayilolin fit.sh da fit.ps1 don saukewa.",
   "fc.cmd.unix_label": "macOS da Linux",
   "fc.cmd.windows_label": "Windows ta PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "ƙiyasi",
   "fc.not_measured": "ba a auna ba tukuna",
   "fc.os.any": "Windows ko Linux",
-  "fc.compare.apple_m5_max": "Yana karanta dogayen umarni kusan da gudun mafi saurin manhajar gida ta gama-gari kuma yana rubutu kusan da gudun mafi kyawunsu, an auna 2026-11-30.",
-  "fc.compare.amd_windows": "Yana karatu da rubutu kusan sau 1.6 fiye da saurin manhajar gida ta gama-gari a mafi kyawun saitinta, an auna 2026-11-30.",
+  "fc.compare.apple_m5_max": "Sabon a 0.9.10: tare da Q4 a kunne tun farko, rubutun gajerun amsoshi yana kaiwa 103.1 tok/s (an auna 6 Disamba 2026; inganta gudu yana cikin gwajin ƙarshe). Babu shigarwar hoto a 0.9.10 (zai zo a 0.9.11).",
+  "fc.compare.amd_windows": "Sabon a 0.9.10: yana karatu da rubutu sau 1.6 zuwa 2.0 fiye da manhajar gida ta gama-gari a kan na'ura ɗaya; ɗorawa mai ɗumi 5.63 s ne kuma ƙwaƙwalwar hutu a 32K ita ce 24.74 GiB (an auna 6 Disamba 2026; gwajin juriyar dare yana matakin ƙarshe).",
   "fc.reason.full": "Wannan na'ura ({chip}, {memory}, {os}) tana gudanar da Ragon a matsayin cikakken kumburi.",
   "fc.reason.entry": "Wannan na'ura ({chip}, {memory}, {os}) tana gudanar da Ragon a matsayin kumburin farko: gudu ɗaya a kowace tattaunawa kamar samfurin 128 GB, tare da ƙarancin tattaunawa a lokaci guda.",
   "fc.reason.client_memory": "{memory} bai isa ya ɗauki samfurin tare da sararin aiki ba; wannan na'ura za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",

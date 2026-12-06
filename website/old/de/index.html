@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon – Spitzen-KI auf deiner eigenen Hardware</title>
-<meta name="description" content="Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen DGX Spark (oder ein kompatibler Rechner) laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.">
+<meta name="description" content="Ragon ist Programmieragent, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Windows 11 oder Linux mit AMD Ryzen AI Max. Nichts geht in eine Cloud: kein Cloud-Konto, keine Token-Rechnung und kein Tracking.">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/de/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon – Spitzen-KI auf deiner eigenen Hardware.">
-<meta property="og:description" content="Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen DGX Spark (oder ein kompatibler Rechner) laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.">
+<meta property="og:description" content="Ragon ist Programmieragent, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark sowie (Neu in 0.9.10) auf Apple-Silicon-Macs und unter Windows 11 oder Linux mit AMD Ryzen AI Max. Nichts geht in eine Cloud: kein Cloud-Konto, keine Token-Rechnung und kein Tracking.">
 <meta property="og:url" content="https://ragon.dreamference.ai/de/">
 <meta property="og:locale" content="de_DE">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>Spitzen-KI auf deiner eigenen Hardware.</h1>
-<p class="lede">Ein Coding-Agent, ein Chat-Assistent und eine Desktop-App, die komplett auf deinem eigenen DGX Spark (oder ein kompatibler Rechner) laufen. Keine Cloud. Kein Konto. Keine API-Rechnung. Keine Telemetrie.</p>
+<p class="lede">Ragon ist Programmierhelfer, Chat-Assistent und Desktop-App auf deinem eigenen DGX Spark (oder einem kompatiblen Rechner) sowie — Neu in 0.9.10 — auf Apple-Silicon-Macs und unter Windows 11 oder Linux mit AMD Ryzen AI Max. Nichts geht in eine Cloud: kein Cloud-Konto, keine Rechnung pro Nutzung und kein Tracking.</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">Installation</a>
 <a class="btn ghost" href="/docs/get-started/installation/">Doku</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># lädt das Modell einmalig herunter (~20 GB) und stellt es bereit</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># das war's</span></pre></div>
-<p class="note">Läuft auf dem NVIDIA DGX Spark und kompatiblen Rechnern. Das Skript prüft jeden Download gegen die Prüfsummen des Releases und zeigt jeden <code>sudo</code>-Befehl an, bevor es ihn ausführt. <a href="https://github.com/dreamference/ragon/blob/main/install.sh">Lies es vorher durch</a>, wenn du magst.</p>
+<p class="note">Das Installationsskript installiert 0.9.9.2, bis 0.9.10 getaggt wird; 0.9.10 erscheint am 20. Dezember 2026. Es läuft heute auf dem NVIDIA DGX Spark und kompatiblen Rechnern sowie in 0.9.10 auch auf Apple-Silicon-Macs und AMD-Ryzen-AI-Max-Systemen (64 GB Einstieg, 128 GB voll). Das Skript prüft jeden Download anhand der Prüfsummen und zeigt jeden <code>sudo</code>-Befehl vor der Ausführung an. Du kannst <a href="https://github.com/dreamference/ragon/blob/main/install.sh">das Skript vorab lesen</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac- und Linux-Clients</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>Läuft auf DGX Spark und kompatiblen Rechnern</h3>
+<h3>Läuft auf DGX Spark sowie (Neu in 0.9.10) auf Apple Silicon und AMD Ryzen AI Max</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">Sie teilen sich den Chip, die 128 GB Unified Memory und DGX OS 7, deshalb deckt ein Installer alle ab. Ragon wird täglich auf dem ASUS Ascent GX10 entwickelt und getestet; die anderen sind durch Tests abgedeckt.</p>
+<p class="sub flush">DGX Spark und kompatible Rechner teilen sich 128 GB Unified Memory und DGX OS 7. Neu in 0.9.10 (0.9.10 erscheint am 20. Dezember 2026): Ragon läuft als Node auch auf Apple-Silicon-Macs (M5 Max und M5 Pro) sowie unter Windows 11 oder Linux mit AMD Ryzen AI Max (64 GB Einstieg, 128 GB voll; 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt; Apple- und AMD-Builds lehnen in 0.9.10 Bildeingaben ab, Mac-Bildeingabe folgt in 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 Vertraulich</h3>
 <p>Das Modell, dein Code, deine Prompts und die Antworten bleiben auf dem Rechner, auf dem sie sind.</p>
 <ul>
-<li>Kein Konto, keine Telemetrie</li>
+<li>Kein Cloud-Konto, kein Tracking</li>
 <li>Egress-Audit, das du wiederholen kannst</li>
 <li><code>/airgapped on</code>, vom Kernel durchgesetzt</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>Brauche ich einen DGX Spark?</summary>
-<p>Ja, um das Modell auszuführen. Deine anderen Rechner nutzen ihn als Clients: Linux (Arm oder x86) und macOS mit demselben Installationsbefehl, Windows (Arm oder x86, Vorschau) mit <a href="#install">der PowerShell-Zeile</a>. Mac- und Windows-Knoten: kommen in 0.9.10.</p></details>
+<p>Heute (0.9.9.2) führt ein DGX Spark das Modell aus. Neu in 0.9.10 (0.9.10 erscheint am 20. Dezember 2026): Ragon führt das Modell mit voller Unterstützung auch auf Apple-Silicon-Macs (M5 Max und M5 Pro, 64 GB oder 128 GB) sowie unter Windows 11 oder Linux mit AMD Ryzen AI Max (64 GB oder 128 GB) aus. Jeder Linux-, macOS- oder Windows-11-Rechner kann sich als Client verbinden (Windows nutzt <a href="#install">die PowerShell-Zeile</a>).</p></details>
 <details><summary>Ist es wirklich kostenlos?</summary>
 <p>Ja. Ragon ist Open Source unter der AGPL, und die Gewichte des Modells sind frei. Deine einzigen laufenden Kosten sind der Strom.</p></details>
 <details><summary>Was brauche ich außer der Maschine?</summary>
-<p>Das mitgelieferte Betriebssystem (DGX OS 7 oder Ubuntu 24.04, wo der Hersteller es anbietet), Docker mit dem NVIDIA Container Toolkit, Python 3 und Git. Auf einem normalen Ubuntu sagt dir <code>ragon-admin host check</code>, was fehlt.</p></details>
+<p>Auf DGX Spark: DGX OS 7 oder Ubuntu 24.04, Docker mit dem NVIDIA Container Toolkit, Python 3 und Git. Neu in 0.9.10: unter Linux mit AMD Ryzen AI Max Ubuntu 24.04 samt Firmware-GPU-Speicherreservierung und Docker; auf Apple-Silicon-Macs macOS 26 oder neuer; unter Windows 11 mit AMD Ryzen AI Max PowerShell. <code>ragon-admin host check</code> zeigt, was fehlt.</p></details>
 <details><summary>Gelangt jemals etwas ins Internet?</summary>
 <p>Nur, was du oder der Agent anfordert, etwa eine Websuche über SearXNG auf deinem eigenen Rechner, sowie die Downloads beim ersten Mal. <code>/airgapped on</code> schaltet alles davon ab.</p></details>
 <details><summary>Welches Modell läuft darauf?</summary>
-<p>Qwen3.8-27B im 4-Bit-Format NVFP4 von NVIDIA, bereitgestellt von unserer Engine ragon-serve mit einem DFlash2-Drafter (SGLang bleibt in 0.9.x der Fallback), für den DGX Spark ausgewählt und abgestimmt. Etwa 20 GB Gewichte; rund 38 GB des Maschinenspeichers bleiben frei, während es läuft.</p></details>
+<p>Qwen3.8-27B, bereitgestellt von unserer Engine ragon-serve mit einem kleinen Vorschlagshelfer namens drafter (NVFP4 auf DGX Spark; Neu in 0.9.10: HIP auf AMD Ryzen AI Max sowie Metal mit standardmäßig aktiven Q4-Projektionen und Neural Engine auf Apple Silicon; SGLang bleibt auf DGX Spark über 0.9.x als Fallback). Neu in 0.9.10: Paged-KV, echter Fork und strukturierte Ausgabe sind eingebaut, und --auto-prefix bleibt standardmäßig aus.</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">Desktop-App</a></li>
 <li><a href="#workflows">Probier zuerst diese</a></li>
 <li><a href="#surfaces">Was du bekommst</a></li>
-<li><a href="#machines">Läuft auf DGX Spark und kompatiblen Rechnern</a></li>
+<li><a href="#machines">Läuft auf DGX Spark sowie (Neu in 0.9.10) auf Apple Silicon und AMD Ryzen AI Max</a></li>
 </ul>
 </div>
 <div class="footer-col">

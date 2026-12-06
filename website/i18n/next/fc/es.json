@@ -1,6 +1,6 @@
 {
   "fc.heading": "¿Funcionará en mi equipo?",
-  "fc.lead": "Una fila por familia de chips y tamaño de memoria a partir de las mediciones de la versión, más un comando de comprobación de solo lectura. Esta página no lee nada del navegador ni envía nada.",
+  "fc.lead": "Novedad en 0.9.10: una fila por familia de chip y tamaño de memoria según las mediciones de ajuste (lectura de 32K tokens y escritura de 400 tokens), más un comando de comprobación de solo lectura; las velocidades por defecto de 0.9.10 medidas el 6 de diciembre de 2026 figuran en la tabla inferior. Los equipos físicos de 32 GB se rechazan con un mensaje claro en GiB. Esta página no lee nada de tu navegador ni envía nada.",
   "fc.cmd.availability": "Estos comandos funcionarán cuando la versión publicada más reciente incluya fit.sh y fit.ps1 como descargas.",
   "fc.cmd.unix_label": "macOS y Linux",
   "fc.cmd.windows_label": "Windows con PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "estimado",
   "fc.not_measured": "aún no medido",
   "fc.os.any": "Windows o Linux",
-  "fc.compare.apple_m5_max": "Lee entradas largas aproximadamente a la velocidad del ejecutor local general más rápido y escribe casi tan rápido como el mejor de ellos, medido el 2026-11-30.",
-  "fc.compare.amd_windows": "Lee y escribe unas 1.6 veces más rápido que un ejecutor local general en su mejor ajuste, medido el 2026-11-30.",
+  "fc.compare.apple_m5_max": "Novedad en 0.9.10: con proyecciones Q4 activas por defecto, la escritura de respuestas cortas alcanza 103.1 tok/s (medido el 6 de diciembre de 2026; optimizaciones de velocidad en pruebas finales). Sin entrada de imagen en 0.9.10 (llega en 0.9.11).",
+  "fc.compare.amd_windows": "Novedad en 0.9.10: lee y escribe entre 1.6 y 2.0 veces más rápido que un ejecutor local general en el mismo equipo; carga en caliente en 5.63 s y memoria en reposo a 32K de 24.74 GiB (medido el 6 de diciembre de 2026; prueba prolongada en fase final).",
   "fc.reason.full": "Este equipo ({chip}, {memory}, {os}) ejecuta Ragon como nodo completo.",
   "fc.reason.entry": "Este equipo ({chip}, {memory}, {os}) ejecuta Ragon como nodo de entrada: la misma velocidad por conversación que el modelo de 128 GB, con menos conversaciones a la vez.",
   "fc.reason.client_memory": "{memory} no bastan para alojar el modelo con margen de trabajo; este equipo puede usar Ragon como cliente de un nodo.",

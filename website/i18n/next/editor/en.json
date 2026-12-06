@@ -4,7 +4,7 @@
   "editor.label_vscode": "VS Code",
   "editor.label_jetbrains": "JetBrains",
   "editor.explain": "The VS Code and JetBrains extensions work with Ragon on this machine. Start Ragon in your project folder: the agent edits your checkout in place, so your editor shows every change at once.",
-  "editor.extension": "From 0.9.10, the Ragon extension for VS Code adds a Ragon panel to the editor: your threads, diffs you accept or decline, and approvals. Install it from Open VSX, or offline from the .vsix file on the GitHub release. It uses the ragon already installed on your machine, sends no telemetry and connects only to your machine and your node.",
+  "editor.extension": "New in 0.9.10: the Ragon extension for VS Code adds a Ragon panel to the editor: your threads, diffs you accept or decline, and approvals. Install it from Open VSX, or offline from the .vsix file on the GitHub release. It uses the ragon already installed on your machine, sends no telemetry and connects only to your machine and your node.",
   "editor.extension_link": "Install the VS Code extension",
   "editor.snippet": "cd ~/my-project\nragon"
 }

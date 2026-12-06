@@ -88,15 +88,15 @@ FIT_CMD_WINDOWS: Final[str] = (
     "irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex"
 )
 FIT_FAMILY_NAMES: Final[dict[str, str]] = {
-    "nvidia-gb10": "NVIDIA GB10",
+    "nvidia-gb10": "NVIDIA DGX Spark",
     "apple-m5": "Apple M5",
     "apple-m2": "Apple M2",
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
-# 250 KB (was 200 KB, then 230 KB): the install box and the makers' logos (Dec 1 steps 3 and 4) weigh about 20 KB;
-# the Devanagari and Telugu pages, whose letters take three bytes each, outgrew 230 KB once every string was translated.
-SIZE_BUDGET_BYTES: Final[int] = 250 * 1024
+# 270 KB (was 200 KB, 230 KB, 250 KB): the fit-check table and 0.9.10 four-platform sections added ~10 KB in
+# Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each.
+SIZE_BUDGET_BYTES: Final[int] = 270 * 1024
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.

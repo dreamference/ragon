@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ragon — 最先端の AI を、自分のハードウェアで</title>
-<meta name="description" content="コーディングエージェント、チャットアシスタント、デスクトップアプリのすべてが、あなた自身の DGX Spark (または互換マシン) の上だけで動きます。クラウドなし。アカウントなし。API 料金なし。テレメトリなし。">
+<meta name="description" content="Ragon は自分の DGX Spark や（0.9.10 の新機能）Apple silicon Mac、AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <link rel="canonical" href="https://ragon.dreamference.ai/ja/">
@@ -36,7 +36,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ragon">
 <meta property="og:title" content="Ragon — 最先端の AI を、自分のハードウェアで。">
-<meta property="og:description" content="コーディングエージェント、チャットアシスタント、デスクトップアプリのすべてが、あなた自身の DGX Spark (または互換マシン) の上だけで動きます。クラウドなし。アカウントなし。API 料金なし。テレメトリなし。">
+<meta property="og:description" content="Ragon は自分の DGX Spark や（0.9.10 の新機能）Apple silicon Mac、AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。">
 <meta property="og:url" content="https://ragon.dreamference.ai/ja/">
 <meta property="og:locale" content="ja_JP">
 <meta property="og:image" content="https://ragon.dreamference.ai/assets/og.png">
@@ -70,7 +70,7 @@
 <img alt="Ragon" class="logo logo-light" height="181" src="/assets/ragon-logo-light.svg" width="300"/>
 <img alt="Ragon" class="logo logo-dark" height="181" src="/assets/ragon-logo-dark.svg" width="300"/>
 <h1>最先端の AI を、自分のハードウェアで。</h1>
-<p class="lede">コーディングエージェント、チャットアシスタント、デスクトップアプリのすべてが、あなた自身の DGX Spark (または互換マシン) の上だけで動きます。クラウドなし。アカウントなし。API 料金なし。テレメトリなし。</p>
+<p class="lede">Ragon は自分の DGX Spark（または互換機）と — 0.9.10 の新機能 — Apple silicon Mac および AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディング補助・チャット・デスクトップアプリです。クラウドへは何も送らず、クラウドアカウントも従量請求も追跡もありません。</p>
 <div class="buttons hero-btns">
 <a class="btn primary" href="/docs/get-started/installation/">インストール</a>
 <a class="btn ghost" href="/docs/get-started/installation/">ドキュメント</a>
@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># モデルは初回に 1 度だけダウンロードし（約 20 GB）、その後は配信します</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># これだけです</span></pre></div>
-<p class="note">NVIDIA DGX Spark と互換マシンで動作します。スクリプトは各ダウンロードをリリースのチェックサムで検証し、<code>sudo</code> コマンドは実行前に毎回表示します。気になる方は、<a href="https://github.com/dreamference/ragon/blob/main/install.sh">先にスクリプトを読む</a>こともできます。</p>
+<p class="note">0.9.10 がタグ付けされるまでインストーラは 0.9.9.2 を導入します。0.9.10 は 2026 年 12 月 20 日公開予定です。現在は NVIDIA DGX Spark と互換機で動作し、0.9.10 では Apple silicon Mac と AMD Ryzen AI Max システム（64 GB エントリー、128 GB フル）でも動作します。スクリプトは各ダウンロードをチェックサム検証し、各 <code>sudo</code> コマンドを実行前に表示します。<a href="https://github.com/dreamference/ragon/blob/main/install.sh">事前にスクリプトを読む</a>こともできます。</p>
 <div class="clients">
 <div class="client">
 <h3>Mac と Linux のクライアント</h3>
@@ -182,12 +182,12 @@
 </details>
 </div>
 <div class="machines-block" id="machines">
-<h3>DGX Spark と互換マシンで動作</h3>
+<h3>DGX Spark に加え（0.9.10 の新機能）Apple silicon と AMD Ryzen AI Max で動作</h3>
 <ul class="machines">
-<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with GB10</li>
+<li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">どれも同じチップ、128 GB のユニファイドメモリ、DGX OS 7 を共有しているので、インストーラ 1 つですべてをカバーできます。Ragon は ASUS Ascent GX10 で毎日開発・テストしており、ほかの機種はテストでカバーしています。</p>
+<p class="sub flush">DGX Spark と互換機は 128 GB 統合メモリと DGX OS 7 を共有します。0.9.10 の新機能（0.9.10 は 2026 年 12 月 20 日公開予定）：Apple silicon Mac（M5 Max / M5 Pro）や AMD Ryzen AI Max 搭載 Windows 11 / Linux でもノードとして動作します（64 GB エントリー、128 GB フル。32 GB 機は GiB 表示で拒否。0.9.10 の Apple / AMD ビルドは画像入力を拒否し、Mac 画像入力は 0.9.11 対応予定）。</p>
 </div>
 </div>
 </section>
@@ -328,7 +328,7 @@ Networked git commands: none</pre></div>
 <h3>🔒 機密性</h3>
 <p>モデルも、コードも、プロンプトも、回答も、それがあるマシンの外には出ません。</p>
 <ul>
-<li>アカウントなし、テレメトリなし</li>
+<li>クラウドアカウント不要、追跡なし</li>
 <li>何度でも再実行できるエグレス監査</li>
 <li><code>/airgapped on</code> はカーネルが強制</li>
 </ul>
@@ -369,15 +369,15 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>DGX Spark は必須ですか？</summary>
-<p>モデルを動かすには必要です。ほかのコンピュータはクライアントとしてそれを使います。Linux（Arm または x86）と macOS は同じインストールコマンドで、Windows（Arm または x86、プレビュー）は<a href="#install">PowerShell の 1 行</a>で使えます。 Mac と Windows のノードは 0.9.10 で登場予定です。</p></details>
+<p>現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月 20 日公開予定）：Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）と AMD Ryzen AI Max 搭載 Windows 11 / Linux（64 GB または 128 GB）でも完全サポートで動作します。Linux、macOS、Windows 11 PC はクライアント接続可能です（Windows は<a href="#install">PowerShell の行</a>を使用）。</p></details>
 <details><summary>本当に無料ですか？</summary>
 <p>はい。Ragon は AGPL のオープンソースで、モデルの重みも無料です。かかる費用は電気代だけです。</p></details>
 <details><summary>マシン以外に必要なものは？</summary>
-<p>付属の OS（DGX OS 7、ベンダーが提供している場合は Ubuntu 24.04）、NVIDIA Container Toolkit 入りの Docker、Python 3、Git です。素の Ubuntu では、<code>ragon-admin host check</code> が足りないものを教えてくれます。</p></details>
+<p>DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。0.9.10 の新機能：AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済み Ubuntu 24.04 と Docker、Apple silicon Mac では macOS 26 以降、AMD Ryzen AI Max の Windows 11 では PowerShell。不足分は <code>ragon-admin host check</code> が知らせます。</p></details>
 <details><summary>インターネットに出ていくものはありますか？</summary>
 <p>あなたまたはエージェントが求めたものだけです。たとえば自分のマシン上の SearXNG 経由の Web 検索や、初回のダウンロードがそうです。<code>/airgapped on</code> にすると、そのすべてが止まります。</p></details>
 <details><summary>どのモデルが動きますか？</summary>
-<p>NVIDIA の 4 ビット NVFP4 形式の Qwen3.8-27B を、DFlash2 ドラフターを組み合わせた自社エンジン ragon-serve で配信します（0.9.x の間は SGLang がフォールバックとして残ります）。DGX Spark 向けに選定・チューニングしたものです。重みは約 20 GB で、配信中もマシンのメモリは約 38 GB 空いたままです。</p></details>
+<p>自社エンジン ragon-serve と小さな補助 drafter で Qwen3.8-27B を実行します（DGX Spark は NVFP4、0.9.10 の新機能として AMD Ryzen AI Max は HIP、Apple silicon は既定有効の Q4 射影と Neural Engine 付き Metal。0.9.x の間 DGX Spark では SGLang が代替として残ります）。0.9.10 の新機能：ページング KV、真のフォーク、構造化出力を内蔵し、--auto-prefix は既定でオフです。</p></details>
 </div>
 </section>
 <section class="cta">
@@ -410,7 +410,7 @@ Networked git commands: none</pre></div>
 <li><a href="#new">デスクトップアプリ</a></li>
 <li><a href="#workflows">まずはこれを試してみてください</a></li>
 <li><a href="#surfaces">できること</a></li>
-<li><a href="#machines">DGX Spark と互換マシンで動作</a></li>
+<li><a href="#machines">DGX Spark に加え（0.9.10 の新機能）Apple silicon と AMD Ryzen AI Max で動作</a></li>
 </ul>
 </div>
 <div class="footer-col">

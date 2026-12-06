@@ -1,6 +1,6 @@
 {
   "fc.heading": "Máy của tôi có chạy được không?",
-  "fc.lead": "Mỗi dòng chip và mức bộ nhớ có một hàng từ số đo phát hành, kèm lệnh kiểm tra chỉ đọc. Trang này không đọc gì từ trình duyệt và không gửi đi bất cứ thứ gì.",
+  "fc.lead": "Mới trong 0.9.10: mỗi dòng ứng với một dòng chip và dung lượng bộ nhớ từ phép đo thẻ tương thích (đọc 32K token và ghi 400 token), kèm lệnh kiểm tra chỉ đọc; tốc độ mặc định của 0.9.10 đo ngày 6 tháng 12 năm 2026 nằm ở bảng hiệu năng bên dưới. Máy vật lý 32 GB bị từ chối kèm thông báo GiB. Trang này không đọc gì từ trình duyệt và không gửi đi bất cứ thứ gì.",
   "fc.cmd.availability": "Các lệnh này sẽ chạy được khi bản phát hành mới nhất đã công bố có cả fit.sh và fit.ps1 để tải xuống.",
   "fc.cmd.unix_label": "macOS và Linux",
   "fc.cmd.windows_label": "Windows qua PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "ước tính",
   "fc.not_measured": "chưa đo",
   "fc.os.any": "Windows hoặc Linux",
-  "fc.compare.apple_m5_max": "Đọc lời nhắc dài ngang ngửa trình chạy cục bộ đa dụng nhanh nhất và ghi nhanh tương đương nhóm dẫn đầu, đo ngày 2026-11-30.",
-  "fc.compare.amd_windows": "Đọc và ghi nhanh gấp khoảng 1.6 lần một trình chạy cục bộ đa dụng ở thiết lập tốt nhất, đo ngày 2026-11-30.",
+  "fc.compare.apple_m5_max": "Mới trong 0.9.10: nhờ bật mặc định phép chiếu Q4, tốc độ ghi câu trả lời ngắn đạt 103.1 tok/s (đo ngày 6 tháng 12 năm 2026; các tối ưu tốc độ đang thử nghiệm cuối). Chưa hỗ trợ đầu vào ảnh trong 0.9.10 (sẽ có ở 0.9.11).",
+  "fc.compare.amd_windows": "Mới trong 0.9.10: đọc và ghi nhanh gấp 1.6 đến 2.0 lần trình chạy cục bộ phổ thông trên cùng máy; nạp ấm mất 5.63 s và bộ nhớ nghỉ ở 32K là 24.74 GiB (đo ngày 6 tháng 12 năm 2026; bài kiểm tra bền bỉ đang ở giai đoạn cuối).",
   "fc.reason.full": "Máy này ({chip}, {memory}, {os}) chạy Ragon làm nút đầy đủ.",
   "fc.reason.entry": "Máy này ({chip}, {memory}, {os}) chạy Ragon làm nút cơ bản: tốc độ mỗi cuộc hội thoại ngang bản 128 GB, nhưng ít cuộc hội thoại đồng thời hơn.",
   "fc.reason.client_memory": "{memory} không đủ chứa mô hình cùng khoảng trống làm việc; máy này có thể dùng Ragon làm máy khách nối tới một nút.",

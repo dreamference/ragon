@@ -1,6 +1,6 @@
 {
   "fc.heading": "Je, itaendesha kwenye mashine yangu?",
-  "fc.lead": "Safu moja kwa kila familia ya chipu na ukubwa wa kumbukumbu kutoka vipimo vya toleo, pamoja na amri ya ukaguzi wa kusoma pekee. Ukurasa huu hausomi chochote kwenye kivinjari chako wala hautumi chochote.",
+  "fc.lead": "Mpya katika 0.9.10: safu moja kwa kila familia ya chipu na ukubwa wa kumbukumbu kutokana na vipimo vya ufaafu (kusoma tokeni 32K na kuandika tokeni 400), pamoja na amri ya ukaguzi ya kusoma pekee; kasi chaguomsingi za 0.9.10 zilizopimwa 6 Desemba 2026 zipo kwenye jedwali hapa chini. Mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Ukurasa huu hausomi chochote kutoka kivinjari chako wala hautumi chochote.",
   "fc.cmd.availability": "Amri hizi zitafanya kazi toleo jipya zaidi lililochapishwa litakapojumuisha faili za fit.sh na fit.ps1 za kupakua.",
   "fc.cmd.unix_label": "macOS na Linux",
   "fc.cmd.windows_label": "Windows kupitia PowerShell",
@@ -17,8 +17,8 @@
   "fc.estimated": "imekisiwa",
   "fc.not_measured": "haijapimwa bado",
   "fc.os.any": "Windows au Linux",
-  "fc.compare.apple_m5_max": "Inasoma maagizo marefu karibu kwa kasi ya kiendeshaji cha ndani cha jumla chenye kasi zaidi na kuandika karibu haraka kama bora zaidi kati yao, imepimwa 2026-11-30.",
-  "fc.compare.amd_windows": "Inasoma na kuandika takriban mara 1.6 kwa kasi kuliko kiendeshaji cha ndani cha jumla katika mpangilio wake bora, imepimwa 2026-11-30.",
+  "fc.compare.apple_m5_max": "Mpya katika 0.9.10: makadirio ya Q4 yakiwa yamewashwa kichaguomsingi, uandishi wa majibu mafupi hufikia 103.1 tok/s (imepimwa 6 Desemba 2026; maboresho ya kasi yapo kwenye majaribio ya mwisho). Hakuna uingizaji picha katika 0.9.10 (unakuja katika 0.9.11).",
+  "fc.compare.amd_windows": "Mpya katika 0.9.10: husoma na kuandika mara 1.6 hadi 2.0 zaidi ya kiendeshaji cha kawaida cha ndani kwenye mashine ileile; upakiaji joto ni 5.63 s na kumbukumbu tulivu ya 32K ni 24.74 GiB (imepimwa 6 Desemba 2026; jaribio la muda mrefu lipo hatua ya mwisho).",
   "fc.reason.full": "Mashine hii ({chip}, {memory}, {os}) inaendesha Ragon kama nodi kamili.",
   "fc.reason.entry": "Mashine hii ({chip}, {memory}, {os}) inaendesha Ragon kama nodi ya msingi: kasi ileile kwa kila mazungumzo kama modeli ya 128 GB, yenye mazungumzo machache kwa wakati mmoja.",
   "fc.reason.client_memory": "{memory} haitoshi kushikilia modeli pamoja na nafasi ya kazi; mashine hii inaweza kutumia Ragon kama mteja wa nodi.",
