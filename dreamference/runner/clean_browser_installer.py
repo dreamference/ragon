@@ -35,6 +35,9 @@ CHROME_FOR_TESTING_VERSION: Final[str] = "158.0.8127.107"
 CHROME_FOR_TESTING_BASE_URL: Final[str] = "https://storage.googleapis.com/chrome-for-testing-public"
 DOWNLOAD_TIMEOUT_SECONDS: Final[int] = 300
 STREAM_CHUNK_BYTES: Final[int] = 1024 * 1024
+MAX_ARCHIVE_BYTES: Final[int] = 2 * 1024 * 1024 * 1024
+MAX_UNCOMPRESSED_BYTES: Final[int] = 2 * 1024 * 1024 * 1024
+MAX_SYMLINK_TARGET_BYTES: Final[int] = 4096
 
 SYSTEM_LINUX: Final[str] = "linux"
 SYSTEM_DARWIN: Final[str] = "darwin"
@@ -760,7 +763,15 @@ class CleanBrowserInstaller:
             urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response,
             destination.open("wb") as handle,
         ):
+            headers = getattr(response, "headers", None)
+            declared = headers.get("Content-Length") if headers is not None else None
+            if declared and declared.isdigit() and int(declared) > MAX_ARCHIVE_BYTES:
+                raise OSError(f"Archive size {declared} exceeds {MAX_ARCHIVE_BYTES} bytes")
+            total_bytes = 0
             while chunk := response.read(STREAM_CHUNK_BYTES):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_ARCHIVE_BYTES:
+                    raise OSError(f"Archive download exceeds {MAX_ARCHIVE_BYTES} bytes")
                 handle.write(chunk)
 
     @classmethod
@@ -772,6 +783,18 @@ class CleanBrowserInstaller:
     ) -> bool:
         if not archive_path.is_file():
             cls._say(f"❌ Archive not found: {archive_path}", err=True)
+            return False
+        try:
+            archive_size = archive_path.stat().st_size
+        except OSError as error:
+            cls._say(f"❌ Could not stat {archive_path}: {error}", err=True)
+            return False
+        if archive_size > MAX_ARCHIVE_BYTES:
+            cls._say(
+                f"❌ {archive_path.name}: size {archive_size} exceeds {MAX_ARCHIVE_BYTES} bytes; "
+                "refusing to read.",
+                err=True,
+            )
             return False
         digest = cls.sha256_file(archive_path)
         if digest != pin["sha256"]:
@@ -817,15 +840,41 @@ class CleanBrowserInstaller:
         pin: dict[str, str],
     ) -> bool:
         top_dir = pin["top_dir"]
+        ok = False
         try:
             with zipfile.ZipFile(archive_path) as archive:
-                return all(
-                    cls._extract_one_member(archive, info, staging_dir, top_dir, pin)
-                    for info in archive.infolist()
-                )
+                members = archive.infolist()
+                if not cls._declared_size_within_limit(members):
+                    return False
+                remaining_bytes = [MAX_UNCOMPRESSED_BYTES]
+                if not all(
+                    cls._extract_one_member(
+                        archive, info, staging_dir, top_dir, pin, remaining_bytes
+                    )
+                    for info in members
+                ):
+                    return False
+            ok = cls._verify_extracted_tree(staging_dir, top_dir)
+            return ok
         except (zipfile.BadZipFile, OSError, UnicodeDecodeError) as error:
             cls._say(f"❌ Could not unpack {archive_path.name}: {error}", err=True)
             return False
+        finally:
+            if not ok:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
+    @classmethod
+    def _declared_size_within_limit(cls, members: list[zipfile.ZipInfo]) -> bool:
+        if any(info.file_size < 0 for info in members):
+            cls._say("❌ Corrupt negative member size in archive.", err=True)
+            return False
+        if sum(info.file_size for info in members) > MAX_UNCOMPRESSED_BYTES:
+            cls._say(
+                f"❌ Archive uncompressed size exceeds {MAX_UNCOMPRESSED_BYTES} bytes.",
+                err=True,
+            )
+            return False
+        return True
 
     @classmethod
     def _extract_one_member(
@@ -835,29 +884,230 @@ class CleanBrowserInstaller:
         staging_dir: Path,
         top_dir: str,
         pin: dict[str, str],
+        remaining_bytes: list[int] | None = None,
     ) -> bool:
+        unix_mode = info.external_attr >> ZIP_ATTR_SHIFT
+        is_symlink = stat.S_ISLNK(unix_mode)
         rel = cls._validated_member_path(info.filename, top_dir)
-        if rel is None:
+        if rel is None or (info.is_dir() and is_symlink):
             cls._say(f"❌ Unsafe path in archive: {info.filename!r}", err=True)
+            return False
+        top_root = cls._confined_top_root(staging_dir, top_dir, rel, is_dir=info.is_dir())
+        if top_root is None:
+            cls._say(f"❌ Unsafe member destination in archive: {info.filename!r}", err=True)
             return False
         destination = staging_dir / rel
         if info.is_dir():
             destination.mkdir(parents=True, exist_ok=True, mode=EXEC_FILE_MODE)
             return True
         destination.parent.mkdir(parents=True, exist_ok=True, mode=EXEC_FILE_MODE)
-        unix_mode = info.external_attr >> ZIP_ATTR_SHIFT
-        if stat.S_ISLNK(unix_mode):
-            target = archive.read(info).decode("utf-8")
-            if not cls._safe_symlink_target(rel, target, top_dir):
-                cls._say(f"❌ Unsafe symlink target in archive: {target!r}", err=True)
-                return False
-            destination.symlink_to(target)
-            return True
-        with archive.open(info) as source, destination.open("wb") as handle:
-            shutil.copyfileobj(source, handle, length=STREAM_CHUNK_BYTES)
+        if not cls._resolves_within(destination.parent, top_root):
+            cls._say(f"❌ Unsafe parent directory in archive: {info.filename!r}", err=True)
+            return False
+        if is_symlink:
+            return cls._extract_symlink_member(archive, info, rel, destination, top_root)
+        budget = remaining_bytes if remaining_bytes is not None else [MAX_UNCOMPRESSED_BYTES]
         is_exec = (unix_mode & EXEC_ANY_MASK) != 0 or rel.as_posix() == pin["relative_executable"]
-        destination.chmod(EXEC_FILE_MODE if is_exec else REGULAR_FILE_MODE)
+        mode = EXEC_FILE_MODE if is_exec else REGULAR_FILE_MODE
+        return cls._write_regular_member(archive, info, destination, mode, budget)
+
+    @classmethod
+    def _confined_top_root(
+        cls,
+        staging_dir: Path,
+        top_dir: str,
+        rel: PurePosixPath,
+        *,
+        is_dir: bool,
+    ) -> Path | None:
+        if (len(rel.parts) == 1 and not is_dir) or not cls._has_safe_member_ancestry(
+            staging_dir, rel, is_dir=is_dir
+        ):
+            return None
+        try:
+            staging_root = staging_dir.resolve()
+            top_root = (staging_dir / top_dir).resolve(strict=False)
+        except (OSError, RuntimeError):
+            return None
+        if not cls._resolves_within(top_root, staging_root, strict_child=True):
+            return None
+        destination = staging_dir / rel
+        confined = (
+            cls._resolves_within(destination, top_root)
+            if len(rel.parts) == 1
+            else (
+                cls._resolves_within(destination.parent, top_root)
+                and cls._resolves_within(destination, top_root, strict_child=True)
+            )
+        )
+        return top_root if confined else None
+
+    @classmethod
+    def _has_safe_member_ancestry(
+        cls,
+        staging_dir: Path,
+        rel: PurePosixPath,
+        *,
+        is_dir: bool,
+    ) -> bool:
+        if not cls._is_real_dir(staging_dir):
+            return False
+        current = staging_dir
+        last_index = len(rel.parts) - 1
+        for index, part in enumerate(rel.parts):
+            current = current / part
+            try:
+                meta = current.lstat()
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            must_be_existing_dir = index < last_index or is_dir
+            if stat.S_ISLNK(meta.st_mode) or not (
+                must_be_existing_dir and stat.S_ISDIR(meta.st_mode)
+            ):
+                return False
         return True
+
+    @classmethod
+    def _extract_symlink_member(
+        cls,
+        archive: zipfile.ZipFile,
+        info: zipfile.ZipInfo,
+        rel: PurePosixPath,
+        destination: Path,
+        top_root: Path,
+    ) -> bool:
+        if info.file_size < 0 or info.file_size > MAX_SYMLINK_TARGET_BYTES:
+            cls._say(f"❌ Unsafe symlink size in archive: {info.filename!r}", err=True)
+            return False
+        raw_target = archive.read(info)
+        if len(raw_target) > MAX_SYMLINK_TARGET_BYTES:
+            cls._say(f"❌ Unsafe symlink size in archive: {info.filename!r}", err=True)
+            return False
+        target = raw_target.decode("utf-8")
+        if not cls._safe_symlink_target(rel, target, rel.parts[0]) or not cls._resolves_within(
+            destination.parent / target,
+            top_root,
+            strict_child=True,
+        ):
+            cls._say(f"❌ Unsafe symlink target in archive: {target!r}", err=True)
+            return False
+        destination.symlink_to(target)
+        if not cls._resolves_within(destination, top_root, strict_child=True):
+            cls._say(f"❌ Symlink escapes staging tree: {info.filename!r}", err=True)
+            return False
+        return True
+
+    @classmethod
+    def _write_regular_member(
+        cls,
+        archive: zipfile.ZipFile,
+        info: zipfile.ZipInfo,
+        destination: Path,
+        mode: int,
+        remaining_bytes: list[int],
+    ) -> bool:
+        if info.file_size < 0 or info.file_size > remaining_bytes[0]:
+            cls._say(
+                f"❌ Archive uncompressed size exceeds {MAX_UNCOMPRESSED_BYTES} bytes.",
+                err=True,
+            )
+            return False
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        with (
+            archive.open(info) as source,
+            os.fdopen(os.open(destination, open_flags, mode), "wb") as handle,
+        ):
+            os.fchmod(handle.fileno(), mode)
+            while chunk := source.read(STREAM_CHUNK_BYTES):
+                remaining_bytes[0] -= len(chunk)
+                if remaining_bytes[0] < 0:
+                    cls._say(
+                        f"❌ Archive uncompressed size exceeds {MAX_UNCOMPRESSED_BYTES} bytes.",
+                        err=True,
+                    )
+                    return False
+                handle.write(chunk)
+        return True
+
+    @classmethod
+    def _verify_extracted_tree(cls, staging_dir: Path, top_dir: str) -> bool:
+        staged_top = staging_dir / top_dir
+        if not cls._is_real_dir(staging_dir) or not cls._is_real_dir(staged_top):
+            return False
+        try:
+            root_entries = [child.name for child in staging_dir.iterdir()]
+            top_root = staged_top.resolve(strict=False)
+            if root_entries != [top_dir]:
+                return False
+            for dirpath, dirnames, filenames in staging_dir.walk(
+                on_error=cls._raise_os_error,
+                follow_symlinks=False,
+            ):
+                if not cls._entries_confined(
+                    dirpath, (*dirnames, *filenames), staged_top, top_root
+                ):
+                    return False
+        except (OSError, RuntimeError):
+            return False
+        return True
+
+    @classmethod
+    def _entries_confined(
+        cls,
+        dirpath: Path,
+        names: tuple[str, ...],
+        staged_top: Path,
+        top_root: Path,
+    ) -> bool:
+        for name in names:
+            entry = dirpath / name
+            if entry == staged_top:
+                continue
+            if not cls._is_confined_staged_entry(entry, top_root):
+                cls._say(f"❌ Extracted entry escapes staging tree: {entry.name!r}", err=True)
+                return False
+        return True
+
+    @classmethod
+    def _is_confined_staged_entry(cls, entry: Path, top_root: Path) -> bool:
+        try:
+            meta = entry.lstat()
+        except OSError:
+            return False
+        mode = meta.st_mode
+        if not (stat.S_ISLNK(mode) or stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            return False
+        return cls._resolves_within(entry, top_root, strict_child=True)
+
+    @staticmethod
+    def _is_real_dir(path: Path) -> bool:
+        try:
+            meta = path.lstat()
+        except OSError:
+            return False
+        return not stat.S_ISLNK(meta.st_mode) and stat.S_ISDIR(meta.st_mode)
+
+    @classmethod
+    def _resolves_within(
+        cls,
+        candidate: Path,
+        confined_root: Path,
+        *,
+        strict_child: bool = False,
+    ) -> bool:
+        try:
+            resolved = candidate.resolve(strict=False)
+        except (OSError, RuntimeError):
+            return False
+        if strict_child and resolved == confined_root:
+            return False
+        return cls._is_within(resolved, confined_root)
+
+    @staticmethod
+    def _raise_os_error(error: OSError) -> None:
+        raise error
 
     @staticmethod
     def _validated_member_path(member_name: str, top_dir: str) -> PurePosixPath | None:
@@ -883,7 +1133,7 @@ class CleanBrowserInstaller:
                 resolved.pop()
             else:
                 resolved.append(part)
-        return bool(resolved) and resolved[0] == top_dir
+        return len(resolved) > 1 and resolved[0] == top_dir
 
     @staticmethod
     def _swap_tree(staged_top: Path, final_top: Path) -> None:
