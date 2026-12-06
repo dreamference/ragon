@@ -1,11 +1,12 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view, editor tab, child router, and auth watcher. */
 
 import fs from "node:fs";
+import path from "node:path";
 import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import type { RestartPolicy } from "../../../desktop/shared/server";
-import { AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
+import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
 import {
   AppServer,
   findRagon,
@@ -60,11 +61,20 @@ const activeSessions = new Set<vscode.Disposable>();
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-function isDirectory(dir: string): boolean {
+interface DirectoryIdentity {
+  dev: bigint;
+  ino: bigint;
+  birthtimeNs: bigint;
+}
+
+function statDirectory(dir: string): DirectoryIdentity | null {
   try {
-    return fs.statSync(dir).isDirectory();
+    const stat = fs.statSync(dir, { bigint: true });
+    return stat.isDirectory()
+      ? { dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs }
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -99,13 +109,25 @@ function attachSurface(
       return first ? (first.fsPath ?? first.path) : null;
     });
   const locateRagon = options.findRagon ?? findRagon;
-  const dirExists = options.dirExists ?? isDirectory;
+  const directoryIdentity = (dir: string): DirectoryIdentity | null => {
+    if (options.dirExists) {
+      if (!options.dirExists(dir)) return null;
+      return statDirectory(dir) ?? { dev: 0n, ino: 0n, birthtimeNs: 0n };
+    }
+    return statDirectory(dir);
+  };
   const watchImpl = options.watch ?? watchFolder;
   const checkAirgapped = options.airgapped ?? readAirgapped;
   const updateAirgappedDefault = options.setAirgappedDefault ?? writeAirgappedDefault;
 
   let disposed = false;
-  let authWatch: { home: string; handle: { close(): void } } | null = null;
+  let authWatch: {
+    home: string;
+    dev: bigint;
+    ino: bigint;
+    birthtimeNs: bigint;
+    handle: { close(): void };
+  } | null = null;
 
   const post = (payload: unknown): void => {
     if (disposed || typeof surface.webview.postMessage !== "function") return;
@@ -160,19 +182,21 @@ function attachSurface(
   function ensureAuthWatch(): void {
     if (disposed) return;
     const home = codexHome(env);
-    if (!home) {
+    const dir = home ? directoryIdentity(home) : null;
+    if (!home || !dir) {
       if (authWatch) {
         authWatch.handle.close();
         authWatch = null;
       }
       return;
     }
-    if (authWatch && authWatch.home === home) return;
-    if (!dirExists(home)) {
-      if (authWatch) {
-        authWatch.handle.close();
-        authWatch = null;
-      }
+    if (
+      authWatch &&
+      authWatch.home === home &&
+      authWatch.dev === dir.dev &&
+      authWatch.ino === dir.ino &&
+      authWatch.birthtimeNs === dir.birthtimeNs
+    ) {
       return;
     }
     if (authWatch) {
@@ -180,16 +204,24 @@ function attachSurface(
       authWatch = null;
     }
     let attached = false;
+    const selfName = path.basename(home);
     const handle = gate.watchAuth(
       home,
       (folder, listener) => {
-        const inner = watchImpl(folder, listener);
+        const inner = watchImpl(folder, (name) => {
+          listener(name);
+          if (name !== null && name !== AUTH_FILE && path.basename(name) === selfName) {
+            ensureAuthWatch();
+          }
+        });
         attached = true;
         return inner;
       },
       options.authSettleMs,
     );
-    if (attached) authWatch = { home, handle };
+    if (attached) {
+      authWatch = { home, dev: dir.dev, ino: dir.ino, birthtimeNs: dir.birthtimeNs, handle };
+    }
   }
 
   async function dispatchMessage(message: unknown): Promise<unknown> {
@@ -218,11 +250,13 @@ function attachSurface(
           server.stop();
           return null;
         case "work/target":
+          ensureAuthWatch();
           return { cwd: workspaceFolder(), thread: null };
         case "work/airgapped": {
           if (message.thread !== undefined && message.thread !== null && typeof message.thread !== "string") {
             throw new Error("thread must be a string or null");
           }
+          ensureAuthWatch();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
           if (!found) return { level: "off", source: notInstalled(setting, platform).message };
@@ -232,6 +266,7 @@ function attachSurface(
           if (message.level !== "off" && message.level !== "on") {
             throw new Error("the level is off or on");
           }
+          ensureAuthWatch();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
           if (!found) throw new Error(notInstalled(setting, platform).message);

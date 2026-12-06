@@ -543,6 +543,85 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     }
   });
 
+  test("re-arms watchAuth when CODEX_HOME is removed and recreated so subsequent auth.json writes post account/updated (F3)", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-f3-"));
+    const home = path.join(tmpRoot, "codex-home");
+    fs.mkdirSync(home, { recursive: true });
+    try {
+      let status: unknown = SIGNED_IN_ADA;
+      const harness = createHarness({
+        codexHome: home,
+        status: () => status,
+        onChildWrite: (child, frame) => {
+          if (frame.method === "account/logout") child.emit({ id: frame.id, result: {} });
+        },
+      });
+      // Exercise production fs.statSync directory tracking and real fs.watch over home.
+      harness.options.dirExists = undefined;
+      let openWatches = 0;
+      let createdWatches = 0;
+      const realWatch = (await import("./account")).watchFolder;
+      harness.options.watch = (folder, listener) => {
+        const inner = realWatch(folder, listener);
+        openWatches += 1;
+        createdWatches += 1;
+        let closed = false;
+        return {
+          close() {
+            if (closed) return;
+            closed = true;
+            openWatches -= 1;
+            inner.close();
+          },
+        };
+      };
+
+      activate(context, harness.options);
+      const view = openSidebarView();
+      const { bridge, events } = connectPreload(view.webview);
+
+      expect(openWatches).toBe(1);
+      expect(createdWatches).toBe(1);
+
+      await bridge.sendMessageFromView({ type: "work/start" });
+      await bridge.sendMessageFromView({ type: "account/state" });
+      expect(openWatches).toBe(1);
+      expect(createdWatches).toBe(1);
+
+      // Remove CODEX_HOME: when missing, old watcher is closed and cleared.
+      fs.rmSync(home, { recursive: true });
+      await bridge.sendMessageFromView({ type: "work/target" });
+      expect(openWatches).toBe(0);
+
+      // Recreate CODEX_HOME: next check re-arms watchAuth cleanly.
+      fs.mkdirSync(home, { recursive: true });
+      await bridge.sendMessageFromView({ type: "work/target" });
+      expect(openWatches).toBe(1);
+      expect(createdWatches).toBe(2);
+
+      // Also remove and immediately recreate CODEX_HOME back-to-back before the next check.
+      fs.rmSync(home, { recursive: true });
+      fs.mkdirSync(home, { recursive: true });
+      await bridge.sendMessageFromView({ type: "account/state" });
+      expect(openWatches).toBe(1);
+      expect(createdWatches).toBe(3);
+
+      // Writing auth.json in the recreated CODEX_HOME triggers refresh -> account/updated frame posted to webview.
+      status = SIGNED_OUT;
+      fs.writeFileSync(path.join(home, "auth.json"), "{}\n");
+      for (let i = 0; i < 100 && events.length === 0; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(events).toEqual([ACCOUNT_UPDATED_FRAME]);
+      expect(harness.children[0].written.map((m) => m.method)).toEqual(["account/logout"]);
+
+      for (const sub of subscriptions) sub.dispose();
+      expect(openWatches).toBe(0);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   test("speaks JSONL over a real ChildProcess end-to-end and stops it on dispose", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-proc-"));
     try {

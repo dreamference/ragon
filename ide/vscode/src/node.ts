@@ -417,7 +417,9 @@ export class AppServer implements Requester {
       isRecord(parsed) &&
       "id" in parsed &&
       typeof parsed.method !== "string" &&
-      ("result" in parsed || "error" in parsed)
+      ("result" in parsed || "error" in parsed) &&
+      typeof parsed.id === "string" &&
+      parsed.id.startsWith(HOST_ID_PREFIX)
     ) {
       const key = JSON.stringify(parsed.id);
       const waiting = this.own.get(key);
@@ -425,8 +427,8 @@ export class AppServer implements Requester {
         this.own.delete(key);
         clearTimeout(waiting.timer);
         waiting.resolve(parsed);
-        return;
       }
+      return;
     }
     const filtered = this.filter.fromServer(line);
     if (filtered === null) return;

@@ -425,4 +425,102 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     server.stop();
     expect(server.running).toBe(false);
   });
+
+  it("drops late host-owned replies after request() times out without delivering them to the webview (F1a)", async () => {
+    const delivered: unknown[] = [];
+    const child = fakeSpawn();
+    const server = new AppServer(
+      {
+        message: (m) => delivered.push(m),
+        protocolError: () => undefined,
+        stderr: () => undefined,
+        exit: () => undefined,
+      },
+      { spawn: child.spawn as never, env: { CODEX_HOME: "/tmp/no-home" }, requestTimeoutMs: 10 },
+    );
+
+    server.start({ path: "/opt/ragon/bin/ragon", via: "setting" });
+
+    await expect(
+      server.request("account/ragon/signIn", { mode: "signIn", username: "ada", password: "pw" }),
+    ).rejects.toThrow("did not answer");
+    await expect(server.request("account/logout", undefined)).rejects.toThrow("did not answer");
+
+    const signInReq = child.written[0] as { id: string };
+    const logoutReq = child.written[1] as { id: string };
+    expect(signInReq.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+    expect(logoutReq.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+
+    // Late replies (both result and error) arrive after own entries timed out: neither reaches the webview.
+    child.emitLine({ id: signInReq.id, result: { type: "ragon", username: "ada", role: "admin" } });
+    child.emitLine({ id: logoutReq.id, error: { code: -32003, message: "accounts unreachable" } });
+    expect(delivered).toHaveLength(0);
+
+    server.stop();
+  });
+
+  it("drops post-exit flushed host-owned replies arriving before stdio close without delivering them to the webview (F1b)", async () => {
+    const emitter = new EventEmitter();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const fake = Object.assign(emitter, {
+      pid: 4343,
+      stdin,
+      stdout,
+      stderr,
+      kill: () => true,
+    }) as unknown as ChildProcessWithoutNullStreams & {
+      stdin: PassThrough;
+      stdout: PassThrough;
+      stderr: PassThrough;
+    };
+
+    const stdinChunks: Buffer[] = [];
+    stdin.on("data", (chunk: Buffer) => stdinChunks.push(chunk));
+
+    const delivered: unknown[] = [];
+    const stderrLines: string[] = [];
+    const exits: (number | null)[] = [];
+    const server = new AppServer(
+      {
+        message: (m) => delivered.push(m),
+        protocolError: () => undefined,
+        stderr: (l) => stderrLines.push(l),
+        exit: (c) => exits.push(c),
+      },
+      {
+        env: { CODEX_HOME: "/tmp/no-home" },
+        restart: null,
+        spawn: (found, events, opts) =>
+          new ChildProcess({ file: found.path, args: [], env: opts.env }, events, {
+            spawn: (() => fake) as unknown as typeof import("node:child_process").spawn,
+          }),
+      },
+    );
+
+    server.start({ path: "/opt/ragon/bin/ragon", via: "setting" });
+    const inFlight = server.request("account/ragon/signIn", { mode: "signIn", username: "ada", password: "pw" });
+
+    const sent = JSON.parse(Buffer.concat(stdinChunks).toString("utf8").trim()) as { id: string };
+    expect(sent.id.startsWith(HOST_ID_PREFIX)).toBe(true);
+
+    // Child exit fires first, clearing AppServer.own while ChildProcess's generation guard stays open until close.
+    fake.emit("exit", 1, null);
+    await expect(inFlight).rejects.toThrow("exited");
+    expect(exits).toEqual([1]);
+
+    // Trailing stdout reply flushes between exit and stdio close: dropped as host-owned, never delivered.
+    fake.stdout.write(encodeLine({ id: sent.id, result: { type: "ragon", username: "ada", role: "admin" } }));
+    fake.stdout.end();
+    fake.stderr.write("post-exit-flushed\n");
+    fake.stderr.end();
+    fake.emit("close", 1, null);
+
+    for (let i = 0; i < 100 && stderrLines.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(stderrLines).toEqual(["post-exit-flushed"]);
+    expect(delivered).toHaveLength(0);
+  });
 });
