@@ -36,6 +36,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+import zipfile
 from typing import Final
 
 from dreamference.runner.codex_branded_builder import INSTALL_DIR
@@ -52,6 +53,11 @@ ONNXRUNTIME_VERSION: Final[str] = "1.30.0"
 MODEL_REPO: Final[str] = "Snowflake/snowflake-arctic-embed-m-v2.0"
 MODEL_REVISION: Final[str] = "95c2741480856aa9666782eb4afe11959938017f"
 
+# ONNX Runtime's GitHub releases are gone (the repository answers 404), so the C library comes from
+# the PyPI wheel of the same release: a zip whose `onnxruntime/capi/` holds it (the cp312 tag is
+# the wheel's Python ABI and does not matter for the library).
+ONNXRUNTIME_WHEEL_BASE: Final[str] = "https://files.pythonhosted.org/packages"
+
 # (archive URL, its SHA-256, member to extract, installed name), per machine.
 LIBRARIES: Final[dict[str, list[tuple[str, str, str, str]]]] = {
     "aarch64": [
@@ -62,9 +68,9 @@ LIBRARIES: Final[dict[str, list[tuple[str, str, str, str]]]] = {
             "libpdfium.so",
         ),
         (
-            f"https://github.com/microsoft/onnxruntime/releases/download/v{ONNXRUNTIME_VERSION}/onnxruntime-linux-aarch64-{ONNXRUNTIME_VERSION}.tgz",
-            "e16a27a8ed330bbc698df7330b0cf56e722f354e3bcc92118682c74ef3c3e3da",
-            f"onnxruntime-linux-aarch64-{ONNXRUNTIME_VERSION}/lib/libonnxruntime.so.{ONNXRUNTIME_VERSION}",
+            f"{ONNXRUNTIME_WHEEL_BASE}/16/bd/cbc5b8f91963689fdd622f463508c01d0aa95d3f944747b1e0b1eb2160b8/onnxruntime-{ONNXRUNTIME_VERSION}-cp312-cp312-manylinux_2_28_aarch64.whl",
+            "6c32a000d5139a38ba9349030b0032e3331acb559d596b22738d9d2b343a2b83",
+            f"onnxruntime/capi/libonnxruntime.so.{ONNXRUNTIME_VERSION}",
             "libonnxruntime.so",
         ),
     ],
@@ -76,9 +82,9 @@ LIBRARIES: Final[dict[str, list[tuple[str, str, str, str]]]] = {
             "libpdfium.so",
         ),
         (
-            f"https://github.com/microsoft/onnxruntime/releases/download/v{ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-{ONNXRUNTIME_VERSION}.tgz",
-            "a5ed5a3cac51fbb2e90da632ae43d19212faaa20e76484e62bcb7c23ddb3b3fd",
-            f"onnxruntime-linux-x64-{ONNXRUNTIME_VERSION}/lib/libonnxruntime.so.{ONNXRUNTIME_VERSION}",
+            f"{ONNXRUNTIME_WHEEL_BASE}/34/35/e7f862dbacbc99fadd9b14a614e49c99bf0f35fd9927a82f096e3de33531/onnxruntime-{ONNXRUNTIME_VERSION}-cp312-cp312-manylinux_2_28_x86_64.whl",
+            "fa688e7891a6aa206636fe7372e27ee75fd17713289f6b4fc7b190e0a7de9328",
+            f"onnxruntime/capi/libonnxruntime.so.{ONNXRUNTIME_VERSION}",
             "libonnxruntime.so",
         ),
     ],
@@ -255,14 +261,27 @@ class DocsIndexSetup:
             ValueError: If the archive lacks `member`.
         """
         cls._say(f"⬇️  {name} ({url.rsplit('/', 1)[-1]})...")
-        with tarfile.open(fileobj=io.BytesIO(cls.fetch(url, sha)), mode="r:gz") as archive:
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                raise ValueError(f"{member} is not in {url}")
-            target = str(pathlib.Path(DOCS_LIB_DIR) / name)
-            cls._install_bytes(extracted.read(), target)
+        data = cls.fetch(url, sha)
+        content = cls._archive_member(data, member)
+        if content is None:
+            raise ValueError(f"{member} is not in {url}")
+        target = str(pathlib.Path(DOCS_LIB_DIR) / name)
+        cls._install_bytes(content, target)
         with pathlib.Path(cls.stamp_path(target)).open("w") as handle:
             handle.write(sha + "\n")
+
+    @classmethod
+    def _archive_member(cls, data: bytes, member: str) -> bytes | None:
+        """One file of a `.tgz` or of a zip (a wheel); `None` when it is absent or not a file."""
+        if zipfile.is_zipfile(io.BytesIO(data)):
+            with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+                try:
+                    return bundle.read(member)
+                except KeyError:
+                    return None
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            extracted = archive.extractfile(member)
+            return None if extracted is None else extracted.read()
 
     @classmethod
     def stamp_path(cls, target: str) -> str:

@@ -312,12 +312,65 @@ def test_docs_index_setup_deb_member_returns_the_package_file(monkeypatch):
     assert DocsIndexSetup.deb_member(b"!<arch>", "./usr/lib/liblept.so.5") == b"leptonica"
 
 
+def test_onnxruntime_is_pinned_to_the_pypi_wheel_of_each_machine():
+    ort = {m: e[1] for m, e in docs_index_setup.LIBRARIES.items()}
+    base = "https://files.pythonhosted.org/packages/"
+    assert ort["x86_64"][0].startswith(base) and ort["x86_64"][0].endswith(
+        "manylinux_2_28_x86_64.whl"
+    )
+    assert ort["aarch64"][0].startswith(base) and ort["aarch64"][0].endswith(
+        "manylinux_2_28_aarch64.whl"
+    )
+    assert ort["x86_64"][1] == "fa688e7891a6aa206636fe7372e27ee75fd17713289f6b4fc7b190e0a7de9328"
+    assert ort["aarch64"][1] == "6c32a000d5139a38ba9349030b0032e3331acb559d596b22738d9d2b343a2b83"
+    for entry in ort.values():
+        assert entry[2] == "onnxruntime/capi/libonnxruntime.so.1.30.0"
+
+
+def test_a_library_is_extracted_from_a_zip_wheel_with_its_checksum_kept(pinned, monkeypatch):
+    tmp_path, files, _ = pinned
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("onnxruntime/capi/libonnxruntime.so.1.30.0", b"from-wheel")
+    wheel = buffer.getvalue()
+    files["https://x/ort.whl"] = wheel
+    libraries = docs_index_setup.LIBRARIES["aarch64"]
+    monkeypatch.setattr(
+        docs_index_setup,
+        "LIBRARIES",
+        {
+            "aarch64": [
+                libraries[0],
+                (
+                    "https://x/ort.whl",
+                    hashlib.sha256(wheel).hexdigest(),
+                    "onnxruntime/capi/libonnxruntime.so.1.30.0",
+                    "libonnxruntime.so",
+                ),
+            ]
+        },
+    )
+    assert DocsIndexSetup.install("aarch64") is True
+    assert (tmp_path / "lib" / "ragon-docs" / "libonnxruntime.so").read_bytes() == b"from-wheel"
+    files["https://x/ort.whl"] = wheel + b"x"
+    (tmp_path / "lib" / "ragon-docs" / "libonnxruntime.so").unlink()
+    assert DocsIndexSetup.install("aarch64") is False
+
+
+def test_a_member_missing_from_a_zip_is_refused():
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("other", b"x")
+    assert DocsIndexSetup._archive_member(buffer.getvalue(), "onnxruntime/x.so") is None
+
+
 def test_the_real_pins_cover_both_linux_machines_and_the_measured_model():
     assert set(docs_index_setup.LIBRARIES) == {"aarch64", "x86_64"}
     for entries in docs_index_setup.LIBRARIES.values():
         assert [name for *_, name in entries] == ["libpdfium.so", "libonnxruntime.so"]
         for url, sha, _, _ in entries:
-            assert url.startswith("https://github.com/") and len(sha) == 64
+            assert url.startswith("https://") and len(sha) == 64
+            assert "github.com/microsoft/onnxruntime" not in url
     assert docs_index_setup.PDFIUM_RELEASE == "chromium/8076"
     assert [name for *_, name in docs_index_setup.MODEL_FILES] == ["model.onnx", "tokenizer.json"]
     assert docs_index_setup.MODEL_FILES[0][0] == "onnx/model_int8.onnx"
