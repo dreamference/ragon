@@ -149,10 +149,13 @@ MIN_SWAP_GB: Final[float] = 64.0
 # actually hold the weights are covered. 800 rather than the 1000 maximum: a strongly preferred
 # victim, without being so eager that a transient spike takes the server down for no reason.
 CONTAINER_OOM_SCORE_ADJ: Final[int] = 800
-# ~1 GB of emergency free pages. The stock value scales with memory size but is only ~44 MB on this
-# 128 GB machine, which a loader pulling gigabytes per second blows through between reclaim passes —
-# at which point allocators enter direct reclaim and stall.
-MIN_FREE_KBYTES: Final[int] = 1_048_576
+# Emergency free pages: 1 % of the host's RAM, at most 1 GiB (min_free_kbytes()). The stock value scales
+# with memory size but is only ~44 MB on a 128 GB GB10, which a loader pulling gigabytes per second blows
+# through between reclaim passes, at which point allocators enter direct reclaim and stall; the GB10's
+# 122 GB of host RAM gets the full 1 GiB. A Strix Halo's model lives in its GPU carve-out, so the host
+# RAM is what Linux sees (62 GB on a 128 GB machine) and gets 0.65 GB: every MiB here comes off MemAvailable.
+MAX_MIN_FREE_KBYTES: Final[int] = 1_048_576
+MIN_FREE_KBYTES_PERCENT: Final[int] = 1
 # Tenths of a percent of memory between the low and high watermarks. The default of 10 (0.1%, about
 # 128 MB here) gives kswapd almost no runway; 200 (2%) lets it reclaim in the background instead of
 # handing the stall to whoever allocated next.
@@ -1265,7 +1268,7 @@ class VLLMServerManager:
         for name, wanted, why in (
             (
                 "vm.min_free_kbytes",
-                MIN_FREE_KBYTES,
+                cls.min_free_kbytes(),
                 "keeps a larger emergency pool so allocations do not stall waiting on reclaim",
             ),
             (
@@ -1504,6 +1507,30 @@ class VLLMServerManager:
                 f"entire duration and earlyoom SIGTERMs the engine every time."
             )
         return None
+
+    @staticmethod
+    def _mem_total_kb() -> int:
+        """MemTotal from /proc/meminfo in kB, the RAM Linux sees (a GPU carve-out is not in it); 0 if unreadable."""
+        try:
+            with Path("/proc/meminfo").open() as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        return int(line.split()[1])
+        except (OSError, ValueError, IndexError):
+            pass
+        return 0
+
+    @classmethod
+    def min_free_kbytes(cls) -> int:
+        """The vm.min_free_kbytes host setup asks for: 1 % of the host's RAM, at most 1 GiB (the GB10's).
+
+        Returns:
+            int: The value in kB; the cap when MemTotal cannot be read.
+        """
+        total = cls._mem_total_kb()
+        if total <= 0:
+            return MAX_MIN_FREE_KBYTES
+        return min(MAX_MIN_FREE_KBYTES, total * MIN_FREE_KBYTES_PERCENT // 100)
 
     @staticmethod
     def _sysctl_int(name: str) -> int | None:
@@ -1880,6 +1907,9 @@ class VLLMServerManager:
         if recipe.get("kv_pages", True):
             reduced["kv_pool_mb"] = pool_mb
         reduced["max_model_len"] = context
+        # The HIP build has no vision tower: `--vision on` stops ragon-serve at load ("not ported:
+        # VisionTower") after its 32 GB of weights, so the cut recipe starts text-only.
+        reduced["vision"] = False
         return reduced
 
     @staticmethod
@@ -1922,7 +1952,7 @@ class VLLMServerManager:
             plan = self.ragon_serve_plan(docker_image, model, self.with_ragon_sessions(recipe, n))
             if plan is None:
                 return None
-            if available_gb >= plan["planned_bytes"] / 1e9 + extra_gb:
+            if available_gb >= self.host_plan_gb(plan) + extra_gb:
                 sys.stdout.write(
                     f"⚠️  Only {n} of {QWEN38_RAGON_SESSIONS} sessions fit in the memory available "
                     f"({available_gb:.1f} GB). Starting with {n}; close other programs and "
@@ -1930,6 +1960,26 @@ class VLLMServerManager:
                 )
                 return n
         return None
+
+    @staticmethod
+    def host_plan_gb(plan: dict[str, int]) -> float:
+        """The part of ragon-serve's plan that lives in host memory, in GB.
+
+        One rule with the engine (ragon-engine serve/admission.hpp, MemoryRoom): the plan is judged
+        against the memory it is allocated from, and host memory keeps the engine's reserve. On a
+        GPU that allocates from host memory (the GB10) that is the whole plan; on a GPU with its own
+        carve-out (the Strix Halo) the engine reports `host_planned_bytes`, none of it, and the
+        carve-out side is the engine's own check. A 46.2 GB plan in a 64 GiB carve-out left
+        MemAvailable within 1 GB of where it was before the load.
+
+        Args:
+            plan: The engine's `--plan-only` line.
+
+        Returns:
+            float: `host_planned_bytes` when the engine gives it, else `planned_bytes`, in GB.
+        """
+        host = plan.get("host_planned_bytes")
+        return (host if isinstance(host, int) else plan["planned_bytes"]) / 1e9
 
     @classmethod
     def ragon_serve_plan(
@@ -2331,11 +2381,16 @@ class VLLMServerManager:
                     "recipe's arena.\n"
                 )
             else:
-                basis_gb = plan["planned_bytes"] / 1e9
+                basis_gb = self.host_plan_gb(plan)
                 basis = (
                     f"ragon-serve's plan: {plan['sessions']} sessions x {plan['max_context']:,} tokens, "
                     f"batch {plan['batch']}"
                 )
+                if basis_gb < plan["planned_bytes"] / 1e9:
+                    basis += (
+                        f"; {plan['planned_bytes'] / 1e9:.2f} GB of it in the GPU's carve-out, "
+                        "not host memory"
+                    )
             # The engine refuses a start that leaves the host less than its own reserve, so that
             # counts too; with no plan the arena is the old figure, unchanged.
             reserve_gb = RAGON_SERVE_HOST_RESERVE_GB if plan is not None else 0.0

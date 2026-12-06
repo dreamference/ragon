@@ -48,7 +48,6 @@ from dreamference.hardware.gpu_platform import (
 from dreamference.vllm_server.host_root_helper import HELPER_PATH
 from dreamference.vllm_server.vllm_server_manager import (
     EARLYOOM_ARGS,
-    MIN_FREE_KBYTES,
     MIN_SWAP_GB,
     WATERMARK_SCALE_FACTOR,
     VLLMServerManager,
@@ -196,7 +195,8 @@ class HostSafetySetup:
             dict(helper_status) if helper_status is not None else cls.root_helper_summary()
         )
         sysctl_by_name = {step["name"]: step for step in cls._sysctl_steps()}
-        min_free_name = f"set vm.min_free_kbytes={MIN_FREE_KBYTES}"
+        min_free = VLLMServerManager.min_free_kbytes()
+        min_free_name = f"set vm.min_free_kbytes={min_free}"
         watermark_name = f"set vm.watermark_scale_factor={WATERMARK_SCALE_FACTOR}"
 
         specs: list[tuple[str, str, str, dict[str, Any] | None, str]] = [
@@ -226,7 +226,7 @@ class HostSafetySetup:
                 "Emergency free memory (vm.min_free_kbytes)",
                 "fail",
                 sysctl_by_name.get(min_free_name),
-                f"vm.min_free_kbytes meets the {MIN_FREE_KBYTES} kB reserve.",
+                f"vm.min_free_kbytes meets the {min_free} kB reserve.",
             ),
             (
                 "sysctl.watermark_scale_factor",
@@ -801,7 +801,7 @@ class HostSafetySetup:
         for name, wanted, why in (
             (
                 "vm.min_free_kbytes",
-                MIN_FREE_KBYTES,
+                VLLMServerManager.min_free_kbytes(),
                 "a larger emergency pool keeps allocations from stalling on reclaim",
             ),
             (
