@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "নির্ধারিত স্বয়ংক্রিয়করণ",
+  "features.c7_a": "সময়সূচি অনুযায়ী চলা কাজ, আপনার উপস্থিতি ছাড়াই, নিজস্ব কার্যকরী অনুলিপিতে।",
+  "features.c7_b": "প্রতিটি ফলাফল 'নির্ধারিত'-এ অপেক্ষা করে: আপনার প্রকল্পে প্রয়োগ করুন, বা বাতিল করুন।",
+  "features.c7_link": "ডকস: স্বয়ংক্রিয়করণ"
 }

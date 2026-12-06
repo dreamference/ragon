@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "Sarrafa da aka tsara",
+  "features.c7_a": "Ayyuka da ke gudana bisa jadawali, ba tare da kai ba, a kwafin aikinsu.",
+  "features.c7_b": "Kowane sakamako yana jiran a Tsararre: yi amfani da shi a aikinka, ko jefar da shi.",
+  "features.c7_link": "Takardu: sarrafa kai"
 }

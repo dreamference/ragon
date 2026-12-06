@@ -80,5 +80,9 @@
   "features.branch_name3": "night/t3",
   "features.test1": "pytest tests/test_pager.py -q",
   "features.test2": "pytest tests/test_parser.py -q",
-  "features.test3": "pytest tests/test_export.py -q"
+  "features.test3": "pytest tests/test_export.py -q",
+  "features.c7_h": "निर्धारित स्वचालन",
+  "features.c7_a": "ऐसे कार्य जो समय-सारणी पर चलते हैं, आपकी उपस्थिति के बिना, अपनी अलग कार्य-प्रति में।",
+  "features.c7_b": "हर परिणाम Scheduled में प्रतीक्षा करता है: उसे अपने प्रोजेक्ट में लागू करें, या हटा दें।",
+  "features.c7_link": "दस्तावेज़: स्वचालन"
 }
