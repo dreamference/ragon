@@ -4,9 +4,18 @@
 import { useState } from "react";
 
 import { openWebLink } from "./bridge";
+import { BrowserApprovalCard } from "./BrowserCard";
+import { isBrowserElicitation } from "./browserCard";
 import { elicitationAnswer, elicitationContent, elicitationFields, type ElicitationField } from "./elicitation";
 
 export function ElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; onAnswer: (result: unknown) => void }) {
+  if (isBrowserElicitation(props.params)) {
+    return <BrowserApprovalCard params={props.params} airgappedOn={props.airgappedOn} onAnswer={props.onAnswer} />;
+  }
+  return <GenericElicitationCard {...props} />;
+}
+
+function GenericElicitationCard(props: { params: Record<string, unknown>; airgappedOn: boolean; onAnswer: (result: unknown) => void }) {
   const { params, onAnswer } = props;
   const server = String(params.serverName ?? "An MCP server");
   const message = typeof params.message === "string" ? params.message : "";
