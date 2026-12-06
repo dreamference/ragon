@@ -572,13 +572,23 @@ impl Api {
 
     fn runs(&self, query: &HashMap<String, String>) -> ApiResponse {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
-        match self.store.list_runs(None, after) {
+        match self.store.list_runs(None, None) {
             Ok(mut runs) => {
+                runs.extend(self.synthesize_legacy_night_runs(&runs));
+                if let Some(floor) = after {
+                    runs.retain(|record| Self::stamp(record) > floor);
+                }
                 if query.get("archived").is_some_and(|value| value == "false") {
                     runs.retain(|record| !record.archived);
                 }
+                runs.sort_by(|a, b| {
+                    a.scheduled_at_ms
+                        .cmp(&b.scheduled_at_ms)
+                        .then_with(|| a.run_id.cmp(&b.run_id))
+                });
                 let latest = runs.iter().map(Self::stamp).max().or(after);
-                reply(200, json!({ "runs": runs, "latest": latest }))
+                let out: Vec<Value> = runs.iter().map(|record| self.enrich_run_json(record)).collect();
+                reply(200, json!({ "runs": out, "latest": latest }))
             }
             Err(err) => from_store(&err),
         }
@@ -589,7 +599,7 @@ impl Api {
             return from_store(&err);
         }
         if matches!(action, "apply" | "discard") {
-            let record = match self.store.find_run(run_id) {
+            let record = match self.find_run_with_night(run_id) {
                 Ok(record) => record,
                 Err(err) => return from_store(&err),
             };
@@ -606,7 +616,7 @@ impl Api {
             return error(404, "no such run action");
         }
         let value = serde_json::from_slice::<Value>(body).ok().and_then(|parsed| parsed.get("value").and_then(Value::as_bool)).unwrap_or(true);
-        let mut record = match self.store.find_run(run_id) {
+        let mut record = match self.find_run_with_night(run_id) {
             Ok(record) => record,
             Err(err) => return from_store(&err),
         };
@@ -618,10 +628,211 @@ impl Api {
             "archive" => record.archived = value,
             _ => record.pinned = value,
         }
-        match self.store.save_run(&record) {
-            Ok(()) => reply(200, json!({ "run": record })),
+        match self.save_run_with_night(&record) {
+            Ok(()) => reply(200, json!({ "run": self.enrich_run_json(&record) })),
             Err(err) => from_store(&err),
         }
+    }
+
+    fn find_run_with_night(&self, run_id: &str) -> Result<RunRecord, AutomationError> {
+        match self.store.find_run(run_id) {
+            Ok(record) => Ok(record),
+            Err(AutomationError::NotFound(_)) => {
+                if let Some(task_id) = run_id.strip_prefix("night-")
+                    && let Some(synthesized) = self.synthesize_night_run_for_task(task_id)
+                {
+                    return Ok(synthesized);
+                }
+                Err(AutomationError::NotFound(format!("run '{run_id}'")))
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
+        if record.automation_id == "night-shift" {
+            let sidecar_dir = self.store.codex_home().join("ragon-automations/night-shift");
+            if !sidecar_dir.exists() {
+                std::fs::create_dir_all(&sidecar_dir)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&sidecar_dir, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+        self.store.save_run(record)
+    }
+
+    fn read_night_task_json(&self, task_id: &str, include_archive: bool) -> Option<(Value, Option<i64>)> {
+        if validate_automation_id(task_id).is_err() {
+            return None;
+        }
+        let night = self.store.codex_home().join("night");
+        let primary = night.join("tasks").join(format!("{task_id}.json"));
+        let path = if primary.is_file() {
+            primary
+        } else if include_archive {
+            let archived = night.join("archive/tasks").join(format!("{task_id}.json"));
+            if archived.is_file() { archived } else { return None }
+        } else {
+            return None;
+        };
+        let mtime_ms = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok());
+        let raw = std::fs::read_to_string(&path).ok()?;
+        let parsed = serde_json::from_str::<Value>(&raw).ok()?;
+        parsed.is_object().then_some((parsed, mtime_ms))
+    }
+
+    fn enrich_run_json(&self, record: &RunRecord) -> Value {
+        let mut val = serde_json::to_value(record).unwrap_or(Value::Null);
+        if let Some(task_id) = record.night_task_id.as_deref()
+            && let Some((parsed, _)) = self.read_night_task_json(task_id, true)
+            && let Some(obj) = val.as_object_mut()
+        {
+            if let Some(repo) = parsed.get("repo").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                obj.insert("night_repo".to_owned(), Value::String(repo.to_owned()));
+            }
+            if let Some(task) = parsed.get("task").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                obj.insert("night_task".to_owned(), Value::String(task.to_owned()));
+            }
+        }
+        val
+    }
+
+    fn synthesize_legacy_night_runs(&self, existing: &[RunRecord]) -> Vec<RunRecord> {
+        let tasks_dir = self.store.codex_home().join("night/tasks");
+        let Ok(entries) = std::fs::read_dir(&tasks_dir) else { return Vec::new() };
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(stem.to_owned());
+            }
+        }
+        names.sort();
+        let mut out = Vec::new();
+        for task_id in names {
+            let expected_run_id: String = format!("night-{task_id}").chars().take(128).collect();
+            if existing.iter().any(|r| r.night_task_id.as_deref() == Some(task_id.as_str()) || r.run_id == expected_run_id) {
+                continue;
+            }
+            if let Some(rec) = self.synthesize_night_run_for_task(&task_id) {
+                out.push(rec);
+            }
+        }
+        out
+    }
+
+    fn synthesize_night_run_for_task(&self, task_id: &str) -> Option<RunRecord> {
+        let (parsed, mtime_ms) = self.read_night_task_json(task_id, false)?;
+        let raw_id = parsed.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(task_id);
+        if raw_id != task_id || validate_automation_id(task_id).is_err() {
+            return None;
+        }
+        let status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
+        if status.is_empty() || matches!(status, "queued" | "running") {
+            return None;
+        }
+        let result = parsed.get("result");
+        let (state, findings, error_msg, skip_reason) = match status {
+            "done" => (RunState::Done, true, None, None),
+            "no-change" => (RunState::Done, false, None, None),
+            "cancelled" | "cancel-requested" => (RunState::Skipped, false, None, Some("cancelled".to_owned())),
+            "interrupted" => (RunState::TimedOut, true, Some("interrupted at window end".to_owned()), None),
+            "stalled" => (RunState::Failed, true, Some("stalled".to_owned()), None),
+            _ => {
+                let hint = result
+                    .and_then(|r| r.get("hint").and_then(Value::as_str).or_else(|| r.get("error").and_then(Value::as_str)))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(status);
+                (RunState::Failed, true, Some(hint.to_owned()), None)
+            }
+        };
+        let dropped = parsed.get("decision").and_then(Value::as_str) == Some("dropped");
+        let fallback = mtime_ms.unwrap_or(0);
+        let sched_ms = night_history_ms(&parsed, Some("queued"))
+            .or_else(|| night_history_ms(&parsed, None))
+            .unwrap_or(fallback);
+        let start_ms = night_history_ms(&parsed, Some("running")).unwrap_or(sched_ms);
+        let end_ms = night_history_ms(&parsed, None).unwrap_or(fallback.max(start_ms));
+
+        let chosen = result
+            .and_then(|r| r.get("best_of"))
+            .and_then(|b| b.get("chosen"))
+            .and_then(Value::as_u64)
+            .filter(|n| *n >= 1);
+        let night_dir = self.store.codex_home().join("night");
+        let thread_id = parsed
+            .get("session")
+            .and_then(Value::as_str)
+            .or_else(|| result.and_then(|r| r.get("session")).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| night_session_from_logs(&night_dir, task_id, chosen));
+        let wt_dir = night_dir.join("worktrees").join(task_id);
+        let worktree = wt_dir.is_dir().then(|| wt_dir.to_string_lossy().into_owned());
+        let branch = if status == "done" && !dropped {
+            result
+                .and_then(|r| r.get("branch"))
+                .and_then(Value::as_str)
+                .or_else(|| parsed.get("branch").and_then(Value::as_str))
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let diff_stat = result
+            .and_then(|r| r.get("diff_stat"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let final_message = result
+            .and_then(|r| r.get("last_message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| night_last_message_from_logs(&night_dir, task_id, chosen))
+            .or_else(|| {
+                let task_txt = parsed.get("task").and_then(Value::as_str).unwrap_or("").trim();
+                let fallback_msg = format!("{task_txt} ({status})").trim().to_owned();
+                (!fallback_msg.is_empty()).then_some(fallback_msg)
+            });
+        let run_id: String = format!("night-{task_id}").chars().take(128).collect();
+        validate_automation_id(&run_id).ok()?;
+
+        Some(RunRecord {
+            run_id,
+            automation_id: "night-shift".to_owned(),
+            scheduled_at_ms: sched_ms,
+            started_at_ms: Some(start_ms),
+            ended_at_ms: Some(end_ms),
+            state,
+            machine: Some(self.machine.clone()),
+            thread_id,
+            worktree,
+            branch,
+            diff_stat,
+            final_message,
+            error: error_msg,
+            sandbox: Some("workspace-write".to_owned()),
+            approval_policy: Some("never".to_owned()),
+            findings,
+            read: false,
+            archived: !findings || dropped,
+            pinned: false,
+            skip_reason,
+            night_task_id: Some(task_id.to_owned()),
+        })
     }
 
     fn run_owned_elsewhere(&self, record: &RunRecord) -> Option<ApiResponse> {
@@ -636,17 +847,18 @@ impl Api {
         None
     }
 
-    fn night_task_meta(&self, record: &RunRecord) -> (Option<PathBuf>, Option<String>) {
-        let Some(task_id) = record.night_task_id.as_deref() else { return (None, None) };
-        if validate_automation_id(task_id).is_err() {
-            return (None, None);
-        }
-        let path = self.store.codex_home().join("night/tasks").join(format!("{task_id}.json"));
-        let Ok(raw) = std::fs::read_to_string(path) else { return (None, None) };
-        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else { return (None, None) };
+    fn night_task_meta(&self, record: &RunRecord) -> (Option<PathBuf>, Option<String>, Option<u64>) {
+        let Some(task_id) = record.night_task_id.as_deref() else { return (None, None, None) };
+        let Some((parsed, _)) = self.read_night_task_json(task_id, true) else { return (None, None, None) };
         let repo = parsed.get("repo").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
         let base = parsed.get("base").and_then(Value::as_str).filter(|s| is_object_id(s)).map(str::to_owned);
-        (repo, base)
+        let chosen = parsed
+            .get("result")
+            .and_then(|r| r.get("best_of"))
+            .and_then(|b| b.get("chosen"))
+            .and_then(Value::as_u64)
+            .filter(|n| *n >= 1);
+        (repo, base, chosen)
     }
 
     /// The branch the Night task recorded for itself (`result.branch`), if the record is a Night one.
@@ -729,7 +941,7 @@ impl Api {
         {
             push_unique(main_root);
         }
-        let (night_repo, _) = self.night_task_meta(record);
+        let (night_repo, _, _) = self.night_task_meta(record);
         if let Some(repo) = night_repo.filter(|p| p.is_dir())
             && let Some(top) = git_toplevel(&repo)
         {
@@ -816,7 +1028,7 @@ impl Api {
             Ok(root) => root,
             Err(refused) => return refused,
         };
-        let (_, night_base) = self.night_task_meta(record);
+        let (_, night_base, _) = self.night_task_meta(record);
         let (patch, label) = if let Some(wt) = wt_dir {
             let (wt_head, _, tree) = match worktree_tree(wt) {
                 Ok(found) => found,
@@ -858,7 +1070,7 @@ impl Api {
                 json!({
                     "applied": false,
                     "message": format!("Nothing to apply: {label} has no changes beyond {}.", into.display()),
-                    "run": record,
+                    "run": self.enrich_run_json(record),
                 }),
             );
         }
@@ -889,7 +1101,7 @@ impl Api {
                 "applied": true,
                 "cwd": into.to_string_lossy(),
                 "message": format!("Applied {label} to {} as uncommitted changes.", into.display()),
-                "run": record,
+                "run": self.enrich_run_json(record),
             }),
         )
     }
@@ -907,7 +1119,7 @@ impl Api {
         let wt_path = record.worktree.as_deref().map(PathBuf::from);
         let wt_exists = wt_path.as_deref().is_some_and(Path::is_dir);
         if !wt_exists && record.branch.is_none() && record.worktree.is_none() {
-            return reply(200, json!({ "discarded": false, "snapshot": null, "snapshot_ref": null, "run": record }));
+            return reply(200, json!({ "discarded": false, "snapshot": null, "snapshot_ref": null, "run": self.enrich_run_json(&record) }));
         }
 
         let roots = self.candidate_roots(&record);
@@ -996,14 +1208,14 @@ impl Api {
         record.worktree = None;
         record.branch = None;
         let snapshot_ref_out = snapshot_sha.as_ref().map(|_| snapshot_ref_name);
-        match self.store.save_run(&record) {
+        match self.save_run_with_night(&record) {
             Ok(()) => reply(
                 200,
                 json!({
                     "discarded": true,
                     "snapshot": snapshot_sha,
                     "snapshot_ref": snapshot_ref_out,
-                    "run": record,
+                    "run": self.enrich_run_json(&record),
                 }),
             ),
             Err(err) => from_store(&err),
@@ -1014,14 +1226,14 @@ impl Api {
         if let Err(err) = validate_automation_id(run_id) {
             return from_store(&err);
         }
-        let record = match self.store.find_run(run_id) {
+        let record = match self.find_run_with_night(run_id) {
             Ok(record) => record,
             Err(err) => return from_store(&err),
         };
         if let Err(refused) = self.validate_run_paths(&record, false) {
             return refused;
         }
-        let (_, night_base) = self.night_task_meta(&record);
+        let (_, night_base, night_chosen) = self.night_task_meta(&record);
         let roots = self.candidate_roots(&record);
         let repo_root = roots.first().cloned();
         let mut diff_text: Option<String> = None;
@@ -1047,6 +1259,7 @@ impl Api {
             let branch_ref = format!("refs/heads/{branch}");
             if git_ok(root, &["rev-parse", "--verify", "--quiet", &branch_ref]) {
                 let base = night_base
+                    .clone()
                     .filter(|b| git_ok(root, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
                     .or_else(|| git_trimmed(root, &["merge-base", "HEAD", &branch_ref]).ok());
                 if let Some(base) = base
@@ -1061,20 +1274,34 @@ impl Api {
             && let Some(root) = repo_root.as_deref()
         {
             let snap_ref = format!("{SNAPSHOTS_REF_PREFIX}/{}", record.run_id);
-            if git_ok(root, &["rev-parse", "--verify", "--quiet", &snap_ref])
-                && let Ok(out) = git_long(root, &["diff", "--no-color", &format!("{snap_ref}^..{snap_ref}")])
-                && out.status.success()
-            {
-                diff_text = Some(cap_diff_bytes(&out.stdout));
+            if git_ok(root, &["rev-parse", "--verify", "--quiet", &snap_ref]) {
+                let spec = night_base
+                    .filter(|b| git_ok(root, &["cat-file", "-e", &format!("{b}^{{commit}}")]))
+                    .map(|b| format!("{b}..{snap_ref}"))
+                    .unwrap_or_else(|| format!("{snap_ref}^..{snap_ref}"));
+                if let Ok(out) = git_long(root, &["diff", "--no-color", &spec])
+                    && out.status.success()
+                {
+                    diff_text = Some(cap_diff_bytes(&out.stdout));
+                }
             }
         }
         if diff_text.is_none()
             && let Some(task_id) = record.night_task_id.as_deref()
             && validate_automation_id(task_id).is_ok()
         {
-            let log_diff = self.store.codex_home().join("night/logs").join(format!("{task_id}.diff"));
-            if let Ok(bytes) = std::fs::read(log_diff) {
-                diff_text = Some(cap_diff_bytes(&bytes));
+            let night = self.store.codex_home().join("night");
+            for logs_dir in [night.join("logs"), night.join("archive/logs")] {
+                if let Some(chosen) = night_chosen
+                    && let Ok(bytes) = std::fs::read(logs_dir.join(format!("{task_id}-a{chosen}.diff")))
+                {
+                    diff_text = Some(cap_diff_bytes(&bytes));
+                    break;
+                }
+                if let Ok(bytes) = std::fs::read(logs_dir.join(format!("{task_id}.diff"))) {
+                    diff_text = Some(cap_diff_bytes(&bytes));
+                    break;
+                }
             }
         }
 
@@ -1180,6 +1407,9 @@ impl Api {
             if !finished {
                 continue;
             }
+            if record.automation_id == "night-shift" || record.night_task_id.is_some() {
+                continue;
+            }
             let Some(automation) = automations.iter().find(|automation| automation.id == record.automation_id) else { continue };
             if automation.sidecar.is_night()
                 || automation.sidecar.node.as_deref().is_some_and(|node| node != self.machine)
@@ -1222,6 +1452,130 @@ impl Api {
         }
         reply(200, json!({ "reports": reports, "latest": latest }))
     }
+}
+
+fn night_history_ms(parsed: &Value, wanted_status: Option<&str>) -> Option<i64> {
+    let history = parsed.get("history")?.as_array()?;
+    let iter: Box<dyn Iterator<Item = &Value>> = if wanted_status.is_some() {
+        Box::new(history.iter())
+    } else {
+        Box::new(history.iter().rev())
+    };
+    for entry in iter {
+        if let Some(wanted) = wanted_status
+            && entry.get("status").and_then(Value::as_str) != Some(wanted)
+        {
+            continue;
+        }
+        if let Some(at) = entry.get("at").and_then(Value::as_str)
+            && let Some(ms) = parse_iso_ms(at)
+        {
+            return Some(ms);
+        }
+    }
+    None
+}
+
+fn parse_iso_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim().as_bytes();
+    if s.len() < 19 || s[4] != b'-' || s[7] != b'-' || (s[10] != b'T' && s[10] != b't' && s[10] != b' ') || s[13] != b':' || s[16] != b':' {
+        return None;
+    }
+    let dec = |slice: &[u8]| std::str::from_utf8(slice).ok()?.parse::<i64>().ok();
+    let year = dec(&s[0..4])?;
+    let month = dec(&s[5..7])?;
+    let day = dec(&s[8..10])?;
+    let hour = dec(&s[11..13])?;
+    let minute = dec(&s[14..16])?;
+    let second = dec(&s[17..19])?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
+        return None;
+    }
+    let mut idx = 19;
+    let mut frac_ms = 0i64;
+    if idx < s.len() && s[idx] == b'.' {
+        idx += 1;
+        let start = idx;
+        while idx < s.len() && s[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let digits = &s[start..idx];
+        let mut mul = 100i64;
+        for &b in digits.iter().take(3) {
+            frac_ms += i64::from(b - b'0') * mul;
+            mul /= 10;
+        }
+    }
+    let offset_sec = if idx == s.len() || ((s[idx] == b'Z' || s[idx] == b'z') && idx + 1 == s.len()) {
+        0i64
+    } else if s[idx] == b'+' || s[idx] == b'-' {
+        let sign = if s[idx] == b'+' { 1i64 } else { -1i64 };
+        let tz = &s[idx + 1..];
+        let (oh, om) = if tz.len() == 5 && tz[2] == b':' {
+            (dec(&tz[0..2])?, dec(&tz[3..5])?)
+        } else if tz.len() == 4 {
+            (dec(&tz[0..2])?, dec(&tz[2..4])?)
+        } else if tz.len() == 2 {
+            (dec(&tz[0..2])?, 0)
+        } else {
+            return None;
+        };
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let utc_secs = days * 86_400 + hour * 3600 + minute * 60 + second - offset_sec;
+    Some(utc_secs * 1000 + frac_ms)
+}
+
+fn night_session_from_logs(night_dir: &Path, task_id: &str, chosen: Option<u64>) -> Option<String> {
+    let logs = night_dir.join("logs");
+    let mut paths = Vec::new();
+    if let Some(c) = chosen {
+        paths.push(logs.join(format!("{task_id}-a{c}.jsonl")));
+    }
+    paths.push(logs.join(format!("{task_id}.jsonl")));
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        for line in raw.lines() {
+            if !line.contains("thread.started") {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_str::<Value>(line)
+                && event.get("type").and_then(Value::as_str) == Some("thread.started")
+                && let Some(tid) = event.get("thread_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            {
+                return Some(tid.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn night_last_message_from_logs(night_dir: &Path, task_id: &str, chosen: Option<u64>) -> Option<String> {
+    let logs = night_dir.join("logs");
+    let mut paths = Vec::new();
+    if let Some(c) = chosen {
+        paths.push(logs.join(format!("{task_id}-a{c}.last.txt")));
+    }
+    paths.push(logs.join(format!("{task_id}.last.txt")));
+    for path in paths {
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
 }
 
 fn cap_diff_bytes(bytes: &[u8]) -> String {
