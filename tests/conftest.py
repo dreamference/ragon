@@ -44,6 +44,9 @@ from dreamference.vllm_server.vllm_server_manager import VLLMServerManager  # no
 
 # `server start` stops the code index's systemd scopes; the fixture below replaces it.
 REAL_STOP_INDEX_SCOPES = VLLMServerManager._stop_index_scopes
+REAL_MEM_TOTAL_KB = VLLMServerManager._mem_total_kb
+# A GB10's MemTotal: the host RAM the host-setup watermarks are sized for is never the test machine's.
+GB10_MEM_TOTAL_KB = 127_535_152
 from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite  # noqa: E402
 
 # Every `ragon-admin` run checks bubblewrap through a transient unit of the user's systemd and may
@@ -117,6 +120,11 @@ def _no_compiler_cache(monkeypatch):
     monkeypatch.setattr(
         CodexBrandedBuilder, "compiler_cache_environment", classmethod(lambda cls, environment: {})
     )
+
+
+@pytest.fixture(autouse=True)
+def _gb10_host_ram(monkeypatch):
+    monkeypatch.setattr(VLLMServerManager, "_mem_total_kb", staticmethod(lambda: GB10_MEM_TOTAL_KB))
 
 
 @pytest.fixture(autouse=True)

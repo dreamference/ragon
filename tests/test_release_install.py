@@ -2815,13 +2815,13 @@ def test_a_strix_halo_is_a_node_by_default_and_prints_its_facts(tmp_path, releas
     assert "machine 126 GiB" in out and "full speed" in out and "ttm.pages_limit=31457280" in out
     assert "GPU device: " in out and "kfd present" in out
     assert "video group: tester is in it" in out and "render group: tester is in it" in out
-    # Host settings are applied (swap, sysctls, earlyoom); the model waits for the HIP image's pin;
-    # no NVIDIA Container Toolkit is named anywhere.
+    # Host settings are applied (swap, sysctls, earlyoom), then the model is downloaded and started
+    # as on the GB10 (its plan lives in the GPU carve-out); no NVIDIA Container Toolkit is named.
     assert "host settings applied" in out
-    assert "until its ragon-serve-hip image is pinned" in out
     assert "NVIDIA Container Toolkit" not in out
     admin = logged(tmp_path, "admin.log")
-    assert "host setup" in admin and "model download" not in admin and "server start" not in admin
+    assert "host setup" in admin and "model download" in admin and "server start" in admin
+    assert admin.index("host setup") < admin.index("model download") < admin.index("server start")
 
 
 def test_a_strix_halo_user_outside_the_gpu_groups_is_offered_usermod(tmp_path, release_server):

@@ -137,7 +137,7 @@ def healthy_host(monkeypatch):
     monkeypatch.setattr(VLLMServerManager, "_oom_handler_problem", classmethod(lambda cls: None))
     monkeypatch.setattr(VLLMServerManager, "_swap_total_gb", staticmethod(lambda: vsm.MIN_SWAP_GB))
     knobs = {
-        "vm.min_free_kbytes": vsm.MIN_FREE_KBYTES,
+        "vm.min_free_kbytes": vsm.MAX_MIN_FREE_KBYTES,
         "vm.watermark_scale_factor": vsm.WATERMARK_SCALE_FACTOR,
     }
     monkeypatch.setattr(VLLMServerManager, "_sysctl_int", staticmethod(lambda name: knobs[name]))
@@ -160,3 +160,26 @@ def test_without_sysstat_the_load_is_refused(healthy_host, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         VLLMServerManager.check_host_safety()
     assert "sudo apt install sysstat" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("mem_total_kb", "wanted"),
+    [
+        (127_535_152, 1_048_576),  # a GB10: the cap, as before
+        (65_466_368, 654_663),  # a 128 GB Strix Halo with a 64 GiB carve-out: 62 GB of host RAM
+        (16_000_000, 160_000),
+        (0, 1_048_576),  # MemTotal unreadable: the cap
+    ],
+)
+def test_min_free_kbytes_is_one_percent_of_host_ram_at_most_the_gb10s(monkeypatch, mem_total_kb, wanted):
+    monkeypatch.setattr(VLLMServerManager, "_mem_total_kb", staticmethod(lambda: mem_total_kb))
+    assert VLLMServerManager.min_free_kbytes() == wanted
+
+
+def test_mem_total_is_read_from_meminfo(monkeypatch):
+    from conftest import REAL_MEM_TOTAL_KB
+
+    _fake_files(monkeypatch, {"/proc/meminfo": "MemTotal:       65466368 kB\nMemFree: 1 kB\n"})
+    assert REAL_MEM_TOTAL_KB() == 65_466_368
+    _fake_files(monkeypatch, {})
+    assert REAL_MEM_TOTAL_KB() == 0
