@@ -256,9 +256,21 @@ pub enum ApprovalKey {
     Download {
         origin: String,
     },
+    /// A submit, purchase, send, delete or grant answer for one canonical origin (`BU17`, §7.1).
+    Mutation {
+        origin: String,
+        category: &'static str,
+    },
 }
 
 impl ApprovalKey {
+    pub fn mutation(origin: &str, category: &'static str) -> Option<Self> {
+        Some(Self::Mutation {
+            origin: canonical_origin(origin)?,
+            category,
+        })
+    }
+
     pub fn origin_access(origin: &str) -> Option<Self> {
         Some(Self::OriginAccess {
             origin: canonical_origin(origin)?,
@@ -290,6 +302,17 @@ pub enum SubmissionKind {
 }
 
 impl SubmissionKind {
+    /// Stable key for approval scoping and `policy.toml` (grant access rides under `submit`).
+    pub const fn approval_category(self) -> &'static str {
+        match self {
+            Self::Submit => "submit",
+            Self::Purchase => "purchase",
+            Self::Send => "send",
+            Self::Delete => "delete",
+            Self::GrantAccess => "grant",
+        }
+    }
+
     pub const fn category_label(self) -> &'static str {
         match self {
             Self::Submit => "submit",
@@ -351,6 +374,33 @@ impl ApprovalPrompt {
         app: Option<&str>,
         fields: &[FormField],
     ) -> Option<Self> {
+        Self::scoped_submission(
+            kind,
+            origin,
+            method,
+            target_url,
+            tool,
+            app,
+            fields,
+            ChoiceSet::once_only(),
+            None,
+        )
+    }
+
+    /// Submission prompt whose answer may be remembered for the canonical `origin` and `kind`
+    /// for the turn or thread `repeat` names (`BU17`, §§4.6, 7.1, 7.2); never persistent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scoped_submission(
+        kind: SubmissionKind,
+        origin: &str,
+        method: &str,
+        target_url: &str,
+        tool: &str,
+        app: Option<&str>,
+        fields: &[FormField],
+        choices: ChoiceSet,
+        key: Option<ApprovalKey>,
+    ) -> Option<Self> {
         let canonical = canonical_origin(origin)?;
         let method = sanitize_text(method, 16);
         let target_url = sanitize_text(target_url, MAX_PROMPT_VALUE_CHARS);
@@ -375,15 +425,18 @@ impl ApprovalPrompt {
                 rendered.push(format!("{name}={value}"));
             }
             if fields.len() > MAX_PROMPT_FIELDS {
-                rendered.push(format!("(+{} more fields)", fields.len() - MAX_PROMPT_FIELDS));
+                rendered.push(format!(
+                    "(+{} more fields)",
+                    fields.len() - MAX_PROMPT_FIELDS
+                ));
             }
             message.push_str("; fields: ");
             message.push_str(&rendered.join(", "));
         }
         Some(Self {
             message,
-            choices: ChoiceSet::once_only(),
-            key: None,
+            choices,
+            key,
         })
     }
 
@@ -586,7 +639,8 @@ impl ApprovalStore {
     ///
     /// Returns the superseded `turn_id` on `threadId`, if one was replaced.
     pub fn observe_call(&mut self, scope: &CallScope) -> Option<String> {
-        let (Some(thread_id), Some(turn_id)) = (scope.thread_id.as_deref(), scope.turn_id.as_deref())
+        let (Some(thread_id), Some(turn_id)) =
+            (scope.thread_id.as_deref(), scope.turn_id.as_deref())
         else {
             return None;
         };
@@ -820,7 +874,9 @@ impl Drop for CallGuard {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
             let mut state = self.elicitor.inner.0.lock().unwrap();
-            state.in_flight_calls.retain(|(entry, _, _)| *entry != token);
+            state
+                .in_flight_calls
+                .retain(|(entry, _, _)| *entry != token);
         }
     }
 }
@@ -1249,7 +1305,7 @@ fn is_jsonrpc_response(message: &Value) -> bool {
     object.contains_key("id") && !object.contains_key("method")
 }
 
-fn extract_response_result(response: &Value) -> Option<& serde_json::Map<String, Value>> {
+fn extract_response_result(response: &Value) -> Option<&serde_json::Map<String, Value>> {
     let object = response.as_object()?;
     if object.contains_key("method") || object.contains_key("error") {
         return None;
@@ -1295,7 +1351,7 @@ fn sanitize_text(value: &str, max_chars: usize) -> String {
         let mapped = if matches!(ch, '\n' | '\r' | '\t') {
             ' '
         } else if ch.is_control() {
-            continue
+            continue;
         } else {
             ch
         };
@@ -1741,11 +1797,13 @@ mod tests {
 
     #[test]
     fn prompts_mask_secrets_strip_control_and_bidi_chars_and_require_canonical_origins() {
-        assert!(ApprovalPrompt::origin_access(
-            "https://example.com/path",
-            &policy(ApprovalLifetime::Thread, false)
-        )
-        .is_none());
+        assert!(
+            ApprovalPrompt::origin_access(
+                "https://example.com/path",
+                &policy(ApprovalLifetime::Thread, false)
+            )
+            .is_none()
+        );
         assert!(ApprovalPrompt::carry_over("not-an-origin", "https://example.com").is_none());
 
         let submit = ApprovalPrompt::submission(
@@ -1822,6 +1880,31 @@ mod tests {
                 "result": {"action": "accept", "content": {"decision": "done"}}
             })),
             HandoffOutcome::Cancelled(DenyReason::Unparseable)
+        );
+    }
+
+    #[test]
+    fn mutation_answers_are_scoped_to_kind_and_origin_and_die_with_the_turn() {
+        let scope = CallScope {
+            thread_id: Some("thr".to_owned()),
+            turn_id: Some("turn-1".to_owned()),
+        };
+        let submit = ApprovalKey::mutation("https://a.example", "submit").unwrap();
+        let mut store = ApprovalStore::new();
+        store.observe_call(&scope);
+        store
+            .record_grant(&scope, Some(submit.clone()), Grant::Turn)
+            .unwrap();
+        assert_eq!(store.reusable_grant(&scope, &submit), Some(Grant::Turn));
+        let other_kind = ApprovalKey::mutation("https://a.example", "send").unwrap();
+        let other_origin = ApprovalKey::mutation("https://b.example", "submit").unwrap();
+        assert_eq!(store.reusable_grant(&scope, &other_kind), None);
+        assert_eq!(store.reusable_grant(&scope, &other_origin), None);
+        store.end_turn("turn-1");
+        assert_eq!(store.reusable_grant(&scope, &submit), None);
+        assert_eq!(
+            store.record_grant(&scope, Some(submit), Grant::Turn),
+            Err(DenyReason::TurnEnded)
         );
     }
 }
