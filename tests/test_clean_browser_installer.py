@@ -806,3 +806,12 @@ def test_apparmor_step_refuses_symlinks_untrusted_paths_and_handles_conflicting_
     exe.symlink_to(real_copy)
     assert CleanBrowserInstaller.linux_apparmor_step(codex_home=home, machine="aarch64") is None
     assert subprocess is not None
+
+
+def test_macos_says_the_browser_runs_without_sandbox_confinement(capsys) -> None:
+    CleanBrowserInstaller._print_linux_sandbox_hint(Path("/x/chrome"), "darwin")
+    out = capsys.readouterr().out
+    assert installer_mod.MACOS_NO_SANDBOX_NOTE in out
+    assert "without the sandbox confinement" in out
+    CleanBrowserInstaller._print_linux_sandbox_hint(Path("/x/chrome"), "windows")
+    assert capsys.readouterr().out == ""
