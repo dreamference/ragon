@@ -17,15 +17,18 @@ Intel macOS uses `cryptography` 48.0.1 because 51.0.0 has no compatible
 wheel. The other targets use 51.0.0. License comments record the Python
 distribution licenses from wheel metadata or license files.
 `wheel-bundles.json` records the separately checked NumPy and ReportLab
-wheel contents by SHA-256. A `pending` entry blocks release use of that
-wheel under the spec's no-copyleft requirement.
+wheel contents by SHA-256. A `pending` or unknown status fails the pin
+test, so the release stays fail-closed.
 
 The Linux and Windows NumPy wheels bundle the GCC runtime in OpenBLAS
 (`GPL-3.0-or-later WITH GCC-exception-3.1`). The selected macOS NumPy
 wheels use Accelerate. The ReportLab wheel on all five targets includes
-the DarkGarden font, its metrics and source under GPL-2.0-or-later with a
-document-embedding exception. These entries require an explicit license
-decision or verified replacement wheels before packaging.
+seven DarkGarden font files under GPL-2.0-or-later with a
+document-embedding exception. The owner ruled on 2026-12-07 that these
+four wheels are approved exceptions to the no-copyleft rule, recorded as
+`approved_exception` and listed with their licences and excepted parts in
+`THIRD_PARTY_NOTICES.md`, which the desk archive ships. The rule stands for
+everything else, and only NumPy and ReportLab may carry that status.
 [NumPy wheel artifacts](https://pypi.org/project/numpy/2.5.5/#files),
 [ReportLab wheel artifact](https://pypi.org/project/reportlab/5.1.2/#files).
 
@@ -36,7 +39,7 @@ Keep optional dependencies enabled so the matching native `@skia-canvas`
 package is installed from its integrity-checked registry tarball. Use the
 MIT option for the dual-licensed `jszip` dependency and keep its license
 notice in the release bundle. Keep the upstream license notices from all
-archives and packages.
+archives and packages, and ship `THIRD_PARTY_NOTICES.md` with them.
 
 ## Public slides package loading
 
