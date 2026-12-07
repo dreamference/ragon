@@ -735,9 +735,11 @@ fn a_gate_note_does_not_count_toward_the_three_skip_alert() {
     rig.tick(T0 + HOUR + 10_000);
     rig.machine.benchmark = None;
     rig.machine.project_missing = true;
-    for hour in 2..=3 {
-        rig.tick(T0 + hour * HOUR + 10_000);
-    }
+    // History: the gate note, then two real skips (the held run, then the next due time).
+    rig.tick(T0 + HOUR + 30 * MIN);
+    rig.tick(T0 + 2 * HOUR + 10_000);
+    let real_skips = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
+    assert_eq!(real_skips, 2);
     let alerts = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && !r.archived && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
     assert_eq!(alerts, 0, "the gate note plus two real skips is not three");
 }
