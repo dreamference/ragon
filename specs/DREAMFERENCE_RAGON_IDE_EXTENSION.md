@@ -382,6 +382,8 @@ This row is cut first if the schedule slips.
 
 ## 12. Not in v1
 
+*Partly superseded for 0.9.11 (§14): the JetBrains plugin, Marketplace publishing and all remote editor kinds are in 0.9.11 by the owner's answers of 2026-12-07.*
+
 - JetBrains and every other editor family (§7).
 - Cloud tasks and the vendor's cloud sign-in.
 - The relay, and any connection that does not go to the node.
@@ -438,7 +440,7 @@ Verified means fetched or read on 2026-11-28 by this spec's author. Reported mea
 - **IE-3. Dev containers.** In a dev container, the extension runs inside the container and uses a `ragon` installed in it; when none is installed it offers the install command and does nothing else. The container's session reaches the node exactly as a local session does.
 - **IE-4. JetBrains.** The plugin offers the VS Code extension's v1 functions (§3 to §6): the panel, the editor context with diagnostics, diffs and approvals, sign-in through the primary, `/airgapped` respected; it talks to `ragon app-server` like the VS Code extension and adds no protocol.
 - **IE-5. Versions.** When the extension and `ragon` differ, the extension warns and keeps working while the protocol matches, and refuses with one sentence on a protocol break (coordinator default, owner may veto, question Q21).
-- **IE-6. Offline.** The `.vsix` and the JetBrains plugin ship inside the Ragon release; `ragon` offers to install them into an editor it finds (DEFAULT, question Q22).
+- **IE-6. Offline.** The `.vsix` and the JetBrains plugin ship inside the Ragon release; `ragon` offers to install them into an editor it finds (lead default, no answer in the 12-07 round, owner may veto, question Q22).
 - **IE-8. The TUI's `/ide` link is required in 0.9.11** (owner answer Q17 of 2026-12-07): row I6's context socket (§4.3) is no longer a stretch and cannot be cut. A test drives `/ide` from the TUI against a running extension and checks the selection and the open file arrive.
 - **IE-9. Twenty languages.** The extension's own UI, in VS Code and JetBrains, ships in the 20 languages of the site, translated as Ragon rows first (owner answer Q23 of 2026-12-07). A test checks every string key exists in every language file and that no file has an untranslated English string the base file does not mark as such.
 - **IE-7. Node sessions.** Row I9 (attach to a session on a node) follows REMOTE_SESSIONS RS1 and RS2 (owner answer Q19 of 2026-12-07).
@@ -477,5 +479,5 @@ Verified means fetched or read on 2026-11-28 by this spec's author. Reported mea
 | Q17 the TUI's `/ide` link | ANSWERED: required in 0.9.11 (IE-8) |
 | Q19 node sessions (I9) | ANSWERED: After RS1 and RS2 |
 | Q21 version mismatch | Coordinator default (owner may veto): Warn while the protocol matches |
-| Q22 offline install | Shipped inside the release |
+| Q22 offline install | Lead default (no answer in the 12-07 round, owner may veto): shipped inside the release |
 | Q23 the extension's languages | ANSWERED: 20 languages (IE-9) |
