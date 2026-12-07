@@ -443,6 +443,26 @@ pub fn prepare(
     plan
 }
 
+/// The pre-write folder snapshot hook of desk work (`ragon desk snapshot`, SPEC DESK_WORK §7.3)
+/// as one trusted `PreToolUse` group on `Bash|apply_patch`. The hook snapshots desk folders into
+/// `$CODEX_HOME/desk/undo/<folder-id>/` and exits `0` with empty stdout, leaving Codex's native
+/// approval and sandbox decisions untouched.
+pub fn snapshot_group(exe: &Path, windows: bool) -> Group {
+    let exe = exe.display().to_string();
+    let command = if windows {
+        format!("{} desk snapshot", crate::compaction::quote_program(&exe, true))
+    } else {
+        format!("{} desk snapshot", shell_word(&exe))
+    };
+    Group {
+        event: "PreToolUse".to_string(),
+        matcher: Some("Bash|apply_patch".to_string()),
+        handlers: vec![Handler { command, timeout: DEFAULT_TIMEOUT_S, status_message: None }],
+        trusted: true,
+        context_limit: None,
+    }
+}
+
 /// The look reminder hook of desk work (`ragon desk look-hook`, SPEC DESK_WORK §5.2) as two trusted
 /// groups: a `PostToolUse` on the shell and `view_image` that records the pages a `ragon desk
 /// check` rendered, and a `Stop` that blocks the end of a turn once when none of them was viewed.
@@ -479,8 +499,10 @@ fn with_hooks_in(
     windows: bool,
 ) -> Vec<std::ffi::OsString> {
     let mut plan = plan;
-    // The desk look reminder (ragon-desk `look`): one command, two events, in every session mode.
+    // Desk work hooks (`ragon desk snapshot` pre-write undo capture and `ragon desk look-hook`
+    // rendered-page reminder) run in every non-bare session mode.
     if !bare && let Ok(exe) = std::env::current_exe() {
+        plan.groups.push(snapshot_group(&exe, windows));
         plan.groups.extend(look_groups(&exe, windows));
     }
     #[cfg(unix)]
@@ -925,7 +947,7 @@ mod tests {
     }
 
     #[test]
-    fn a_default_session_registers_the_look_hook_beside_the_users_hooks() {
+    fn a_default_session_registers_the_desk_snapshot_and_look_hooks_beside_the_users_hooks() {
         let home = std::path::PathBuf::from("/tmp/ragon-home-unused");
         let mut plan = Plan::default();
         plan.groups.push(Group {
@@ -938,8 +960,16 @@ mod tests {
         for windows in [false, true] {
             let plan = Plan { groups: plan.groups.clone(), ..Plan::default() };
             let args = with_hooks_in(vec!["ragon".into()], plan, &home, false, windows);
-            let parsed = look_setting(&args).expect("look hook registered");
+            let parsed = look_setting(&args).expect("desk hooks registered");
             let hooks = &parsed["hooks"];
+            let pre = hooks["PreToolUse"].as_array().unwrap();
+            let snap_groups: Vec<&toml::Value> = pre
+                .iter()
+                .filter(|g| g["hooks"][0]["command"].as_str().is_some_and(|c| c.ends_with("desk snapshot")))
+                .collect();
+            assert_eq!(snap_groups.len(), 1);
+            assert_eq!(snap_groups[0]["matcher"].as_str(), Some("Bash|apply_patch"));
+            assert_eq!(snap_groups[0]["hooks"][0]["command"].as_str().unwrap().starts_with('"'), windows);
             assert_eq!(hooks["PostToolUse"].as_array().unwrap().iter().filter(|g| g["hooks"][0]["command"].as_str().is_some_and(|c| c.ends_with("desk look-hook"))).count(), 1);
             assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2);
             let command = hooks["PostToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
@@ -948,15 +978,129 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_session_registers_no_look_hook() {
+    fn a_bare_session_registers_no_desk_hooks() {
         let args = with_hooks_in(vec!["ragon".into()], Plan::default(), Path::new("/tmp/ragon-home-unused"), true, false);
         assert!(look_setting(&args).is_none());
+        assert!(args.iter().filter_map(|arg| arg.to_str()).all(|arg| !arg.contains("desk snapshot")));
     }
 
     #[test]
-    fn on_windows_the_look_command_quotes_the_program_for_cmd() {
-        let groups = look_groups(Path::new(r"C:\Program Files\Ragon\ragon.exe"), true);
+    fn on_windows_the_desk_commands_quote_the_program_for_cmd() {
+        let exe = Path::new(r"C:\Program Files\Ragon\ragon.exe");
+        let groups = look_groups(exe, true);
         assert_eq!(groups[0].handlers[0].command, r#""C:\Program Files\Ragon\ragon.exe" desk look-hook"#);
+        let snap = snapshot_group(exe, true);
+        assert_eq!(snap.handlers[0].command, r#""C:\Program Files\Ragon\ragon.exe" desk snapshot"#);
+        assert_eq!(snap.event, "PreToolUse");
+        assert_eq!(snap.matcher.as_deref(), Some("Bash|apply_patch"));
+        assert!(snap.trusted);
+    }
+
+    #[test]
+    fn snapshot_hook_matchers_match_pinned_codex_write_tool_hook_names() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/src/tools/hook_names.rs");
+        let source = std::fs::read_to_string(&file).unwrap_or_else(|err| panic!("{}: {err}", file.display()));
+        assert!(
+            source.contains("name: \"apply_patch\".to_string()"),
+            "pinned Codex apply_patch canonical HookToolName changed in {}",
+            file.display()
+        );
+        assert!(
+            source.contains("Self::new(\"Bash\")"),
+            "pinned Codex Bash canonical HookToolName changed in {}",
+            file.display()
+        );
+        let snap = snapshot_group(Path::new("/opt/ragon"), false);
+        let matchers: Vec<&str> = snap.matcher.as_deref().unwrap().split('|').collect();
+        assert_eq!(matchers, ["Bash", "apply_patch"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_hook_end_to_end_via_ragon_desk_run_captures_and_restores_without_ask_or_deny() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        let home = root.path().join("home");
+        let codex_home = home.join(".ragon");
+        let desk = home.join("Documents/Ragon");
+        let code = home.join("repo");
+        builder.create(&home).unwrap();
+        builder.create(&codex_home).unwrap();
+        std::fs::create_dir_all(&desk).unwrap();
+        std::fs::create_dir_all(&code).unwrap();
+        std::fs::write(code.join("Cargo.toml"), b"[package]\nname = \"x\"\n").unwrap();
+
+        let target = desk.join("proposal.docx");
+        std::fs::write(&target, b"original-proposal").unwrap();
+
+        // Code project PreToolUse produces empty stdout, exit 0, and creates no undo store.
+        let code_payload = json!({
+            "session_id": "thr-code",
+            "turn_id": "turn-1",
+            "cwd": code.to_str().unwrap(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf Cargo.toml" },
+            "tool_use_id": "call-code",
+        })
+        .to_string();
+        let mut out = Vec::new();
+        assert_eq!(
+            ragon_desk::snapshot::run_hook_with_io(
+                code_payload.as_bytes(),
+                &mut out,
+                Some(&codex_home),
+                Some(&code),
+                Some(&home),
+                None,
+                None,
+                ragon_desk::undo::Limits::default(),
+            ),
+            0
+        );
+        assert!(out.is_empty());
+        assert!(!codex_home.join("desk/undo").exists());
+
+        // Desk folder PreToolUse snapshots before overwrite, emits empty stdout (no ask/deny),
+        // and `ragon desk undo` restores the prior file contents.
+        let desk_payload = json!({
+            "session_id": "thr-desk",
+            "turn_id": "turn-1",
+            "cwd": desk.to_str().unwrap(),
+            "hook_event_name": "PreToolUse",
+            "tool_name": "apply_patch",
+            "tool_input": { "command": "*** Begin Patch\n*** Update File: proposal.docx\n*** End Patch\n" },
+            "tool_use_id": "call-desk",
+        })
+        .to_string();
+        let mut desk_out = Vec::new();
+        assert_eq!(
+            ragon_desk::snapshot::run_hook_with_io(
+                desk_payload.as_bytes(),
+                &mut desk_out,
+                Some(&codex_home),
+                Some(&desk),
+                Some(&home),
+                None,
+                None,
+                ragon_desk::undo::Limits::default(),
+            ),
+            0
+        );
+        assert!(desk_out.is_empty());
+
+        std::fs::write(&target, b"overwritten-proposal").unwrap();
+        assert_eq!(
+            ragon_desk::run(
+                &["undo".into(), "-C".into(), desk.to_str().unwrap().into()],
+                Some(&codex_home),
+            ),
+            0
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-proposal");
     }
 
     #[test]
