@@ -255,6 +255,29 @@ class RagonAgent:
             args += ["-e", f"{key}={value}"]
         return args, env
 
+    def clean(self, image: str, scratch: Path) -> None:
+        """Removes a scratch directory the agent filled as root, by way of a container."""
+        mount = f"{scratch}:/s"
+        run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--entrypoint",
+                "rm",
+                "-v",
+                mount,
+                image,
+                "-rf",
+                "/s/home",
+                "/s/codex-home",
+            ],
+            300,
+        )
+        shutil.rmtree(scratch, ignore_errors=True)
+
     def run(
         self, box: Container, prompt: str, workdir: str, log: Path, limit: float
     ) -> dict[str, Any]:
@@ -370,6 +393,9 @@ def tb21_validate(task_dir: Path, attempts: list[str], agent: RagonAgent | None)
                     row[f"{attempt}_tail"] = tail(graded.stdout + graded.stderr)
         except RuntimeError as err:
             return {**row, "status": "run_failed", "why": str(err)}
+        finally:
+            if agent and scratch:
+                agent.clean(tag, scratch)
     return verdict(row, rewards)
 
 
@@ -475,6 +501,9 @@ def deepswe_validate(
             shutil.rmtree(patch_file.parent, ignore_errors=True)
         except RuntimeError as err:
             return {**row, "status": "run_failed", "why": str(err)}
+        finally:
+            if agent and scratch:
+                agent.clean(tag, scratch)
     return verdict(row, rewards)
 
 
