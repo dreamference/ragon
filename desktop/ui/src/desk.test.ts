@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, deskViewField, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -192,5 +192,17 @@ describe("the plain Work view", () => {
     expect(await ensureDeskFolder(server.client, "/example")).toBe("/example/Documents/Ragon");
     expect(await ensureDeskFolder(server.client, "/example")).toBe("/example/Documents/Ragon");
     expect(server.methods().filter((method) => method === "command/exec")).toHaveLength(1);
+  });
+});
+
+describe("deskViewField", () => {
+  it("names the header's choice for the folder, and nothing when the user has not chosen", () => {
+    const saved = { "/home/u/Docs": "files", "/home/u/code": "code", "/home/u/odd": "sideways" };
+    expect(deskViewField("/home/u/Docs/", saved)).toEqual({ deskView: "files" });
+    expect(deskViewField("/home/u/code", saved)).toEqual({ deskView: "code" });
+    expect(deskViewField("/home/u/odd", saved)).toEqual({});
+    expect(deskViewField("/home/u/other", saved)).toEqual({});
+    expect(deskViewField("", saved)).toEqual({});
+    expect(deskViewField(null, undefined)).toEqual({});
   });
 });

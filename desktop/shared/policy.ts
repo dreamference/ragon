@@ -50,6 +50,12 @@ export interface PromptSource {
    */
   workFolder?(cwd: string): boolean;
   /**
+   * The `PATH` a thread working in `cwd` gets for its shell commands when `cwd` is a desk folder
+   * (DESK_WORK §4.2, §6.1): the desk environment's directories ahead of the inherited `PATH`; `view`
+   * is the window's per-folder choice. null for a code project, and when it cannot tell.
+   */
+  deskShellPath?(cwd: string, view: "files" | "code" | null): string | null;
+  /**
    * The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
    * Access, as the thread would get it from `sandbox: "workspace-write"`: the user's
    * `[sandbox_workspace_write]`, with no network while the thread's air gap is on. Without it, or
@@ -705,7 +711,32 @@ function confine(policy: Policy, params: JsonObject, folder: string): void {
   params.sandbox = policy.scratchSandbox;
 }
 
+/** The thread-opening field that carries the window's "Show as code / Show as files" choice; the policy reads it and removes it. */
+export const DESK_VIEW_FIELD = "deskView";
+
+/** The configuration key that sets the `PATH` of a thread's shell commands (Codex's `shell_environment_policy`). */
+export const DESK_PATH_KEY = "shell_environment_policy.set.PATH";
+
 function vetThreadParams(policy: Policy, method: string, original: JsonObject, prompts: PromptSource): JsonObject {
+  // The window's choice is read here and never sent on. A `PATH` is never taken from the page: the
+  // override is built from the folder alone, and only for a desk folder.
+  const asked: JsonObject = { ...original };
+  const viewAsked = asked[DESK_VIEW_FIELD];
+  delete asked[DESK_VIEW_FIELD];
+  if (viewAsked !== undefined && viewAsked !== "files" && viewAsked !== "code") throw new Error(`\`${DESK_VIEW_FIELD}\` must be "files" or "code"`);
+  const vetted = vetThreadFields(policy, method, asked, prompts);
+  // Only a folder the page named and the policy left alone: an Ask thread's scratch folder replaces
+  // the page's, and an Ask thread does no desk work.
+  const path = typeof vetted.cwd === "string" && vetted.cwd === asked.cwd ? prompts.deskShellPath?.(vetted.cwd, (viewAsked as "files" | "code" | undefined) ?? null) : null;
+  if (typeof path === "string") {
+    const config = isObject(vetted.config) ? { ...vetted.config } : {};
+    config[DESK_PATH_KEY] = path;
+    vetted.config = config;
+  }
+  return vetted;
+}
+
+function vetThreadFields(policy: Policy, method: string, original: JsonObject, prompts: PromptSource): JsonObject {
   const params: JsonObject = { ...original };
   for (const field of policy.droppedThreadFields) delete params[field];
   // A resumed or forked Ask thread stays where it was started, unless a fork continues it in a Work

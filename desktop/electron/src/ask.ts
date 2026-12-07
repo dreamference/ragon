@@ -118,7 +118,14 @@ export class MessagePrompts implements PromptSource {
     private readonly prompt: { name: string; text: string } | null,
     /** The configured air-gap level was `on` when the message arrived (`ragon airgapped`). */
     private readonly airgapped = false,
+    /** The desk PATH for a folder, asked of the launcher before the message was vetted (desk-path.ts). */
+    private readonly deskPaths: ReadonlyMap<string, string> = new Map(),
   ) {}
+
+  /** The PATH of a thread in `cwd` when the launcher said it is a desk folder; the window's view choice was part of that question. */
+  deskShellPath(cwd: string, _view: "files" | "code" | null): string | null {
+    return this.deskPaths.get(cwd) ?? null;
+  }
 
   composed(name: string): string {
     if (this.prompt && this.prompt.name === name) return this.prompt.text;

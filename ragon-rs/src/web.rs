@@ -42,6 +42,8 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 .can_admit_runs()
         })
     }));
+    // The desk environment first on the `PATH` of a thread that works in a desk folder (desk_path.rs).
+    ragon_web_server::desk_path::set_source(ragon_desk::shell_path::for_thread);
     let environment = ragon_web_server::Environment { codex_home, home, ragon, child_env: child_env() };
     ragon_web_server::run_cli_with_runner_gate(args, environment, gate).await
 }

@@ -30,6 +30,14 @@ pub const POLICY_JSON: &str = include_str!("../policy.json");
 
 /// Where the policy layer gets what the UI may only name: a prompt's composed text, and a new
 /// scratch folder for an Ask thread.
+/// The thread-opening field that carries the window's "Show as code / Show as files" choice for the
+/// folder; the policy reads it and removes it.
+pub const DESK_VIEW_FIELD: &str = "deskView";
+
+/// The configuration key that sets the `PATH` of a thread's shell commands (Codex's
+/// `shell_environment_policy`), as `airgappedThreadConfig` names its keys.
+pub const DESK_PATH_KEY: &str = "shell_environment_policy.set.PATH";
+
 pub trait PromptSource: Send + Sync {
     /// The system prompt a session under `name` receives, exactly as `ragon prompt show <name>
     /// --composed` prints it.
@@ -45,6 +53,13 @@ pub trait PromptSource: Send + Sync {
     /// thread's act, and a thread being opened has no level of its own yet, so both ask with None;
     /// a `!` command asks for its thread. An implementation that cannot tell answers true.
     fn airgapped_on(&self, thread_id: Option<&str>) -> bool;
+    /// The `PATH` a thread working in `cwd` gets for its shell commands when `cwd` is a desk folder
+    /// (specs/DREAMFERENCE_RAGON_DESK_WORK.md §4.2, §6.1): the desk environment's directories ahead
+    /// of the inherited `PATH`. `view` is the window's per-folder choice (`files` or `code`). `None`
+    /// for a code project, and for a source that knows no desk folders.
+    fn desk_shell_path(&self, _cwd: &str, _view: Option<&str>) -> Option<String> {
+        None
+    }
     /// Whether `cwd` is an existing checkout recorded in `$CODEX_HOME/chat-repos/index.json` under
     /// `$CODEX_HOME/chat-repos/`: `Some(read_only)` when recorded, `None` otherwise.
     /// A source that knows no checkouts answers None.
@@ -513,6 +528,32 @@ impl Policy {
     }
 
     fn vet_thread_params(&self, method: &str, params: &Map<String, Value>, prompts: &dyn PromptSource) -> Result<Map<String, Value>, String> {
+        // The window's per-folder choice rides in `deskView`; it is read here and never sent on. A
+        // `PATH` is never taken from the page: the override is built from the folder the vetted
+        // thread will work in (a scratch folder replaces the page's), and only for a desk folder.
+        let mut params = params.clone();
+        let view = match params.remove(DESK_VIEW_FIELD) {
+            None => None,
+            Some(Value::String(view)) if view == "files" || view == "code" => Some(view),
+            Some(_) => return Err(format!("`{DESK_VIEW_FIELD}` must be \"files\" or \"code\"")),
+        };
+        let asked_cwd = params.get("cwd").cloned();
+        let mut vetted = self.vet_thread_fields(method, &params, prompts)?;
+        // Only a folder the page named and the policy left alone: an Ask thread's scratch folder
+        // replaces the page's, and an Ask thread does no desk work.
+        let kept = vetted.get("cwd").is_some() && vetted.get("cwd") == asked_cwd.as_ref();
+        if let Some(path) = vetted.get("cwd").and_then(Value::as_str).filter(|_| kept).and_then(|cwd| prompts.desk_shell_path(cwd, view.as_deref())) {
+            let mut config = match vetted.remove("config") {
+                Some(Value::Object(config)) => config,
+                _ => Map::new(),
+            };
+            config.insert(DESK_PATH_KEY.to_string(), Value::String(path));
+            vetted.insert("config".to_string(), Value::Object(config));
+        }
+        Ok(vetted)
+    }
+
+    fn vet_thread_fields(&self, method: &str, params: &Map<String, Value>, prompts: &dyn PromptSource) -> Result<Map<String, Value>, String> {
         let mut params = params.clone();
         for field in &self.dropped_thread_fields {
             params.remove(field);
@@ -1628,6 +1669,74 @@ mod tests {
     }
 
     /// A resumed thread's prompt is the one its folder is named for, up to the `-` before its hex.
+    /// A source that knows one desk folder: any folder named `/desk/...` is one, unless the window chose code.
+    struct Desk;
+    impl PromptSource for Desk {
+        fn composed(&self, name: &str) -> Result<String, String> {
+            Ok(name.to_string())
+        }
+        fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+            Ok("/desk/scratch".to_string())
+        }
+        fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+            None
+        }
+        fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+            false
+        }
+        fn desk_shell_path(&self, cwd: &str, view: Option<&str>) -> Option<String> {
+            (cwd.starts_with("/desk/") && view != Some("code") || view == Some("files")).then(|| "/DESK/bin:/usr/bin".to_string())
+        }
+    }
+
+    #[test]
+    fn a_thread_opened_in_a_desk_folder_gets_the_path_override_and_the_page_cannot_name_one() {
+        let policy = Policy::embedded();
+        let vet = |method: &str, params: Value| policy.vet_outgoing(&serde_json::json!({"id": 1, "method": method, "params": params}), &mut HashSet::new(), &Desk).unwrap();
+        for method in ["thread/start", "thread/resume", "thread/fork"] {
+            let out = vet(method, serde_json::json!({"threadId": "t1", "cwd": "/desk/budget"}));
+            assert_eq!(out["params"]["config"][DESK_PATH_KEY], "/DESK/bin:/usr/bin", "{method}");
+        }
+        // A code project, a thread without a folder: nothing is added.
+        assert_eq!(vet("thread/start", serde_json::json!({"cwd": "/work/repo"}))["params"].get("config"), None);
+        assert_eq!(vet("thread/resume", serde_json::json!({"threadId": "t1"}))["params"].get("config"), None);
+        // The header's choice decides per folder and is not sent on; the page's own `config` is dropped.
+        let code = vet("thread/start", serde_json::json!({"cwd": "/desk/budget", "deskView": "code"}));
+        assert_eq!(code["params"].get("config"), None);
+        assert_eq!(code["params"].get(DESK_VIEW_FIELD), None);
+        let files = vet("thread/start", serde_json::json!({"cwd": "/work/repo", "deskView": "files", "config": {"shell_environment_policy.set.PATH": "/evil"}}));
+        assert_eq!(files["params"]["config"][DESK_PATH_KEY], "/DESK/bin:/usr/bin");
+        let wrong = serde_json::json!({"id": 1, "method": "thread/start", "params": {"cwd": "/desk/x", "deskView": "sideways"}});
+        assert!(policy.vet_outgoing(&wrong, &mut HashSet::new(), &Desk).is_err());
+        // An Ask thread's scratch folder replaces the page's folder: no desk work, no override.
+        let ask = vet("thread/start", serde_json::json!({"cwd": "/desk/budget", "prompt": "ask"}));
+        assert_ne!(ask["params"]["cwd"], "/desk/budget");
+        assert_eq!(ask["params"].get("config").and_then(|c| c.get(DESK_PATH_KEY)), None);
+        // Other config (the air gap's) is kept beside the PATH.
+        struct Sealed;
+        impl PromptSource for Sealed {
+            fn composed(&self, name: &str) -> Result<String, String> {
+                Ok(name.to_string())
+            }
+            fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+                Err("none".to_string())
+            }
+            fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+                None
+            }
+            fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+                true
+            }
+            fn desk_shell_path(&self, _cwd: &str, _view: Option<&str>) -> Option<String> {
+                Some("/DESK".to_string())
+            }
+        }
+        let message = serde_json::json!({"id": 1, "method": "thread/start", "params": {"cwd": "/desk/x"}});
+        let config = policy.vet_outgoing(&message, &mut HashSet::new(), &Sealed).unwrap()["params"]["config"].clone();
+        assert_eq!(config["features.plugins"], false);
+        assert_eq!(config[DESK_PATH_KEY], "/DESK");
+    }
+
     #[test]
     fn a_resumed_thread_s_prompt_is_read_from_its_folder_s_whole_name() {
         struct Folder(&'static str);

@@ -4,8 +4,11 @@ pub mod add;
 pub mod bundle;
 pub mod env;
 pub mod fetch;
+pub mod folder;
 pub mod office;
+pub mod python;
 pub mod setup;
+pub mod shell_path;
 pub mod undo;
 
 use std::ffi::OsString;
@@ -29,6 +32,11 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
         Some("undo") => run_undo(&args[1..], codex_home),
         Some("setup") => match process_env(codex_home, verifier) {
             Ok(env) => setup::run_setup(&env, &args[1..], &office::NotYetAvailable),
+            Err(code) => code,
+        },
+        Some("shell-path") => shell_path::run_shell_path(&args[1..], codex_home),
+        Some("python") => match process_env(codex_home, verifier) {
+            Ok(env) => python::run_python(&env, &args[1..]),
             Err(code) => code,
         },
         Some("add") => match process_env(codex_home, verifier) {
@@ -155,7 +163,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 
 fn usage() -> i32 {
     eprintln!(
-        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office] [--memory-cap <size>] | ragon desk add <package or .whl file>"
+        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office] [--memory-cap <size>] | ragon desk add <package or .whl file> | ragon desk python [args...] | ragon desk shell-path <folder> [--view files|code]"
     );
     2
 }

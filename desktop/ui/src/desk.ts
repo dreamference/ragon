@@ -101,6 +101,17 @@ export function folderViewMode(
   return isDesk ? "files" : "code";
 }
 
+/**
+ * The thread-opening field that tells the policy which way the header switch is set for this folder
+ * (`deskView`, read and removed by the policy), so the desk environment's PATH follows the choice
+ * (§6.1). Empty when the user has not chosen: the folder test decides.
+ */
+export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined): { deskView?: "code" | "files" } {
+  if (!cwd || !cwd.trim()) return {};
+  const picked = saved?.[folderViewKey(cwd)];
+  return picked === "code" || picked === "files" ? { deskView: picked } : {};
+}
+
 /** Updates the saved per-folder view map with `mode` for `cwd`. */
 export function withFolderView(
   saved: Record<string, FolderViewMode>,
