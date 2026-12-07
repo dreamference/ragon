@@ -294,7 +294,6 @@ class GatePlacement:
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
-        self.calls: dict[str, float] = {}
 
     # -- the file --------------------------------------------------------------------------
 
@@ -623,7 +622,7 @@ class GatePlacement:
             try:
                 writer.write(request)
                 await writer.drain()
-                return await reader.read(ANSWER_LIMIT)
+                return await self.read_all(reader)
             finally:
                 writer.close()
 
@@ -640,6 +639,17 @@ class GatePlacement:
             return status, json.loads(answer)
         except ValueError:
             return status, None
+
+    @classmethod
+    async def read_all(cls, reader: asyncio.StreamReader) -> bytes:
+        """The answer up to its end (the call says `Connection: close`), at most `ANSWER_LIMIT`."""
+        taken = b""
+        while len(taken) < ANSWER_LIMIT:
+            piece = await reader.read(ANSWER_LIMIT - len(taken))
+            if not piece:
+                break
+            taken += piece
+        return taken
 
     def verify_call(
         self, config: Config, request: tuple[str, str, bytes], values: dict[bytes, bytes]
