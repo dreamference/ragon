@@ -591,6 +591,31 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
     assert_eq!(w.forwarded(), None);
 }
 
+// The acceptance script's sequence (scripts/messenger_acceptance.py, spec §11.2): "ping" is answered
+// "pong", one approval is approved, the next is declined, in one conversation.
+#[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    assert!(w.say("alice", "ping", Some(&url)).await.uses_callback());
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "ping".into() }));
+    w.hub_says(message("pong"));
+    w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+    until("pong", || w.callbacks.count(&path) == 1).await;
+    assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "pong");
+
+    for (id, tap, choice) in [("acc-1", "/approve acc-1", 0), ("acc-2", "/decline acc-2", 1)] {
+        let (url, path) = w.callback_url();
+        assert!(w.say("alice", "run ls", Some(&url)).await.uses_callback());
+        let _ = w.forwarded();
+        w.hub_says(approval(id));
+        until("the approval callback", || w.callbacks.count(&path) == 1).await;
+        let (next, _) = w.callback_url();
+        w.say("alice", tap, Some(&next)).await;
+        assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: id.into(), choice }));
+    }
+}
+
 #[tokio::test]
 async fn decline_is_the_last_option() {
     let mut w = world().await;
