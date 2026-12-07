@@ -48,7 +48,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 # The adapter rules, copied beside this file into the gate's container (`ModelGate.start`), where
 # the package is not installed and the interpreter may run isolated (`-I`), so the copy is found by
@@ -90,7 +90,31 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_compat = importlib.import_module("model_gate_compat")
 GateCompat = gate_compat.ModelGateCompat
+# Placement and secondaries for remote sessions (§7.2), copied the same way.
+try:
+    gate_placement = importlib.import_module("dreamference.vllm_server.model_gate_placement")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_placement = importlib.import_module("model_gate_placement")
+GatePlacement = gate_placement.GatePlacement
+# Remote control through the primary (§7.4), copied the same way.
+try:
+    gate_relay = importlib.import_module("dreamference.vllm_server.model_gate_relay")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    gate_relay = importlib.import_module("model_gate_relay")
+GateRelay = gate_relay.Relay
+if TYPE_CHECKING:  # the names annotations use; the module itself is imported above
+    from dreamference.vllm_server.model_gate_placement import Config, Decision, Target
 
+BAD_REQUEST: Final[int] = 400
+RELAY_REASONS: Final[dict[int, str]] = {
+    200: "OK",
+    400: "Bad Request",
+    404: "Not Found",
+    429: "Too Many Requests",
+    503: "Service Unavailable",
+}
 # Answered by the gate itself, never forwarded: what the gate is doing, as JSON.
 PROBE_PATH: Final[str] = "/ragon-gate"
 METRICS_PATH: Final[str] = "/metrics"
@@ -306,6 +330,8 @@ class ModelGateService:
         self.plain_counts: dict[str, int] = {}
         self.plain_peers: set[str] = set()
         self.auth = GateAuth(state_dir, accounts)
+        self.placement = GatePlacement(state_dir)
+        self.relay = GateRelay(state_dir)
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1089,6 +1115,10 @@ class ModelGateService:
             return True
         if await self.answer_node_route(writer, method, path):
             return True
+        if await self.answer_placement_route(reader, writer, request, peer_address):
+            return True
+        if await self.answer_relay_route(reader, writer, request, (peer_address, head)):
+            return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1233,9 +1263,523 @@ class ModelGateService:
             return True
         if not self.is_session_upgrade(method, path, headers):
             return False
+        await self.answer_session(reader, writer, headers, context)
+        return True
+
+    async def answer_session(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple[str, bytes],
+    ) -> None:
+        """Admits, places and carries one session attach (or refuses it)."""
+        config = self.placement.config()
+        if config is None and self.placement.unusable:
+            self.log("session refused (placement.json is not usable)")
+            await self.respond_placement_refusal(
+                writer,
+                gate_placement.Decision(
+                    gate_placement.REFUSE,
+                    status=503,
+                    message="Placement is not set up.",
+                    code="no_placement",
+                ),
+            )
+            return
+        if gate_placement.TICKET_HEADER in dict(headers):
+            await self.attach_ticketed(reader, writer, headers, (config, context[0]))
+            return
         user = await self.admit_session(writer, headers, context)
-        if user is not None:
-            await self.carry_session(reader, writer, headers, (user, context[0]))
+        if user is None:
+            return
+        if await self.attach_relayed(reader, writer, headers, user):
+            return
+        decision = await self.decide_placement(config, user, headers)
+        if decision.kind == gate_placement.REFUSE:
+            self.log(f"session refused (placement {decision.code}) user={user}")
+            await self.respond_placement_refusal(writer, decision)
+            return
+        await self.carry_session(
+            reader, writer, headers, (user, context[0]), (decision.target, decision.ticket)
+        )
+
+    # -- remote control through the primary (§7.4) ----------------------------------------------
+
+    def relay_active(self) -> bool | None:
+        """True when the relay is on here, False when it is not, None when `relay.json` is bad.
+
+        Off without `relay.json`, and on a secondary: hosts dial the primary.
+        """
+        config = self.placement.config()
+        if config is not None and config.role == gate_placement.SECONDARY:
+            return False
+        return self.relay.enabled()
+
+    async def respond_relay_unusable(self, writer: asyncio.StreamWriter) -> None:
+        """Answers a relay call the node cannot serve safely (503)."""
+        await self.respond(
+            writer,
+            503,
+            "Service Unavailable",
+            {
+                "error": {
+                    "message": "The relay is not set up.",
+                    "type": "service_unavailable",
+                    "code": "relay_unusable",
+                    "param": None,
+                }
+            },
+        )
+
+    async def answer_relay_route(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, bytes],
+    ) -> bool:
+        """The host side of the relay and the account's calls (pair, list, revoke).
+
+        Never reached for another path, and not at all unless `relay.json` turns the relay on.
+        """
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        if route not in gate_relay.ROUTES and route != gate_relay.SERVER_PATH:
+            return False
+        active = self.relay_active()
+        if active is False:
+            return False
+        if active is None or self.relay.load() is None:
+            await self.respond_relay_unusable(writer)
+        elif route == gate_relay.SERVER_PATH:
+            await self.answer_host_link(reader, writer, request, context)
+        elif method != (METHOD_GET if route == gate_relay.HOSTS_PATH else "POST"):
+            allowed = METHOD_GET if route == gate_relay.HOSTS_PATH else "POST"
+            await self.respond_empty(
+                writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"), [("Allow", allowed)]
+            )
+        else:
+            await self.answer_relay_call(reader, writer, (route, headers), context)
+        return True
+
+    async def relay_caller(
+        self,
+        writer: asyncio.StreamWriter,
+        route: str,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple[str, bytes],
+    ) -> tuple[str | None, Any] | None:
+        """Who is calling: (account, None) for the account's routes, (None, host) for a host's.
+
+        None when the call was refused here (the answer is already written).
+        """
+        if route in gate_relay.USER_ROUTES:
+            user = await self.admit_session(writer, headers, context)
+            return None if user is None else (user, None)
+        if not await self.precheck_session(writer, headers, context[0]):
+            return None
+        host = self.relay.host_of_token(self.relay.token_of(dict(headers)))
+        if host is None:
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                gate_auth.INVALID_BODY,
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return None
+        return None, host
+
+    async def answer_relay_call(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        call: tuple[str, list[tuple[bytes, bytes]]],
+        context: tuple[str, bytes],
+    ) -> None:
+        """Checks the caller, reads the body and answers one relay call."""
+        route, headers = call
+        caller = await self.relay_caller(writer, route, headers, context)
+        if caller is None:
+            return
+        body = await self.read_node_body(reader, headers)
+        document = self.relay.body_of(body) if body is not None else None
+        if document is None:
+            status, answer = self.relay.refusal(BAD_REQUEST, "Invalid request.", "invalid_request")
+        else:
+            status, answer = await self.run_relay_call(route, caller, (document, headers))
+        await self.respond(writer, status, RELAY_REASONS.get(status, "Error"), answer)
+
+    async def run_relay_call(
+        self,
+        route: str,
+        caller: tuple[str | None, Any],
+        given: tuple[dict[str, Any], list[tuple[bytes, bytes]]],
+    ) -> tuple[int, dict[str, Any]]:
+        """Runs one relay call whose caller was already checked."""
+        user, host = caller
+        document, headers = given
+        installation = dict(headers).get(gate_relay.INSTALLATION_HEADER, b"").decode("latin-1")
+        if user is None:
+            host_call = self.relay.pair if route == gate_relay.PAIR_PATH else self.relay.pair_status
+            return host_call(host, document)
+        if route == gate_relay.REVOKE_PATH:
+            return await self.relay.revoke(user, document)
+        account_calls = {
+            gate_relay.ENROLL_PATH: lambda: self.relay.enroll(user, document, installation),
+            gate_relay.REFRESH_PATH: lambda: self.relay.refresh(user, document, installation),
+            gate_relay.CLAIM_PATH: lambda: self.relay.claim(user, document),
+            gate_relay.HOSTS_PATH: lambda: self.relay.list_hosts(user),
+        }
+        return account_calls[route]()
+
+    async def answer_host_link(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, bytes],
+    ) -> None:
+        """Takes a host's outbound WebSocket: its server token and enrolment must match."""
+        method, _path, headers = request
+        values = dict(headers)
+        if method != METHOD_GET or not self.is_session_upgrade(method, SESSION_PATH, headers):
+            await self.respond_empty(writer, (BAD_REQUEST, "Bad Request"))
+            return
+        if not await self.precheck_session(writer, headers, context[0]):
+            return
+        host = self.relay.check_link(values)
+        if host is None:
+            self.log(f"relay host refused from {context[0]}")
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                gate_auth.INVALID_BODY,
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return
+        key = values.get(b"sec-websocket-key")
+        if values.get(
+            b"sec-websocket-version"
+        ) != gate_relay.WS_VERSION or not gate_relay.WsConn.valid_key(key):
+            await self.respond_empty(writer, (BAD_REQUEST, "Bad Request"))
+            return
+        assert key is not None
+        writer.write(gate_relay.WsConn.handshake_answer(key, gate_relay.HOST_FRAME_MAX))
+        await writer.drain()
+        ws = gate_relay.WsConn(reader, writer, gate_relay.HOST_FRAME_MAX)
+        cursor = values.get(gate_relay.CURSOR_HEADER)
+        self.log(f"relay host linked server={host.server_id}")
+        try:
+            await self.relay.serve_host(host, ws, cursor.decode("latin-1") if cursor else None)
+        finally:
+            await ws.close(gate_relay.CLOSE_GOING_AWAY)
+            self.log(f"relay host unlinked server={host.server_id}")
+
+    async def attach_relayed(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        user: str,
+    ) -> bool:
+        """Bridges an admitted attach to the account's paired, linked host; True when it did.
+
+        Only for an account with a paired host that is linked now, or with a dropped stream to
+        resume (refused while its host is down, never served on another machine instead).
+        """
+        active = self.relay_active()
+        if active is False:
+            return False
+        if active is None:
+            await self.respond_relay_unusable(writer)
+            return True
+        kind, host = self.relay.choose(user)
+        if kind == gate_relay.NONE:
+            return False
+        key = dict(headers).get(b"sec-websocket-key")
+        if kind == gate_relay.DOWN or host is None:
+            await self.respond_placement_refusal(
+                writer,
+                gate_placement.Decision(
+                    gate_placement.REFUSE,
+                    status=503,
+                    message="The paired host is not linked now.",
+                    code="host_unavailable",
+                ),
+            )
+        elif not self.relay_key_ok(headers, key) or key is None:
+            await self.respond_empty(writer, (BAD_REQUEST, "Bad Request"))
+        else:
+            await self.carry_relayed(reader, writer, (host, user), key)
+        return True
+
+    @classmethod
+    def relay_key_ok(cls, headers: list[tuple[bytes, bytes]], key: bytes | None) -> bool:
+        """True for a handshake the relay can answer (version 13 and a well formed key)."""
+        version = dict(headers).get(b"sec-websocket-version")
+        return version == gate_relay.WS_VERSION and gate_relay.WsConn.valid_key(key)
+
+    async def carry_relayed(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        who: tuple[Any, str],
+        key: bytes,
+    ) -> None:
+        """Completes the upgrade and bridges the client to the host until either ends."""
+        host, user = who
+        writer.write(gate_relay.WsConn.handshake_answer(key, gate_relay.CONTROLLER_MESSAGE_MAX))
+        await writer.drain()
+        ws = gate_relay.WsConn(reader, writer, gate_relay.CONTROLLER_MESSAGE_MAX)
+        self.log(f"relay controller attached user={user} server={host.server_id}")
+        try:
+            await self.relay.serve_controller(host, user, ws)
+        finally:
+            await ws.close(gate_relay.CLOSE_GOING_AWAY)
+            self.log(f"relay controller closed user={user}")
+
+    async def decide_placement(
+        self,
+        config: "Config | None",
+        user: str,
+        headers: list[tuple[bytes, bytes]],
+    ) -> "Decision":
+        """Where an admitted attach goes (§7.2): here, or forwarded to the node the primary names.
+
+        Without `placement.json` it is always here. A secondary asks the primary with the user's
+        own bearer and serves here only when the primary cannot be reached at all.
+        """
+        local = gate_placement.Decision(gate_placement.LOCAL)
+        if config is None:
+            return local
+        if config.role == gate_placement.PRIMARY:
+            return await self.placement.place(config, user, {}, None)
+        bearer = self.auth.credential(headers)
+        if bearer is None:
+            return gate_placement.Decision(
+                gate_placement.REFUSE, status=UNAUTHORIZED, message="Sign in.", code="no_bearer"
+            )
+        decided = await self.placement.ask_primary(config, bearer, {})
+        if decided is None:
+            self.log(f"placement: primary unreachable, serving user={user} here")
+            return local
+        return decided
+
+    async def attach_ticketed(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple["Config | None", str],
+    ) -> None:
+        """An attach another node handed on: valid ticket or refusal, never the bearer.
+
+        A secondary serves it here. The primary serves it here or, for a ticket that names another
+        node, hands it on once more with a ticket of its own. Origin and TLS are checked as for any
+        attach; the ticket is never logged.
+        """
+        config, peer_address = context
+        if not await self.precheck_session(writer, headers, peer_address):
+            return
+        values = dict(headers)
+        found = self.placement.verify_ticket(
+            config, values[gate_placement.TICKET_HEADER].decode("latin-1")
+        )
+        if found is None:
+            self.log(f"session refused (ticket) from {peer_address}")
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                gate_auth.INVALID_BODY,
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return
+        user, handed = found
+        route: tuple[Target | None, str | None] = (None, None)
+        if handed is not None:
+            route = self.placement.forward_ticket(config, handed, user) or (None, None)
+            if route[0] is None:
+                await self.respond_placement_refusal(
+                    writer,
+                    gate_placement.Decision(
+                        gate_placement.REFUSE,
+                        status=BAD_GATEWAY,
+                        message="Unknown node.",
+                        code="no_node",
+                    ),
+                )
+                return
+        await self.carry_session(reader, writer, headers, (user, peer_address), route)
+
+    async def respond_placement_refusal(
+        self, writer: asyncio.StreamWriter, decision: "Decision"
+    ) -> None:
+        """Answers an attach placement refused."""
+        reasons = {401: "Unauthorized", 502: "Bad Gateway", 503: "Service Unavailable"}
+        await self.respond(
+            writer,
+            decision.status,
+            reasons.get(decision.status, "Bad Gateway"),
+            {
+                "error": {
+                    "message": decision.message,
+                    "type": "service_unavailable",
+                    "code": decision.code,
+                    "param": None,
+                }
+            },
+        )
+
+    async def read_node_body(
+        self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]]
+    ) -> bytes | None:
+        """The body of a node call (Content-Length only, at most `BODY_LIMIT`); None when bad."""
+        length = dict(headers).get(b"content-length", b"0")
+        try:
+            size = int(length)
+        except ValueError:
+            return None
+        if not 0 <= size <= gate_placement.BODY_LIMIT or gate_placement.CHUNKED_HEADER in dict(
+            headers
+        ):
+            return None
+        try:
+            return await asyncio.wait_for(reader.readexactly(size), UPSTREAM_CONNECT_TIMEOUT_S)
+        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            return None
+
+    async def answer_placement_route(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> bool:
+        """`POST /ragon/v1/sessions/place` (the primary) and `GET /ragon/v1/sessions/status`.
+
+        Node calls only: TLS is required, the caller's signature must hold, and the place call
+        also needs the user's own bearer, which the primary checks itself. Never reached for
+        another path; a node without `placement.json` answers 404.
+        """
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        if route not in (gate_placement.PLACE_PATH, gate_placement.STATUS_PATH):
+            return False
+        config = self.placement.config()
+        wanted = METHOD_GET if route == gate_placement.STATUS_PATH else "POST"
+        if config is None or (
+            route == gate_placement.PLACE_PATH and config.role != gate_placement.PRIMARY
+        ):
+            await self.respond(
+                writer,
+                NOT_FOUND,
+                "Not Found",
+                {"error": {"message": "Not found.", "code": "not_found"}},
+            )
+            return True
+        if method != wanted:
+            await self.respond_empty(
+                writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"), [("Allow", wanted)]
+            )
+            return True
+        body = await self.read_node_body(reader, headers)
+        values = dict(headers)
+        caller = (
+            self.placement.verify_call(config, (method, route, body), values)
+            if body is not None and writer.get_extra_info("ssl_object") is not None
+            else None
+        )
+        if body is None or caller is None:
+            self.log(f"node call refused from {peer_address}")
+            await self.respond(
+                writer,
+                UNAUTHORIZED,
+                "Unauthorized",
+                gate_auth.INVALID_BODY,
+                [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+            )
+            return True
+        if route == gate_placement.STATUS_PATH:
+            await self.respond(writer, 200, "OK", self.placement.status_document(config))
+            return True
+        await self.answer_place(writer, config, (headers, body), caller)
+        return True
+
+    async def answer_place(
+        self,
+        writer: asyncio.StreamWriter,
+        config: "Config",
+        call: tuple[list[tuple[bytes, bytes]], bytes],
+        caller: str,
+    ) -> None:
+        """The primary's answer to a secondary's place call: a node and a ticket, or a refusal."""
+        headers, body = call
+        bearer = self.auth.credential(headers)
+        outcome = (
+            self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
+            if bearer is None
+            else await self.auth.check_credential(bearer, headers)
+        )
+        if outcome["verdict"] != gate_auth.SERVE:
+            await self.respond(writer, int(outcome["status"]), "Unauthorized", outcome["body"])
+            return
+        user = str(outcome["user"])
+        try:
+            document = json.loads(body or b"{}")
+        except ValueError:
+            document = None
+        hint = document.get("hint") if isinstance(document, dict) else None
+        account = document.get("account") if isinstance(document, dict) else None
+        if (
+            not isinstance(document, dict)
+            or not isinstance(hint or {}, dict)
+            or account not in (None, user)
+        ):
+            await self.respond(
+                writer,
+                FORBIDDEN,
+                "Forbidden",
+                {"error": {"message": "Bad place request.", "code": "bad_request"}},
+            )
+            return
+        decision = await self.placement.place(config, user, hint or {}, caller)
+        if decision.kind == gate_placement.REFUSE:
+            await self.respond_placement_refusal(writer, decision)
+        elif decision.kind == gate_placement.LOCAL:
+            await self.respond(writer, 200, "OK", {"node": caller})
+        else:
+            await self.respond(
+                writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket}
+            )
+
+    async def precheck_session(
+        self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]], peer_address: str
+    ) -> bool:
+        """The checks every attach gets first: no `Origin` (403), and TLS across machines (403)."""
+        if ORIGIN in dict(headers):
+            self.log(f"session refused (Origin header) from {peer_address}")
+            await self.respond_empty(writer, (FORBIDDEN, "Forbidden"))
+            return False
+        if writer.get_extra_info("ssl_object") is None and not self.is_loopback(peer_address):
+            self.log(f"session refused (plain connection) from {peer_address}")
+            await self.respond(
+                writer,
+                FORBIDDEN,
+                "Forbidden",
+                {
+                    "error": {
+                        "message": HTTPS_REQUIRED.replace("https", "wss"),
+                        "type": "invalid_request_error",
+                        "code": HTTPS_REQUIRED_CODE,
+                        "param": None,
+                    }
+                },
+            )
+            return False
         return True
 
     async def admit_session(
@@ -1255,25 +1799,7 @@ class ModelGateService:
             str | None: The user's name, or None when the request was answered here.
         """
         peer_address, head = context
-        if ORIGIN in dict(headers):
-            self.log(f"session refused (Origin header) from {peer_address}")
-            await self.respond_empty(writer, (FORBIDDEN, "Forbidden"))
-            return None
-        if writer.get_extra_info("ssl_object") is None and not self.is_loopback(peer_address):
-            self.log(f"session refused (plain connection) from {peer_address}")
-            await self.respond(
-                writer,
-                FORBIDDEN,
-                "Forbidden",
-                {
-                    "error": {
-                        "message": HTTPS_REQUIRED.replace("https", "wss"),
-                        "type": "invalid_request_error",
-                        "code": HTTPS_REQUIRED_CODE,
-                        "param": None,
-                    }
-                },
-            )
+        if not await self.precheck_session(writer, headers, peer_address):
             return None
         bearer = self.auth.credential(headers)
         if self.auth.url_has_credential(head):
@@ -1295,16 +1821,27 @@ class ModelGateService:
             return None
         return str(outcome["user"])
 
-    def upgrade_request(self, headers: list[tuple[bytes, bytes]]) -> bytes:
-        """The upgrade handed on to the app-server: path `/` and the handshake headers only."""
+    def upgrade_request(
+        self,
+        headers: list[tuple[bytes, bytes]],
+        remote: tuple["Target | None", str | None] = (None, None),
+    ) -> bytes:
+        """The upgrade handed on: path `/` and the handshake headers only.
+
+        For another node (`remote`: its target and a ticket) the host is its certificate's name
+        and the ticket goes in `Ragon-Node-Ticket`; the user's bearer is never handed on.
+        """
         values = dict(headers)
+        target, ticket = remote
         lines = [
             b"GET / HTTP/1.1",
-            b"Host: localhost",
+            b"Host: " + (target.server_name.encode("latin-1") if target else b"localhost"),
             b"Upgrade: websocket",
             b"Connection: Upgrade",
         ]
         lines += [name + b": " + values[name] for name in HANDSHAKE_HEADERS if name in values]
+        if target is not None and ticket:
+            lines.append(gate_placement.TICKET_HEADER + b": " + ticket.encode("latin-1"))
         return CRLF.join(lines) + CRLF + CRLF
 
     async def carry_session(
@@ -1313,8 +1850,9 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         headers: list[tuple[bytes, bytes]],
         who: tuple[str, str],
+        route: tuple["Target | None", str | None] = (None, None),
     ) -> None:
-        """Carries an admitted attach to the app-server's socket and copies bytes both ways.
+        """Carries an admitted attach to the app-server's socket (or another node) and copies bytes.
 
         The app-server's answer to the upgrade goes back as it came (a refusal included). After
         a 101 the bytes are copied unchanged in both directions, with backpressure and nothing
@@ -1325,15 +1863,17 @@ class ModelGateService:
             writer: The client's writer.
             headers: The client's upgrade headers.
             who: The user's name and the client's address.
+            route: The other node and its ticket when the attach is forwarded; else both None.
         """
         user, peer_address = who
-        opened = await self.open_session(headers)
+        opened = await self.open_session(headers, route)
         if opened is None:
             self.log(f"session for user={user} from {peer_address}: app-server not answering")
             await self.respond_session_unavailable(writer)
             return
         upstream_reader, upstream_writer, answer = opened
         tasks: list[asyncio.Task] = []
+        counted = False
         try:
             writer.write(answer)
             await writer.drain()
@@ -1344,30 +1884,57 @@ class ModelGateService:
                 asyncio.ensure_future(self.pipe(reader, upstream_writer)),
                 asyncio.ensure_future(self.pipe(upstream_reader, writer)),
             ]
+            self.count_session(route[0], 1)
+            counted = True
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             self.log(f"session closed user={user} from {peer_address}")
         finally:
+            if counted:
+                self.count_session(route[0], -1)
             await self.close_connection(tasks, (upstream_writer,))
 
+    def count_session(self, target: "Target | None", step: int) -> None:
+        """Counts a carried session: on this node's app-server, or forwarded to another node."""
+        if target is None:
+            self.placement.sessions += step
+        else:
+            held = self.placement.forwarded.get(target.node_id, 0) + step
+            self.placement.forwarded[target.node_id] = max(held, 0)
+
     async def open_session(
-        self, headers: list[tuple[bytes, bytes]]
+        self,
+        headers: list[tuple[bytes, bytes]],
+        route: tuple["Target | None", str | None] = (None, None),
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes] | None:
-        """Hands the upgrade on to the app-server's socket and reads its answer's head.
+        """Hands the upgrade on to the app-server's socket, or to another node, and reads the head.
+
+        Another node is dialled over TLS under its pinned CA, its certificate and name verified,
+        with every wait bounded.
 
         Returns:
             tuple | None: The app-server's stream, its writer and its answer's head; None when
             the socket is missing or does not answer in time.
         """
-        if not self.app_server_socket:
+        target = route[0]
+        if target is None and not self.app_server_socket:
             return None
         held: list[asyncio.StreamWriter] = []
         try:
+            if target is None:
+                connect = asyncio.open_unix_connection(self.app_server_socket, limit=HEAD_LIMIT)
+            else:
+                connect = asyncio.open_connection(
+                    target.host,
+                    target.port,
+                    ssl=target.context(),
+                    server_hostname=target.server_name,
+                    limit=HEAD_LIMIT,
+                )
             upstream_reader, upstream_writer = await asyncio.wait_for(
-                asyncio.open_unix_connection(self.app_server_socket, limit=HEAD_LIMIT),
-                UPSTREAM_CONNECT_TIMEOUT_S,
+                connect, UPSTREAM_CONNECT_TIMEOUT_S
             )
             held.append(upstream_writer)
-            upstream_writer.write(self.upgrade_request(headers))
+            upstream_writer.write(self.upgrade_request(headers, route))
             await upstream_writer.drain()
             answer = await asyncio.wait_for(
                 upstream_reader.readuntil(CRLF + CRLF), UPSTREAM_CONNECT_TIMEOUT_S

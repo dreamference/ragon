@@ -52,6 +52,10 @@ AUTH_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_auth.py")
 AUTH_FILE: Final[str] = "auth.json"
 # What it answers for an upstream Codex (model list, limit headers, stubs, CORS), copied beside it too.
 COMPAT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_compat.py")
+# Placement and secondaries for remote sessions (§7.2 of the remote-sessions spec), copied too.
+PLACEMENT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_placement.py")
+# Remote control through the primary (§7.4), copied too.
+RELAY_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_relay.py")
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
@@ -201,6 +205,8 @@ class ModelGate:
             LISTENER_SOURCE,
             AUTH_SOURCE,
             COMPAT_SOURCE,
+            PLACEMENT_SOURCE,
+            RELAY_SOURCE,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.stage_tls()
