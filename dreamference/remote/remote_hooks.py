@@ -1,0 +1,519 @@
+"""The hooks name: `ragon-admin remote hooks on|off|status` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §4).
+
+KakaoTalk must reach a public HTTPS address. The user's relay box already has the address, haproxy
+and the reverse tunnel, so `hooks.<the box's parent domain>` is a third name on it:
+
+- **Its own ACME account (`ragon-hooks`) and CAA set**, so neither the box's name nor the relay's
+  account can get a certificate for it, and its account can get none for theirs.
+- **TLS ends on the node.** The certificate and its key stay here (`hooks_cert.pem`, `hooks_key.pem`
+  in the remote-access folder, read by `ragon chat serve`); haproxy on the box passes the name through
+  in TCP mode to the tunnel's second port, so the box sees ciphertext only. Nothing here sends the
+  certificate or the key to the box.
+- **The path secret** (32 random bytes, base64url, mode 0600) is made by `on` when there is none, since
+  the listener refuses to start without one; `ragon chat kakao setup` reads it for the skill URL.
+
+`on` goes in the order that opens nothing until everything before it holds: the name, its DNS records,
+its account and CAA, its certificate, the node's files, and only then the box's haproxy backend and
+`permitlisten`, then the tunnel's second `-R`. A failure after the box opened closes it again. `off`
+goes the other way: close the exposure first (box, tunnel, the listener's switch), then the DNS
+records, the CAA records and the certificate, keep going past a failure, and exit non-zero while
+anything is left (the record keeps `hooks_name` then, so `off` can be repeated). `status` checks
+that the public handshake presents the node's current leaf; a mismatch is non-zero.
+
+Cloudflare, lego, the box and `systemctl` go through the seams of `RemotePublicCertificate`,
+`RemoteBox` and `RemoteTunnel`, which the tests replace.
+"""
+
+import json
+import logging
+import secrets
+import shlex
+import sys
+import urllib.parse
+from pathlib import Path
+from typing import Any, Final
+
+from dreamference.remote.remote_box import (
+    AS_ROOT,
+    HAPROXY_CONFIG,
+    READY_MARK,
+    RemoteBox,
+)
+from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_relay_certificate import HTTP_OK, RemoteRelayCertificate
+from dreamference.remote.remote_settings import (
+    BOX_HOOKS_TUNNEL_PORT,
+    BOX_PUBLIC_PORT,
+    BOX_TUNNEL_USER,
+    HOOKS_ACCOUNT_ID,
+    HOOKS_LABEL,
+    HOOKS_PORT,
+    RemoteSettings,
+)
+from dreamference.remote.remote_tunnel import RemoteTunnel
+
+LOG: Final[logging.Logger] = logging.getLogger(__name__)
+
+RECORD_KEY: Final[str] = "hooks_name"
+SETTINGS_FILE: Final[str] = "hooks.json"
+CERT_FILE: Final[str] = "hooks_cert.pem"
+KEY_FILE: Final[str] = "hooks_key.pem"
+SECRET_FILE: Final[str] = "hooks_secret"
+CHAT_UNIT: Final[str] = "ragon-chat.service"
+SECRET_BYTES: Final[int] = 32
+NOT_ANSWERING: Final[int] = 2
+DNS_TYPES: Final[tuple[str, ...]] = ("A", "AAAA", "CAA")
+
+
+def _say(text: str) -> None:
+    sys.stdout.write(text + "\n")
+
+
+class RemoteHooks:
+    """The hooks name, its certificate, its files on the node and its place on the box."""
+
+    @classmethod
+    def default_name(cls, dns_name: str) -> str:
+        """The hooks name for a box name.
+
+        Args:
+            dns_name: The box's public DNS name.
+
+        Returns:
+            str: `hooks.` and the box's parent domain.
+        """
+        return f"{HOOKS_LABEL}.{RemoteSettings.default_ca_scope(dns_name)}"
+
+    @classmethod
+    def valid_name(cls, name: str, record: dict[str, Any]) -> bool:
+        """Whether a name can be the hooks name: not the box's, not the relay's, a real DNS name.
+
+        Args:
+            name: The proposed name.
+            record: `remote.json`.
+
+        Returns:
+            bool: True when no other name of this setup is the same.
+        """
+        return (
+            RemoteRelayCertificate.valid_name(name, record["dns_name"])
+            and name.lower() != RemoteSettings.relay_name(record["dns_name"]).lower()
+        )
+
+    # -- the node's files --------------------------------------------------------------------------
+
+    @classmethod
+    def make_secret(cls) -> str:
+        """Makes the path secret once; a present, well formed one is kept.
+
+        Returns:
+            str: The secret (43 characters of base64url).
+        """
+        current = RemoteSettings.read_private(SECRET_FILE)
+        if current and len(current) == len(secrets.token_urlsafe(SECRET_BYTES)):
+            RemoteSettings.path(SECRET_FILE).chmod(0o600)
+            return current
+        secret = secrets.token_urlsafe(SECRET_BYTES)
+        RemoteSettings.write_private(SECRET_FILE, secret + "\n")
+        return secret
+
+    @classmethod
+    def write_node_files(cls, name: str) -> bool:
+        """Puts lego's certificate and key where `ragon chat serve` reads them, and switches the listener on.
+
+        The key is written with mode 0600. The listener re-reads both when they change, so a
+        renewal calls this again and restarts nothing.
+
+        Args:
+            name: The hooks name.
+
+        Returns:
+            bool: True when the files are written.
+        """
+        certificate, key = RemotePublicCertificate.files(name)
+        try:
+            RemoteSettings.write_private(CERT_FILE, certificate.read_text())
+            RemoteSettings.write_private(KEY_FILE, key.read_text())
+        except OSError:
+            LOG.error("❌ lego's certificate for the hooks name could not be copied.")
+            return False
+        cls.make_secret()
+        RemoteSettings.write_private(
+            SETTINGS_FILE,
+            json.dumps({"enabled": True, "name": name, "port": HOOKS_PORT}, sort_keys=True) + "\n",
+        )
+        return True
+
+    @classmethod
+    def remove_node_files(cls) -> bool:
+        """Switches the listener off first, then deletes its files and the secret.
+
+        Returns:
+            bool: True when nothing is left.
+        """
+        left = False
+        # The switch first: a listener that reads `enabled: false` opens nothing even if a delete fails.
+        try:
+            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+        except OSError:
+            left = True
+        for name in (CERT_FILE, KEY_FILE, SECRET_FILE):
+            try:
+                RemoteSettings.path(name).unlink(missing_ok=True)
+            except OSError:
+                left = True
+        return not left
+
+    @classmethod
+    def restart_listener(cls) -> None:
+        """Restarts the chat bridge so the listener starts or stops; a bridge that is not running stays so."""
+        RemoteTunnel._run(["systemctl", "--user", "try-restart", CHAT_UNIT])
+
+    # -- DNS ---------------------------------------------------------------------------------------
+
+    @classmethod
+    def remove_dns(cls, name: str) -> bool:
+        """Deletes every A, AAAA and CAA record of the hooks name.
+
+        Args:
+            name: The hooks name.
+
+        Returns:
+            bool: True when none is left (a name Cloudflare has no zone for counts as closed only when
+            the zone lookup itself answered).
+        """
+        zone = RemotePublicCertificate.zone_id(name)
+        if zone is None:
+            LOG.error(f"❌ Cloudflare holds no zone for {name} that the token may read.")
+            return False
+        clean = True
+        for kind in DNS_TYPES:
+            query = urllib.parse.urlencode({"type": kind, "name": name})
+            status, body = RemotePublicCertificate._cloudflare(
+                "GET", f"/zones/{zone}/dns_records?{query}"
+            )
+            records = body.get("result") if status == HTTP_OK else None
+            if not isinstance(records, list):
+                LOG.error(f"❌ Cloudflare did not list the {kind} records of {name} ({status}).")
+                clean = False
+                continue
+            for record in records:
+                if not isinstance(record, dict):
+                    continue
+                status, _ = RemotePublicCertificate._cloudflare(
+                    "DELETE", f"/zones/{zone}/dns_records/{record.get('id')}"
+                )
+                if status != HTTP_OK:
+                    LOG.error(f"❌ Cloudflare kept a {kind} record of {name} ({status}).")
+                    clean = False
+        return clean
+
+    @classmethod
+    def remove_certificate(cls, name: str) -> bool:
+        """Deletes lego's certificate files for the hooks name (the ACME account stays).
+
+        Args:
+            name: The hooks name.
+
+        Returns:
+            bool: True when none is left.
+        """
+        left = False
+        for staging in (False, True):
+            for path in RemotePublicCertificate.folder(staging).glob(f"certificates/{name}.*"):
+                try:
+                    path.unlink()
+                except OSError:
+                    left = True
+        return not left
+
+    # -- the box and the tunnel --------------------------------------------------------------------
+
+    @classmethod
+    def box_script(cls, folder: str) -> str:
+        """The root script that swaps haproxy's configuration and the tunnel account's key line.
+
+        Args:
+            folder: Where the archive was staged.
+
+        Returns:
+            str: Installs the staged `haproxy.cfg`, checks it with `haproxy -c` (the old one comes
+            back when the check fails), installs `authorized_keys` and reloads haproxy. Nothing else
+            on the box is touched.
+        """
+        return "\n".join(
+            [
+                "set -eu",
+                "stage=$(mktemp -d)",
+                f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
+                f'cp -p {HAPROXY_CONFIG} "$stage"/haproxy.prev',
+                f'install -m 0644 "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
+                f"if ! haproxy -c -q -f {HAPROXY_CONFIG}; then",
+                f'  install -m 0644 "$stage"/haproxy.prev {HAPROXY_CONFIG}',
+                "  echo 'haproxy refused the new configuration; the old one is back' >&2; exit 1",
+                "fi",
+                f'install -m 0600 -o {BOX_TUNNEL_USER} "$stage"/authorized_keys '
+                f"/var/lib/{BOX_TUNNEL_USER}/.ssh/authorized_keys",
+                "systemctl reload haproxy || systemctl restart haproxy",
+                "sleep 1",
+                "systemctl is-active --quiet haproxy",
+                'rm -rf "$stage"',
+                f"echo {READY_MARK}",
+                "",
+            ]
+        )
+
+    @classmethod
+    def update_box(cls, record: dict[str, Any], hooks_name: str | None) -> bool:
+        """Gives the box haproxy's rule and the tunnel account's second `permitlisten`, or takes both away.
+
+        Only the stage's two files go to the box: a configuration and a public-key line. Neither the
+        hooks certificate nor its key is among them.
+
+        Args:
+            record: `remote.json`.
+            hooks_name: The hooks name, or None to close.
+
+        Returns:
+            bool: True when the box reported haproxy active again.
+        """
+        dns_name = record["dns_name"]
+        public_key = RemoteTunnel.public_key()
+        if public_key is None:
+            LOG.error("❌ The tunnel's key could not be read.")
+            return False
+        archive = RemoteBox.stage(
+            {
+                "haproxy.cfg": RemoteBox.haproxy_config(dns_name, hooks_name).encode(),
+                "authorized_keys": (
+                    RemoteTunnel.authorized_line(public_key, hooks=hooks_name is not None) + "\n"
+                ).encode(),
+            }
+        )
+        destination = record.get("ssh") or dns_name
+        folder = RemoteBox.stage_folder()
+        copied = RemoteBox._run(
+            RemoteBox.ssh(destination, RemoteBox.upload_command(folder)), input_bytes=archive
+        )
+        if copied.returncode != 0:
+            LOG.error(f"❌ Could not copy the files to {dns_name}: {copied.stderr.strip()[:300]}")
+            return False
+        done = RemoteBox._run(
+            RemoteBox.ssh(destination, AS_ROOT), input_bytes=cls.box_script(folder).encode()
+        )
+        if done.returncode != 0 or READY_MARK not in done.stdout:
+            LOG.error(
+                f"❌ Changing haproxy on {dns_name} failed:\n{(done.stderr or done.stdout).strip()[-600:]}"
+            )
+            return False
+        return True
+
+    @classmethod
+    def close_exposure(cls, record: dict[str, Any]) -> bool:
+        """The box's backend and `permitlisten` first, then the tunnel's second `-R`.
+
+        Args:
+            record: `remote.json`.
+
+        Returns:
+            bool: True when the box and the tunnel are back as `setup` left them.
+        """
+        closed = cls.update_box(record, None)
+        # The tunnel without the second -R is closed whether or not the box answered.
+        return RemoteTunnel.install(record["dns_name"], hooks=False) and closed
+
+    # -- the commands ------------------------------------------------------------------------------
+
+    @classmethod
+    def _prepare(cls, record: dict[str, Any], name: str, staging: bool) -> bool:
+        """The name's DNS records, its ACME account and CAA set, its certificate: nothing is opened."""
+        held = record.get(RECORD_KEY)
+        if held and held != name:
+            _say(
+                f"❌ {held} is on already: run `ragon-admin remote hooks off` before another name."
+            )
+            return False
+        if not cls.valid_name(name, record):
+            _say(
+                f"❌ {name} cannot be the hooks name: not a name under a domain, or the box's or relay's."
+            )
+            return False
+        return RemoteRelayCertificate.ensure_addresses(
+            name, record["dns_name"]
+        ) and RemotePublicCertificate.obtain(name, staging=staging, account_id=HOOKS_ACCOUNT_ID)
+
+    @classmethod
+    def _open(cls, record: dict[str, Any], name: str) -> bool:
+        """The node's files, the record, then the box and the tunnel last; closes again on a failure."""
+        if not cls.write_node_files(name):
+            return False
+        RemoteSettings.write({**record, RECORD_KEY: name})
+        if not cls.update_box(record, name) or not RemoteTunnel.install(
+            record["dns_name"], hooks=True
+        ):
+            _say("❌ The box or the tunnel did not take the hooks name; closing it again.")
+            cls._rollback(record)
+            return False
+        if not RemotePublicCertificate.install_timer():
+            _say(
+                "⚠️  The renewal timer did not start (systemctl --user status ragon-remote-certificate.timer)."
+            )
+        cls.restart_listener()
+        return True
+
+    @classmethod
+    def on(cls, name: str | None = None, staging: bool = False) -> int:
+        """`ragon-admin remote hooks on [--name N] [--staging]`.
+
+        Args:
+            name: The hooks name; `hooks.<the box's parent domain>` by default.
+            staging: Let's Encrypt's staging CA, for a test: nothing is served or opened.
+
+        Returns:
+            int: 0 when the name is open and presents the node's certificate or the listener has not
+            started yet (said so); 1 when a step failed (nothing is left open).
+        """
+        record = RemoteSettings.read()
+        if record is None:
+            _say("Remote access is not set up (ragon-admin remote setup).")
+            return 1
+        dns_name = record["dns_name"]
+        name = (name or cls.default_name(dns_name)).strip(".").lower()
+        held = record.get(RECORD_KEY)
+        if held and held != name:
+            _say(
+                f"❌ {held} is on already: run `ragon-admin remote hooks off` before another name."
+            )
+            return 1
+        if not cls._prepare(record, name, staging):
+            return 1
+        if staging:
+            _say("✅ The staging certificate was issued; nothing was served or opened.")
+            return 0
+        if not cls._open(record, name):
+            return 1
+        _say(f"✅ {name} is open: haproxy passes it to the tunnel, TLS ends on this node.")
+        # A listener that has not started is said, not failed: nothing answers a port nobody serves.
+        return 0 if cls._check(name) in (0, NOT_ANSWERING) else 1
+
+    @classmethod
+    def _rollback(cls, record: dict[str, Any]) -> None:
+        """Closes what `on` opened. The name stays recorded while the box may still carry its rule."""
+        closed = cls.close_exposure(record)
+        cls.remove_node_files()
+        if closed:
+            RemoteSettings.write({k: v for k, v in record.items() if k != RECORD_KEY})
+        else:
+            _say("❌ The box did not confirm the rule is gone: run `ragon-admin remote hooks off`.")
+
+    @classmethod
+    def off(cls) -> int:
+        """`ragon-admin remote hooks off`: the exposure first, then the DNS, CAA and certificate.
+
+        Returns:
+            int: 0 when everything is closed; 1 while anything remains (`off` can be repeated).
+        """
+        record = RemoteSettings.read()
+        name = record.get(RECORD_KEY) if record else None
+        if record is None or not isinstance(name, str) or not name:
+            _say("The hooks name is not on.")
+            return 0
+        left: list[str] = []
+        if not cls.close_exposure(record):
+            left.append("the box's haproxy rule or the tunnel's second port")
+        if not cls.remove_node_files():
+            left.append("the listener's files")
+        cls.restart_listener()
+        if not cls.remove_dns(name):
+            left.append("the DNS and CAA records")
+        if not cls.remove_certificate(name):
+            left.append("the certificate files")
+        if left:
+            _say(f"❌ Not closed: {', '.join(left)}. Run `ragon-admin remote hooks off` again.")
+            return 1
+        RemoteSettings.write({k: v for k, v in record.items() if k != RECORD_KEY})
+        _say(f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone.")
+        return 0
+
+    @classmethod
+    def off_if_on(cls, record: dict[str, Any] | None) -> int:
+        """`remote remove`'s first step: closes the hooks name when `remote.json` records one.
+
+        Args:
+            record: `remote.json`, or None.
+
+        Returns:
+            int: 0 when it was not on or is closed now; 1 while anything is left.
+        """
+        return cls.off() if record and record.get(RECORD_KEY) else 0
+
+    @classmethod
+    def _check(cls, name: str) -> int:
+        """Whether the public handshake presents the node's current leaf.
+
+        Returns:
+            int: 0 when it does; 1 for another certificate or none on the node; 2 when nothing answers.
+        """
+        expected = RemotePublicCertificate.fingerprint(RemotePublicCertificate.files(name)[0])
+        served = RemotePublicCertificate.fingerprint(
+            RemotePublicCertificate._served_der(name, BOX_PUBLIC_PORT, name)
+        )
+        if expected is None:
+            _say("❌ The node has no certificate for the hooks name.")
+            return 1
+        if served is None:
+            _say(
+                f"⚠️  Nothing answers the TLS handshake on {name}:{BOX_PUBLIC_PORT}: "
+                "is `ragon chat serve` running? (`ragon chat start`)"
+            )
+            return NOT_ANSWERING
+        if served != expected:
+            _say(f"❌ {name} presents a certificate that is not the node's current one.")
+            return 1
+        _say(f"✅ {name} presents the node's current certificate.")
+        return 0
+
+    @classmethod
+    def status(cls) -> int:
+        """`ragon-admin remote hooks status`.
+
+        Returns:
+            int: 0 when it is off, or on and the public handshake presents the node's current leaf;
+            1 otherwise.
+        """
+        record = RemoteSettings.read()
+        name = record.get(RECORD_KEY) if record else None
+        if record is None or not isinstance(name, str) or not name:
+            _say("hooks: off")
+            return 0
+        _say(f"hooks: on, {name}")
+        secret = RemoteSettings.path(SECRET_FILE)
+        private = secret.is_file() and not secret.stat().st_mode & 0o077
+        _say(f"  path secret: {'present, private' if private else 'missing or readable by others'}")
+        tunnel_unit = RemoteTunnel.unit_path()
+        second = tunnel_unit.is_file() and (
+            f"{BOX_HOOKS_TUNNEL_PORT}:127.0.0.1:{HOOKS_PORT}" in tunnel_unit.read_text()
+        )
+        _say(f"  tunnel second port: {'yes' if second else 'no'}")
+        checked = cls._check(name)
+        return 0 if checked == 0 and private and second else 1
+
+    @classmethod
+    def renew(cls, record: dict[str, Any]) -> bool:
+        """The daily step: renews the hooks certificate when due and copies a new one for the listener.
+
+        Args:
+            record: `remote.json`, with `hooks_name` set.
+
+        Returns:
+            bool: True when the node's files hold lego's current certificate. The listener reads them
+            again by itself; nothing restarts and nothing goes to the box.
+        """
+        name = record.get(RECORD_KEY)
+        if not isinstance(name, str) or not RemotePublicCertificate.obtain(
+            name, account_id=HOOKS_ACCOUNT_ID
+        ):
+            return False
+        current = RemotePublicCertificate.fingerprint(RemotePublicCertificate.files(name)[0])
+        held = RemotePublicCertificate.fingerprint(Path(RemoteSettings.path(CERT_FILE)))
+        return current == held or cls.write_node_files(name)

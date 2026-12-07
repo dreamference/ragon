@@ -412,6 +412,21 @@ async fn serve(environment: &Environment) -> i32 {
     if adapters == 0 {
         return 1;
     }
+    // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
+    // setup; otherwise no socket is opened. It answers nothing until the Kakao adapter is wired in.
+    let _hooks = match crate::hooks::HooksConfig::load(&environment.home) {
+        None => None,
+        Some(config) => match crate::hooks::start(config, crate::hooks::refuse_all()).await {
+            Ok(listener) => {
+                eprintln!("ragon chat: hooks listener on {}", listener.address);
+                Some(listener)
+            }
+            Err(err) => {
+                eprintln!("ragon chat: the hooks listener did not start ({err}); nothing is open.");
+                None
+            }
+        },
+    };
     let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);

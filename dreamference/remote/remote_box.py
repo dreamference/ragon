@@ -31,6 +31,7 @@ from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.remote.remote_settings import (
+    BOX_HOOKS_TUNNEL_PORT,
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
@@ -187,11 +188,13 @@ class RemoteBox:
     # -- what goes to the box ---------------------------------------------------------------------
 
     @classmethod
-    def haproxy_config(cls, dns_name: str) -> str:
+    def haproxy_config(cls, dns_name: str, hooks_name: str | None = None) -> str:
         """Haproxy's configuration on the box.
 
         Args:
             dns_name: The box's public DNS name.
+            hooks_name: The hooks name (`remote hooks on`): passed through in TCP mode to the
+                tunnel's second port, so the box sees ciphertext only.
 
         Returns:
             str: haproxy's configuration: TCP on 443, the box's own server name to the tunnel,
@@ -218,9 +221,19 @@ class RemoteBox:
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {dns_name} }}",
+                *(
+                    [f"    use_backend hooks if {{ req.ssl_sni -i {hooks_name} }}"]
+                    if hooks_name
+                    else []
+                ),
                 "    default_backend refuse",
                 "backend node",
                 f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
+                *(
+                    ["backend hooks", f"    server tunnel 127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"]
+                    if hooks_name
+                    else []
+                ),
                 "backend refuse",
                 "    tcp-request content reject",
                 "",
