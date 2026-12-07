@@ -1245,22 +1245,44 @@ class ModelGateService:
             return True
         if not self.is_session_upgrade(method, path, headers):
             return False
+        await self.answer_session(reader, writer, headers, context)
+        return True
+
+    async def answer_session(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        context: tuple[str, bytes],
+    ) -> None:
+        """Admits, places and carries one session attach (or refuses it)."""
         config = self.placement.config()
+        if config is None and self.placement.unusable:
+            self.log("session refused (placement.json is not usable)")
+            await self.respond_placement_refusal(
+                writer,
+                gate_placement.Decision(
+                    gate_placement.REFUSE,
+                    status=503,
+                    message="Placement is not set up.",
+                    code="no_placement",
+                ),
+            )
+            return
         if gate_placement.TICKET_HEADER in dict(headers):
             await self.attach_ticketed(reader, writer, headers, (config, context[0]))
-            return True
+            return
         user = await self.admit_session(writer, headers, context)
         if user is None:
-            return True
+            return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:
             self.log(f"session refused (placement {decision.code}) user={user}")
             await self.respond_placement_refusal(writer, decision)
-            return True
+            return
         await self.carry_session(
             reader, writer, headers, (user, context[0]), (decision.target, decision.ticket)
         )
-        return True
 
     async def decide_placement(
         self,
