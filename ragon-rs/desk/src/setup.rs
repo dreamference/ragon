@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::bundle::{self, Limits};
 use crate::env::{Env, NOT_INSTALLED_AIRGAPPED};
 use crate::fetch::{self, Fetched};
-use crate::office::{self, OfficeSource};
+use crate::office::{self, OfficeRequest, OfficeSource};
 
 /// The largest bundle the release download accepts.
 pub const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -18,7 +18,7 @@ const MIN_CAP_BYTES: u64 = 64 * 1024 * 1024;
 const LINUX_MAX_CAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The usage line of `ragon desk setup`.
-pub const USAGE: &str = "Usage: ragon desk setup [--from <bundle file or folder>] [--sha256 <hex>] [--office] [--memory-cap <size>]";
+pub const USAGE: &str = "Usage: ragon desk setup [--from <bundle file or folder>] [--sha256 <hex>] [--office [--yes]] [--memory-cap <size>]";
 
 /// Parsed `ragon desk setup` arguments.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -26,6 +26,7 @@ pub struct SetupArgs {
     pub from: Option<PathBuf>,
     pub sha256: Option<String>,
     pub office: bool,
+    pub yes: bool,
     pub memory_cap: Option<String>,
 }
 
@@ -55,11 +56,15 @@ pub fn parse_args(args: &[String]) -> Result<SetupArgs, String> {
             }
             "--memory-cap" => parsed.memory_cap = Some(parse_memory_cap(&value("--memory-cap")?, cfg!(target_os = "linux"))?),
             "--office" if inline.is_none() => parsed.office = true,
+            "--yes" | "-y" if inline.is_none() => parsed.yes = true,
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
     if parsed.sha256.is_some() && parsed.from.is_none() {
         return Err("--sha256 goes with --from".to_string());
+    }
+    if parsed.yes && !parsed.office {
+        return Err("--yes goes with --office".to_string());
     }
     Ok(parsed)
 }
@@ -289,7 +294,14 @@ pub fn run_setup(env: &Env, args: &[String], office_source: &dyn OfficeSource) -
         }
     };
     let root = env.desk_root();
-    let additions_only = parsed.from.is_none() && (parsed.office || parsed.memory_cap.is_some()) && is_installed(&root);
+    // With --office, a `--from` file named like a LibreOffice installer is the office suite's
+    // installer, not a desk bundle.
+    let office_from = parsed.from.clone().filter(|path| parsed.office && office::looks_like_installer(path));
+    let (bundle_from, bundle_sha) = match office_from {
+        Some(_) => (None, None),
+        None => (parsed.from.clone(), parsed.sha256.clone()),
+    };
+    let additions_only = bundle_from.is_none() && (parsed.office || parsed.memory_cap.is_some()) && is_installed(&root);
     if additions_only {
         if let Some(cap) = &parsed.memory_cap
             && let Err(error) = write_memory_cap(&root, cap)
@@ -297,16 +309,16 @@ pub fn run_setup(env: &Env, args: &[String], office_source: &dyn OfficeSource) -
             eprintln!("❌ {error}");
             return 1;
         }
-    } else if env.airgapped && parsed.from.is_none() && is_installed(&root) {
+    } else if env.airgapped && bundle_from.is_none() && is_installed(&root) {
         // Nothing to download and nothing missing: say so instead of the "not installed" sentence.
         println!("✅ The desk tools are already installed in {}; /airgapped is on, so nothing is downloaded.", root.display());
-    } else if env.airgapped && parsed.from.is_none() {
+    } else if env.airgapped && bundle_from.is_none() {
         eprintln!(
             "❌ /airgapped is on, so nothing is downloaded: {NOT_INSTALLED_AIRGAPPED}.\n   Run: ragon desk setup --from <bundle>"
         );
         return 2;
     } else {
-        match install(env, parsed.from.as_deref(), parsed.sha256.as_deref(), parsed.memory_cap.as_deref()) {
+        match install(env, bundle_from.as_deref(), bundle_sha.as_deref(), parsed.memory_cap.as_deref()) {
             Ok(()) => println!("✅ The desk tools are installed in {}", root.display()),
             Err(error) => {
                 eprintln!("❌ {error}");
@@ -318,7 +330,9 @@ pub fn run_setup(env: &Env, args: &[String], office_source: &dyn OfficeSource) -
         println!("✅ Memory cap set.");
     }
     if parsed.office {
-        return office::setup_office(env, office_source, &env.office_host_paths);
+        let sha256 = if office_from.is_some() { parsed.sha256.clone() } else { None };
+        let request = OfficeRequest { yes: parsed.yes, from: office_from, sha256 };
+        return office::setup_office(env, office_source, &env.office_host_paths, &request);
     }
     0
 }
@@ -610,5 +624,26 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         off.codex_home = other.path().to_path_buf();
         assert!(ensure_installed(&off).is_err());
+    }
+
+    #[test]
+    fn yes_goes_with_office_and_an_office_installer_is_not_taken_for_a_bundle() {
+        assert!(parse_args(&args(&["--yes"])).is_err());
+        assert!(parse_args(&args(&["--office", "--yes"])).unwrap().yes);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("LibreOffice_26.8.3_Linux_x86-64_deb.tar.gz");
+        fs::write(&file, b"x").unwrap();
+        assert!(crate::office::looks_like_installer(&file));
+        assert!(!crate::office::looks_like_installer(&dir.path().join("ragon-desk.tar.zst")));
+        // --office --from <installer> at /airgapped on with the desk tools installed: the installer
+        // is offered to the office source, not unpacked as a bundle, and no network is touched.
+        let home = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), true);
+        fs::create_dir_all(home.path().join("desk/bin")).unwrap();
+        fs::create_dir_all(home.path().join("desk/python/bin")).unwrap();
+        fs::write(home.path().join("desk/bin/desk_tool.py"), b"").unwrap();
+        fs::write(home.path().join("desk/python/bin/python3"), b"").unwrap();
+        let from = ["--office", "--from", file.to_str().unwrap()];
+        assert_eq!(run_setup(&env, &args(&from), &NotYetAvailable), 1);
     }
 }
