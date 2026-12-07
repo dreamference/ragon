@@ -26,6 +26,18 @@ export const DIFF = `@@ -12,9 +12,12 @@ def fetch(url, attempts=3):
 +            time.sleep(backoff(attempt))
      return None`;
 
+/** The diff the approval test proposes for `client.py` (IDE I12): its hunk counts match its lines, so it applies. */
+export const APPROVAL_DIFF = `@@ -12,6 +12,8 @@ def fetch(url, attempts=3):
+     for attempt in range(attempts):
+         try:
+             return session.get(url, timeout=10)
+-        except ConnectionError:
+-            time.sleep(1)
++        except ConnectionError as error:
++            if attempt == attempts - 1:
++                raise
++            time.sleep(backoff(attempt))
+     return None`;
 const TURN_DIFF = `diff --git a/fetcher/client.py b/fetcher/client.py\n--- a/fetcher/client.py\n+++ b/fetcher/client.py\n${DIFF}\n`;
 
 /** What the stand-in's model answers when the window asks it for a commit message. */
@@ -406,6 +418,11 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
                 { label: "The client", description: "fetcher/client.py and its retry loop" },
                 { label: "The tests", description: "tests/test_client.py" }] },
               { id: "token", header: "Token", question: "The staging token?", isOther: false, isSecret: true, options: null }] } });
+          }
+          // A file change that waits for the user's answer (IDE I12, T7): the proposed diff, then the approval request.
+          if (asked.includes("with a file change to approve")) {
+            say({ method: "item/started", params: { threadId: p.threadId, turnId: id, item: { type: "fileChange", id: "fa" + id, status: "inProgress", changes: [{ path: "client.py", kind: { type: "update", move_path: null }, diff: ${JSON.stringify(APPROVAL_DIFF)} }] } } });
+            say({ id: "approve-file-" + id, method: "item/fileChange/requestApproval", params: { threadId: p.threadId, turnId: id, itemId: "fa" + id, reason: null, grantRoot: null } });
           }
           // A command to approve with a rule proposed for later (DESKTOP §16 B8).
           if (asked.includes("with a rule")) {

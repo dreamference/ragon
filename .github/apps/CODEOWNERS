@@ -408,3 +408,13 @@
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
+/ide/vscode/test/e2e/harness.test.ts          @dreamference/desktop
+/ide/vscode/test/e2e/run.mjs                    @dreamference/desktop
+/ide/vscode/test/e2e/suite/index.cjs          @dreamference/desktop
+/ide/vscode/test/e2e/suite/drive.cjs          @dreamference/desktop
+/ide/vscode/test/e2e/suite/egress.cjs         @dreamference/desktop
+/ide/vscode/test/e2e/egress-run.mjs            @dreamference/desktop
+/ide/vscode/test/e2e/egress-run.test.ts        @dreamference/desktop
+/ide/vscode/test/e2e/cached-build.mjs            @dreamference/desktop
+/ide/vscode/test/e2e/run.test.ts                @dreamference/desktop
+/ide/vscode/test/e2e/prepare.test.ts                   @dreamference/desktop

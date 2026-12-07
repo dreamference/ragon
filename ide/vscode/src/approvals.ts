@@ -268,7 +268,23 @@ export class ApprovalCoordinator {
   constructor(
     private readonly host: ApprovalHost,
     readonly diff: DiffManager,
+    private readonly publishKeys?: (keys: ApprovalContextKeys) => Promise<void>,
   ) {}
+
+  /** True when this coordinator is the one the Accept/Decline command for `uri` (or the active tab) targets. */
+  ownsDiffTarget(uri?: vscode.Uri): boolean {
+    return this.resolveDiffApprovalTarget(uri).ok;
+  }
+
+  /** True when `uri` is a `ragon-proposed:` document this coordinator's `DiffManager` issued. */
+  issuedProposal(uri: vscode.Uri | undefined): boolean {
+    return uri instanceof vscode.Uri && this.diff.resolveProposalFromUri(uri) !== null;
+  }
+
+  /** True when a thread id is known to this surface (its panel's active thread). */
+  activeThread(): string | null {
+    return this.host.activeThreadId?.() ?? null;
+  }
 
   pendingFileApprovals(): PendingFileApprovalView[] {
     return [...this.pendingFiles.values()].map((entry) => this.buildFileApprovalView(entry));
@@ -613,6 +629,7 @@ export class ApprovalCoordinator {
     this.approvedFileItems.clear();
     this.knownCommands.clear();
     await this.diff.closeAllApprovalDiffTabs();
+    this.diff.clearState();
     await this.syncContextKeys();
     for (const entry of clearedFiles) {
       this.host.notifyPanel?.({
@@ -1033,57 +1050,226 @@ export class ApprovalCoordinator {
             entry.itemId === proposal.itemId,
         ),
       );
-    await vscode.commands.executeCommand("setContext", "ragon.approvalPending", hasPending);
-    await vscode.commands.executeCommand("setContext", "ragon.approvalDirtyBlocked", hasPending && anyDirty);
-    await vscode.commands.executeCommand("setContext", "ragon.diffActive", diffActive);
+    const keys: ApprovalContextKeys = { pending: hasPending, dirtyBlocked: hasPending && anyDirty, diffActive };
+    if (this.publishKeys) {
+      await this.publishKeys(keys);
+      return;
+    }
+    await setApprovalContextKeys(keys);
+  }
+}
+
+/** The three editor context keys that gate the diff title-bar buttons. */
+export interface ApprovalContextKeys {
+  pending: boolean;
+  dirtyBlocked: boolean;
+  diffActive: boolean;
+}
+
+async function setApprovalContextKeys(keys: ApprovalContextKeys): Promise<void> {
+  await vscode.commands.executeCommand("setContext", "ragon.approvalPending", keys.pending);
+  await vscode.commands.executeCommand("setContext", "ragon.approvalDirtyBlocked", keys.dirtyBlocked);
+  await vscode.commands.executeCommand("setContext", "ragon.diffActive", keys.diffActive);
+}
+
+/** One surface's diff manager and approval coordinator, as the router holds them. */
+export interface SurfaceDiffApprovals {
+  diff: DiffManager;
+  approvals: ApprovalCoordinator;
+  dispose(): void;
+}
+
+type RoutedProviderKey = "proposedProvider" | "beforeProvider";
+
+/** One content provider per scheme that asks every surface's provider; tokens are per-surface secrets. */
+class RoutedContentProvider implements vscode.TextDocumentContentProvider {
+  private readonly didChange = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this.didChange.event;
+
+  constructor(
+    private readonly key: RoutedProviderKey,
+    private readonly surfaces: () => Iterable<SurfaceDiffApprovals>,
+  ) {}
+
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    for (const surface of this.surfaces()) {
+      try {
+        return surface.diff[this.key].provideTextDocumentContent(uri);
+      } catch {
+        // Not this surface's document: try the next one.
+      }
+    }
+    throw new Error("unregistered Ragon virtual document");
+  }
+
+  fire(uri: vscode.Uri): void {
+    this.didChange.fire(uri);
+  }
+
+  dispose(): void {
+    this.didChange.dispose();
   }
 }
 
 /**
- * Modular registration entry point for `extension.ts` (row I12): registers virtual document
- * providers (`ragon-proposed:`, `ragon-before:`), diff title-bar Accept/Decline commands,
- * `"Review changes"`, `"Undo turn's changes"` (N4), and dirty-buffer listeners.
+ * Every webview surface owns its own `DiffManager` and `ApprovalCoordinator`; the virtual-document
+ * providers and the commands are registered once and routed to the surface that issued the URI.
+ * An ambiguous or unknown target fails closed.
+ */
+export class DiffApprovalRouter {
+  private readonly surfaces = new Set<SurfaceDiffApprovals>();
+  private readonly keys = new Map<SurfaceDiffApprovals, ApprovalContextKeys>();
+  private readonly proposed = new RoutedContentProvider("proposedProvider", () => this.surfaces);
+  private readonly before = new RoutedContentProvider("beforeProvider", () => this.surfaces);
+
+  constructor(private readonly diffOptions: DiffManagerOptions = {}) {}
+
+  get size(): number {
+    return this.surfaces.size;
+  }
+
+  /** Creates one surface's pair and starts routing to it. */
+  create(host: ApprovalHost): SurfaceDiffApprovals {
+    const diff = new DiffManager({
+      ...this.diffOptions,
+      onFallbackToDiffText: (info) => {
+        this.diffOptions.onFallbackToDiffText?.(info);
+        host.notifyPanel?.({ type: "diff/fallback", ...info });
+      },
+    });
+    const subs = [
+      diff.proposedProvider.onDidChange((uri) => this.proposed.fire(uri)),
+      diff.beforeProvider.onDidChange((uri) => this.before.fire(uri)),
+    ];
+    // eslint-disable-next-line prefer-const
+    let entry: SurfaceDiffApprovals;
+    const approvals = new ApprovalCoordinator(host, diff, (keys) => this.publish(entry, keys));
+    entry = {
+      diff,
+      approvals,
+      dispose: () => {
+        if (!this.surfaces.delete(entry)) return;
+        for (const sub of subs) sub.dispose();
+        approvals.dispose();
+        diff.dispose();
+        this.keys.delete(entry);
+        void this.republish();
+      },
+    };
+    this.surfaces.add(entry);
+    return entry;
+  }
+
+  private async publish(entry: SurfaceDiffApprovals, keys: ApprovalContextKeys): Promise<void> {
+    if (!this.surfaces.has(entry)) return;
+    this.keys.set(entry, keys);
+    await this.republish();
+  }
+
+  private async republish(): Promise<void> {
+    const all = [...this.keys.values()];
+    await setApprovalContextKeys({
+      pending: all.some((k) => k.pending),
+      dirtyBlocked: all.some((k) => k.dirtyBlocked),
+      diffActive: all.some((k) => k.diffActive),
+    });
+  }
+
+  /** The one surface whose coordinator owns the Accept/Decline target, or null (none or ambiguous). */
+  private ownerOf(uri?: vscode.Uri): SurfaceDiffApprovals | null {
+    const owners = [...this.surfaces].filter((s) => s.approvals.ownsDiffTarget(uri));
+    if (owners.length === 1) return owners[0];
+    if (owners.length === 0 && uri !== undefined) {
+      const issuers = [...this.surfaces].filter((s) => s.approvals.issuedProposal(uri));
+      if (issuers.length === 1) return issuers[0];
+    }
+    // With a single surface there is nobody to confuse it with: its own reason (alreadyResolved…) is the answer.
+    return this.surfaces.size === 1 ? [...this.surfaces][0] : null;
+  }
+
+  /** The surface `Review changes` and `Undo` act on: the sole one, or the sole one with an active thread. */
+  private focused(threadId?: string): SurfaceDiffApprovals | null {
+    if (this.surfaces.size === 1) return [...this.surfaces][0];
+    const candidates = [...this.surfaces].filter((s) =>
+      threadId !== undefined ? s.approvals.activeThread() === threadId : s.approvals.activeThread() !== null,
+    );
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+
+  async accept(uri?: vscode.Uri): Promise<AnswerApprovalResult> {
+    const owner = this.ownerOf(uri);
+    return owner ? owner.approvals.acceptFromDiff(uri) : { won: false, reason: "ambiguousApproval" };
+  }
+
+  async decline(uri?: vscode.Uri): Promise<AnswerApprovalResult> {
+    const owner = this.ownerOf(uri);
+    return owner ? owner.approvals.declineFromDiff(uri) : { won: false, reason: "ambiguousApproval" };
+  }
+
+  async reviewChanges(threadId?: string): Promise<unknown> {
+    const target = this.focused(threadId);
+    if (!target) {
+      await vscode.window.showWarningMessage(STRINGS.noActiveThread);
+      return null;
+    }
+    return target.approvals.reviewChanges(threadId);
+  }
+
+  async undoTurnChanges(threadId?: string, turnId?: string): Promise<UndoTurnResult | null> {
+    const target = this.focused(threadId);
+    if (!target) {
+      await vscode.window.showWarningMessage(STRINGS.noActiveThread);
+      return null;
+    }
+    return target.approvals.undoTurnChanges(threadId, turnId);
+  }
+
+  private async documentStateChanged(savedFsPath?: string): Promise<void> {
+    await Promise.all([...this.surfaces].map((s) => s.approvals.handleDocumentStateChanged(savedFsPath)));
+  }
+
+  /** Registers the shared providers, commands and document listeners once. */
+  register(context: Pick<vscode.ExtensionContext, "subscriptions">): void {
+    context.subscriptions.push(
+      vscode.workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, this.proposed),
+      vscode.workspace.registerTextDocumentContentProvider(BEFORE_SCHEME, this.before),
+      vscode.commands.registerCommand(ACCEPT_DIFF_COMMAND, (uri?: vscode.Uri) => this.accept(uri)),
+      vscode.commands.registerCommand(DECLINE_DIFF_COMMAND, (uri?: vscode.Uri) => this.decline(uri)),
+      vscode.commands.registerCommand(REVIEW_CHANGES_COMMAND, (threadId?: string) => this.reviewChanges(threadId)),
+      vscode.commands.registerCommand(UNDO_TURN_COMMAND, (threadId?: string, turnId?: string) =>
+        this.undoTurnChanges(threadId, turnId),
+      ),
+      vscode.workspace.onDidChangeTextDocument(() => {
+        void this.documentStateChanged();
+      }),
+      vscode.workspace.onDidSaveTextDocument((doc) => {
+        void this.documentStateChanged(doc.uri.scheme === "file" ? doc.uri.fsPath : undefined);
+      }),
+      vscode.workspace.onDidCloseTextDocument(() => {
+        void this.documentStateChanged();
+      }),
+      {
+        dispose: () => {
+          for (const surface of [...this.surfaces]) surface.dispose();
+          this.proposed.dispose();
+          this.before.dispose();
+        },
+      },
+    );
+  }
+}
+
+/**
+ * Single-surface registration (tests and simple hosts): one router with one surface. `extension.ts`
+ * builds a `DiffApprovalRouter` itself and gives every webview surface its own pair.
  */
 export function registerDiffAndApprovals(
   context: Pick<vscode.ExtensionContext, "subscriptions">,
   host: ApprovalHost,
   diffOptions: DiffManagerOptions = {},
 ): { diff: DiffManager; approvals: ApprovalCoordinator } {
-  const diff = new DiffManager({
-    ...diffOptions,
-    onFallbackToDiffText: (info) => {
-      diffOptions.onFallbackToDiffText?.(info);
-      host.notifyPanel?.({ type: "diff/fallback", ...info });
-    },
-  });
-  const approvals = new ApprovalCoordinator(host, diff);
-
-  context.subscriptions.push(
-    vscode.workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, diff.proposedProvider),
-    vscode.workspace.registerTextDocumentContentProvider(BEFORE_SCHEME, diff.beforeProvider),
-    vscode.commands.registerCommand(ACCEPT_DIFF_COMMAND, (uri?: vscode.Uri) => approvals.acceptFromDiff(uri)),
-    vscode.commands.registerCommand(DECLINE_DIFF_COMMAND, (uri?: vscode.Uri) => approvals.declineFromDiff(uri)),
-    vscode.commands.registerCommand(REVIEW_CHANGES_COMMAND, (threadId?: string) => approvals.reviewChanges(threadId)),
-    vscode.commands.registerCommand(
-      UNDO_TURN_COMMAND,
-      (threadId?: string, turnId?: string) => approvals.undoTurnChanges(threadId, turnId),
-    ),
-    vscode.workspace.onDidChangeTextDocument(() => {
-      void approvals.handleDocumentStateChanged();
-    }),
-    vscode.workspace.onDidSaveTextDocument((doc) => {
-      void approvals.handleDocumentStateChanged(doc.uri.scheme === "file" ? doc.uri.fsPath : undefined);
-    }),
-    vscode.workspace.onDidCloseTextDocument(() => {
-      void approvals.handleDocumentStateChanged();
-    }),
-    {
-      dispose() {
-        approvals.dispose();
-        diff.dispose();
-      },
-    },
-  );
-
+  const router = new DiffApprovalRouter(diffOptions);
+  const { diff, approvals } = router.create(host);
+  router.register(context);
   return { diff, approvals };
 }

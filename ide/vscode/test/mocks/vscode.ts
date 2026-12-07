@@ -193,6 +193,13 @@ export interface FakeTabGroup {
   activeTab?: FakeTab;
 }
 
+/** The slice of a text editor the context collector reads. */
+export interface FakeEditor {
+  document: { uri: Uri; getText(range?: unknown): string };
+  selection: Range;
+  selections: Range[];
+}
+
 export interface FakeTextDocument {
   uri: Uri;
   isDirty: boolean;
@@ -203,8 +210,33 @@ export class FakeWebview {
   options: unknown = undefined;
   html = "";
   cspSource = "vscode-resource:";
+  readonly posted: unknown[] = [];
+  private readonly listeners = new Set<(message: unknown) => unknown>();
+
   asWebviewUri(uri: Uri): Uri {
     return new Uri(`vscode-resource:${uri.path}`);
+  }
+
+  postMessage(message: unknown): Promise<boolean> {
+    this.posted.push(message);
+    return Promise.resolve(true);
+  }
+
+  onDidReceiveMessage(listener: (message: unknown) => unknown): { dispose(): void } {
+    this.listeners.add(listener);
+    return {
+      dispose: () => {
+        this.listeners.delete(listener);
+      },
+    };
+  }
+
+  receive(message: unknown): void {
+    for (const listener of [...this.listeners]) listener(message);
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size;
   }
 }
 
@@ -214,10 +246,22 @@ const didChangeDocEmitter = new EventEmitter<{ document: FakeTextDocument }>();
 const didSaveDocEmitter = new EventEmitter<FakeTextDocument>();
 const didCloseDocEmitter = new EventEmitter<FakeTextDocument>();
 
+export interface MockPanel {
+  viewType: string;
+  title: string;
+  column: unknown;
+  options: unknown;
+  webview: FakeWebview;
+  onDidDispose(listener: () => unknown): { dispose(): void };
+  dispose(): void;
+}
+
 export const registered = {
+  language: "en",
+  configuration: new Map<string, unknown>(),
   views: [] as { id: string; provider: unknown; options: unknown }[],
   commands: new Map<string, (...args: unknown[]) => unknown>(),
-  panels: [] as { viewType: string; title: string; column: unknown; options: unknown; webview: FakeWebview }[],
+  panels: [] as MockPanel[],
   contentProviders: new Map<string, { provideTextDocumentContent(uri: Uri): unknown; onDidChange?: unknown }>(),
   executedCommands: [] as { command: string; args: unknown[] }[],
   contextKeys: new Map<string, unknown>(),
@@ -229,14 +273,33 @@ export const registered = {
   workspaceFolders: undefined as { uri: Uri; name?: string; index?: number }[] | undefined,
   textDocuments: [] as FakeTextDocument[],
   tabGroups: [] as FakeTabGroup[],
+  activeEditor: undefined as FakeEditor | undefined,
+};
+
+export const env = {
+  get language(): string {
+    return registered.language;
+  },
 };
 
 export const workspace = {
+  asRelativePath(uri: Uri): string {
+    const folder = registered.workspaceFolders?.find((f) => uri.fsPath.startsWith(f.uri.fsPath + "/"));
+    return folder ? uri.fsPath.slice(folder.uri.fsPath.length + 1) : uri.fsPath;
+  },
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },
   get textDocuments() {
     return registered.textDocuments;
+  },
+  getConfiguration(section?: string) {
+    return {
+      get<T>(key: string): T | undefined {
+        const fullKey = section ? `${section}.${key}` : key;
+        return registered.configuration.get(fullKey) as T | undefined;
+      },
+    };
   },
   registerTextDocumentContentProvider(
     scheme: string,
@@ -263,13 +326,62 @@ export const workspace = {
   onDidCloseTextDocument: didCloseDocEmitter.event,
 };
 
+
+export class FakeWebviewView {
+  readonly webview = new FakeWebview();
+  private readonly disposeListeners = new Set<() => unknown>();
+
+  onDidDispose(listener: () => unknown): { dispose(): void } {
+    this.disposeListeners.add(listener);
+    return {
+      dispose: () => {
+        this.disposeListeners.delete(listener);
+      },
+    };
+  }
+
+  dispose(): void {
+    for (const listener of [...this.disposeListeners]) listener();
+  }
+}
+
+export const languages = {
+  getDiagnostics(): readonly unknown[] {
+    return [];
+  },
+};
+
 export const window = {
+  get activeTextEditor(): FakeEditor | undefined {
+    return registered.activeEditor;
+  },
+  get visibleTextEditors(): readonly FakeEditor[] {
+    return registered.activeEditor ? [registered.activeEditor] : [];
+  },
   registerWebviewViewProvider(id: string, provider: unknown, options: unknown): Disposable {
     registered.views.push({ id, provider, options });
     return { dispose() {} };
   },
   createWebviewPanel(viewType: string, title: string, column: unknown, options: unknown) {
-    const panel = { viewType, title, column, options, webview: new FakeWebview() };
+    const disposeListeners = new Set<() => unknown>();
+    const panel = {
+      viewType,
+      title,
+      column,
+      options,
+      webview: new FakeWebview(),
+      onDidDispose(listener: () => unknown): { dispose(): void } {
+        disposeListeners.add(listener);
+        return {
+          dispose() {
+            disposeListeners.delete(listener);
+          },
+        };
+      },
+      dispose() {
+        for (const listener of [...disposeListeners]) listener();
+      },
+    };
     registered.panels.push(panel);
     return panel;
   },
@@ -372,9 +484,14 @@ export function reset(): void {
   registered.warningResponder = undefined;
   registered.applyEditHandler = undefined;
   registered.workspaceFolders = undefined;
+  registered.language = "en";
+  registered.configuration.clear();
   registered.textDocuments.length = 0;
+  registered.activeEditor = undefined;
   registered.tabGroups.length = 0;
   didChangeDocEmitter.dispose();
   didSaveDocEmitter.dispose();
   didCloseDocEmitter.dispose();
 }
+
+export const ExtensionMode = { Production: 1, Development: 2, Test: 3 } as const;

@@ -1180,6 +1180,14 @@ export class DiffManager {
     return tabsToClose.length;
   }
 
+  /** Forgets every recorded item, turn and thread folder (child exit, restart, binary switch). */
+  clearState(): void {
+    this.items.clear();
+    this.turnItemIds.clear();
+    this.threadCwds.clear();
+    this.proposedBySlot.clear();
+  }
+
   /** Closes all tracked `ragon-proposed:` approval diff tabs and invalidates active proposal bindings on `reset()`. */
   async closeAllApprovalDiffTabs(): Promise<number> {
     const matchesAnyProposal = (uri: unknown): boolean => {
