@@ -36,6 +36,9 @@ pub(super) fn in_child(name: &str) -> bool {
         // A box proof's input (an ignored test run by hand): the FAT32 folder of
         // auth_commands' a_secret_file_is_refused_on_a_volume_without_permissions.
         "RAGON_TEST_NO_ACL_DIR",
+        // Set only by a coverage run (cargo llvm-cov): the child does the test's work, so without
+        // it the run records none of the launcher's coverage.
+        "LLVM_PROFILE_FILE",
     ] {
         if let Some(value) = env::var_os(key) {
             child.env(key, value);
