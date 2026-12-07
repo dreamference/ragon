@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
 import {
-  activeTrigger, applyCompletion, effortChoices, effortWord, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
+  BROWSER_MENTION, activeTrigger, applyCompletion, browserChipText, browserCompletion, browserMentioned, type BrowserUse, effortChoices, effortWord, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
 } from "./composer";
 import { Icon } from "./icons";
@@ -55,6 +55,8 @@ export interface ComposerProps {
   followUp: "steer" | "queue";
   /** The folder `@` searches and paths are made relative to; null hides `@`. */
   root: string | null;
+  /** Work only: `@Browser` is offered and named under the message; null in Ask (BROWSER_USE §10.3). */
+  browser?: BrowserUse | null;
   context: CommandContext;
   history: PromptHistory;
   threadTexts: string[];
@@ -109,7 +111,7 @@ export function Composer(props: ComposerProps) {
   /** The queued message being edited, and its words so far. */
   const [editingQueued, setEditingQueued] = useState<{ id: string; text: string } | null>(null);
   const lastEscape = useRef(0);
-  const { draft, setDraft, root, context, skills, searchFiles } = props;
+  const { draft, setDraft, root, browser, context, skills, searchFiles } = props;
 
   // The menu follows the word at the caret.
   useEffect(() => {
@@ -133,14 +135,20 @@ export function Composer(props: ComposerProps) {
       setEntries(matchSkills(skills, trigger.query).slice(0, 12).map((skill) => ({
         key: skill.path, label: `$${skill.name}`, detail: skill.shortDescription || skill.description, insert: `$${skill.name}`,
       })));
-    } else if (root) {
+    } else if (root || browser) {
+      // `@Browser` comes first, and without a folder it is the only `@` entry.
+      const browserEntries: MenuEntry[] = browser && browserCompletion(trigger.query)
+        ? [{ key: "browser", label: BROWSER_MENTION, detail: "Let Ragon work in a browser window for this chat", insert: BROWSER_MENTION }]
+        : [];
+      setEntries(browserEntries);
+      if (!root) return;
       const timer = setTimeout(() => {
         searchFiles(trigger.query).then((files) => {
           if (!current) return;
-          setEntries(files.slice(0, 12).map((file) => ({
+          setEntries([...browserEntries, ...files.slice(0, 12).map((file) => ({
             key: `${file.root}/${file.path}`, label: file.file_name, detail: file.path, insert: `@${mentionPath(root, `${file.root}/${file.path}`)}`,
-          })));
-        }).catch(() => current && setEntries([]));
+          }))]);
+        }).catch(() => current && setEntries(browserEntries));
       }, 120);
       return () => {
         current = false;
@@ -151,13 +159,13 @@ export function Composer(props: ComposerProps) {
     return () => {
       current = false;
     };
-  }, [trigger, context, skills, root, searchFiles]);
+  }, [trigger, context, skills, root, browser, searchFiles]);
 
   useEffect(() => setHighlight(0), [entries.length]);
 
   const follow = (value: string, caret: number) => {
     const found = activeTrigger(value, caret);
-    setTrigger(found && (found.kind !== "@" || root) ? found : null);
+    setTrigger(found && (found.kind !== "@" || root || browser) ? found : null);
   };
 
   const choose = (entry: MenuEntry) => {
@@ -323,6 +331,12 @@ export function Composer(props: ComposerProps) {
                 <button className="icon" aria-label={`Remove ${item.name}`} onClick={() => props.onRemoveAttachment(item.id)}><Icon name="x" size={14} /></button>
               </span>
             ))}
+          </div>
+        ) : null}
+        {browser && browserMentioned(draft) ? (
+          <div className={`browser-chip ${browser}`} role="status">
+            <Icon name="globe" size={14} />
+            <span>{browserChipText(browser)}</span>
           </div>
         ) : null}
         <textarea ref={text} value={draft} rows={3} onPaste={props.onPaste} aria-label="Message"

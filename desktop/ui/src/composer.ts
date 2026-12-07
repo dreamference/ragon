@@ -52,6 +52,29 @@ export function mentionPath(root: string, path: string): string {
   return /\s/.test(relative) ? `"${relative}"` : relative;
 }
 
+/** The mention that turns browser use on for a chat (BROWSER_USE §4.5, §10.3). Work only. */
+export const BROWSER_MENTION = "@Browser";
+
+/** Whether the typed word after `@` is the start of "Browser", so the menu offers it. */
+export function browserCompletion(query: string): boolean {
+  return "browser".startsWith(query.toLowerCase());
+}
+
+/** Whether the message names the browser with `@Browser`, as a word of its own. */
+export function browserMentioned(text: string): boolean {
+  return /(^|\s)@browser(?![\w-])/i.test(text);
+}
+
+/** What Work knows of browser use for the window: on (the agent has the tools) or off. Ask never has it. */
+export type BrowserUse = "on" | "off";
+
+/** The line under a message that names the browser: what the mention does here, in plain words. */
+export function browserChipText(state: BrowserUse): string {
+  return state === "on"
+    ? "Browser use is on for this chat: Ragon can work in a browser window of its own."
+    : "Browser use is switched off here (in Settings, or by your administrator), so @Browser cannot turn it on.";
+}
+
 /** What the view a command runs in must offer. */
 export type Needs = "thread" | "work" | "none";
 

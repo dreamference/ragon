@@ -119,6 +119,8 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
+import { BrowserFirstRunCard } from "./BrowserFirstRun";
+import { decodeFirstRun, firstRunPath, firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { gettingStartedSteps, GettingStarted, showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
@@ -957,6 +959,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [search, view, askRoot, state.server, client, notice]);
 
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
+  // Browser use in this window: the launcher's first-run note exists only while it is on (BU28).
+  // undefined: not read yet; null: off.
+  const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null | undefined>(undefined);
+  useEffect(() => {
+    if (HOST === "web" || state.server !== "ready" || !askRoot) return;
+    let current = true;
+    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
+    client.request("fs/readFile", { path: firstRunPath(codexHome) })
+      .then((answer) => current && setBrowserNote(parseFirstRun(decodeFirstRun(answer.dataBase64))), () => current && setBrowserNote(null));
+    return () => {
+      current = false;
+    };
+  }, [state.server, askRoot, client]);
+  const browserCard = browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd.trim() || null)) : (selected?.thread.cwd ?? null);
   // The tabs beside the thread are one list; each view shows its own part of it: Ask the files of the
   // question in front (DESKTOP_PARITY_CLAUDE §4.1), Work everything else.
@@ -3644,6 +3660,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               else document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
             }} />
         ) : null}
+        {view === "work" && browserCard ? (
+          <BrowserFirstRunCard note={browserCard} onDismiss={() => updatePrefs({ browserFirstRunSeen: withSeen(prefs.browserFirstRunSeen, browserCard.key) })} />
+        ) : null}
         {canCompose && !selected ? (
           <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
             onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes}
@@ -3678,6 +3697,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
+            browser={view === "work" && HOST !== "web" && browserNote !== undefined ? (browserNote ? "on" : "off") : null}
             context={{ view, hasThread: selected !== null }}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}

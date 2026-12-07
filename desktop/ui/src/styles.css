@@ -1666,3 +1666,10 @@ div.item.tool.browser-card { display: flex; flex-direction: column; align-items:
 .browser-approval-fields { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .browser-safe-default { font-weight: 600; border-color: var(--line-strong); }
 
+
+/* Browser use in Work: the @Browser note under the message and the first-run card (BU28). */
+.browser-chip { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; color: var(--muted, #6b7280); }
+.browser-chip.off { color: var(--warning, #b45309); }
+.browser-first-run { margin: 8px 16px; padding: 10px 14px; border: 1px solid var(--border, #d1d5db); border-radius: 10px; background: var(--surface, transparent); font-size: 13px; }
+.browser-first-run header { display: flex; align-items: center; gap: 8px; }
+.browser-first-run ul { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
