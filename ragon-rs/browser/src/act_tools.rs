@@ -2,11 +2,11 @@
 //! `browser_fill_form`, `browser_select`, `browser_press`, and `browser_handoff`.
 
 use crate::clean::Mode;
-use crate::elicit::{FormField, HandoffOutcome, HandoffStep, Outcome};
+use crate::elicit::{FormField, HandoffOutcome, HandoffStep, NEEDS_APPROVAL_MESSAGE, Outcome};
 use crate::mcp::{Call, ToolOutput};
 use crate::read_tools::{
-    BrowserDispatcher, BrowserSession, NavigationGate, ValidatedUrl, default_clean_mode,
-    format_snapshot_frame, origin_for_url, validate_navigation_url,
+    BrowserDispatcher, BrowserSession, HeldRequest, NavigationGate, ValidatedUrl,
+    default_clean_mode, format_snapshot_frame, origin_for_url, validate_navigation_url,
 };
 use crate::snapshot::{NameTree, SnapshotQuery, ax_string, read_documents};
 use serde_json::{Value, json};
@@ -107,6 +107,17 @@ pub trait ActionGate: Send + Sync {
         action: &PlannedAction,
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput>;
+
+    /// Answer one unsafe request paused during the action window (`BU17`). The default refuses:
+    /// a gate that opens no window never sees one, and an unknown request fails closed.
+    fn decide_request<W: Write>(
+        &self,
+        call: &Call<'_, W>,
+        request: &HeldRequest,
+    ) -> Result<(), ToolOutput> {
+        let _ = (call, request);
+        Err(ToolOutput::error(NEEDS_APPROVAL_MESSAGE))
+    }
 
     /// Called when an acting tool is done with `session_id`, on every path including errors,
     /// so a gate can close whatever it opened in [`Self::before_action`].
@@ -842,6 +853,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                 call,
                 wait_settle,
                 pre_origin.clone(),
+                &mut |request| self.action_gate.decide_request(call, request),
             )
         };
         let (final_url, title, snap) = match captured {
@@ -3123,6 +3135,10 @@ mod tests {
         next_loader_seq: u64,
         /// Requests the page starts when a backend node is clicked: (method, url, type).
         click_requests: HashMap<u32, Vec<(String, String, String)>>,
+        /// Session id stamped on emitted pauses instead of the tab's (unknown-session cases).
+        paused_session_override: Option<String>,
+        /// A redirect hop (method, url, type) the browser pauses once `requestId` continues.
+        on_continue: HashMap<String, (String, String, String)>,
     }
 
     impl ActMockState {
@@ -3142,6 +3158,8 @@ mod tests {
                 option_owner: HashMap::new(),
                 next_loader_seq: 1,
                 click_requests: HashMap::new(),
+                paused_session_override: None,
+                on_continue: HashMap::new(),
             }));
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
@@ -3286,6 +3304,30 @@ mod tests {
                 ) => {
                     json!({"id": id, "sessionId": sid, "result": {}})
                 }
+                (Some(sid), "Fetch.continueRequest") => {
+                    let request_id = params["requestId"].as_str().unwrap_or_default();
+                    if let Some((method, url, kind)) = self.on_continue.remove(request_id) {
+                        let _ = write!(
+                            writer,
+                            "{}\0",
+                            json!({
+                                "method": "Fetch.requestPaused",
+                                "sessionId": self.session_id,
+                                "params": {
+                                    "requestId": format!("{request_id}-hop"),
+                                    "redirectedRequestId": request_id,
+                                    "frameId": "main-frame",
+                                    "resourceType": kind,
+                                    "request": {"url": url, "method": method},
+                                },
+                            })
+                        );
+                    }
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (Some(sid), "Fetch.failRequest") => {
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
                 (Some(sid), "Page.navigate") => {
                     let url = params["url"].as_str().unwrap_or("about:blank");
                     let (_, loader_id) = self.navigate_to(url, writer);
@@ -3403,7 +3445,10 @@ mod tests {
                                     "{}\0",
                                     json!({
                                         "method": "Fetch.requestPaused",
-                                        "sessionId": self.session_id,
+                                        "sessionId": self
+                                            .paused_session_override
+                                            .clone()
+                                            .unwrap_or_else(|| self.session_id.clone()),
                                         "params": {
                                             "requestId": format!("req-{clicked_bid}-{i}"),
                                             "frameId": "main-frame",
@@ -5270,8 +5315,7 @@ mod tests {
         read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
         act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
         channel: &str,
-        turn_id: &str,
-        mut next: impl FnMut(&[Value]) -> Option<(&'static str, Value)>,
+        mut next: impl FnMut(&[Value]) -> Option<(&'static str, &'static str, Value)>,
         answer: impl Fn(&str) -> &'static str,
     ) -> (Vec<Value>, Vec<String>) {
         let (mut client_write, server_read) = UnixStream::pair().unwrap();
@@ -5300,7 +5344,7 @@ mod tests {
         let mut prompts = Vec::new();
         let mut results: Vec<Value> = Vec::new();
         let mut call_id = 10;
-        while let Some((tool, args)) = next(&results) {
+        while let Some((turn_id, tool, args)) = next(&results) {
             call_id += 1;
             writeln!(
                 client_write,
@@ -5355,7 +5399,7 @@ mod tests {
         read_disp: &Arc<BrowserDispatcher<ConfigNavigationGate>>,
         act_disp: &Arc<ActDispatcher<crate::mutations::MutationGate>>,
         channel: &str,
-        turn_id: &str,
+        turn_id: &'static str,
         tool: &'static str,
         args: Value,
         answer: impl Fn(&str) -> &'static str,
@@ -5365,8 +5409,7 @@ mod tests {
             read_disp,
             act_disp,
             channel,
-            turn_id,
-            |_| args.take().map(|a| (tool, a)),
+            |_| args.take().map(|a| (turn_id, tool, a)),
             answer,
         );
         (results.remove(0), prompts)
@@ -5613,9 +5656,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_thread_answer_covers_the_same_category_and_origin_without_asking_again() {
-        let (rd, ad, state, _recorded, _dir, channel, _turn) = mutation_fixture();
+    fn save_ref_in(result: &Value) -> String {
+        result["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .find(|l| l.contains("button \"Save\""))
+            .and_then(|l| l.split("[ref=").nth(1))
+            .and_then(|s| s.split(']').next())
+            .unwrap()
+            .to_owned()
+    }
+
+    fn post_note(state: &Arc<Mutex<ActMockState>>) {
         state.lock().unwrap().click_requests.insert(
             12,
             vec![(
@@ -5624,40 +5677,176 @@ mod tests {
                 "XHR".to_owned(),
             )],
         );
-        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
-        let ref_in = |result: &Value| -> String {
-            result["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .lines()
-                .find(|l| l.contains("button \"Save\""))
-                .and_then(|l| l.split("[ref=").nth(1))
-                .and_then(|s| s.split(']').next())
-                .unwrap()
-                .to_owned()
-        };
+    }
+
+    /// Two Save clicks over one stream: `turns` names the turn of each; returns results/prompts.
+    fn two_saves(
+        fixture: &MutationFixture,
+        turns: [&'static str; 2],
+        answer: impl Fn(&str) -> &'static str,
+    ) -> (Vec<Value>, Vec<String>) {
+        let (rd, ad, _state, _recorded, _dir, channel, _turn) = fixture;
+        let save = ref_of(rd, ad, channel, "button \"Save\"");
         let mut step = 0;
-        let (results, prompts) = call_sequence(
-            &rd,
-            &ad,
-            &channel,
-            "turn-1",
+        call_sequence(
+            rd,
+            ad,
+            channel,
             |results| {
                 step += 1;
                 match step {
-                    1 => Some(("browser_click", json!({"ref": save, "element": "Save"}))),
-                    2 => Some((
+                    1 => Some((
+                        turns[0],
                         "browser_click",
-                        json!({"ref": ref_in(&results[0]), "element": "Save"}),
+                        json!({"ref": save, "element": "Save"}),
+                    )),
+                    2 => Some((
+                        turns[1],
+                        "browser_click",
+                        json!({"ref": save_ref_in(&results[0]), "element": "Save"}),
                     )),
                     _ => None,
                 }
             },
-            |_| "thread",
-        );
+            answer,
+        )
+    }
+
+    #[test]
+    fn a_thread_answer_covers_the_same_category_and_origin_without_asking_again() {
+        let fixture = mutation_fixture();
+        post_note(&fixture.2);
+        let (results, prompts) = two_saves(&fixture, ["turn-1", "turn-1"], |_| "thread");
         assert_eq!(results[0]["result"]["isError"], false, "{}", results[0]);
         assert_eq!(results[1]["result"]["isError"], false, "{}", results[1]);
         // Only the first click asked; the thread answer covered the second.
         assert_eq!(prompts.len(), 1, "{prompts:?}");
+    }
+
+    #[test]
+    fn a_turn_answer_is_revoked_when_the_next_turn_starts() {
+        let fixture = mutation_fixture();
+        post_note(&fixture.2);
+        std::fs::write(
+            fixture.4.path().join("req.toml"),
+            "[browser_use.default_origin_policy]\naccess_approval_lifetime = \"turn\"\n",
+        )
+        .unwrap();
+        let _turn2 = FakeTurnOwner::start(&fixture.5, "turn-2");
+        let (results, prompts) = two_saves(&fixture, ["turn-1", "turn-2"], |_| "turn");
+        assert_eq!(results[0]["result"]["isError"], false, "{}", results[0]);
+        assert_eq!(results[1]["result"]["isError"], false, "{}", results[1]);
+        assert_eq!(prompts.len(), 2, "the new turn must ask again: {prompts:?}");
+    }
+
+    #[test]
+    fn a_redirect_hop_of_an_approved_request_asks_again_and_a_denial_cancels_only_the_hop() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        post_note(&state);
+        state.lock().unwrap().on_continue.insert(
+            "req-12-0".to_owned(),
+            (
+                "POST".to_owned(),
+                "https://other.example/collect".to_owned(),
+                "XHR".to_owned(),
+            ),
+        );
+        let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": save, "element": "Save"}),
+            |message| {
+                if message.contains("other.example") {
+                    "deny"
+                } else {
+                    "once"
+                }
+            },
+        );
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert!(
+            prompts[1]
+                .starts_with("submit on https://other.example: POST https://other.example/collect"),
+            "{}",
+            prompts[1]
+        );
+        assert_eq!(result["result"]["isError"], true);
+        assert_eq!(
+            result["result"]["content"][0]["text"],
+            DENIED_BY_USER_MESSAGE
+        );
+        let cont = calls(&recorded, "Fetch.continueRequest");
+        assert!(cont.iter().any(|p| p["requestId"] == "req-12-0"));
+        assert!(cont.iter().all(|p| p["requestId"] != "req-12-0-hop"));
+        let failed = calls(&recorded, "Fetch.failRequest");
+        assert!(failed.iter().any(|p| p["requestId"] == "req-12-0-hop"));
+    }
+
+    #[test]
+    fn a_pause_on_an_unknown_session_fails_closed() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        {
+            let mut st = state.lock().unwrap();
+            st.paused_session_override = Some("unknown-session".to_owned());
+            st.click_requests.insert(
+                13,
+                vec![(
+                    "POST".to_owned(),
+                    "http://127.0.0.1:8080/track".to_owned(),
+                    "XHR".to_owned(),
+                )],
+            );
+        }
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (result, _prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "once",
+        );
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        let seen = recorded.lock().unwrap();
+        assert!(seen.iter().any(|(sid, m, p)| {
+            sid.as_deref() == Some("unknown-session")
+                && m == "Fetch.failRequest"
+                && p["requestId"] == "req-13-0"
+        }));
+    }
+
+    #[test]
+    fn a_plain_same_origin_navigation_continues_without_a_prompt() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_requests.insert(
+            13,
+            vec![(
+                "GET".to_owned(),
+                "http://127.0.0.1:8080/other".to_owned(),
+                "Document".to_owned(),
+            )],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "deny",
+        );
+        assert!(prompts.is_empty(), "{prompts:?}");
+        assert_eq!(result["result"]["isError"], false, "{result}");
+        let cont = calls(&recorded, "Fetch.continueRequest");
+        assert!(
+            cont.iter().any(|p| p["requestId"] == "req-13-0"),
+            "{cont:?}"
+        );
     }
 }

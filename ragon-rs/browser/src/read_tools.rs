@@ -392,6 +392,18 @@ pub const ACTION_WINDOW: Duration = Duration::from_secs(3);
 /// How long a quiet action window waits before it closes early.
 pub const ACTION_WINDOW_QUIET: Duration = Duration::from_millis(300);
 const MAX_HELD_REQUESTS: usize = 64;
+const MAX_SETTLE_ROUNDS: usize = 8;
+
+/// Why [`BrowserSession::pump_request_window`] returned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PumpEnd {
+    /// A request waits for the mutation gate.
+    Held,
+    /// The page went quiet.
+    Quiet,
+    /// The window's time ran out.
+    Max,
+}
 
 /// A request paused before it left the browser, waiting for the submit/purchase/send/delete/grant
 /// gate or the navigation gate (`BU17`, §7.1).
@@ -454,6 +466,8 @@ pub struct BrowserSession {
     command_timeout: Duration,
     /// Session of the open action window, if any (`BU17`, §7.1).
     window: Option<String>,
+    /// Set while held requests are being resolved, so they are not held again.
+    resolving: bool,
     /// Requests held paused inside the action window until the gates answer.
     held: Vec<HeldRequest>,
 }
@@ -479,6 +493,7 @@ impl BrowserSession {
             command_timeout: COMMAND_TIMEOUT,
             window: None,
             held: Vec::new(),
+            resolving: false,
         }
     }
 
@@ -496,6 +511,7 @@ impl BrowserSession {
             command_timeout: COMMAND_TIMEOUT,
             window: None,
             held: Vec::new(),
+            resolving: false,
         }
     }
 
@@ -725,7 +741,8 @@ impl BrowserSession {
             }
             return fail();
         }
-        if intercept.is_none() && windowed {
+        let unsafe_request = crate::triggers::is_mutating(method, raw_url);
+        if windowed && !self.resolving && (intercept.is_none() || unsafe_request) {
             if self.hold_request(event, resource_type) {
                 return None;
             }
@@ -886,37 +903,42 @@ impl BrowserSession {
         self.window.is_some()
     }
 
-    /// Read the pipe for the page's own requests after an action, up to `max`, closing early
-    /// after `quiet` with nothing loading. Unsafe requests are held; safe ones continue.
-    pub fn pump_request_window(&mut self, session_id: &str, max: Duration, quiet: Duration) {
+    /// Read the pipe for the page's own requests after an action, up to `max`. Unsafe requests
+    /// are held and safe ones continue; the call returns as soon as a request needs the
+    /// mutation gate, when the page has been quiet for `quiet` with nothing loading, or at `max`.
+    pub fn pump_request_window(
+        &mut self,
+        session_id: &str,
+        max: Duration,
+        quiet: Duration,
+    ) -> PumpEnd {
         let start = Instant::now();
         let mut last_activity = start;
-        let mut events = Vec::new();
         let mut no_intercept: Option<
             &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
         > = None;
         loop {
             let now = Instant::now();
             if now.duration_since(start) >= max {
-                break;
+                return PumpEnd::Max;
             }
             let loading = self
                 .tabs
                 .iter()
                 .find(|t| t.session_id == session_id)
                 .is_some_and(|t| t.document_loading);
-            if now.duration_since(last_activity) >= quiet && !loading && self.held.is_empty() {
-                break;
+            if now.duration_since(last_activity) >= quiet && !loading {
+                return PumpEnd::Quiet;
             }
             let slice_end = (now + Duration::from_millis(25)).min(start + max);
             let message = {
                 let Some(runtime) = self.runtime.as_mut() else {
-                    break;
+                    return PumpEnd::Quiet;
                 };
                 match runtime.devtools().receive(slice_end) {
                     Ok(msg) => msg,
                     Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
-                    Err(_) => break,
+                    Err(_) => return PumpEnd::Quiet,
                 }
             };
             last_activity = Instant::now();
@@ -937,12 +959,16 @@ impl BrowserSession {
                         );
                     }
                 }
+                if self
+                    .held
+                    .iter()
+                    .any(|h| h.is_mutating() && !h.mutation_approved)
+                {
+                    return PumpEnd::Held;
+                }
                 continue;
             }
-            events.push(message);
-        }
-        for event in events {
-            self.handle_event(event);
+            self.handle_event(message);
         }
     }
 
@@ -969,15 +995,30 @@ impl BrowserSession {
         }
     }
 
-    fn resolve_held_documents<G: NavigationGate, W: Write>(
+    /// Resolve every held request: an unsafe one asks `mutation` first (its refusal cancels the
+    /// request and is remembered in `denied`); navigations then go through the origin gate.
+    fn resolve_held<G: NavigationGate, W: Write>(
         &mut self,
         intercept: &mut NavigationIntercept<'_, '_, G, W>,
+        mutation: &mut dyn FnMut(&HeldRequest) -> Result<(), ToolOutput>,
+        denied: &mut Option<ToolOutput>,
     ) {
         let mut opt = Some(intercept);
-        for held in std::mem::take(&mut self.held) {
+        self.resolving = true;
+        for mut held in std::mem::take(&mut self.held) {
             if held.is_mutating() && !held.mutation_approved {
-                self.reply_paused(&held.session_id, &held.request_id, false);
-                continue;
+                match mutation(&held) {
+                    Ok(()) if held.is_document() => held.mutation_approved = true,
+                    Ok(()) => {
+                        self.reply_paused(&held.session_id, &held.request_id, true);
+                        continue;
+                    }
+                    Err(output) => {
+                        self.reply_paused(&held.session_id, &held.request_id, false);
+                        denied.get_or_insert(output);
+                        continue;
+                    }
+                }
             }
             if let Some((ev_sid, cmd_method, cmd_params)) =
                 self.decide_paused_request(&held.event, &mut opt)
@@ -993,16 +1034,19 @@ impl BrowserSession {
                 }
             }
         }
+        self.resolving = false;
     }
 
-    /// Settle after an acting tool, resolving every held navigation through `gate` (origin
-    /// policy, redirects), close the action window, and capture a fresh snapshot (`BU9`, `BU17`).
+    /// Settle after an acting tool: resolve every held request (unsafe ones through `mutation`,
+    /// navigations through `gate`'s origin policy and redirects), including the hops that
+    /// appear while settling; close the action window; capture a fresh snapshot (`BU9`, `BU17`).
     pub fn settle_after_action<G: NavigationGate, W: Write>(
         &mut self,
         gate: &G,
         call: &Call<'_, W>,
         wait_settle: bool,
         pre_origin: Option<String>,
+        mutation: &mut dyn FnMut(&HeldRequest) -> Result<(), ToolOutput>,
     ) -> Result<(String, String, Snapshot), ToolOutput> {
         let tab_index = self
             .active_tab
@@ -1021,18 +1065,25 @@ impl BrowserSession {
             initial_file_url: None,
             main_frame_denied: None,
         };
-        self.resolve_held_documents(&mut intercept);
-        if wait_settle {
-            self.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
-        } else {
-            let mut opt = Some(&mut intercept);
-            self.drain_pending_events_inner(&mut opt);
+        let mut denied: Option<ToolOutput> = None;
+        for _ in 0..MAX_SETTLE_ROUNDS {
+            self.resolve_held(&mut intercept, mutation, &mut denied);
+            if wait_settle {
+                self.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
+            } else {
+                let mut opt = Some(&mut intercept);
+                self.drain_pending_events_inner(&mut opt);
+            }
+            if self.held.is_empty() {
+                break;
+            }
         }
-        self.resolve_held_documents(&mut intercept);
+        self.resolve_held(&mut intercept, mutation, &mut denied);
         self.finish_request_window();
-        if let Some(denied) = intercept.main_frame_denied.take() {
+        let navigation_denied = intercept.main_frame_denied.take();
+        if let Some(output) = denied.or(navigation_denied) {
             self.reset_active_tab_to_blank();
-            return Err(denied);
+            return Err(output);
         }
         self.capture_tab_snapshot(tab_index, None)
             .map_err(|err| ToolOutput::error(err.to_string()))
@@ -5748,12 +5799,9 @@ mod tests {
             .unwrap();
         });
 
-        let send_open = |writer: &mut UnixStream,
-                         id: u64,
-                         turn_id: &str,
-                         thread_id: &str,
-                         url: &str| {
-            writeln!(
+        let send_open =
+            |writer: &mut UnixStream, id: u64, turn_id: &str, thread_id: &str, url: &str| {
+                writeln!(
                 writer,
                 "{}",
                 json!({
@@ -5771,8 +5819,8 @@ mod tests {
                 })
             )
             .unwrap();
-            writer.flush().unwrap();
-        };
+                writer.flush().unwrap();
+            };
 
         let read_msg = |reader: &mut BufReader<UnixStream>| -> Value {
             let mut line = String::new();

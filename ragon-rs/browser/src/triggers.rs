@@ -319,16 +319,32 @@ fn classify_target(target: &ActionTarget, submits: bool) -> Option<Category> {
 }
 
 /// Classify a planned acting tool call before any input event is dispatched (§7.1).
-pub fn classify_action(action: &PlannedAction) -> Option<Category> {
+///
+/// On a page that is itself an authorization endpoint (an `authorize` path or a `response_type`
+/// query, §7.1), any activating action is at least a grant.
+pub fn classify_action(action: &PlannedAction, page_url: &str) -> Option<Category> {
+    let found = classify_action_on_controls(action);
+    let activating = found.is_some()
+        || matches!(action, PlannedAction::Click { target, .. } if is_clickable(target));
+    if activating && is_grant_endpoint(page_url) {
+        return found.max(Some(Category::Grant));
+    }
+    found
+}
+
+fn is_clickable(target: &ActionTarget) -> bool {
+    matches!(
+        target.role.to_ascii_lowercase().as_str(),
+        "button" | "link" | "menuitem" | "checkbox" | "switch" | "tab" | ""
+    ) || target.tag.eq_ignore_ascii_case("button")
+        || target.tag.eq_ignore_ascii_case("a")
+        || is_submit_control(target)
+}
+
+fn classify_action_on_controls(action: &PlannedAction) -> Option<Category> {
     match action {
         PlannedAction::Click { target, .. } => {
-            let role = target.role.to_ascii_lowercase();
-            let clickable = matches!(
-                role.as_str(),
-                "button" | "link" | "menuitem" | "checkbox" | "switch" | "tab" | ""
-            ) || target.tag.eq_ignore_ascii_case("button")
-                || target.tag.eq_ignore_ascii_case("a");
-            if !clickable && !is_submit_control(target) {
+            if !is_clickable(target) {
                 return None;
             }
             classify_target(target, is_submit_control(target))
@@ -453,18 +469,22 @@ mod tests {
 
     #[test]
     fn actions_classify_by_control_form_and_key() {
+        let classify_action_t = |a: &PlannedAction| classify_action(a, "http://127.0.0.1:8080/");
         let submit = target("button", "Save", Some("/profile"));
-        assert_eq!(classify_action(&click(submit)), Some(Category::Submit));
+        assert_eq!(classify_action_t(&click(submit)), Some(Category::Submit));
         let plain = target("button", "Next", None);
-        assert_eq!(classify_action(&click(plain)), None);
+        assert_eq!(classify_action_t(&click(plain)), None);
         let buy = target("button", "Place order", Some("/cart"));
-        assert_eq!(classify_action(&click(buy)), Some(Category::Purchase));
+        assert_eq!(classify_action_t(&click(buy)), Some(Category::Purchase));
         let pay_form = target("button", "Continue", Some("/checkout/confirm"));
-        assert_eq!(classify_action(&click(pay_form)), Some(Category::Purchase));
+        assert_eq!(
+            classify_action_t(&click(pay_form)),
+            Some(Category::Purchase)
+        );
         let grant = target("button", "Allow", Some("/consent"));
-        assert_eq!(classify_action(&click(grant)), Some(Category::Grant));
+        assert_eq!(classify_action_t(&click(grant)), Some(Category::Grant));
         let del = target("button", "Remove", Some("/items/3"));
-        assert_eq!(classify_action(&click(del)), Some(Category::Delete));
+        assert_eq!(classify_action_t(&click(del)), Some(Category::Delete));
         let field = target("input", "Message", Some("/inbox/send"));
         let typed = PlannedAction::Type {
             reference: "e2".to_owned(),
@@ -472,29 +492,51 @@ mod tests {
             submit: true,
             target: field.clone(),
         };
-        assert_eq!(classify_action(&typed), Some(Category::Send));
+        assert_eq!(classify_action_t(&typed), Some(Category::Send));
         let not_submitted = PlannedAction::Type {
             reference: "e2".to_owned(),
             text: "hi".to_owned(),
             submit: false,
             target: field.clone(),
         };
-        assert_eq!(classify_action(&not_submitted), None);
+        assert_eq!(classify_action_t(&not_submitted), None);
         let enter = PlannedAction::Press {
             key: "Enter".to_owned(),
             focused: Some(target("input", "Search", Some("/s"))),
         };
-        assert_eq!(classify_action(&enter), Some(Category::Submit));
+        assert_eq!(classify_action_t(&enter), Some(Category::Submit));
         let arrow = PlannedAction::Press {
             key: "ArrowDown".to_owned(),
             focused: Some(target("input", "Search", Some("/s"))),
         };
-        assert_eq!(classify_action(&arrow), None);
+        assert_eq!(classify_action_t(&arrow), None);
         let bare = PlannedAction::Press {
             key: "Enter".to_owned(),
             focused: None,
         };
-        assert_eq!(classify_action(&bare), None);
+        assert_eq!(classify_action_t(&bare), None);
+    }
+
+    #[test]
+    fn an_authorization_page_makes_any_activation_a_grant() {
+        let page = "https://idp.example/oauth/authorize?client_id=my-app&response_type=code";
+        let go = target("button", "Continue", None);
+        assert_eq!(
+            classify_action(&click(go.clone()), page),
+            Some(Category::Grant)
+        );
+        assert_eq!(
+            classify_action(&click(go), "https://idp.example/home"),
+            None
+        );
+        // A purchase word still wins over the page being an authorization endpoint.
+        let buy = target("button", "Buy", None);
+        assert_eq!(classify_action(&click(buy), page), Some(Category::Purchase));
+        let field = PlannedAction::Press {
+            key: "Enter".to_owned(),
+            focused: Some(target("input", "Code", Some("/consent"))),
+        };
+        assert_eq!(classify_action(&field, page), Some(Category::Grant));
     }
 
     #[test]
