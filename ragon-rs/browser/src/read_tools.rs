@@ -7167,6 +7167,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             home.join("config.toml"),
             r#"
@@ -7321,6 +7322,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let channel = channel_in(dir.path());
         let _turn1 = FakeTurnOwner::start(&channel, "turn-redir-1");
         let _turn2 = FakeTurnOwner::start(&channel, "turn-redir-2");
@@ -7630,6 +7632,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             &reqs,
             "[browser_use.default_origin_policy]\naccess_approval_lifetime = 'turn'\n",

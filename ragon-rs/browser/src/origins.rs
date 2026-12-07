@@ -8,6 +8,7 @@ use crate::elicit::{
     NEEDS_APPROVAL_MESSAGE, Outcome,
 };
 use crate::mcp::{Call, ToolOutput};
+use crate::policy::{MutationPolicy, NewSiteSetting};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
@@ -250,6 +251,8 @@ pub enum AllowSource {
     SavedAlways,
     UserDefault,
     LocalReachDefault,
+    /// An internet origin nothing has decided: reading is allowed unasked (BR-3).
+    NewSiteReadDefault,
     Elicited(OriginLifetime),
 }
 
@@ -1245,6 +1248,15 @@ impl OriginGate {
                         OriginVerdict::Allow(AllowSource::LocalReachDefault)
                     }
                     ValidatedUrl::Internet { .. } => {
+                        // BR-3: reading a new site raises no prompt; the gated actions still ask
+                        // (`mutations.rs`). A policy copy asking, or one that cannot be read,
+                        // keeps the prompt.
+                        if MutationPolicy::load(&self.codex_home, &self.requirements_file)
+                            .new_sites()
+                            == NewSiteSetting::Read
+                        {
+                            return OriginVerdict::Allow(AllowSource::NewSiteReadDefault);
+                        }
                         if !is_live || self.is_scope_turn_ended(scope) {
                             return OriginVerdict::Deny {
                                 reason: OriginDenyReason::Elicited(DenyReason::TurnEnded),
@@ -1401,9 +1413,105 @@ mod tests {
     }
 
     #[test]
+    fn a_new_internet_site_is_read_without_a_prompt_unless_something_decided_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let reqs = home.join("requirements.toml");
+        let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let scope = make_scope(Some("thr-1"), Some("turn-1"));
+        let url = |u: &str| validate_navigation_url(u).unwrap();
+        let no_prompt = |_: &ApprovalPrompt| -> Outcome { panic!("a new site must not prompt") };
+        // 1. The default: allowed, nothing asked.
+        assert_eq!(
+            gate.evaluate_with(
+                &url("https://new-site.example/a"),
+                &scope,
+                || true,
+                no_prompt
+            ),
+            OriginVerdict::Allow(AllowSource::NewSiteReadDefault)
+        );
+        // 2. A managed or user rule still wins, both ways.
+        std::fs::write(
+            &reqs,
+            "[browser_use.origins.\"https://blocked.example\"]\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            gate.evaluate_with(&url("https://blocked.example/"), &scope, || true, no_prompt),
+            OriginVerdict::Deny { .. }
+        ));
+        std::fs::remove_file(&reqs).unwrap();
+        // 3. `/airgapped on` still refuses it.
+        let airgapped = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::On
+        });
+        assert!(matches!(
+            airgapped.evaluate_with(
+                &url("https://new-site.example/"),
+                &scope,
+                || true,
+                no_prompt
+            ),
+            OriginVerdict::Deny {
+                reason: OriginDenyReason::Airgapped,
+                ..
+            }
+        ));
+        // 4. A copy of the policy asking (user or managed), or one that cannot be read, keeps the
+        // prompt; a value it does not know asks too.
+        for text in [
+            "new_sites = \"ask\"\n",
+            "new_sites = \"anything\"\n",
+            "new_sites = true\n",
+            "= broken",
+            "mystery = 1\n",
+        ] {
+            let sub = tempfile::tempdir().unwrap();
+            let h = sub.path().to_path_buf();
+            crate::policy::write_user_policy(&h, text);
+            let g = OriginGate::with_airgap_reader(h.clone(), h.join("requirements.toml"), |_| {
+                ragon_airgapped::Level::Off
+            });
+            let asked = std::cell::Cell::new(false);
+            let verdict = g.evaluate_with(
+                &url("https://new-site.example/"),
+                &scope,
+                || true,
+                |_| {
+                    asked.set(true);
+                    Outcome::Denied(DenyReason::Declined)
+                },
+            );
+            assert!(asked.get(), "{text:?} did not keep the prompt");
+            assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{text:?}");
+        }
+        let managed = tempfile::tempdir().unwrap();
+        let mh = managed.path().to_path_buf();
+        std::fs::write(mh.join("browser-policy.toml"), "new_sites = \"ask\"\n").unwrap();
+        let g = OriginGate::with_airgap_reader(mh.clone(), mh.join("requirements.toml"), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let asked = std::cell::Cell::new(false);
+        let _ = g.evaluate_with(
+            &url("https://new-site.example/"),
+            &scope,
+            || true,
+            |_| {
+                asked.set(true);
+                Outcome::Denied(DenyReason::Declined)
+            },
+        );
+        assert!(asked.get(), "a managed `ask` did not keep the prompt");
+    }
+
+    #[test]
     fn defaults_allow_loopback_lan_link_local_and_file_while_internet_and_metadata_ask() {
         let dir = tempfile::tempdir().unwrap();
         let reqs = dir.path().join("requirements.toml");
+        crate::policy::ask_on_new_sites(dir.path());
         let gate = OriginGate::with_airgap_reader(dir.path().to_path_buf(), reqs, |_| {
             ragon_airgapped::Level::Off
         });
@@ -1589,6 +1697,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let store = Arc::new(MemorySavedOriginsStore::new());
         let gate = OriginGate::with_airgap_and_store(
             home.clone(),
@@ -1667,6 +1776,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let user = home.join("config.toml");
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
@@ -1825,6 +1935,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
         });
@@ -2023,6 +2134,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("codex-home");
         let reqs = dir.path().join("requirements.toml");
+        std::fs::write(dir.path().join("browser-policy.toml"), "new_sites = \"ask\"\n").unwrap();
         let gate = OriginGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
             ragon_airgapped::Level::Off
         });
@@ -2131,6 +2243,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let gate = OriginGate::with_airgap_reader(home, reqs, |_| ragon_airgapped::Level::Off);
         let scope = make_scope(Some("thr-norm"), Some("turn-1"));
 

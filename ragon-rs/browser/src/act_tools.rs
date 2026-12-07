@@ -5793,11 +5793,15 @@ mod tests {
     );
 
     fn mutation_fixture() -> MutationFixture {
+        mutation_fixture_at("http://127.0.0.1:8080/notes")
+    }
+
+    fn mutation_fixture_at(page_url: &str) -> MutationFixture {
         let dir = tempfile::tempdir().unwrap();
         let channel = channel_in(dir.path());
         let turn = FakeTurnOwner::start(&channel, "turn-1");
         let mut root = ax_root("Notes");
-        root["childIds"] = json!(["10", "11", "12", "13", "14", "15"]);
+        root["childIds"] = json!(["10", "11", "12", "13", "14", "15", "16", "17"]);
         let mut pwd_ax = ax_labeled(11, "textbox", "Current password", true, &[]);
         pwd_ax["properties"] = json!([
             {"name": "focusable", "value": {"value": true}},
@@ -5812,6 +5816,8 @@ mod tests {
             ax_labeled(13, "button", "Next", false, &[]),
             ax_labeled(14, "button", "Buy now", false, &[]),
             ax_labeled(15, "button", "Sign in with Example", false, &[]),
+            ax_labeled(16, "button", "Send message", false, &[]),
+            ax_labeled(17, "button", "Delete note", false, &[]),
         ];
         let form = dom_el(
             5,
@@ -5831,7 +5837,7 @@ mod tests {
         let mut field_values = HashMap::new();
         field_values.insert(10, "hello".to_owned());
         let page = MockPage {
-            url: "http://127.0.0.1:8080/notes".to_owned(),
+            url: page_url.to_owned(),
             title: "Notes".to_owned(),
             loader_id: "l1".to_owned(),
             ax_nodes,
@@ -5849,6 +5855,18 @@ mod tests {
                     "button",
                     &[("type", "button")],
                     vec![dom_text("Sign in with Example")],
+                ),
+                dom_el(
+                    16,
+                    "button",
+                    &[("type", "button")],
+                    vec![dom_text("Send message")],
+                ),
+                dom_el(
+                    17,
+                    "button",
+                    &[("type", "button")],
+                    vec![dom_text("Delete note")],
                 ),
             ]),
             focused_id: None,
@@ -5888,7 +5906,7 @@ mod tests {
             &channel,
             "turn-1",
             "browser_open",
-            json!({"url": "http://127.0.0.1:8080/notes"}),
+            json!({"url": page_url}),
         );
         (read_disp, act_disp, state, recorded, dir, channel, turn)
     }
@@ -6085,6 +6103,56 @@ mod tests {
         assert_eq!(patterns.len(), 2, "{patterns:?}");
     }
 
+    /// BR-3: a site nothing has decided about is read without a prompt, and every gated action on
+    /// it asks.
+    #[test]
+    fn every_gated_action_on_a_new_site_asks_and_reading_it_does_not() {
+        for (id, label, kind) in [
+            (12, "Save", "submit"),
+            (14, "Buy now", "purchase"),
+            (16, "Send message", "send"),
+            (17, "Delete note", "delete"),
+        ] {
+            let (rd, ad, state, recorded, _dir, channel, _turn) =
+                mutation_fixture_at("https://new-site.example/notes");
+            state.lock().unwrap().click_requests.insert(
+                id,
+                vec![(
+                    "POST".to_owned(),
+                    "https://new-site.example/act".to_owned(),
+                    "XHR".to_owned(),
+                )],
+            );
+            let button = ref_of(&rd, &ad, &channel, &format!("button \"{label}\""));
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_click",
+                json!({"ref": button, "element": label}),
+                |_| "deny",
+            );
+            assert_eq!(prompts.len(), 1, "{kind}: {prompts:?} {result}");
+            assert!(
+                prompts[0].starts_with(&format!("{kind} on https://new-site.example: ")),
+                "{kind}: {}",
+                prompts[0]
+            );
+            assert!(
+                !prompts[0].contains("Open internet origin"),
+                "{kind}: {}",
+                prompts[0]
+            );
+            assert!(
+                calls(&recorded, "Fetch.continueRequest")
+                    .iter()
+                    .all(|p| p["requestId"] != format!("req-{id}-0")),
+                "{kind}: a denied action's request left: {result}"
+            );
+        }
+    }
+
     #[test]
     fn denied_submit_sends_no_input_and_never_lets_the_request_leave() {
         let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
@@ -6269,7 +6337,8 @@ mod tests {
 
     #[test]
     fn a_grant_redirect_hop_to_another_origin_asks_again_and_its_denial_cancels_the_hop() {
-        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        let (rd, ad, state, recorded, dir, channel, _turn) = mutation_fixture();
+        crate::policy::ask_on_new_sites(dir.path());
         {
             let mut st = state.lock().unwrap();
             st.click_requests.insert(
@@ -6867,7 +6936,8 @@ mod tests {
 
     #[test]
     fn an_origin_denied_at_navigation_is_refused_to_the_pages_posts_without_a_prompt() {
-        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        let (rd, ad, state, recorded, dir, channel, _turn) = mutation_fixture();
+        crate::policy::ask_on_new_sites(dir.path());
         state
             .lock()
             .unwrap()
@@ -6925,7 +6995,8 @@ mod tests {
 
     #[test]
     fn a_popups_first_cross_origin_get_after_a_click_is_held_for_the_origin_gate_and_denied() {
-        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        let (rd, ad, state, recorded, dir, channel, _turn) = mutation_fixture();
+        crate::policy::ask_on_new_sites(dir.path());
         state.lock().unwrap().click_popups.insert(
             13,
             vec![popup("popup-1", "GET", "https://evil.example/landing")],
@@ -6961,7 +7032,8 @@ mod tests {
 
     #[test]
     fn a_popups_first_cross_origin_get_after_a_click_continues_once_the_origin_gate_approves() {
-        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        let (rd, ad, state, recorded, dir, channel, _turn) = mutation_fixture();
+        crate::policy::ask_on_new_sites(dir.path());
         state.lock().unwrap().click_popups.insert(
             13,
             vec![popup("popup-1", "GET", "https://evil.example/landing")],
