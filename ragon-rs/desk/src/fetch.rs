@@ -1,0 +1,269 @@
+//! The release-asset transport: a seam the tests replace with a loopback server, the checksum-file
+//! parser and the address policy (`https`, or `http` to this machine only).
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+/// What one download produced.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// The server has no such asset (HTTP 404).
+    Missing,
+    /// The bytes were written to the sink; `sha256` is their lowercase hex digest.
+    Done { sha256: String, bytes: u64 },
+}
+
+/// Downloads one URL into a sink, never more than `limit` bytes, with bounded memory.
+pub trait Fetcher: Send + Sync {
+    /// Streams `url` into `out`. An asset larger than `limit` is an error, not a truncation.
+    fn fetch(&self, url: &str, out: &mut (dyn Write + Send), limit: u64) -> Result<Fetched, String>;
+}
+
+/// Downloads a small asset into memory; `None` when the server has no such asset.
+pub fn fetch_bytes(fetcher: &dyn Fetcher, url: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let mut buffer = Vec::new();
+    match fetcher.fetch(url, &mut buffer, limit)? {
+        Fetched::Missing => Ok(None),
+        Fetched::Done { .. } => Ok(Some(buffer)),
+    }
+}
+
+/// Whether Ragon may fetch `url`: `https`, or `http` to a loopback address (a test or a mirror on
+/// this machine). Nothing else, so a redirect cannot downgrade a download to clear text.
+pub fn url_allowed(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" => parsed.host_str().is_some(),
+        "http" => matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1")),
+        _ => false,
+    }
+}
+
+/// The lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// The lowercase hex SHA-256 of a file, read in chunks.
+pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&chunk[..read]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether `text` is a 64-digit hexadecimal SHA-256.
+pub fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Parses `sha256sum` output (`<hex>  <name>`, an optional `*` before the name). Lines whose digest
+/// is not 64 hex digits are ignored.
+pub fn parse_sums(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let digest = parts.next()?.to_ascii_lowercase();
+            let name = parts.next()?.trim_start_matches('*').to_string();
+            is_sha256(&digest).then_some((name, digest))
+        })
+        .collect()
+}
+
+/// The production transport: blocking `reqwest` with rustls, run on its own thread because the
+/// blocking client panics when it is created or dropped on an async runtime's thread (the launcher
+/// calls `ragon desk` from its async `main`).
+pub struct HttpFetcher;
+
+impl Fetcher for HttpFetcher {
+    fn fetch(&self, url: &str, out: &mut (dyn Write + Send), limit: u64) -> Result<Fetched, String> {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| http_get(url, out, limit))
+                .join()
+                .map_err(|_| "the download thread panicked".to_string())?
+        })
+    }
+}
+
+fn http_get(url: &str, out: &mut (dyn Write + Send), limit: u64) -> Result<Fetched, String> {
+    if !url_allowed(url) {
+        return Err(format!("{url} is not an https address (http is allowed to this machine only)"));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("ragon-desk")
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(3600))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("too many redirects")
+            } else if url_allowed(attempt.url().as_str()) {
+                attempt.follow()
+            } else {
+                attempt.error("a redirect to an address that is not https")
+            }
+        }))
+        .build()
+        .map_err(|error| format!("could not start the download: {error}"))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .map_err(|error| format!("could not download {url}: {error}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Fetched::Missing);
+    }
+    if !response.status().is_success() {
+        return Err(format!("{url}: the server answered {}", response.status()));
+    }
+    if response.content_length().is_some_and(|length| length > limit) {
+        return Err(format!("{url} is larger than the {limit}-byte limit"));
+    }
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut chunk = vec![0u8; 1 << 16];
+    loop {
+        let read = response
+            .read(&mut chunk)
+            .map_err(|error| format!("the download of {url} broke off: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > limit {
+            return Err(format!("{url} is larger than the {limit}-byte limit"));
+        }
+        hasher.update(&chunk[..read]);
+        out.write_all(&chunk[..read])
+            .map_err(|error| format!("could not write the download: {error}"))?;
+    }
+    Ok(Fetched::Done {
+        sha256: hex(&hasher.finalize()),
+        bytes: total,
+    })
+}
+
+/// A loopback HTTP server for the tests: serves fixed bodies by path and records each request.
+#[cfg(test)]
+pub(crate) mod testserver {
+    use std::collections::HashMap;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// The base URL (`http://127.0.0.1:<port>`) and the request log.
+    pub struct Server {
+        pub base: String,
+        pub requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        pub fn hits(&self) -> usize {
+            self.requests.lock().unwrap().len()
+        }
+    }
+
+    pub fn serve(routes: HashMap<String, Vec<u8>>) -> Server {
+        serve_with(|_| routes)
+    }
+
+    /// Like [`serve`], with the routes built from the server's own base URL.
+    pub fn serve_with(routes: impl FnOnce(&str) -> HashMap<String, Vec<u8>>) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let routes = routes(&base);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().unwrap().push(path.clone());
+                let response = match routes.get(&path) {
+                    Some(body) => {
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(body);
+                        out
+                    }
+                    None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                };
+                let _ = stream.write_all(&response);
+            }
+        });
+        Server { base, requests }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_https_or_loopback_http_is_allowed() {
+        assert!(url_allowed("https://github.com/a/b"));
+        assert!(url_allowed("http://127.0.0.1:8080/x"));
+        assert!(url_allowed("http://localhost/x"));
+        assert!(!url_allowed("http://example.com/x"));
+        assert!(!url_allowed("http://127.0.0.1.example.com/x"));
+        assert!(!url_allowed("ftp://127.0.0.1/x"));
+        assert!(!url_allowed("file:///etc/passwd"));
+        assert!(!url_allowed("nonsense"));
+    }
+
+    #[test]
+    fn sums_parsing_takes_only_well_formed_lines() {
+        let good = "a".repeat(64);
+        let text = format!("{good}  one.tar.zst\n{}  *two\nbad  three\n", "B".repeat(64));
+        let sums = parse_sums(&text);
+        assert_eq!(sums.get("one.tar.zst"), Some(&good));
+        assert_eq!(sums.get("two"), Some(&"b".repeat(64)));
+        assert!(!sums.contains_key("three"));
+    }
+
+    #[test]
+    fn http_fetch_streams_hashes_and_honours_the_limit() {
+        let mut routes = HashMap::new();
+        routes.insert("/a".to_string(), b"hello".to_vec());
+        let server = testserver::serve(routes);
+        let mut out = Vec::new();
+        let done = HttpFetcher.fetch(&format!("{}/a", server.base), &mut out, 100).unwrap();
+        assert_eq!(out, b"hello");
+        assert_eq!(done, Fetched::Done { sha256: sha256_hex(b"hello"), bytes: 5 });
+        assert!(HttpFetcher.fetch(&format!("{}/a", server.base), &mut Vec::new(), 4).is_err());
+        assert_eq!(
+            HttpFetcher.fetch(&format!("{}/nope", server.base), &mut Vec::new(), 4).unwrap(),
+            Fetched::Missing
+        );
+        assert!(HttpFetcher.fetch("http://example.com/a", &mut Vec::new(), 4).is_err());
+    }
+}

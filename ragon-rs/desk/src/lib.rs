@@ -1,31 +1,74 @@
 //! Subcommand dispatch and file-safety stores for desk work (`specs/DREAMFERENCE_RAGON_DESK_WORK.md`).
 
+pub mod add;
+pub mod bundle;
+pub mod env;
+pub mod fetch;
+pub mod office;
+pub mod setup;
 pub mod undo;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Runs a desk subcommand with the arguments following `ragon desk`.
+pub use env::{Env, SumsVerifier};
+
+/// Runs a desk subcommand with the arguments following `ragon desk`. A download from the release is
+/// refused here: it needs the signature check, which only the launcher can supply
+/// ([`run_with`]).
 pub fn run(args: &[String], codex_home: Option<&Path>) -> i32 {
+    run_with(args, codex_home, None)
+}
+
+/// [`run`] with the release signature check `ragon update` uses, so `setup` and the first-use
+/// fetch can download.
+pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVerifier>) -> i32 {
     match args.first().map(String::as_str) {
-        Some("check") => run_check(&args[1..], codex_home),
+        Some("check") => run_check(&args[1..], codex_home, verifier),
         Some("undo") => run_undo(&args[1..], codex_home),
+        Some("setup") => match process_env(codex_home, verifier) {
+            Ok(env) => setup::run_setup(&env, &args[1..], &office::NotYetAvailable),
+            Err(code) => code,
+        },
+        Some("add") => match process_env(codex_home, verifier) {
+            Ok(env) => add::run_add(&env, &args[1..]),
+            Err(code) => code,
+        },
         _ => usage(),
     }
 }
 
-fn run_check(args: &[String], codex_home: Option<&Path>) -> i32 {
+/// The environment of this process, or the exit code to return when it cannot be built.
+fn process_env(codex_home: Option<&Path>, verifier: Option<SumsVerifier>) -> Result<Env, i32> {
+    let Some(home) = codex_home.filter(|path| !path.as_os_str().is_empty()) else {
+        eprintln!("Could not find the desk tools directory.");
+        return Err(2);
+    };
+    Env::from_process(home, verifier).map_err(|error| {
+        eprintln!("❌ {error}");
+        2
+    })
+}
+
+fn run_check(args: &[String], codex_home: Option<&Path>, verifier: Option<SumsVerifier>) -> i32 {
     let [file] = args else {
         return usage();
     };
-    let Some(root) = codex_home
-        .filter(|path| !path.as_os_str().is_empty())
-        .map(|path| path.join("desk"))
-    else {
-        eprintln!("Could not find the desk tools directory.");
-        return 2;
+    let env = match process_env(codex_home, verifier) {
+        Ok(env) => env,
+        Err(code) => return code,
     };
+    check_in(&env, file)
+}
+
+/// `ragon desk check <file>`; a missing environment is installed first (first use).
+fn check_in(env: &Env, file: &str) -> i32 {
+    let root = env.desk_root();
+    if let Err(message) = setup::ensure_installed(env) {
+        eprintln!("{message}");
+        return 2;
+    }
     let python = root.join(if cfg!(windows) {
         "python/python.exe"
     } else {
@@ -33,9 +76,7 @@ fn run_check(args: &[String], codex_home: Option<&Path>) -> i32 {
     });
     let tool = root.join("bin/desk_tool.py");
     if !python.is_file() || !tool.is_file() {
-        eprintln!(
-            "The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`."
-        );
+        eprintln!("The desk tools are not installed. Run `ragon desk setup` or `ragon desk setup --from <bundle>`.");
         return 2;
     }
     let mut command = Command::new(python);
@@ -113,7 +154,9 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 }
 
 fn usage() -> i32 {
-    eprintln!("Usage: ragon desk check <file> | ragon desk undo [options]");
+    eprintln!(
+        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office] [--memory-cap <size>] | ragon desk add <package or .whl file>"
+    );
     2
 }
 
@@ -130,6 +173,21 @@ mod tests {
         assert_eq!(run(&["check".into()], None), 2);
         assert_eq!(run(&["check".into(), "file.pdf".into()], None), 2);
         assert_eq!(run(&["check".into(), "file.pdf".into()], Some(Path::new(""))), 2);
+    }
+
+    #[test]
+    fn first_use_at_airgapped_on_names_the_bundle_command_and_never_touches_the_network() {
+        let home = tempfile::tempdir().unwrap();
+        let env = env::testing::env_without_network(home.path(), true);
+        assert_eq!(check_in(&env, "file.pdf"), 2);
+        assert!(!home.path().join("desk").exists());
+    }
+
+    #[test]
+    fn setup_and_add_dispatch_and_refuse_without_a_home_or_a_verifier() {
+        assert_eq!(run(&["setup".into()], None), 2);
+        assert_eq!(run(&["add".into(), "x".into()], Some(Path::new(""))), 2);
+        assert_eq!(run(&["setup".into(), "--bogus".into()], Some(Path::new("/nonexistent-ragon-home"))), 2);
     }
 
     #[test]
