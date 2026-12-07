@@ -39,6 +39,8 @@ export const window = {
   },
 };
 
+export const env = { language: "en" };
+
 export const commands = {
   registerCommand(id: string, callback: () => void) {
     registered.commands.set(id, callback);
@@ -47,6 +49,7 @@ export const commands = {
 };
 
 export function reset(): void {
+  env.language = "en";
   registered.views.length = 0;
   registered.commands.clear();
   registered.panels.length = 0;

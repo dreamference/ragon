@@ -33,7 +33,7 @@
       "activitybar": [
         {
           "id": "ragon",
-          "title": "Ragon",
+          "title": "%ragon.viewContainerTitle%",
           "icon": "media/icon.svg"
         }
       ]
@@ -42,7 +42,7 @@
       "ragon": [
         {
           "id": "ragon.panel",
-          "name": "Ragon",
+          "name": "%ragon.panelTitle%",
           "type": "webview"
         }
       ]
@@ -50,7 +50,7 @@
     "commands": [
       {
         "command": "ragon.openInTab",
-        "title": "Ragon: Open in editor tab"
+        "title": "%ragon.openInTab%"
       }
     ]
   }
