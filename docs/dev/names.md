@@ -1,0 +1,22 @@
+# The project subdomain service (`ragon-rs/names`)
+
+Row PW4 of `specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md` (§13). A crate of its own with no path
+dependency; no other crate builds against it. Tests: `cargo test --release` in `ragon-rs/names`
+(`tests/pw4.rs`), against an in-memory DNS stand-in and loopback HTTP.
+
+- **API** (JSON over POST): `/v1/claim`, `/v1/update`, `/v1/release`; `GET /v1/health`. Every call is
+  signed with the node's ed25519 key over `ragon-name-v1\n<op>\n<name>\n<address>\n<time>`; a claim
+  carries the public key, later calls are checked against the stored key. A signed time must be within
+  5 minutes of the service's clock and later than the last update (replay).
+- **Names:** 3 to 32 lowercase letters, digits, inner single hyphens; the reserved list is in
+  `src/rules.rs` (a name or its hyphen-stripped form). Addresses must be public (no private, loopback,
+  link-local, CGNAT, multicast, unique-local).
+- **Store:** `names.json`, four fields per name (name, address, public key, time); a test reads it.
+  Expiry 90 days; a request or `sweep` releases the stale names.
+- **Abuse counters:** in memory, per address (requests per hour, claims and refusals per 24 hours) and
+  per key (requests per hour, names held); none is written to disk. The address is the socket's peer.
+- **DNS:** the `DnsZone` trait; `MemoryZone` (tests) and `ZoneFile` (an include file with one A or AAAA
+  line per name, TTL 60). A provider adapter is a later row.
+- **Node:** `client::run` handles `claim <name> --address <ip>`, `update --address <ip>`, `release`; it
+  refuses at `/airgapped on` before connecting and says names are public first. Wiring it under
+  `ragon-admin web public name ...` belongs to PW1 (the command group does not exist yet).
