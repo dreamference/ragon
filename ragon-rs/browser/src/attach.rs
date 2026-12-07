@@ -27,17 +27,23 @@ const MAX_LOCAL_STATE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ENDPOINT_BYTES: u64 = 4096;
 const PATH_PREFIX: &str = "/devtools/browser/";
 
-/// Where a Chromium-family browser keeps its user-data directory, in priority order, below the
-/// user's home. Linux first, then macOS; a directory that does not exist is skipped.
-#[cfg(target_os = "linux")]
-const PROFILE_ROOTS: &[(&str, &str)] = &[
+/// Where a Chromium-family browser keeps its user-data directory on Linux, in priority order,
+/// below the user's home. A directory that does not exist is skipped.
+pub const LINUX_PROFILE_ROOTS: &[(&str, &str)] = &[
     ("Google Chrome", ".config/google-chrome"),
     ("Brave", ".config/BraveSoftware/Brave-Browser"),
     ("Chromium", ".config/chromium"),
+    ("Microsoft Edge", ".config/microsoft-edge"),
+    ("Vivaldi", ".config/vivaldi"),
     ("Chromium (snap)", "snap/chromium/common/chromium"),
+    (
+        "Google Chrome (flatpak)",
+        ".var/app/com.google.Chrome/config/google-chrome",
+    ),
+    ("Chromium (flatpak)", ".var/app/org.chromium.Chromium/config/chromium"),
 ];
-#[cfg(target_os = "macos")]
-const PROFILE_ROOTS: &[(&str, &str)] = &[
+/// The same on macOS.
+pub const MACOS_PROFILE_ROOTS: &[(&str, &str)] = &[
     (
         "Google Chrome",
         "Library/Application Support/Google/Chrome",
@@ -47,7 +53,25 @@ const PROFILE_ROOTS: &[(&str, &str)] = &[
         "Library/Application Support/BraveSoftware/Brave-Browser",
     ),
     ("Chromium", "Library/Application Support/Chromium"),
+    ("Microsoft Edge", "Library/Application Support/Microsoft Edge"),
+    ("Vivaldi", "Library/Application Support/Vivaldi"),
 ];
+#[cfg(target_os = "macos")]
+const PROFILE_ROOTS: &[(&str, &str)] = MACOS_PROFILE_ROOTS;
+#[cfg(not(target_os = "macos"))]
+const PROFILE_ROOTS: &[(&str, &str)] = LINUX_PROFILE_ROOTS;
+
+/// Reads one file of a user-data directory with the attach's own safety checks (`O_NOFOLLOW`,
+/// owned by the user, not world-writable, size-capped). `Ok(None)`: absent. Used by
+/// `ragon browser status`, which never connects to anything.
+pub fn read_profile_file(
+    root: &Path,
+    name: &str,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, AttachReason> {
+    let directory = open_directory(root)?;
+    read_file(&directory, name, limit)
+}
 
 /// A user-data directory to look in.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -483,15 +507,30 @@ mod tests {
         let names: Vec<_> = roots.iter().map(|c| c.browser.as_str()).collect();
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(names, ["Google Chrome", "Brave", "Chromium", "Chromium (snap)"]);
+            assert_eq!(
+                names,
+                [
+                    "Google Chrome",
+                    "Brave",
+                    "Chromium",
+                    "Microsoft Edge",
+                    "Vivaldi",
+                    "Chromium (snap)",
+                    "Google Chrome (flatpak)",
+                    "Chromium (flatpak)"
+                ]
+            );
             assert_eq!(roots[0].root, Path::new("/home/u/.config/google-chrome"));
             assert_eq!(
-                roots[3].root,
+                roots[5].root,
                 Path::new("/home/u/snap/chromium/common/chromium")
             );
         }
         #[cfg(target_os = "macos")]
-        assert_eq!(names, ["Google Chrome", "Brave", "Chromium"]);
+        assert_eq!(
+            names,
+            ["Google Chrome", "Brave", "Chromium", "Microsoft Edge", "Vivaldi"]
+        );
     }
 
     #[test]

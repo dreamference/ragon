@@ -87,7 +87,7 @@ fn no_browser_reason(checks: &[AttachCheck]) -> String {
         .iter()
         .any(|reason| matches!(reason, AttachReason::NotEnabled))
     {
-        return "remote debugging is switched off in the browser".to_owned();
+        return "consent switch off".to_owned();
     }
     if reasons
         .iter()
@@ -161,10 +161,24 @@ fn start_user_browser(browser: &str) -> io::Result<()> {
         let program = match browser {
             "Google Chrome" => "google-chrome",
             "Brave" => "brave-browser",
+            "Microsoft Edge" => "microsoft-edge",
+            "Vivaldi" => "vivaldi",
             "Chromium (snap)" => "chromium",
             _ => "chromium",
         };
-        command = Command::new(program);
+        command = match browser {
+            "Google Chrome (flatpak)" => {
+                let mut flatpak = Command::new("flatpak");
+                flatpak.args(["run", "com.google.Chrome"]);
+                flatpak
+            }
+            "Chromium (flatpak)" => {
+                let mut flatpak = Command::new("flatpak");
+                flatpak.args(["run", "org.chromium.Chromium"]);
+                flatpak
+            }
+            _ => Command::new(program),
+        };
     }
     command
         .stdin(Stdio::null())
@@ -532,7 +546,7 @@ mod tests {
         );
         fell_back(
             || AttachError::NoBrowser(vec![check(Err(AttachReason::NotEnabled))]),
-            "remote debugging is switched off in the browser",
+            "consent switch off",
         );
         fell_back(
             || AttachError::NoBrowser(vec![check(Err(AttachReason::Unsafe("a symlink".into())))]),
