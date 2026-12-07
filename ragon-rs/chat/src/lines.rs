@@ -38,6 +38,24 @@ pub enum Line<'a> {
     VersionRefused,
     /// Anything else that went wrong.
     Failed,
+    /// The callback window is closing and the answer is not ready: fetch it with Answer.
+    StillWorking,
+    /// No callback is available: the answer waits on the node until the user taps Answer.
+    WorkingTapAnswer,
+    /// Ends the third output of a page when more follows.
+    More,
+    /// Pairing succeeded.
+    Paired,
+    /// The pairing code was wrong or already used.
+    WrongCode,
+    /// A quick-reply label: show the next page.
+    LabelMore,
+    /// A quick-reply label: fetch the stored answer.
+    LabelAnswer,
+    /// A quick-reply label: approve the request.
+    LabelApprove,
+    /// A quick-reply label: decline the request.
+    LabelDecline,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -101,5 +119,32 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::Failed, En) => "Something went wrong; please try again.".into(),
         (Line::Failed, Ko) => "문제가 발생했습니다. 다시 시도해 주세요.".into(),
         (Line::Failed, Zh) => "出错了,请重试。".into(),
+        (Line::StillWorking, En) => "Still working. Tap Answer in a while.".into(),
+        (Line::StillWorking, Ko) => "아직 작업 중입니다. 잠시 후 '답변'을 눌러 주세요.".into(),
+        (Line::StillWorking, Zh) => "仍在处理中。请稍后点击“答案”。".into(),
+        (Line::WorkingTapAnswer, En) => "Working on it. Tap Answer in a minute.".into(),
+        (Line::WorkingTapAnswer, Ko) => "작업 중입니다. 1분 뒤에 '답변'을 눌러 주세요.".into(),
+        (Line::WorkingTapAnswer, Zh) => "正在处理。请一分钟后点击“答案”。".into(),
+        (Line::More, En) => "… (more)".into(),
+        (Line::More, Ko) => "… (더 보기)".into(),
+        (Line::More, Zh) => "…(更多)".into(),
+        (Line::Paired, En) => "Paired. Send a message to start.".into(),
+        (Line::Paired, Ko) => "연결되었습니다. 메시지를 보내 시작하세요.".into(),
+        (Line::Paired, Zh) => "已配对。发送消息即可开始。".into(),
+        (Line::WrongCode, En) => "That pairing code is not valid.".into(),
+        (Line::WrongCode, Ko) => "이 연결 코드는 유효하지 않습니다.".into(),
+        (Line::WrongCode, Zh) => "此配对码无效。".into(),
+        (Line::LabelMore, En) => "More".into(),
+        (Line::LabelMore, Ko) => "더 보기".into(),
+        (Line::LabelMore, Zh) => "更多".into(),
+        (Line::LabelAnswer, En) => "Answer".into(),
+        (Line::LabelAnswer, Ko) => "답변".into(),
+        (Line::LabelAnswer, Zh) => "答案".into(),
+        (Line::LabelApprove, En) => "Approve".into(),
+        (Line::LabelApprove, Ko) => "승인".into(),
+        (Line::LabelApprove, Zh) => "批准".into(),
+        (Line::LabelDecline, En) => "Decline".into(),
+        (Line::LabelDecline, Ko) => "거절".into(),
+        (Line::LabelDecline, Zh) => "拒绝".into(),
     }
 }

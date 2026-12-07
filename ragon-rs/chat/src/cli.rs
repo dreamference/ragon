@@ -328,7 +328,8 @@ async fn serve(environment: &Environment) -> i32 {
     let telegram_config = TelegramConfig::load(&dir);
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
-    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() {
+    let kakao_config = crate::kakao::KakaoConfig::load(&dir);
+    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && kakao_config.is_none() {
         eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
         return 1;
     }
@@ -344,7 +345,12 @@ async fn serve(environment: &Environment) -> i32 {
     let state_for_users = ragon_web_server::auth::state_dir(&environment.codex_home);
     let ragon_for_users = environment.ragon.clone();
     let events_for_users = events_tx.clone();
-    let mut hub = Hub::new(hub_config(environment), agent, Box::new(move || user_airgapped(&user_config)));
+    let mut config = hub_config(environment);
+    if kakao_config.is_some() {
+        let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+        config.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&text));
+    }
+    let mut hub = Hub::new(config, agent, Box::new(move || user_airgapped(&user_config)));
     if accounts {
         let codex_home = environment.codex_home.clone();
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
@@ -409,14 +415,30 @@ async fn serve(environment: &Environment) -> i32 {
             Err(err) => eprintln!("ragon chat: Discord is not answering ({err}); `ragon chat start` tries again."),
         }
     }
+    // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
+    // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
+    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
+    let mut hooks_handler = crate::hooks::refuse_all();
+    if let Some(config) = kakao_config {
+        if hooks_config.is_none() {
+            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
+        } else {
+            let (out_tx, out_rx) = mpsc::unbounded_channel();
+            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            let adapter = crate::kakao::Kakao::new(dir.clone(), &config, inbound_tx.clone(), options);
+            hooks_handler = adapter.handler();
+            tokio::spawn(adapter.run(out_rx));
+            hub.add_adapter(crate::kakao::ADAPTER, out_tx);
+            adapters += 1;
+            eprintln!("ragon chat: KakaoTalk: answering bot {}", config.bot_id);
+        }
+    }
     if adapters == 0 {
         return 1;
     }
-    // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
-    // setup; otherwise no socket is opened. It answers nothing until the Kakao adapter is wired in.
-    let _hooks = match crate::hooks::HooksConfig::load(&environment.home) {
+    let _hooks = match hooks_config {
         None => None,
-        Some(config) => match crate::hooks::start(config, crate::hooks::refuse_all()).await {
+        Some(config) => match crate::hooks::start(config, hooks_handler).await {
             Ok(listener) => {
                 eprintln!("ragon chat: hooks listener on {}", listener.address);
                 Some(listener)
@@ -435,6 +457,12 @@ async fn serve(environment: &Environment) -> i32 {
         _ = tokio::signal::ctrl_c() => {}
     }
     0
+}
+
+/// `[chat] kakao_answer_seconds` (default 150, between 30 and 180): KakaoTalk's answer bound, so the
+/// answer, the 30 s grace and the 90 s final turn end inside the 5-minute callback (§5.4).
+pub fn kakao_answer_bound(text: &str) -> Duration {
+    Duration::from_secs(chat_setting(text, "kakao_answer_seconds").map_or(150, |s| s.clamp(30, 180)))
 }
 
 /// The one line `serve` prints about how chats pair here.
@@ -878,6 +906,14 @@ mod tests {
         let text = "approval_timeout_s = 5\n[chat]\napproval_timeout_s = 120 # two minutes\n[other]\nmax_threads_listed = 3\n";
         assert_eq!(chat_setting(text, "approval_timeout_s"), Some(120));
         assert_eq!(chat_setting(text, "max_threads_listed"), None);
+    }
+
+    #[test]
+    fn kakaos_answer_bound_leaves_room_for_the_grace_and_the_final_turn() {
+        assert_eq!(kakao_answer_bound(""), Duration::from_secs(150));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 1\n"), Duration::from_secs(30));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 9999\n"), Duration::from_secs(180));
+        assert_eq!(kakao_answer_bound("[chat]\nkakao_answer_seconds = 100\n"), Duration::from_secs(100));
     }
 
     #[test]

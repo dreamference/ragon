@@ -17,6 +17,15 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::Airgapped,
         Line::VersionRefused,
         Line::Failed,
+        Line::StillWorking,
+        Line::WorkingTapAnswer,
+        Line::More,
+        Line::Paired,
+        Line::WrongCode,
+        Line::LabelMore,
+        Line::LabelAnswer,
+        Line::LabelApprove,
+        Line::LabelDecline,
     ]
 }
 
