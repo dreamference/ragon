@@ -382,6 +382,8 @@ This row is cut first if the schedule slips.
 
 ## 12. Not in v1
 
+*Partly superseded for 0.9.11 (§14): the JetBrains plugin, Marketplace publishing and all remote editor kinds are in 0.9.11 by the owner's answers of 2026-12-07.*
+
 - JetBrains and every other editor family (§7).
 - Cloud tasks and the vendor's cloud sign-in.
 - The relay, and any connection that does not go to the node.
@@ -417,3 +419,65 @@ Verified means fetched or read on 2026-11-28 by this spec's author. Reported mea
   - remote-sessions §6.4, §7.1, §11 on branch `spec/remote-sessions`.
   - *Read.*
 - The installed `ragon` binary's strings (§0.4). *Observed.*
+## 14. 0.9.11 (added 2026-12-07)
+
+### 14.1 Owner answers since the first version
+
+| # | Answer | What changes |
+|---|---|---|
+| Release | 0.9.11 has no date; if late, the date moves and the extension stays (owner Q1, Q3, 2026-12-07). | §8's dates are history. |
+| Route | Ragon's own extension (`dreamference.ragon`) on the app-server protocol. | §10 Q1 confirmed. |
+| Q15 | Publish to Open VSX, the `.vsix` on the GitHub release **and the VS Code Marketplace** in 0.9.11. | §10 Q5's default reversed; owner steps 1 and 2 of §11 are needed before the release. Row IX1. |
+| Q16 | Editor diagnostics go into the model's context. | §10 Q6 confirmed (N1). |
+| Q18 | Tested editors: VS Code, VSCodium and Cursor on Linux, macOS and Windows. | Row IX2. |
+| Q20 | All remote editors in 0.9.11: Remote-SSH **and dev containers**. | Row IX3. |
+| JetBrains | **The JetBrains plugin is in 0.9.11** (about 11 agent-days on the critical path; the date moves). | §7's "after 1.0" and §10 Q8 reversed. Rows IX4a to IX4d. |
+
+### 14.2 Requirements added
+
+- **IE-1. Marketplace.** The release workflow publishes the same `.vsix` to Open VSX and the VS Code Marketplace under the project's publisher; a dry-run job checks the package and the manifest on every release candidate.
+- **IE-2. The editor matrix.** A smoke test per editor and OS (nine cells) opens a workspace, sends a request with a selection, shows a diff and applies it.
+- **IE-3. Dev containers.** In a dev container, the extension runs inside the container and uses a `ragon` installed in it; when none is installed it offers the install command and does nothing else. The container's session reaches the node exactly as a local session does.
+- **IE-4. JetBrains.** The plugin offers the VS Code extension's v1 functions (§3 to §6): the panel, the editor context with diagnostics, diffs and approvals, sign-in through the primary, `/airgapped` respected; it talks to `ragon app-server` like the VS Code extension and adds no protocol.
+- **IE-5. Versions.** When the extension and `ragon` differ, the extension warns and keeps working while the protocol matches, and refuses with one sentence on a protocol break (coordinator default, owner may veto, question Q21).
+- **IE-6. Offline.** The `.vsix` and the JetBrains plugin ship inside the Ragon release; `ragon` offers to install them into an editor it finds (lead default, no answer in the 12-07 round, owner may veto, question Q22).
+- **IE-8. The TUI's `/ide` link is required in 0.9.11** (owner answer Q17 of 2026-12-07): row I6's context socket (§4.3) is no longer a stretch and cannot be cut. A test drives `/ide` from the TUI against a running extension and checks the selection and the open file arrive.
+- **IE-9. Twenty languages.** The extension's own UI, in VS Code and JetBrains, ships in the 20 languages of the site, translated as Ragon rows first (owner answer Q23 of 2026-12-07). A test checks every string key exists in every language file and that no file has an untranslated English string the base file does not mark as such.
+- **IE-7. Node sessions.** Row I9 (attach to a session on a node) follows REMOTE_SESSIONS RS1 and RS2 (owner answer Q19 of 2026-12-07).
+
+### 14.3 Platform table
+
+| | DGX Spark | Linux AMD | Windows AMD | Windows RTX | macOS |
+|---|---|---|---|---|---|
+| As the editor's machine (client) | Linux: yes | Linux: yes | Windows: yes | Windows: yes | yes |
+| As the node of a session (I9) | yes, after RS2 | yes | yes | yes, once its box exists | yes |
+| Remote-SSH onto it | yes | yes | yes | yes | yes |
+| Dev containers onto it | yes | yes | inside the Ragon WSL2 distribution's Docker (NODE_SIDECARS) | inside the Ragon WSL2 distribution's Docker | no Docker on a Mac node: Remote-SSH only |
+
+### 14.4 Rows added
+
+| Row | What | Depends on | Size | Box | Model |
+|---|---|---|---|---|---|
+| IX1 | Marketplace publishing in the release workflow, the dry-run job (IE-1) | owner steps 1 and 2 | 1 | none | mid |
+| IX2 | The nine-cell editor matrix (IE-2) | – | 3 | Linux build host, Mac build box, Windows AMD box | mid |
+| IX3 | Dev containers (IE-3) | – | 4 | Linux build host | mid |
+| IX4a | JetBrains plugin skeleton: tool window, finding and starting `ragon app-server`, the policy filter | – | 3 | Linux build host | mid |
+| IX4b | JetBrains editor context and diagnostics, with the shared context vectors | IX4a | 3 | Linux build host | mid |
+| IX4c | JetBrains diffs, approvals and apply | IX4a | 3 | Linux build host | mid |
+| IX4d | JetBrains packaging, the marketplace upload, the smoke test on the three OSes | IX4b, IX4c | 2 | Linux build host, Mac build box, Windows AMD box | mid |
+| IX5 | Version compatibility (IE-5) | – | 1 | none | mid |
+| IX6 | Offline install (IE-6) | IX4d | 1 | none | mid |
+| IX7 | The `/ide` link (I6, IE-8), now required | – | 1.5 | Linux build host | mid |
+| IX8 | The 20 languages for the VS Code extension and the JetBrains plugin (IE-9) | IX4d | 2 | none | Ragon row, cheapest |
+
+**Acceptance.** IX1: the dry run passes on a candidate and the published listing shows the release's version. IX2: nine green cells in one report. IX3: a dev container session completes a request and applies a diff. IX4a to IX4d: the plugin passes the same context vectors and policy vectors as the VS Code extension; the smoke test passes on Linux, macOS and Windows. IX5: tests for a matching, a newer-compatible and a breaking `ragon`. IX6: an offline machine installs both from the release. IX7: IE-8's test passes on Linux, macOS and Windows. IX8: IE-9's test passes; each language file is checked by two models agreeing.
+
+### 14.5 Open points (each with its default)
+
+| Question | Default |
+|---|---|
+| Q17 the TUI's `/ide` link | ANSWERED: required in 0.9.11 (IE-8) |
+| Q19 node sessions (I9) | ANSWERED: After RS1 and RS2 |
+| Q21 version mismatch | Coordinator default (owner may veto): Warn while the protocol matches |
+| Q22 offline install | Lead default (no answer in the 12-07 round, owner may veto): shipped inside the release |
+| Q23 the extension's languages | ANSWERED: 20 languages (IE-9) |

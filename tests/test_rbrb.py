@@ -112,8 +112,8 @@ def test_ingest_upserts_the_week_and_is_idempotent(tmp_path: Path) -> None:
     assert once["quality"][-1]["ragon_reverted"] == 1
     assert once["quality"][-1]["band"] == "undecided"
     assert "partial_note" in once["points"][0]
-    readme = module.update_readme("a\n<!-- rbrb:latest -->\nold\n<!-- /rbrb:latest -->\nb\n", once)
-    assert "Latest value: **10.00 %** (2026-W47, closed)." in readme and "old" not in readme
+    assert "Latest value: **10.00 %** (2026-W47, closed)." in module.latest_line(once)
+    assert not hasattr(module, "update_readme")  # the README carries no RBRB block any more
     module.render(once)  # the chart still renders with the new fields
 
 
@@ -304,5 +304,5 @@ def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch)
     assert refresh.refresh(commit=False) == 0
     assert rebuilt == [True]
     assert ("add", "--", *refresh.PATHS, "website") in calls
-    assert refresh._ours("website/tr/index.html") and refresh._ours("README.md")
+    assert refresh._ours("website/tr/index.html") and not refresh._ours("README.md")
     assert not refresh._ours("scripts/rbrb.py")

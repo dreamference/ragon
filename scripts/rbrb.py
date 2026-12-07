@@ -14,7 +14,7 @@ python scripts/rbrb.py --ingest PATH --provisional   # the same for the running 
 
 The weekly export (rbrb-gate --export) carries the counts only: week, ragon_generated, other_generated,
 ragon_tasks_attempted, ragon_tasks_landed. --ingest turns it into the week's point, takes the commit and revert
-counts of the week from git, and rewrites docs/rbrb.json, both svg files and the README "latest" line, so that
+counts of the week from git, and rewrites docs/rbrb.json, and both svg files (the README no longer carries the benchmark), so that
 nothing needs a hand. Input fields come from the export; commits and reverts are derived from git.
 """
 
@@ -32,8 +32,6 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "rbrb.json"
 SVG = ROOT / "images" / "rbrb.svg"
 BADGE = ROOT / "images" / "rbrb-badge.svg"
-README = ROOT / "README.md"
-LATEST = re.compile(r"(<!-- rbrb:latest -->).*?(<!-- /rbrb:latest -->)", re.S)
 PARTIAL_NOTE_KEY = "partial_note"  # point key holding a hand-measured partial week
 TASKS_KEY = "ragon_tasks"  # point key holding the landed-task counts
 SHARE_AXIS_MAX_STEPS = 5  # share axis: at most this many ticks
@@ -457,7 +455,7 @@ def dump_json(data: dict[str, Any]) -> str:
 
 
 def latest_line(data: dict[str, Any]) -> str:
-    """The README's "latest" line: the newest closed week and, when one is running, its value so far."""
+    """The "latest" line: the newest closed week and, when one is running, its value so far."""
     closed, running = split_latest(data)
     parts = []
     if closed:
@@ -468,11 +466,6 @@ def latest_line(data: dict[str, Any]) -> str:
             f"{lead}**{share_percent(running):.2f} %** so far in {running['week']} (the running week)"
         )
     return "".join(parts) + "."
-
-
-def update_readme(text: str, data: dict[str, Any]) -> str:
-    """Replace the marked "latest" block of the README text."""
-    return LATEST.sub(lambda m: m.group(1) + "\n" + latest_line(data) + "\n" + m.group(2), text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -496,7 +489,6 @@ def main(argv: list[str] | None = None) -> int:
         export = json.loads(Path(args.ingest).read_text(encoding="utf-8"))
         data = ingest(data, export, git_counts(export["week"]), args.provisional)
         DATA.write_text(dump_json(data), encoding="utf-8")
-        README.write_text(update_readme(README.read_text(encoding="utf-8"), data), encoding="utf-8")
     outputs = {SVG: render(data), BADGE: render_badge(data)}
     if args.check:
         stale = [

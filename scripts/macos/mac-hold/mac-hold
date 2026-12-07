@@ -1,0 +1,423 @@
+#!/bin/bash
+# mac-hold: share one Mac between lanes with two kinds of hold (bash 3.2, BSD tools, no system changes).
+#
+#   timing  exclusive: nobody else runs a model or a build while it lives (speed measurements).
+#   shared  correctness work (output-identity tests, no-weights checks, builds): any number of
+#           shared holds may live together, never beside a timing hold.
+# Every hold has an expiry; a hold whose expiry passed, or whose --pid died, is dropped by the next call.
+#
+# Compatible with the older convention on these boxes: ~/ragon-gpu.lock taken with `lockf -k -t 0` by
+# ~/cmp-bench/splash/run2.sh and chain.sh. While a mac-hold hold lives, a keeper process holds that lockf
+# (one keeper per timing hold, one keeper for all shared holds), so those scripts wait. The legacy file is
+# never created, truncated or removed: on a box without it, holds are records only.
+# A legacy holder (lockf held by someone else, a fresh label marker written into the file by another lane,
+# or an engine/build process nobody holds for) counts as a timing hold of someone else; a marker refuses
+# timing only, so builds and correctness runs can still fill a lane's gaps under shared holds.
+#
+# Usage:
+#   mac-hold status                                  who holds what, waiting requests, verdict per kind
+#   mac-hold hold KIND LABEL MINUTES [--wait MIN] [--fill] [--pid PID] [--note TEXT]
+#                                                    take a hold; prints its id; exit 75 when refused
+#                                                    (a refused timing hold leaves a 30-min request)
+#   mac-hold release ID|LABEL                        drop one hold, or every hold of LABEL
+#   mac-hold run KIND LABEL MINUTES [--wait MIN] [--fill] [--note TEXT] -- CMD...
+#                                                    hold, run CMD (killed at expiry, rc 124), release
+#   (optional) $D/order: label prefixes, one a line, first = first; a timing waiter yields to a live waiter ranked before it
+#   mac-hold request KIND LABEL [MINUTES]            say you want the box (default valid 30 min)
+#   mac-hold wanted [LABEL]                          exit 0 when someone other than LABEL waits
+#                                                    (a request or a legacy run2.sh/guard.sh waiter)
+# --fill marks idle-hour work (quality runs): it yields when `wanted` says so.
+# Under a timing hold `run` exports RUN2_LOCKED=1 so run2.sh does not try to take the lock again.
+# Exit codes: 0 ok, 2 usage, 75 refused/busy.
+#
+# Overrides for tests: MAC_HOLD_DIR (state, default ~/.mac-hold), MAC_HOLD_LEGACY (default ~/ragon-gpu.lock),
+# MAC_HOLD_PROCS (egrep pattern of engine/build processes), MAC_HOLD_WAITERS (egrep pattern of legacy
+# waiters), MAC_HOLD_MARKER_TTL (s, default 21600).
+set -u
+D=${MAC_HOLD_DIR:-$HOME/.mac-hold}
+L=${MAC_HOLD_LEGACY:-$HOME/ragon-gpu.lock}
+PROCS=${MAC_HOLD_PROCS:-'ragon-serve|ragon-metal-run|llama-server|mlx_lm|mlx_vlm|engine/splash|launcher.py serve|cmake --build|ninja|cargo (build|test)|xcodebuild'}
+MARKER_TTL=${MAC_HOLD_MARKER_TTL:-21600}
+WAITERS=${MAC_HOLD_WAITERS:-'guard.sh|run2.sh|chain.sh|lockf .*ragon-gpu.lock'}
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+mkdir -p "$D/holds" "$D/requests"
+
+now() { date -u +%s; }
+hm() { date -u -r "$1" +%H:%MZ; }
+die() { echo "mac-hold: $*" >&2; exit 2; }
+field() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
+alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
+
+lock_meta() {  # a short critical section around every read-modify-write of the state
+  local i=0
+  while ! mkdir "$D/.mutex" 2>/dev/null; do
+    i=$((i+1))
+    if [ $i -gt 150 ]; then  # 15 s: a crashed caller left it behind
+      local m; m=$(stat -f %m "$D/.mutex" 2>/dev/null || echo 0)
+      [ $(( $(now) - m )) -gt 60 ] && rmdir "$D/.mutex" 2>/dev/null
+      i=0
+    fi
+    sleep 0.1
+  done
+}
+unlock_meta() { rmdir "$D/.mutex" 2>/dev/null; }
+
+prune() {
+  local t f exp opid
+  t=$(now)
+  for f in "$D"/holds/*.hold; do
+    [ -f "$f" ] || continue
+    exp=$(field "$f" expires); opid=$(field "$f" pid)
+    if [ "${exp:-0}" -le "$t" ] || { [ -n "$opid" ] && ! alive "$opid"; }; then
+      rm -f "$f"
+    fi
+  done
+  for f in "$D"/requests/*.req; do
+    [ -f "$f" ] || continue
+    exp=$(field "$f" expires)
+    [ "${exp:-0}" -le "$t" ] && rm -f "$f"
+  done
+}
+
+holds_of() {  # holds_of KIND [EXCEPT_LABEL]: labels of live holds of that kind (any kind when KIND=any)
+  local f
+  for f in "$D"/holds/*.hold; do
+    [ -f "$f" ] || continue
+    [ "$1" != any ] && [ "$(field "$f" kind)" != "$1" ] && continue
+    [ -n "${2:-}" ] && [ "$(field "$f" label)" = "$2" ] && continue
+    field "$f" label
+  done
+}
+
+keeper_pids() {  # pids of our own keepers (they hold the legacy lockf for us)
+  ps -axo pid=,command= | grep -F "mac-hold _keep" | grep -v grep | awk '{print $1}'
+}
+
+keeper_pids_of() {  # keeper_pids_of ID: pids (lockf wrapper and its child) of the keeper started for hold ID
+  ps -axo pid=,command= | grep -F "mac-hold _keep" | grep -v grep | awk -v id="$1" -v d="$D" '$NF == id || ($NF == d && $(NF-1) == id) {print $1}'
+}
+
+kill_pids() {  # kill_pids PID...: TERM, wait up to 5 s for every one to exit, then KILL (by pid only)
+  local p i=0 left
+  [ $# -gt 0 ] || return 0
+  for p in "$@"; do kill -CONT "$p" 2>/dev/null; kill "$p" 2>/dev/null; done   # CONT: a stopped keeper must see the TERM
+  while [ $i -lt 50 ]; do
+    left=0; for p in "$@"; do alive "$p" && left=1; done
+    [ $left = 0 ] && return 0
+    i=$((i+1)); sleep 0.1
+  done
+  for p in "$@"; do alive "$p" && kill -9 "$p" 2>/dev/null; done
+  sleep 0.3
+}
+
+end_keeper() {  # end_keeper ID: end the keeper of hold ID (recorded pid and any process still carrying its id); returns when gone
+  local pids rec
+  rec=$(cat "$D/holds/$1.keeper" 2>/dev/null)
+  pids="$rec $(keeper_pids_of "$1")"
+  kill_pids $pids
+  rm -f "$D/holds/$1.keeper" "$D/holds/$1.locked"
+}
+
+end_shared_keeper_if_idle() {  # no shared hold left: end the shared keeper too
+  [ -z "$(holds_of shared)" ] || return 0
+  local rec; rec=$(cat "$D/shared-keeper" 2>/dev/null)
+  kill_pids $rec $(ps -axo pid=,command= | grep -F "mac-hold _keep shared" | grep -v grep | awk -v d="$D" '$NF == d {print $1}')
+  rm -f "$D/shared-keeper" "$D/shared.locked"
+}
+
+sweep_orphans() {  # keepers whose hold file is gone (a hold dropped by expiry, a dead pid or a crashed caller): end them
+  local line pid mode id dead=""
+  while read -r pid line; do
+    mode=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="_keep"){print $(i+1); exit}}'); id=$(echo "$line" | awk '{print $(NF-1)}')
+    # only keepers of THIS state dir (the dir is their last argument; an older keeper without it is left alone)
+    [ "$(echo "$line" | awk '{print $NF}')" = "$D" ] || continue
+    if [ "$mode" = timing ]; then
+      [ -f "$D/holds/$id.hold" ] || dead="$dead $pid"
+    elif [ -z "$(holds_of shared)" ]; then dead="$dead $pid"
+    fi
+  done <<EOT
+$(ps -axo pid=,command= | grep -F "mac-hold _keep" | grep -v grep)
+EOT
+  kill_pids $dead
+  [ -z "$(holds_of shared)" ] && rm -f "$D/shared-keeper" "$D/shared.locked"
+  local f; for f in "$D"/holds/*.keeper; do
+    [ -f "$f" ] || continue
+    [ -f "${f%.keeper}.hold" ] || rm -f "$f"
+  done
+  for f in "$D"/holds/*.locked; do
+    [ -f "$f" ] || continue
+    [ -f "${f%.locked}.hold" ] || [ -n "$(keeper_pids_of "$(basename "$f" .locked)")" ] || rm -f "$f"
+  done
+}
+
+drop_own() {  # drop_own LABEL: end every hold of LABEL with its keeper (a re-take replaces the label's own stale holds)
+  local f id
+  for f in "$D"/holds/*.hold; do
+    [ -f "$f" ] || continue
+    [ "$(field "$f" label)" = "$1" ] || continue
+    id=$(basename "$f" .hold); rm -f "$f"; end_keeper "$id"
+  done
+  end_shared_keeper_if_idle
+}
+
+legacy_state() {  # prints: none | free | ours | foreign
+  [ -f "$L" ] || { echo none; return; }
+  if lockf -k -t 0 "$L" true 2>/dev/null; then echo free
+  elif [ -n "$(keeper_pids)" ]; then echo ours
+  else echo foreign; fi
+}
+
+marker() {  # "LABEL AGE_S" of a label marker in the legacy file, empty when none or stale
+  [ -s "$L" ] || return 0
+  local lab age
+  lab=$(head -1 "$L" | awk '{print $1}')
+  age=$(( $(now) - $(stat -f %m "$L") ))
+  [ -n "$lab" ] && [ "$age" -lt "$MARKER_TTL" ] && echo "$lab $age"
+}
+
+busy_procs() {  # engine and build processes (the guard.sh list), minus wrappers and this script
+  ps -axo pid=,command= | egrep -i "$PROCS" | egrep -v "egrep|grep |guard.sh|run2.sh|chain.sh|mac-hold" \
+    | egrep -v "^ *[0-9]+ +(/bin/)?(-?zsh|bash|sh|lockf|caffeinate) " | cut -c1-150
+}
+
+rank_of() {  # rank_of LABEL: rank of the first prefix in $D/order that LABEL starts with (1 = first); 999 when none
+  local n=0 p
+  [ -f "$D/order" ] || { echo 999; return; }
+  while IFS= read -r p || [ -n "$p" ]; do
+    case $p in ''|'#'*) continue;; esac
+    n=$((n+1))
+    case $1 in "$p"*) echo $n; return;; esac
+  done < "$D/order"
+  echo 999
+}
+
+ahead_of() {  # ahead_of LABEL: a waiting timing request ranked before LABEL in $D/order (optional file)
+  local me f t l s r
+  [ -f "$D/order" ] || return 1
+  me=$(rank_of "$1"); t=$(now)
+  for f in "$D"/requests/*.req; do
+    [ -f "$f" ] || continue
+    l=$(field "$f" label); [ "$l" = "$1" ] && continue
+    [ "$(field "$f" kind)" = timing ] || continue
+    s=$(field "$f" since); [ $(( t - ${s:-0} )) -le 90 ] || continue   # only live waiters refresh every 30 s
+    r=$(rank_of "$l"); [ "$r" -lt "$me" ] && { echo "$l"; return 0; }
+  done
+  return 1
+}
+
+verdict() {  # verdict KIND LABEL -> prints "" when free for LABEL, else the reason
+  local kind=$1 label=$2 other lg mk procs
+  other=$(holds_of timing "$label" | head -1)
+  [ -n "$other" ] && { echo "timing hold by $other"; return; }
+  if [ "$kind" = timing ]; then
+    other=$(holds_of shared "$label" | head -1)
+    [ -n "$other" ] && { echo "shared hold by $other"; return; }
+  fi
+  lg=$(legacy_state)
+  [ "$lg" = foreign ] && { echo "~/ragon-gpu.lock held with lockf by a job outside mac-hold"; return; }
+  if [ "$lg" = ours ] && [ "$kind" = timing ] && [ -n "$(holds_of any "$label")" ]; then
+    echo "~/ragon-gpu.lock held by a mac-hold keeper"; return
+  fi
+  mk=$(marker)
+  if [ "$kind" = timing ] && [ -n "$mk" ] && [ "${mk%% *}" != "$label" ]; then
+    echo "label marker '${mk%% *}' in ~/ragon-gpu.lock, $(( ${mk##* } / 60 )) min old"; return
+  fi
+  procs=$(busy_procs)
+  if [ -n "$procs" ]; then
+    if [ "$kind" = timing ] || [ -z "$(holds_of shared)" ]; then
+      echo "engine/build process with no hold: $(echo "$procs" | head -1 | cut -c1-90)"; return
+    fi
+  fi
+  echo ""
+}
+
+start_keeper() {  # start_keeper MODE ID: hold the legacy lockf while the hold(s) live; 0 when locked
+  [ -f "$L" ] || return 0
+  local k i
+  if [ "$1" = shared ] && alive "$(cat "$D/shared-keeper" 2>/dev/null)"; then return 0; fi
+  nohup lockf -k -t 5 "$L" "$SELF" _keep "$1" "$2" "$D" </dev/null >/dev/null 2>&1 &
+  k=$!
+  if [ "$1" = shared ]; then echo "$k" > "$D/shared-keeper"; else echo "$k" > "$D/holds/$2.keeper"; fi
+  i=0
+  while [ $i -lt 70 ]; do  # the keeper waits up to 5 s for a keeper that is just letting go
+    i=$((i+1))
+    [ -f "$D/holds/$2.locked" ] || [ -f "$D/shared.locked" -a "$1" = shared ] && return 0
+    alive "$k" || return 1
+    sleep 0.1
+  done
+  return 1
+}
+
+keep() {  # runs under lockf: lives while its hold (timing) or any shared hold lives
+  local mode=$1 id=$2
+  if [ "$mode" = timing ]; then
+    touch "$D/holds/$id.locked"
+    while [ -f "$D/holds/$id.hold" ]; do
+      lock_meta; prune; unlock_meta   # prune drops the hold (expiry, dead --pid), so the loop ends by itself
+      sleep 2
+    done
+    rm -f "$D/holds/$id.locked" "$D/holds/$id.keeper"
+  else
+    touch "$D/shared.locked"
+    while true; do
+      lock_meta; prune; local n; n=$(holds_of shared | wc -l | tr -d ' ')
+      if [ "$n" = 0 ]; then rm -f "$D/shared.locked" "$D/shared-keeper"; unlock_meta; break; fi
+      unlock_meta; sleep 2
+    done
+  fi
+}
+
+do_hold() {  # do_hold KIND LABEL MINUTES [opts]; prints the id
+  local kind=$1 label=$2 mins=$3; shift 3
+  local wait=0 fill=0 opid="" note=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --wait) wait=$2; shift 2;; --fill) fill=1; shift;; --pid) opid=$2; shift 2;;
+      --note) note=$2; shift 2;; *) die "unknown option $1";;
+    esac
+  done
+  case $kind in timing|shared) ;; *) die "KIND is timing or shared";; esac
+  case $label in *[!A-Za-z0-9._-]*|"") die "LABEL: letters, digits, . _ - only";; esac
+  case $mins in *[!0-9]*|"") die "MINUTES: a whole number";; esac
+  local deadline=$(( $(now) + wait * 60 )) why id t ahead
+  while true; do
+    lock_meta; prune; sweep_orphans
+    # A re-take by the same label (after a yield) replaces that label's own stale holds and keepers: a job never
+    # locks itself out. A shared hold by the same label stays (several shared holds may live together).
+    if [ "$kind" = timing ]; then drop_own "$label"; fi
+    why=$(verdict "$kind" "$label")
+    if [ -z "$why" ] && [ "$kind" = timing ]; then
+      ahead=$(ahead_of "$label") && why="queued behind $ahead (order file $D/order)"
+    fi
+    if [ -z "$why" ]; then
+      t=$(now); id="$label-$t-$$"
+      { echo "kind=$kind"; echo "label=$label"; echo "start=$t"; echo "expires=$(( t + mins * 60 ))"
+        echo "pid=$opid"; echo "fill=$fill"; echo "note=$note"; } > "$D/holds/$id.hold"
+      rm -f "$D/requests/$label.req"
+      unlock_meta
+      if ! start_keeper "$kind" "$id"; then
+        rm -f "$D/holds/$id.hold"; echo "mac-hold: refused: ~/ragon-gpu.lock taken by another job just now" >&2
+        exit 75
+      fi
+      echo "$id"; return 0
+    fi
+    unlock_meta
+    if [ "$(now)" -ge "$deadline" ]; then
+      # A refused timing hold leaves a request (30 min), so a --fill holder yields at its next `wanted` check.
+      # Shared refusals leave none: a compile never evicts a quality run.
+      [ "$kind" = timing ] && do_request timing "$label" 30 >/dev/null
+      echo "mac-hold: refused $kind for $label: $why" >&2; exit 75
+    fi
+    do_request "$kind" "$label" 30 >/dev/null
+    sleep 30
+  done
+}
+
+do_release() {
+  local f n=0
+  lock_meta
+  for f in "$D"/holds/*.hold; do
+    [ -f "$f" ] || continue
+    if [ "$(basename "$f" .hold)" = "$1" ] || [ "$(field "$f" label)" = "$1" ]; then
+      rm -f "$f"; end_keeper "$(basename "$f" .hold)"; n=$((n+1))
+    fi
+  done
+  prune; sweep_orphans; end_shared_keeper_if_idle; unlock_meta
+  echo "released $n"
+}
+
+do_request() {
+  local kind=$1 label=$2 mins=${3:-30} t
+  t=$(now)
+  { echo "kind=$kind"; echo "label=$label"; echo "since=$t"; echo "expires=$(( t + mins * 60 ))"; } > "$D/requests/$label.req"
+  echo "requested $kind for $label until $(hm $(( t + mins * 60 )))"
+}
+
+do_wanted() {  # 0 when another label waits
+  local me=${1:-} f
+  lock_meta; prune; unlock_meta
+  for f in "$D"/requests/*.req; do
+    [ -f "$f" ] || continue
+    [ "$(field "$f" label)" = "$me" ] && continue
+    echo "request: $(field "$f" kind) by $(field "$f" label) since $(hm "$(field "$f" since)")"; return 0
+  done
+  local w
+  w=$(ps -axo pid=,command= | egrep "$WAITERS" \
+      | egrep -v "egrep|mac-hold _keep" | head -1 | cut -c1-120)
+  [ -n "$w" ] && { echo "legacy waiter: $w"; return 0; }
+  return 1
+}
+
+do_status() {
+  lock_meta; prune; sweep_orphans; unlock_meta
+  local t f lg mk procs
+  t=$(now)
+  echo "now $(hm "$t")"
+  lg=$(legacy_state); mk=$(marker)
+  case $lg in
+    none) echo "~/ragon-gpu.lock: absent (older scripts here run without it; holds are records only)";;
+    free) echo "~/ragon-gpu.lock: free";;
+    ours) echo "~/ragon-gpu.lock: held by a mac-hold keeper";;
+    foreign) echo "~/ragon-gpu.lock: HELD with lockf outside mac-hold: $(lsof -t "$L" 2>/dev/null | tr '\n' ' ')";;
+  esac
+  [ -n "$mk" ] && echo "label marker in it: ${mk%% *}, $(( ${mk##* } / 60 )) min old"
+  echo "holds:"
+  for f in "$D"/holds/*.hold; do
+    [ -f "$f" ] || continue
+    printf '  %-6s %-34s %s-%s%s%s\n' "$(field "$f" kind)" "$(field "$f" label)" "$(hm "$(field "$f" start)")" \
+      "$(hm "$(field "$f" expires)")" "$( [ "$(field "$f" fill)" = 1 ] && echo ' [fill]')" \
+      "$( n=$(field "$f" note); [ -n "$n" ] && echo " $n")"
+    local id kp op; id=$(basename "$f" .hold); kp=$(cat "$D/holds/$id.keeper" 2>/dev/null); op=$(field "$f" pid)
+    if [ "$(field "$f" kind)" = shared ]; then kp=$(cat "$D/shared-keeper" 2>/dev/null); fi
+    printf '         keeper pid %s (%s), owner pid %s (%s)\n' "${kp:--}" "$( [ -n "$kp" ] && alive "$kp" && echo alive || echo none )" \
+      "${op:--}" "$( [ -z "$op" ] && echo 'none, ends at expiry or release' || { alive "$op" && echo alive || echo gone; } )"
+  done
+  echo "requests:"
+  for f in "$D"/requests/*.req; do
+    [ -f "$f" ] || continue
+    printf '  %-6s %-34s since %s\n' "$(field "$f" kind)" "$(field "$f" label)" "$(hm "$(field "$f" since)")"
+  done
+  procs=$(busy_procs)
+  echo "engine/build processes:"; [ -n "$procs" ] && echo "$procs" | sed 's/^/  /' || echo "  none"
+  local v
+  v=$(verdict timing "-"); echo "timing: ${v:-FREE}"
+  v=$(verdict shared "-"); echo "shared: ${v:-FREE}"
+}
+
+do_run() {
+  local kind=$1 label=$2 mins=$3; shift 3
+  local opts=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do opts+=("$1"); shift; done
+  [ "${1:-}" = -- ] || die "run needs -- CMD"; shift
+  [ $# -gt 0 ] || die "run needs a command"
+  local id rc
+  id=$(do_hold "$kind" "$label" "$mins" ${opts[@]+"${opts[@]}"}) || exit $?
+  export MAC_HOLD_ID=$id
+  [ "$kind" = timing ] && export RUN2_LOCKED=1
+  "$@" &
+  local c=$! end=$(( $(now) + mins * 60 )) killed=0
+  while alive "$c"; do
+    if [ "$(now)" -ge "$end" ]; then
+      echo "mac-hold: hold $id expired, stopping pid $c" >&2
+      kill "$c" 2>/dev/null; sleep 10; alive "$c" && kill -9 "$c" 2>/dev/null; killed=1; break
+    fi
+    sleep 2
+  done
+  wait "$c" 2>/dev/null; rc=$?
+  do_release "$id" >/dev/null
+  [ $killed = 1 ] && return 124
+  return $rc
+}
+
+cmd=${1:-status}; [ $# -gt 0 ] && shift
+case $cmd in
+  status) do_status;;
+  hold) [ $# -ge 3 ] || die "hold KIND LABEL MINUTES"; do_hold "$@";;
+  release) [ $# -eq 1 ] || die "release ID|LABEL"; do_release "$1";;
+  run) [ $# -ge 4 ] || die "run KIND LABEL MINUTES -- CMD"; do_run "$@";;
+  request) [ $# -ge 2 ] || die "request KIND LABEL [MINUTES]"; do_request "$@";;
+  wanted) do_wanted "${1:-}";;
+  _keep) keep "$1" "$2";;   # a third argument (the state dir) only marks the keeper's owner for sweep_orphans
+  -h|--help|help) sed -n '2,32p' "$0";;
+  *) die "unknown command $cmd (status|hold|release|run|request|wanted)";;
+esac

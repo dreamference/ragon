@@ -62,6 +62,11 @@
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release
 /tests/test_desk_tasks.py                       @dreamference/quality
+/scripts/desk_eval.py                           @dreamference/quality
+/scripts/browser_eval.py                        @dreamference/quality
+/tests/test_desk_eval.py                        @dreamference/quality
+/tests/test_browser_eval.py                     @dreamference/quality
+/tests/test_desk_pins.py                        @dreamference/quality
 /conftest.py                                    @dreamference/quality
 /scripts/auth_compat_nightly.py              @dreamference/security
 /tests/test_auth_compat_nightly.py            @dreamference/security
@@ -80,6 +85,7 @@
 /ragon-rs/desk-env/bin/desk_check_formats.py      @dreamference/agent
 /ragon-rs/desk-env/README.md                      @dreamference/agent
 /tests/test_desk_env.py                          @dreamference/quality
+/ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
 /codex-tests/                                   @dreamference/agent
@@ -408,3 +414,4 @@
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
+/tests/browser_sites/                          @dreamference/quality

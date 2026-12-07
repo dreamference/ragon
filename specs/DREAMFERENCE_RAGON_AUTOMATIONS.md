@@ -634,3 +634,59 @@ Phase 8 grew from 1.5 to 3 days with A2 (the window moves, not only the template
 10. Docs: `docs/dev/automations.md`, the user guide page, CHANGELOG; DESKTOP §6.8 and DESKTOP_PARITY §2.12 pointing here.
 11. Tests of §6.
 12. After 0.9.11: phases 12-14.
+## 11. 0.9.11 (added 2026-12-07)
+
+### 11.1 What changed
+
+- 0.9.11 has no date; if late, the date moves and automations stay (owner Q1, Q3, 2026-12-07).
+- Remote sessions are in 0.9.11 (owner, 2026-12-07), so the primary can place scheduled runs like any task (REMOTE_SESSIONS §14).
+- The owner's 2026-11-28 answers (A1 upstream's unattended default, A2 Night Shift as one kind of automation) stand unchanged.
+- Browser use in unattended runs is in 0.9.11, read-only in the clean browser, every gated action denied (owner answer, 2026-12-07; BROWSER_USE §15, row BX3). This is a narrower opening than A1's general rule, chosen by the owner for the browser only.
+
+### 11.2 Requirements added
+
+- **AU-1. Placement, asked.** When an automation is created, the user is asked whether it runs on the node or on the user's own computer; there is no silent default (owner answer Q34 of 2026-12-07, a correction of the first answer). A node run is placed by the primary on a node that has the run's repository, like any task; a computer run runs only while that computer is awake and is skipped with an inbox note otherwise. A test creates one of each and checks the question is asked and the choice is stored with the automation.
+- **AU-2. Results** go to the one inbox and, when a phone bridge is paired, as one line to it (owner answer Q35 of 2026-12-07).
+- **AU-3. Concurrency.** Up to the node's session pool minus two sessions kept for people run at once; the rest queue (owner answer Q36 of 2026-12-07). A test with a pool of four starts five due runs and checks two run, three wait, and a person's session still opens.
+- **AU-4. Attempts.** The Night Shift kind keeps best-of-3 and its 20:00 to 08:00 default window; other kinds run one attempt unless the user sets more (coordinator default, owner may veto, questions Q37 and Q39).
+- **AU-5. From a phone bridge.** "Every morning, …" sent to a bridge creates an automation only after a confirmation reply (owner answer Q38 of 2026-12-07).
+- **AU-6. `/airgapped on`.** Automations run in the same empty network namespace as interactive commands (lead default, no answer in the 12-07 round, owner may veto, question Q40).
+- **AU-7. The benchmark gate.** A run due while a SWE-bench run holds the node's model gate waits in the queue and runs after the gate opens, with a note in the inbox (coordinator default, owner may veto, question Q41).
+- **AU-8. Every node platform.** The scheduler runs on Linux (systemd), macOS (launchd) and Windows (inside the node's Windows service, which already runs at boot with no one signed in) nodes (owner answer Q42 of 2026-12-07).
+
+### 11.3 Platform table
+
+| | DGX Spark | Linux AMD | Windows AMD | Windows RTX | macOS |
+|---|---|---|---|---|---|
+| Creates automations (client) | yes | yes | yes | yes | yes |
+| Runs automations (node) | yes, systemd | yes, systemd | yes, inside the node's Windows service (AU-8) | yes, once its box exists | yes, launchd (AU-8) |
+| Placed by the primary (AU-1) | yes | yes | yes | yes | yes |
+
+### 11.4 Rows added
+
+| Row | What | Depends on | Size | Box | Model |
+|---|---|---|---|---|---|
+| AX1 | Placement through the primary and the creation question node or own computer (AU-1); the computer side reuses the client's existing scheduler of the unified stack | REMOTE_SESSIONS RS1 | 2.5 | two DGX Spark nodes and a client | strongest |
+| AX2 | Results to a paired bridge (AU-2) | – | 1 | none | cheapest, Ragon row first |
+| AX3 | Concurrency and the benchmark gate (AU-3, AU-7) | – | 1.5 | none | mid |
+| AX4 | Attempts and the Night Shift window (AU-4) | the unified stack | 1 | none | mid |
+| AX5 | Automations from a phone bridge (AU-5) | AX2 | 2 | DGX Spark primary | cheapest, Ragon row first; strongest review |
+| AX6 | `/airgapped on` for automations (AU-6) | – | 1 | none | strongest |
+| AX7 | The scheduler on macOS and Windows nodes (AU-8) | NODE_SIDECARS SC4 for the Windows service | 3 | Mac gate box, Windows AMD box | mid |
+
+**Acceptance.** AX1: with the creating client offline, a due run lands on a node chosen by the primary and its result reaches the inbox. AX2: a stand-in bridge receives one line per finished run. AX3: two due runs on one node run one after the other; a run due during a held gate runs after it opens with the note. AX4: the Night Shift kind runs three attempts in its window; another kind runs one. AX5: no automation is saved without the confirmation reply. AX6: a run's command has no network at `/airgapped on`. AX7: a scheduled run fires on a macOS and a Windows node after a reboot with nobody signed in.
+
+### 11.5 Open points (each with its default)
+
+| Question | Default |
+|---|---|
+| Q34 where runs go when the client sleeps | ANSWERED (corrected): the user chooses node or own computer at creation (AU-1) |
+| Q35 results | ANSWERED: The inbox and one line to a paired bridge |
+| Q36 concurrency | ANSWERED: the session pool minus two kept for people (AU-3) |
+| Q37 attempts | Coordinator default (owner may veto): Best-of-3 for the Night Shift kind only |
+| Q38 from a phone bridge | ANSWERED: Yes, after a confirmation reply |
+| Q39 the Night Shift window | Coordinator default (owner may veto): Kept as that kind's default |
+| Q40 `/airgapped on` | Lead default (no answer in the 12-07 round, owner may veto): allowed, no network |
+| Q41 the benchmark gate | Coordinator default (owner may veto): Wait, then run |
+| Q42 macOS and Windows nodes | ANSWERED: Yes |
+| Q83 P14's patch | ANSWERED: from the release's one patch-cap budget, a DECISIONS line per spend |

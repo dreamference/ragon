@@ -1,648 +1,389 @@
-# Ragon Advisor Node — a second GB10 that reviews the coder's work
+# Ragon Advisor Node: a dedicated DGX Spark that runs a larger model from SSD and advises the main model
 
-**Status:** on hold, until a suitable advisor model is found; nothing below is to be built before then. Proposed. Nothing here is implemented. The spec was written on the GB10 itself (`gx10-1a2b`), so the machine's memory, swap, earlyoom and sidecar figures in §2 were read there. One load-bearing mechanism was run live: a blocking `Stop` hook continuing a `ragon exec` turn against the 27B (§2). The advisor model was **not** downloaded, loaded or run. There is one Spark here, its model server was serving other tasks, and the chosen checkpoint is a 133 GB download that needs the whole machine. Every figure about the advisor model is therefore published, not measured here, and §12 marks each one. Phase 0 (§10) is the measurement.
-**Target:** a second DGX Spark (GB10, SM121, 128 GB unified LPDDR5X, about 273 GB/s), bought to raise the quality of the code that `ragon` on the first one writes.
+**Status:** *Proposed 2026-12-07 for 0.9.11; nothing built:* a dedicated second DGX Spark serves one large open model whose weights are read from its SSD, and the sessions of the main model ask it for advice when they are stuck and for a verdict before they finish. The document replaces the earlier on-hold draft (a Flash-Next advisor that fits in memory, written for the first release it was proposed for); §1.2 lists what was kept and what is replaced. The owner's answers of 2026-12-07 to questions Q101 to Q106 are folded in (§0.1, §0.3); the one coordinator default left is question Q104, which the owner may veto.
+
 **Builds on:**
-- the client and `ragon-node` split, mDNS discovery, the TXT records, `node.json`, the SSH pairing and `ragon-admin node set` ([RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md), §5, §6, §12, §15.1, §18.6);
-- the launcher and its trusted-hook registration, which the compaction ledger already uses ([RAGON_CODEX](./DREAMFERENCE_RAGON_CODEX.md) §4, [RAGON_COMPACTION](./DREAMFERENCE_RAGON_COMPACTION.md) §11);
-- the model matrix, the SGLang engine and the host-safety layer ([MODELS](./DREAMFERENCE_MODELS.md), [INFERENCE](./DREAMFERENCE_INFERENCE.md) §5.3, §7, [PREFIX_CACHE](./DREAMFERENCE_PREFIX_CACHE.md));
-- the benchmark runner and the prompt spec's list of its defects ([RAGON_SWE_BENCH](./DREAMFERENCE_RAGON_SWE_BENCH.md) §12–§13, [RAGON_PROMPT](./DREAMFERENCE_RAGON_PROMPT.md) §1.4, §6);
-- Night Shift ([RAGON_NIGHT_SHIFT](./DREAMFERENCE_RAGON_NIGHT_SHIFT.md)).
+- the client and node split, the advertised TXT records, `node.json`, pairing and `ragon-admin node set` ([RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md));
+- the launcher's trusted-hook registration, which the compaction ledger already uses ([RAGON_CODEX](./DREAMFERENCE_RAGON_CODEX.md), [RAGON_COMPACTION](./DREAMFERENCE_RAGON_COMPACTION.md));
+- the model matrix, the engine recipes and the host-safety layer ([MODELS](./DREAMFERENCE_MODELS.md), [INFERENCE](./DREAMFERENCE_INFERENCE.md));
+- the SWE-bench runner and its nights ([RAGON_SWE_BENCH](./DREAMFERENCE_RAGON_SWE_BENCH.md)), Night Shift ([RAGON_NIGHT_SHIFT](./DREAMFERENCE_RAGON_NIGHT_SHIFT.md));
+- fleet provisioning for a further DGX Spark ([RAGON_FLEET](./DREAMFERENCE_RAGON_FLEET.md)) and the platform bands ([PLATFORM_QUALITY](./DREAMFERENCE_PLATFORM_QUALITY.md)).
 
-**Decisions made here, stated first because each could be read the other way:**
-
-1. **The advisor model is Qwen3.8-Flash-Next in NVIDIA's NVFP4 build, with thinking on.** It is the strongest model that one Spark can serve at 4 bits or better with a usable context (§3). It is **not a step change** over the 27B on the headline number: SWE-bench Pro is 62.5 against 61.7, a tie. The gain is in the repository-level and agentic scores: DeepSWE 58.7 against 42.2, SWE-bench Multilingual 81.0 against 73.8, NL2Repo 48.1 against 42.3, and the independent Artificial Analysis index 40 against 34. On top of that, the coder runs with reasoning set to `none`, so the advisor adds thinking as well as weights.
-2. **No DeepSeek model fits.** The user suggested DeepSeek, and the arithmetic is in §3.4. V3.2 is 671B, about 377 GB at 4 bits. V4-Flash is 284B and 167 GB as released; on one Spark it fits only at 2–3 bits, and even its full-precision SWE-bench Pro (52.6) is below the 27B's 61.7. V4.1-Flash is 552B plus 196B of lookup tables and does not fit two Sparks at FP4.
-3. **The advisor reviews; it does not code.** It reads the session and answers in text. It runs no commands, edits nothing, and its advice reaches the coder as a message the coder must check against the code and may reject (§4).
-4. **It is reached through Codex's own hooks and one launcher subcommand, with no Codex patch.** The automatic review "before done" is a `Stop` hook. It is **gated by rule**, so a question-and-answer turn is never reviewed, and it is consulted once per turn. The coder or the user can also ask explicitly with `ragon advise "<question>"`. The "stuck" and "before the first edit" triggers are Phase 2 arms, not defaults.
-5. **It fails open.** No advisor node, a node that is loading, a busy queue, a timeout or an answer that cannot be parsed all mean: no block, one line in the session's advisor log, and the coder carries on as it does today.
-6. **Nodes still have no roles** ([RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md) decision 7). "Advisor mode" is a property of the model assigned to the node. The matrix entry carries `role = "advisor"`, so the node advertises `advisor=1` and **not** `main=1`, and nobody sets or stores a role.
-7. **"Maxes memory" means a large resident model plus the page cache, not a larger arena.** About 73 GiB of the model stays resident, its 47.7 GiB n-gram table is memory-mapped from NVMe, and what earlyoom's line and the host reserve leave is given to the page cache for that table, never to the arena (§6). earlyoom stays on. A published recipe that reaches 94% of memory by disabling earlyoom is excluded for that reason.
-8. **The measurement comes before any claim.** The gain to expect is small: Anthropic measured +2.7 points for its own advisor pairing. This benchmark's run-to-run noise is of the same order as the gain. So the first evidence is an offline replay of the recorded benchmark trajectories through the advisor (§8.2), and the primary A/B reading is per failure class, not the resolved rate.
+Estimates are marked **[E]**: nothing in this document was measured on an advisor box, and the earlier draft's figures were read from model cards and forums, not run on SM121.
 
 ---
 
-## 1. Goals and non-goals
+## 0. The owner's decisions
+
+### 0.1 Decisions of 2026-12-07
+
+| # | Decision | What it means here |
+|---|---|---|
+| A1 | **New scope for 0.9.11:** support for an advisor DGX Spark node that runs a larger model read from SSD and advises the main model. | The whole document; the on-hold status of the earlier draft ends. |
+| A2 | **Role: both.** The advisor gives advice on hard steps during the task and a verdict on finished work. | Two consult kinds, `stuck` and `verdict` (§3). |
+| A3 | **Box: a dedicated second DGX Spark**, not the same machine in its idle time. | The 2026-11-30 idea of a judge on the same box in idle time is replaced (§1.2). The advisor node answers consults only, from interactive sessions, Night Shift and automations; it runs no coding session and no other model (§5.4). |
+| A4 | **Default: on when an advisor node exists.** | No setting is needed; a session that finds an advisor node consults it (§3.6). |
+| A5 | **Model: measure two or three candidate large open models and ship the best.** | The measurement plan (§6); the owner names the candidates (A8), and the shipped model is the one of them that wins §6.4, not a pre-chosen one. |
+| A6 | **Calls: when the main model is stuck, and before it finishes.** | The two triggers (§3.2, §3.3). |
+| A7 | **Model size: the best quality that fits the SSD; minutes per answer are accepted.** | Size is bound by disk, not by memory (§4.1); time is bound by a stated limit (§3.5). |
+| A8 | **The owner names the candidate models:** the coordinator brings a short list of what fits the SSD, with scores and licences, and the owner picks (owner answer Q101 of 2026-12-07). | §6.1's rule produces the short list for the owner, not the choice. |
+| A9 | **First, measure how much slower SSD is:** the first row measures three candidate models read from SSD on a DGX Spark (seconds per token, batch throughput) before the model is chosen; the owner asked and no measurement exists. | Row AD0 (§10), ahead of every other row; the model choice depends on it and on the owner's pick. |
+| A10 | **Time limits: 10 minutes when stuck, 20 minutes for the verdict** (owner answer Q102 of 2026-12-07). | §3.5. |
+| A11 | **The main model waits during a `stuck` consult** (owner answer Q103 of 2026-12-07). | §3.5. |
+| A12 | **A `revise` verdict may stop a finish once per turn** (coordinator default, owner may veto, question Q104). | §3.3, ADV-T3. |
+| A13 | **Night Shift uses both kinds,** `stuck` help and the verdict (owner answer Q105 of 2026-12-07). | §1.1, §3.7; the cost is up to 10 minutes per `stuck` consult against the 90-minute task limit. |
+| A14 | **The advisor node also serves Night Shift and automations.** | §1.1, §3.7, §4.4. |
+| A15 | **The advisor box is not a normal coding node; a warning if forced** (owner answer Q106 of 2026-12-07). | §5.4, ADV-N4. |
+| A16 | **The advisor caches the most-used weights in memory to run faster:** the hot layers and experts stay resident, the rest is read from SSD on demand. | §4.2; AD0 reports the speed with and without the cache and the hit rate; row AD11 builds it. |
+
+### 0.2 Earlier rulings that still bind
+
+- 2026-11-06: nodes have no stored roles; what a node serves follows from the model assigned to it (RAGON_NODE). The advisor is a property of the assigned model, advertised like the main model is (§2).
+- 2026-11-06 (1.0 gate rule, reused here as the bar): "not worse at p = 0.05 with a 3-instance margin", the rule written before each run (§6.4).
+- 2026-11-30: a big-model judge was to read its layers from SSD, give one-word or checklist verdicts, and have a check loop; the owner asked for a draft only. The Codex-as-judge trial of the same day (the method and a ceiling, not an own-hardware judge) on 58 tasks from two nights: first attempt 53.4 percent, chooser v1 67.2, Codex judge 70.7, ceiling 74.1, so +3.4 percentage points over the chooser with a confidence interval of 0.0 to +8.6; accept or reject precision 84.4 and recall 67.5; median 29,000 tokens per pick. Reading: a judge helps by a few points on three attempts, and the gain is near the noise floor. This document therefore treats the gain as small and unproven until §6 shows it.
+
+### 0.3 Open points, as answered on 2026-12-07
+
+P1 to P6 were questions Q101 to Q106 of the 0.9.11 owner questions. The owner's answers of 2026-12-07 settle five; one stands as a coordinator default until the owner vetoes it.
+
+| Point | Question | Status |
+|---|---|---|
+| P1 (Q101) | Which two or three models are measured | ANSWERED: the owner names them from the coordinator's short list (owner answer Q101 of 2026-12-07; §6.1) |
+| P2 (Q102) | The time limits of one consult | ANSWERED: 10 minutes for `stuck`, 20 minutes for `verdict` (owner answer Q102 of 2026-12-07; §3.5) |
+| P3 (Q103) | Whether the main model waits during a `stuck` consult | ANSWERED: it waits (owner answer Q103 of 2026-12-07; §3.5) |
+| P4 (Q104) | Whether a `revise` verdict may block the main model more than once | coordinator default, owner may veto, question Q104: once per turn (§3.3) |
+| P5 (Q105) | Whether Night Shift tasks use the advisor | ANSWERED: both kinds, `stuck` and `verdict`; automations too (owner answer Q105 of 2026-12-07; §3.7) |
+| P6 (Q106) | Whether the advisor box is also offered as a normal node when it has no advisor model | ANSWERED: no; a warning if a coding session is forced onto it (owner answer Q106 of 2026-12-07; §5.4) |
+
+---
+
+## 1. Goals, scope, what exists
+
+### 1.1 Goals and non-goals
 
 **Goals**
-- A user with two Sparks types `ragon` on the first and gets the same agent as today, whose work is reviewed by a stronger model on the second before it declares a task done, with nothing to configure beyond assigning the model.
-- Night Shift tasks and benchmark runs get the same review, recorded in their reports.
-- If the advisor is not there, nothing changes.
-- A measurement on this hardware that says whether the review helps, and by how much, per failure class.
+- A user with a main node and an advisor node types `ragon` and gets the agent as today, plus advice at two moments, with nothing to configure beyond assigning the advisor model to the second DGX Spark.
+- If the advisor is absent, slow or down, nothing changes beyond a log line, and the task never waits longer than the stated limit (§3.5).
+- Night Shift tasks and automations get both kinds, `stuck` and `verdict` (owner answer Q105 of 2026-12-07), as do the benchmark's arms; all three record them in their reports.
+- A measured answer, on this hardware, to whether the advice helps and by how much (§6), before the default is claimed in a release note.
 
 **Non-goals**
-- A second coder, best-of-N sampling, or the advisor writing patches.
-- Splitting one model across two Sparks (topology (b) of RAGON_NODE §12.2). §3.8 says what it would buy.
-- An advisor in the cloud. Ragon's model traffic stays on the local network.
-- An advisor on anything but a GB10.
+- A second coder, best-of-N sampling, or the advisor writing patches or running commands. It reads and answers in text.
+- The advisor in the cloud. Model traffic stays on the local network, and the advisor box falls under the same air-gap rules as any node.
+- Splitting one model across two DGX Sparks (a linked pair); this document needs one box.
+- An advisor on any platform but DGX Spark in 0.9.11 (§7).
 
----
+### 1.2 What the earlier draft decided, and what stands
 
-## 2. What was checked, and what was not
-
-**Read on this GB10:**
-
-| Question | Result |
+| Earlier ruling | Status |
 |---|---|
-| Memory the OS sees | `MemTotal` 127,535,152 kB = **121.6 GiB**. With the 27B serving and every sidecar up: 93 GiB used, 33 GiB buffers and cache, 28 GiB available |
-| Swap and kernel settings | 64 GiB swap; `vm.min_free_kbytes` 1,048,576; `vm.watermark_scale_factor` 200 (the values `check_host_safety()` requires) |
-| earlyoom | active, `-m 5,2 -s 100 -r 60`: it sends SIGTERM below 5% available memory (6.1 GiB here) and SIGKILL below 2% (2.4 GiB); with `-s 100` the swap condition always holds, so memory alone decides |
-| Disk | 292 GB free on the one filesystem that holds the model caches |
-| Sidecars' host memory (`docker stats`) | speech-to-text 44 MiB; SearXNG 135 MiB; diffusion 295 MiB charged (8 GiB cap); image search 6 MiB; Gmail 16 MiB; web UI stack about 560 MiB (nginx 20, web 116, API 332, Postgres 66, code interpreter 25). GPU memory is **not** charged to a container's cgroup (RAGON_NODE §13.8), so these are lower bounds for the two GPU sidecars |
-| Codex's `Stop` hook (`codex-rs/hooks/src/events/stop.rs`, pinned `rust-v0.158.0`) | Receives `session_id`, `turn_id`, `cwd`, `transcript_path`, `model`, `stop_hook_active` and `last_assistant_message`. `{"decision":"block","reason":…}` makes the reason a **continuation prompt**: the turn goes on with it as input |
-| **A blocking `Stop` hook in `ragon exec`, run live** against the 27B (scratch `CODEX_HOME`, a stub hook, `--dangerously-bypass-hook-trust`) | **The turn continues.** The reason reaches the model as a **user** message wrapped in `<hook_prompt hook_run_id="stop:…">`. The second stop arrives with `stop_hook_active: true` and the same `turn_id`, and the stub's `{}` ends the turn. Two runs: (1) the reason asked for unrelated work (create `reviewed.txt`). The model **refused**: "`reviewed.txt` … isn't in your request, and stop-hook prompts can't add new work." (2) The reason was a finding about the task itself, framed as §4.5 frames it (`mean([])` raises `ZeroDivisionError`; check it; fix it or say why not). The model answered "Holds", fixed it, ran a check and finished, in 747 tokens. So the mechanism works in `exec`, and **the coder weighs hook text against the user's request on its own**, which is the behaviour the design wants, provided findings stay inside the task (§4.5) |
-| Hook timeouts (`hooks/src/engine/discovery.rs`) | A command hook's `timeout_sec` defaults to **600 s** and is clamped only for `SessionEnd` and `Interrupt`. The ledger hook sets 10 s |
-| What the TUI shows while a hook runs | A hook may carry a `status_message`, which `tui/src/status_indicator_widget.rs` shows in the status line (read, not run) |
-| `PreToolUse` and `PostToolUse` | Both receive `transcript_path` and the tool's input. `PreToolUse` can deny the call with a reason; both can add `additionalContext` for the model (read from the event code and its tests) |
-| What a shell command knows about its session | Codex exports `CODEX_THREAD_ID` and `CODEX_SESSION_ID` to every command (`core/src/exec_env.rs`), so a command can find its own rollout |
-| Codex's `/review` and `review_model` | `spawn_review_thread` (`core/src/session/review.rs`) takes `review_model` but **the parent's provider**, so it cannot reach another server without a patch (§9) |
-| Patch budget | 31,175 of 31,500 bytes (RAGON_CODEX §3). A `/advisor` slash command does not fit without raising the cap |
+| The advisor reviews, it does not code; its advice is a message the coder must check and may reject | **Kept** (§3.4) |
+| No Codex patch: Codex hooks plus one launcher subcommand (`ragon advise`) | **Kept** (§3.1) |
+| Fail open: no node, loading node, timeout, unparseable answer all mean no block and a log line | **Kept** (§3.5) |
+| The packet is the transcript rendered by rule, not a summary; fixed order for prefix reuse | **Kept** (§3.4) |
+| The `Stop` gate rule and the stuck rule | **Kept**; the stuck rule moves from a later phase to the first (§3.2, §3.3) |
+| The advisor is Qwen3.8-Flash-Next in NVFP4, resident in memory beside a memory-mapped table | **Replaced 2026-12-07** (A5, A7, A8): the model is the best of two or three measured candidates the owner names, larger than memory, read from SSD with the most-used weights cached in memory (A16). Flash-Next stays as a measured control, not the answer |
+| One DGX Spark, with the same box serving the judge in idle time (2026-11-30) | **Replaced 2026-12-07** (A3): a dedicated box |
+| Status "on hold until a suitable advisor model is found" | **Replaced 2026-12-07** (A1) |
+| `auto` review makes an interactive turn wait; the default for the TUI left open | **Replaced 2026-12-07** (A4): on when a node exists |
+| The first signal is an offline replay of recorded trajectories | **Kept** (§6.3) |
 
-**Read on the web, not tested here** (sources with dates at the end; the model facts were checked on the model cards):
-- the candidate models' sizes, architectures, scores and licences (§3);
-- single-Spark and two-Spark speeds from NVIDIA's forums, vLLM's blog and community repositories (§3.5, §3.8);
-- the state of NVFP4, FP8 and MLA kernels on SM121 (§3.9);
-- the advisor pattern as others built and measured it (§4.1).
+### 1.3 What exists in the code today, and what is new
 
-**Not checked, and so Phase 0 (§10):** everything about running Qwen3.8-Flash-Next on this hardware: whether SGLang's n-gram-table offload works on SM121; resident memory; page-cache behaviour; PSI during load and during consults; prefill and decode speed with thinking on; prefix-cache hits on repeated consults; and whether a 2–5 minute hook disturbs the TUI.
+A search of `ragon-rs/` and `dreamference/` for the word "advisor" finds no advisor feature. The hits are unrelated: advisory file locks and the fleet monitor's "advisory" peer answers, which mean an unverified identity. Therefore:
 
----
-
-## 3. The model
-
-### 3.1 What "better than the 27B" has to mean
-
-- **SWE-bench Verified is no longer the yardstick.** the upstream vendor stopped reporting it in early 2026 for contamination (RAGON_SWE_BENCH §8). Qwen's 2026 cards report SWE-bench Pro, DeepSWE, NL2Repo, Multilingual, LiveCodeBench and Terminal-Bench instead, and the 27B's card has **no Verified number**. The comparison below uses what both cards report, plus the Artificial Analysis Intelligence Index as the one independent figure.
-- **The coder on node 1 runs below its card.** `ragon` sends reasoning effort `none`, so every turn of the 27B is answered without thinking (MODELS §1, INFERENCE §5.3), while the card's scores are with thinking. An advisor that thinks therefore brings two things: a stronger model, and the thinking the coder does without. §8 separates them with a control arm in which the advisor is the 27B itself at `xhigh`.
-- **A review can only hand over what the reviewer has.** Anthropic's guidance says the same: "the advisor can only hand over capability the executor lacks". A model of equal strength is still useful as a second look, but the case for buying hardware rests on the gap.
-
-### 3.2 The budget on one Spark
-
-| Item | GiB | Source |
-|---|---|---|
-| Memory the OS sees | 121.6 | `MemTotal`, §2 |
-| `HOST_MEMORY_RESERVE_GB` kept outside the arena by the pre-flight | 11.2 (12 GB) | INFERENCE §7 |
-| earlyoom's SIGTERM line (5% available) | 6.1 | §2 |
-| OS, Docker and the engine's own process | about 5.5 | dev.to measurement of a Spark (undated, assumed) |
-| **Largest arena (weights + KV + state)** | **about 105, in practice 85–95** | 121.6 − 11.2 − 5.5; the default recipes stop well below (0.5 and 0.7 of GPU memory) because a desktop shares the host and 0.80 froze it once (MODELS §2) |
-
-So: **weights at or under about 80 GiB leave a usable KV pool and a page cache; 100 GiB of weights is the end of the line.** A checkpoint of 100 GB or more on disk does not fit as a resident model.
-
-### 3.3 Candidates
-
-Scores are the vendor's with thinking at its highest published setting, unless marked. "AA" is the Artificial Analysis Intelligence Index (fetched). KV is per 1,000 tokens of context at a 16-bit cache, from each `config.json` (layers with full attention × 2 × KV heads × head size × 2 bytes; linear-attention and Mamba layers hold a fixed state per sequence instead).
-
-| Model (release) | Total / active | Build for SM121, size | KV per 1K tokens | Fits one Spark? | Coding scores | Licence | Engine on SM121 |
-|---|---|---|---|---|---|---|---|
-| **Qwen3.8-27B** (Aug 2026), *today's coder* | 27B dense; 16 of 64 layers full attention, 4 KV heads × 256 | RadixArk NVFP4 (FFN NVFP4, attention FP8) | 64 MiB | yes; pool 157K tokens measured beside the sidecars | Pro 61.7, TB 2.1 73.0, DeepSWE 42.2, NL2Repo 42.3, LCB v6 90.3; AA 34 | Apache 2.0 | SGLang, in use |
-| **Qwen3.8-Flash-Next** (Aug 2026) | 125B main (512 experts, 10 + 1 active) + 51B n-gram table + 4B MTP; 6B active; 12 of 48 layers sparse full attention, 2 KV heads × 256 | NVIDIA NVFP4: routed experts NVFP4, attention and shared experts BF16, MTP and table FP8; 124 GiB on disk, of which the table is 47.7 GiB. RadixArk NVFP4 122 GiB. `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` puts the 51B table in NVFP4 as well (26.8 GiB instead of 47.7 GiB; ~97.5 GiB resident on upstream vLLM with MTP 3, added to the matrix as `qwen3.8-flash-next-nvfp4-mtp`). Intel int4 AutoRound (size not confirmed) | **24 MiB** | **yes, with the table memory-mapped from NVMe: about 73–75 GiB resident** (or ~97.5 GiB resident with the NVFP4 table) | **Pro 62.5, Multilingual 81.0, DeepSWE 58.7, NL2Repo 48.1, LCB v6 91.9, Toolathlon 73.5; AA 40**. No Terminal-Bench published | Qwen Community 1.0; NVIDIA's build adds the NVIDIA Open Model License | vLLM 0.30 with 18 patches (measured on a GX10), or upstream vLLM on `local-inference-lab/Qwen3.8-Flash-Next-NVFP4`; SGLang `--ple-offload-backend file` (reported, not seen run on SM121) |
-| DeepSeek V4-Flash (Apr 2026; 0731 refresh) | 284B / 13B; compressed sparse attention | official FP4 experts + FP8 = 167 GB; GGUF IQ2_XXS 90.9 GB, Q2_K_XL 96.8 GB, IQ3_XXS 104 GB, Q4_K_XL 155 GB | about 4–5 MiB (derived by others, not checked) | **only at 2–3 bits**: 2-bit experts at 81 GiB, peak 115 GiB | April: Verified 79.0, **Pro 52.6**, Multilingual 73.3, TB 2.0 56.9, LCB 91.6. 0731: DeepSWE 54.4, TB 2.1 82.7 | MIT | SGLang has an SM12x path for its attention; vLLM TP2 on two Sparks |
-| DeepSeek V4.1-Flash (Sep 2026) | 552B + 196B "Engram" tables; 8B active in prefill, 16B in decode | 763B parameters as published; Unsloth Q2_K 246 GiB | 0.87 MiB (FP4 KV) | no | DeepSWE 74.2, TB 2.1 90.6, TB 4.0 31.2; AA 39 | MIT | not seen on a Spark except low-bit, streaming from SSD |
-| DeepSeek V3.2 (2025) | 671B / 37B; MLA with sparse attention (DSA) | 4-bit ≈ 377 GB | 68.6 MiB (61 layers × 576 × 2 B) | no | superseded by V4 | MIT | sparse MLA has **no** SM121 backend (vLLM #45317; Triton fallback PR #54929 open) |
-| GLM-5.3-Flash (Aug 2026) | 320B / 18B; 34 linear + 11 sparse-attention layers | BF16, FP8; community NVFP4 ≈ 180 GB (estimate); UD-Q2_K_XL 108.7 GB | about 11 MiB (config looks wrong; unverified) | only at 2 bits: 108.7 GB leaves no room; an 85 GB 2.05-bit build crashes after ~10K tokens | DeepSWE 63.4, TB 2.1 84.3; AA 42 | MIT | two Sparks, NVFP4 TP2 (reported) |
-| MiniMax M2.7 (2026) | 230B / 10B | UD-IQ3_XXS 80 GB; REAP-pruned 172B NVFP4 98.9 GB (quality unvalidated) | not checked | only at 3 bits or pruned | Pro 56.2 (aggregator) | not checked | llama.cpp; vLLM TP2 on two Sparks |
-| Qwen3.5-122B-A10B (Feb 2026), *not in the matrix* | 122B / 10B; 12 of 48 full attention, 2 KV heads × 256 | Intel INT4 AutoRound, RedHat NVFP4 ≈ 75 GB | 24 MiB | yes (not in the matrix) | Verified 72.0, TB 2 49.4, LCB 78.9; AA 16 | Apache 2.0 | vLLM |
-| Ling-3.0-flash (Aug 2026) | 124B / 5.1B; 35 linear + 7 MLA layers | official INT4 ≈ 77 GB | 7.9 MiB | yes | Pro 56.6 (OpenHands), Multilingual 72.4; AA 20 | MIT | vLLM fork with MTP |
-| Nemotron 3 Super (Mar 2026) | 120B / 12B; Mamba-2 + 8 attention layers | NVFP4 + FP8 | 8 MiB | yes | Verified 60.5 (OpenHands) | NVIDIA Open Model License | vLLM, Marlin path |
-| gpt-oss-120b (2025) | 117B / 5.1B; alternating full and 128-token sliding attention | MXFP4 ≈ 65 GB | 36 MiB (full layers) | yes | Verified 52.6 (medium effort); AA 12 | Apache 2.0 | vLLM, SGLang, llama.cpp |
-| Devstral 2 (Dec 2025) | 123B dense | 4-bit ≈ 65–70 GB (estimate) | not checked | yes, but see §3.5 | Verified 72.2 | modified MIT | not measured on a Spark |
-
-**Context that fits on one Spark**, for the rows that fit:
-
-| Model | Context |
+| Exists today | New in this document |
 |---|---|
-| the 27B | 262K advertised; its KV pool, measured beside the sidecars, is 157K tokens for all streams together |
-| Flash-Next | 262K native per stream (1M with YaRN, validated to 500K by blazux); about 430K tokens of pool at §6.1's split, and 505–680K reported with the arena blazux used |
-| Qwen3.5-122B | 32K as served here (its 131K launch was refused for KV) |
-| gpt-oss-120b | 131K reported |
-| Ling-3.0-flash | 131K verified by its recipe's author |
-| DeepSeek V4-Flash, 2-bit | 262K measured, at 7.9 tok/s and a 115 GiB peak, above what host safety allows |
-
-**Flash-Next's parameter count, reconciled.** The card's "125B" is read as the main model alone; the 51B table and the 4B MTP head come on top, about 180B in all, which blazux rounds to "~176B". The expert arithmetic supports that reading: 512 experts × 48 layers × 3 × 2560 × 640 ≈ 121B.
-
-Too large for one or two Sparks even at 2 bits, and not tabulated: MiniMax M3 (428B), Kimi K2.6 and K3, Nemotron 3 Ultra (550B), Qwen3.5-397B, Qwen3.8's 2.4T model, DeepSeek V4-Pro, GLM-5.2/5.3 (744–753B), MiMo-V2.5/2.6-Pro.
-
-### 3.4 The arithmetic for DeepSeek, the user's suggestion
-
-| Model | Weights at 4 bits (4.5 bits with scales) | At 2 bits | Fits the 85–95 GiB arena? |
-|---|---|---|---|
-| DeepSeek V3.2, 671B | 671B × 0.5625 B ≈ 377 GB | ≈ 190 GB | no, at any usable precision |
-| DeepSeek V4-Flash, 284B | 167 GB as released (FP4 experts, FP8 rest); 155 GB Q4_K_XL | 81–97 GB | only at 2 bits, and then the measured run peaked at **115 GiB** of 121.6 (Classmethod), above the ≈110 GiB that the 12 GB host reserve leaves. The 3.0-bit build with 40 of 256 experts pruned (99.5 GiB) needs earlyoom disabled |
-| DeepSeek V4.1-Flash, 552B + 196B tables | ≈ 300 GB for the backbone alone | 246 GiB (Q2_K) | no; not even on two Sparks |
-
-And quality would not follow the name: V4-Flash at full precision scores 52.6 on SWE-bench Pro against the 27B's 61.7. Its 0731 refresh is stronger on Terminal-Bench 2.1 (82.7 against 73.0) and DeepSWE (54.4 against 42.2), but still below Flash-Next's 58.7 on DeepSWE. A 2-bit copy is weaker again, and no coding evaluation of one against the full model was found. **DeepSeek is the right family only from four Sparks up (V4.1-Flash), which is not this product.**
-
-### 3.5 Expected decode speed, from bandwidth
-
-The ceiling is 273 GB/s divided by the bytes read per generated token: every active weight once, plus the KV read, which is small at these sizes. Measured speeds land at 50–70% of the ceiling, and speculative decoding (a drafter, or the model's own MTP head) multiplies them.
-
-| Model | Bytes read per token (derived) | Ceiling | Measured on one Spark |
-|---|---|---|---|
-| Qwen3.8-27B NVFP4 | ≈ 16 GB (27B, NVFP4 FFN + FP8 attention) | ≈ 17 tok/s | faster with DFlash2, on code most |
-| **Qwen3.8-Flash-Next NVFP4** | ≈ 1.5 GB of experts (11 × 48 × 3 × 2560 × 640 at 4.5 bits) + ≈ 7.2 GB of BF16 attention, linear-attention, shared-expert and output layers ≈ **8.7 GB** | **≈ 31 tok/s** | 34 with MTP and the side layers in FP8 (blazux, vLLM); 37 (MiaAI, quality complaints in replies); 43–47.5 on Intel int4 with MTP 3 (forum) |
-| DeepSeek V4-Flash, 2-bit experts | ≈ 5 GB | ≈ 55 | 11–14 (llama.cpp, ds4): engine-bound |
-| GLM-5.3-Flash, 2-bit | ≈ 6.3 GB | ≈ 43 | 17.7 (llama.cpp) |
-| Devstral 2, dense 4-bit | ≈ 68 GB | ≈ **4** | none found; an answer with 3,000 tokens of thinking would take over 12 minutes |
-| gpt-oss-120b | ≈ 2.7 GB | ≈ 100 | 58–62 |
-
-Flash-Next is about as fast as today's coder, because its 6B active parameters cost less to read than the 27B's dense weights, even with its side layers in BF16.
-
-### 3.6 The choice
-
-**Chosen: Qwen3.8-Flash-Next, `nvidia/Qwen3.8-Flash-Next-NVFP4`, pinned to a revision, with thinking on.**
-- It is the only model found that fits one Spark at 4 bits or better and scores above the 27B on the independent index (40 against 34) and on every coding row both cards share. The rows that matter for review are the repository-level ones (DeepSWE +16.5, NL2Repo +5.8, Multilingual +7.2).
-- Its KV cost is 24 MiB per 1,000 tokens, so a full coder transcript fits with room for several at once (§4.4, §4.8).
-- Its speed puts a thinking review in minutes, not tens of minutes (§4.7).
-- **Where it is not better:** SWE-bench Pro is a tie (62.5 against 61.7), and there is no published Terminal-Bench, where the 27B scores 73.0. That is why §8's measurement comes before any statement that the advisor improves code.
-
-**Runner-up: Qwen3.8-27B itself at `xhigh` thinking on the second Spark.** No other model that fits is stronger than the 27B. Ling-3.0-flash (AA 20, Pro 56.6), Qwen3.5-122B (AA 16), Nemotron 3 Super (Verified 60.5) and gpt-oss-120b (AA 12) are all weaker, and Devstral 2 is too slow. The 27B with thinking still gives the coder something it does not have, and it is the recipe the project already runs. It is the control arm of §8 and the fallback if Flash-Next's serving path does not come up in Phase 0.
-
-**Considered and excluded for one Spark:** DeepSeek V4-Flash and GLM-5.3-Flash at 2–3 bits (§3.4); MiniMax M2.7 at 3 bits or pruned (unvalidated quality, licence not checked).
-
-### 3.7 Then why not make it the coder?
-
-If Flash-Next is stronger and as fast, the obvious question is whether node 1 should simply run it. Three reasons it is the advisor in this design, and one way the answer could change:
-- **It needs the whole machine.** 73–75 GiB resident plus a page cache for a 47.7 GiB table leaves no room for the diffusion sidecar, speech-to-text, the web UI, indexing and benchmark containers, which a coder node runs (§6.4).
-- **Its serving path is young.** The one measured single-Spark run is a vLLM 0.30 build carrying 18 patches. SGLang's offload has not been seen on SM121. The coder is the thing that must always be up; the advisor is allowed to be absent (decision 5).
-- **The pairing gives thinking where latency allows it.** The coder answers each turn without thinking, which is what keeps an interactive session fast. The advisor thinks once per turn, where minutes are acceptable.
-- **What would change it:** arm E of §8 runs Flash-Next as the coder with no advisor. If arm E beats the 27B with an advisor, the recommendation becomes to swap the coder, and the advisor role then wants a larger model than one Spark holds (§3.8). §13 asks that question.
-
-### 3.8 Two Sparks linked by the QSFP port
-
-RAGON_NODE §12.2 records topology (b), one model split across two Sparks over the ConnectX-7 link, as "not planned". For an advisor it would mean **three** Sparks: one coder and two linked for the advisor.
-
-| Model on two Sparks | Single-stream decode (reported) | Gain over Flash-Next on one |
-|---|---|---|
-| GLM-5.3-Flash NVFP4, TP2 with speculation | 30.8 tok/s, 262K | AA 42 against 40; DeepSWE 63.4 against 58.7; TB 2.1 84.3 |
-| DeepSeek V4-Flash 0731, FP8/NVFP4, TP2 (+EP) | about 40 on mixed content, up to 82 with DSpark speculation; prefill about 1,700 | DeepSWE 54.4: **below** Flash-Next |
-| Qwen3.8-Flash-Next NVFP4, TP2 with MTP | 47.5 | same model, faster, with the table resident |
-| Qwen3.5-397B-A17B int4, TP2 | about 26–30 | older and weaker |
-
-Link facts: 189.85 Gb/s across both rails in NVIDIA's own `ib_write_bw` example, about 196 Gb/s measured by a forum user; about 2 µs per RDMA write and about 40 µs per NCCL all-reduce, with no GPUDirect RDMA on the Spark. Latency, not bandwidth, limits tensor parallelism.
-
-**Verdict:** a third Spark buys about two index points (GLM-5.3-Flash) in exchange for a Ray-based recipe, a joint pre-flight and a joint kill path that RAGON_NODE §12.2 lists as missing. **Not worth it now.** The one model that would be a real step, DeepSeek V4.1-Flash (DeepSWE 74.2, TB 2.1 90.6), needs about four Sparks at FP4. That is revisited if a V4.1-class model appears at a two-Spark size (question 4 of §13).
-
-### 3.9 The recipe (proposed matrix entry `qwen3.8-flash-next-advisor`)
-
-| Key | Value | Why |
-|---|---|---|
-| checkpoint | `nvidia/Qwen3.8-Flash-Next-NVFP4` at a pinned revision, served as its snapshot directory | the SGLang revision trap of INFERENCE §5.3 |
-| `engine` | `sglang`, image pinned by digest to a version with `--ple-offload-backend file` | the project's engine. The **fallback** is blazux's vLLM 0.30 build pinned by digest, as the former 122B entries pinned `aeon` images |
-| n-gram table | memory-mapped from the snapshot on NVMe, not loaded into the arena | the only way it fits (§6) |
-| context | 262,144 tokens (native) | the packet budget is 96K (§4.4); the window must hold one with room |
-| memory | `--mem-fraction-static` chosen in Phase 0, starting at 0.72 (about 86 GiB: 73 of weights, 10 of KV, about 3 of linear-attention state) | §6.2 |
-| concurrency | at most 4 running requests; linear-attention slots sized to match | §4.8 |
-| speculation | the checkpoint's own MTP head | +10–50% reported; Phase 0 checks acceptance with thinking on |
-| reasoning | parser `qwen3`; requests ask for thinking at the effort Phase 0 picks (`medium` against `xhigh`) | the 27B recipe's author measured `xhigh` at 3.19× the thinking tokens and a lower HumanEval |
-| sampling | `--sampling-backend pytorch` | FlashInfer's untruncated sampler returned token 0 on this GPU (INFERENCE §5.3); the advisor samples with thinking, so the trap applies |
-| chat template | `chat_template_patches` if its template refuses Codex's efforts as the 27B's did | the patcher already exists |
-| `role` | `advisor` (new field) | §5 |
-| `exclusive` | `true` (new field): no diffusion sidecar, and the node's other sidecars are stopped before the load | §6.4 |
-| `mmap_weights_gb` | 47.7 (new field) | the pre-flight counts it against disk and the page cache, not the arena (§6.3) |
-| tool-call parser | `qwen3_coder` | not needed by the advisor, but lets a user code with this model explicitly (`ragon node use spark-2`) |
+| The node advertisement, TXT records, pairing, `node set`, model assignment (RAGON_NODE) | An `advisor=1` record and suppression of `main` for a node whose model has role `advisor` |
+| The matrix entry, engine recipes, pre-flight and the PSI watchdog | A matrix field `role`, a field `mmap_weights_gb`, an exclusive-node profile (§5) |
+| The launcher's hook registration and trust entries (the ledger hook) | The hooks `Stop` and `PostToolUse` for the advisor, and `ragon advise` |
+| The compaction ledger (files changed, failed commands, last test result) | Its reuse as part of the packet (§3.4) |
+| Night Shift's report, the automations' inbox entries and the benchmark's arms | An advisor section in each (§3.7, §6) |
+| Fleet provisioning of a further DGX Spark | Nothing: the advisor box is provisioned as any fleet box (§8) |
 
 ---
 
-## 4. Advisor mode: how the coder consults it
+## 2. How the advisor is reached
 
-### 4.1 The pattern
+- **Role by model, advertised like other node roles.** The matrix entry gains `role` with values `main` (default), `advisor` and the roles that already exist for sidecar models. A node whose assigned model has role `advisor` advertises `advisor=1` and does not advertise `main=1`, so an unprompted client never picks it as its coder. Nobody sets or stores a role (decision of 2026-11-06). The rest of the advertisement (state, model, context) is unchanged; a client asks `/v1/models` for the model and the context length.
+- **The node is a node in every other respect:** it is paired, listed, assigned a model and stopped with `ragon-admin node` as any other.
+- **The client resolves the advisor separately from its coder,** first match wins: `advisor.node` in the user's config (a node name), then the node remembered in the previous session, then the nodes in the paired list that advertise `advisor=1`, then a browse. No match means no advisor; the session runs as today. More than one match: the first paired one, and `ragon-admin node list` shows which.
+- **Who calls it.** The main session's launcher registers the hooks; each runs the installed binary as `ragon advise --hook <event>`. The command builds the packet, sends one request to the advisor's model server and returns the answer to Codex as the hook's output. The same command is available by hand (`ragon advise "<question>"`).
+- **What the transport is.** The same authenticated node channel the client already uses for the coder's model server; the advisor box opens no new port. Air-gap `on` applies to the client as it does to any node traffic: the request goes to the paired local node only.
 
-Others have built this, and their measurements set expectations:
-- **Anthropic's advisor tool** (beta, 2026-03): the executor model calls a stronger advisor, which sees the full transcript, has no tools, and answers in 400–700 tokens. The suggested use is after orientation and before declaring done. Measured: Sonnet with an Opus advisor gained **+2.7 points** on SWE-bench Multilingual at 11.9% lower cost; Haiku on BrowseComp went from 19.7% to 41.2%.
-- **Aider's architect/editor split** (2024): o1-preview as architect gained 79.7% → 85.0% on Aider's benchmark, and QwQ with Qwen2.5-Coder 32B reached 73.6% where either model alone scored 42.1% or 71.4%. These are 2024 models, but the result is the same shape: a strong reasoner paired with a capable writer.
-- **Cline** has a 2026 proposal for a plan model that reviews each act attempt beside a Qwen3.6-27B coder, with no results. **No report of a second Spark used as a reviewer was found.**
+Requirements:
+- **ADV-N1.** A node whose model has role `advisor` advertises `advisor=1` and not `main=1`; a test reads the advertisement.
+- **ADV-N2.** With no advisor node resolvable, `ragon` starts and runs a task exactly as before, adds no hook output and no delay beyond the resolution (under 2 seconds on a cache miss).
+- **ADV-N3.** The advisor box's address, name and key never enter the repository; they live in the user's config and `node.json`.
 
-What Ragon takes from these: the advisor sees the transcript, not a summary of it; it runs no tools; it is consulted at a few points, not every turn; and its answer is advice the executor weighs.
+---
 
-### 4.2 Three points of consultation, three mechanisms
+## 3. When it is called, what it gets, how long it may take
 
-| Point | Mechanism | Ships in |
-|---|---|---|
-| **Before declaring done** | `Stop` hook, gated by rule (§4.3). On "revise" it blocks with the advice as the continuation prompt | **Phase 1, on by default** |
-| **On request** | `ragon advise "<question>"`: the user types it in a shell, or the model runs it (the prompt names it, §4.6) | **Phase 1** |
-| **When stuck** | `PostToolUse` hook: a rule over the rollout's tail (the same failing command 3 times since the last consult, or 6 non-zero exits in a row, or 25 tool calls since the last file change after work began) consults and returns the advice as `additionalContext` | Phase 2, as an arm |
-| **Before committing to an approach** | `PreToolUse` hook on the turn's **first edit** (an `apply_patch` call, or a command that writes a tracked file): denies that one call with the advice as its reason, so the coder re-plans before anything lands | Phase 2, as an arm |
+### 3.1 Mechanism
 
-The model-initiated route is the weakest. In the benchmark's code-index arm the model was handed `ragon-code` and called it **0 times in 24 instances** (RAGON_SWE_BENCH §13.5). The default is therefore the automatic `Stop` review, and the request route is measured, not relied on.
+Hooks and one launcher subcommand; no Codex patch. The earlier draft checked on the pinned Codex version that a blocking `Stop` hook continues the turn with the hook's reason as a user message, that the second stop arrives with `stop_hook_active` set, and that the model refuses unrelated work in a hook reason but acts on a finding about the task. The wording of §3.4 follows from that check. Phase 0 repeats it on the release's Codex version.
 
-All four are hooks or a launcher subcommand. **No Codex patch is needed.** The hooks are registered by the launcher in `config.toml` with their trust entries, exactly as `compaction.rs` registers the ledger hook (RAGON_COMPACTION §11). Each runs the installed binary as `ragon advise --hook <event>`.
+### 3.2 Consult kind 1, `stuck` (A6)
 
-### 4.3 The `Stop` gate
+A `PostToolUse` hook evaluates a rule over the tail of the session's rollout. It consults when any of these holds since the last consult:
+- the same failing command ran 3 times;
+- 6 commands in a row exited non-zero;
+- 25 tool calls passed without a changed file after work began.
 
-The hook runs at the end of every turn, so the rule decides cheaply (the ledger's rules take about 15 ms) whether this turn is worth minutes of review. A turn is reviewed when **all** of these hold:
-1. `stop_hook_active` is false. When the coder stops again after acting on advice, it is not reviewed a second time in the same turn; `advisor.max_rounds = 1` by default.
-2. **Files changed since the last consult in this session**: `git status --porcelain` differs from the snapshot recorded at that consult, or from the session's start. Outside a git repository, the `apply_patch` headers in the rollout are used, as the ledger does.
-3. **Either** a test command ran in this turn (the ledger's test-summary patterns: pytest, `cargo test`, Jest, `go test`), **or** the last assistant message reads as completion ("done", "fixed", "implemented", "all tests pass", or the files-changed list Night Shift's preamble asks for).
-4. The level allows it (§4.11).
+The answer returns as `additionalContext` for the model's next step. The numbers are the earlier draft's starting values and are tuned by §6.3's replay (starting value, set by the measurement of row AD6).
 
-A turn that only answered a question, only read code, or stopped half-way to ask the user something is not reviewed.
+### 3.3 Consult kind 2, `verdict` (A6)
 
-### 4.4 What is sent
+A `Stop` hook runs at the end of a turn and reviews it when all hold: `stop_hook_active` is false; files changed since the last consult; and either a test command ran in the turn or the last assistant message reads as completion. A turn that only answered a question, only read code or stopped to ask the user is not reviewed. The verdict is `accept`, `revise` with findings, or `unsure`. On `revise` the hook blocks once with the findings as the continuation prompt (coordinator default, owner may veto, question Q104: a second `revise` in the same turn does not block again, the findings are shown and the turn ends; the alternative is two rounds, which doubles the wait for a small expected gain).
 
-**The transcript, rendered by rule, not a summary.** Recorded sessions here peak at a median of 14K prompt tokens, a p90 of 31K, a p99 of 54K and a maximum of 71K (RAGON_COMPACTION §1). The advisor's window is 262K and its KV costs 24 MiB per 1,000 tokens, so the whole session fits in nearly every case. Summarising it with the coder would cost the coder's time and lose the tool history, which is what compaction was found to lose (RAGON_COMPACTION §9).
+### 3.4 What is sent, and how the answer is framed
 
-The packet, in this order (fixed order and deterministic rendering, so a second consult in the same session reuses the first one's prefix in the advisor's cache):
+- **Packet, in fixed order:** the advisor's system prompt; every user message verbatim; the session's items in order with long outputs clipped to their start and end; the ledger; the current diff against the session's starting commit with a stated cap; the question (a fixed request for `verdict`, "what is blocking progress" for `stuck`, the asker's text for a manual call).
+- **Size.** A packet over the cap (48,000 tokens, a starting value set by the measurement of row AD0, which times prompt reading per candidate, **[E]**: recorded sessions peak at a median of 14,000 prompt tokens and a p90 of 31,000, RAGON_COMPACTION) is cut from the middle of the oldest tool outputs first, never the user messages or the diff. The cap is lower than the model's window on purpose: prefill on a model read from SSD touches every expert (§4.3), so each extra token costs time.
+- **Answer:** a JSON object (verdict, findings with file and line, one next step), at most 700 tokens, validated against a schema; one retry on an invalid answer.
+- **Framing for the coder:** the advice reaches the main model as a finding about its own task that it must check against the code and may reject. Advice that asks for unrelated work is dropped by the hook.
+- **Prefix reuse:** the fixed order lets a second consult in the same session reuse the first one's prefix in the advisor's cache, which matters when every prefill streams the weights.
 
-1. The advisor's system prompt (about 1,500 characters, §4.5).
-2. Every user message, verbatim.
-3. The session's items in order: assistant messages verbatim; each command or `apply_patch` verbatim; each output clipped to its first 1,000 and last 1,000 characters; any compaction summary, marked as such.
-4. The ledger (`ragon ledger`): files changed, other files read, failed commands, the last test result.
-5. **The current diff**: `git diff` against the session's starting commit, plus untracked files under 20 KB, capped at 40,000 characters, with the cut named.
-6. The question: for the `Stop` review, a fixed request; for `ragon advise`, the asker's text.
+### 3.5 Time budget, slow and down
 
-**Budget: 96K tokens.** It covers the recorded p99 whole, and its prefill takes under a minute (§4.7). **How it is counted without a tokenizer:** the launcher is standard-library Rust and ships no Qwen tokenizer, so the packet is cut at **300,000 characters**, about 3.1 characters per token. Code and command output tokenize at roughly 3–3.5 characters per token, so the estimate errs towards fewer tokens than the limit. Every response's `usage.prompt_tokens` is logged beside the packet's characters, and the ratio is recalibrated from those logs. If the engine still rejects a packet as too long, it is cut to two thirds and sent once more. The engine's own `/tokenize` endpoint was considered: it adds a round trip, and whether the pinned image exposes it is unchecked. Above the budget the cuts go, in order: oldest tool outputs to their first line, then oldest assistant messages to 500 characters. The first user message, the diff and the question are never cut. The packet records what was cut.
+The owner accepts minutes per answer (A7). The task still never blocks beyond a limit:
 
-**What it contains is the session as the coder saw it**: source code, command output, and, where the Gmail tool was used, mail. It goes to a machine on the same trusted LAN as the model server already is (RAGON_NODE §11), unencrypted, under the same decision.
-
-### 4.5 What comes back, and how the coder receives it
-
-**Format.** The request asks for JSON, constrained by a schema through the engine's structured output (applied after the reasoning block; that this works with SGLang's reasoning parser is assumed):
-
-```json
-{"verdict": "approve | revise | unsure",
- "findings": [{"severity": "high | medium | low", "where": "path:line or 'test run' or 'plan'",
-               "problem": "…", "evidence": "what in the transcript or diff shows it",
-               "suggestion": "…"}],
- "summary": "one or two sentences"}
-```
-
-**The system prompt asks for what the coder's recorded failures were** (RAGON_PROMPT §1.4): a fix in the wrong place, which means checking that the changed code is the code that owns the behaviour; an incomplete fix, which means other call sites, a second file or a sibling code path; something broken that worked, which means the tests near the change and whether they ran after the last edit; invented behaviour the task did not ask for; and edited tests, fixtures or stray files in the diff. It forbids style comments and rewriting the solution, and says to answer `approve` when nothing of substance is wrong. Its text is fixed in the binary and versioned; the version is recorded with every consult.
-
-**When it blocks.** Only on `revise` with at least one finding of `medium` or higher. On `approve`, `unsure`, or only `low` findings, nothing is injected; the verdict is logged and shown on the status line.
-
-**What the coder reads** (the continuation prompt, capped at 6,000 characters so it stays under Codex's spill limit for hook text):
-
-```text
-Advisor review (Qwen3.8-Flash-Next on spark-2, 1 min 52 s). It read this session and the
-current diff. It ran nothing and can be wrong. Check each point against the code before
-acting. Fix what holds; for what does not, say in one line why. Then finish as before.
-
-1. [high] src/forms/fields.py:1214 — … Evidence: … Suggestion: …
-2. [medium] tests not run after the last edit — …
-```
-
-Telling the coder that it may reject a point, and asking it to say why, is the "weigh" part of the pattern. §8 measures how often points are accepted, rejected, and right.
-
-**Findings must stay inside the user's request.** Codex delivers the text as a user message marked `<hook_prompt>`, and the coder judges it against what the user asked: in §2's live check it refused hook text that added unrelated work, and acted on a finding about the task itself. The advisor's system prompt therefore restricts findings to whether the change does what the user asked, and does it without breaking anything. "Also improve X" is out of scope. A suggestion the advisor thinks worth making beyond the task goes in `summary`, which is logged and shown to the user, not sent to the coder.
-
-### 4.6 `ragon advise`
-
-A launcher subcommand, intercepted in `prepare_args` the way `night` and `ledger` are, so it costs no patch and lives in `ragon-rs/src/advise.rs`:
-
-| Form | Does |
+| Case | Behaviour |
 |---|---|
-| `ragon advise "<question>"` | Finds the session from `CODEX_THREAD_ID` (set by Codex for every command) or `--session <id>`, builds the packet with the question at the end, waits for the answer and prints it. From the model's shell this is the "on request" route |
-| `ragon advise --hook stop\|post-tool\|pre-tool` | The hook entry points: JSON on stdin, JSON on stdout, always exit 0 |
-| `ragon advise status` | Which advisor node, its model and state, its queue, and this machine's level |
-| `ragon advise log [<session>]` | The session's consults: when, how long, what was sent (sizes and cuts), the verdict, the findings, whether they were injected |
+| Advisor node not found, not paired or not answering a 2-second probe | no consult, one log line, the task continues |
+| Advisor model still loading (`state` not ready) | no consult, one log line; the task does not wait for the load |
+| Another consult is running (the advisor serves one at a time, §4.4) | wait up to 60 seconds in the queue, then skip with a log line |
+| `stuck` takes longer than its limit | stop waiting, drop the answer, one log line, the task continues |
+| `verdict` takes longer than its limit | the same: no block, the turn ends as it would have |
+| Engine error or invalid answer after one retry | no block, the raw answer kept in the log |
 
-When an advisor is resolved and the level is not `off`, the launcher appends a short block to the prompt:
+Limits: `stuck` 10 minutes, `verdict` 20 minutes (owner answer Q102 of 2026-12-07; Codex's own default hook timeout is 600 seconds, so the hook's `timeout_sec` is set explicitly). During a consult the status line shows the hook's message, for example "Advisor on the advisor node is reviewing (up to 20 min)". Whether Esc ends the wait without losing the turn is a check of row AD2, because the design needs it; if Codex cancels the whole turn, the owner is asked before either limit changes; until the owner answers, the limits stay at 10 and 20 minutes and Esc during a consult ends the turn, which the status line says.
 
-```text
-# Advisor
-A stronger reviewer model runs on another machine. When you are unsure between approaches or stuck,
-run `ragon advise "<your question>"`: it reads this session and answers in one to three minutes.
-It cannot run commands and can be wrong.
-```
+The main model waits during a `stuck` consult (owner answer Q103 of 2026-12-07). The alternative was to let the main model keep working and inject the advice when it arrives; it hides the latency but the advice may arrive after the model has changed course, and Codex hooks have no such asynchronous channel without a patch. The wait is cheap: a stuck model is not producing anything.
 
-Whether to also tell the coder that its work will be reviewed is left to the measurement. It may change how the coder works, for better or worse, so arm B runs without that sentence.
+Requirements:
+- **ADV-T1.** No consult makes a task wait longer than its limit plus 30 seconds; a test with a stub advisor that never answers checks it for each kind.
+- **ADV-T2.** Every skip and every timeout writes one line to the session's advisor log with the reason.
+- **ADV-T3.** A `revise` verdict blocks at most once per turn (coordinator default, owner may veto, question Q104).
+- **ADV-T4.** A Night Shift task and an automation run with a stub advisor make both consult kinds, `stuck` and `verdict`, and the task's report or inbox entry records each consult's kind, verdict or advice, and latency.
 
-### 4.7 Latency budget
+### 3.6 On by default (A4)
 
-A slow, high-quality answer is acceptable here, within limits:
+When a node resolves (§2), consults are on. `advisor.level` takes `off`, `verdict` (no `stuck` consults) and `auto` (both, the default); `ragon advise --status` prints what a session would do. With no advisor node the level is moot. The advice is never forced on the model: findings are text it weighs.
 
-| Step | Typical (30K-token packet) | Worst (96K) | Basis |
-|---|---|---|---|
-| Find the advisor, check it answers | under 1 s (remembered) | 2 s (a browse) | RAGON_NODE §18.3: a browse takes 0.48–1.08 s |
-| Build the packet | under 1 s | 2 s | the ledger takes about 15 ms; reading a large rollout dominates |
-| Prefill | 10–13 s | 40–65 s | 2,400–3,000 tok/s at 8–32K reported for Flash-Next; long prompts are slower |
-| Thinking | 50–200 s | same | 1,500–6,000 thinking tokens at about 30 tok/s; capped by `max_tokens` = 8,192 |
-| The answer | 10–25 s | same | 300–800 tokens |
-| **Total** | **about 1.5–4 min** | **about 5 min** | all assumed until Phase 0 |
+### 3.7 Night Shift, automations and the benchmark
 
-- **The hook's timeout is 420 s.** At the timeout the hook gives up, nothing is injected, and the log says so. Codex's default would allow 600.
-- **Against the work it reviews:** the benchmark's median instance took 5 min 49 s (RAGON_SWE_BENCH §12.5), so one review adds roughly a third to an instance; a Night Shift task has 90 minutes; an interactive editing turn waits the full time.
-- **What the user sees** while it runs is the hook's status message on the status line: `Advisor on spark-2 is reviewing this turn (about 2 min)`. Whether Esc or Ctrl-C ends the wait and leaves the turn intact is a Phase 0 check; the design needs it, and if Codex cancels the whole turn instead, the TUI default becomes `ask` (question 2).
-
-### 4.8 Concurrency
-
-- **Who shares one advisor:** interactive sessions on one or more clients, Night Shift (up to 3 tasks), and the benchmark (2–3 agents at once, §12.3 of its spec).
-- **Memory is not the limit.** At 24 MiB per 1,000 tokens, four 96K packets need 9 GiB of KV, and the recipe's pool is about 10 GiB (§3.9). The limit is speed: decode is shared. Blazux reports 34 tok/s for one stream and 266 tok/s total across 48, so four at once still run at roughly 20–25 tok/s each (assumed).
-- **The engine runs at most 4 requests at once and queues the rest.** Before sending, the hook reads the advisor's `/metrics` (running and queued requests) and estimates the wait as the queue length times the median consult time it has logged. If the wait plus its own expected time exceeds the timeout, it does not send: `advisor busy`, no block.
-- **Interactive before unattended.** Requests carry a priority: interactive sessions high; Night Shift and the benchmark low. The engine is started with priority scheduling (`--enable-priority-scheduling` in SGLang's recent versions; assumed present in the pinned image, Phase 0). There is no per-client fairness beyond that; on a trusted LAN none is needed.
-- **The benchmark arm is planned with the queue in mind:** 24 instances with one review each is about 50 minutes of advisor time, spread over two agents. The manifest records each consult's queue wait so that queueing is not read as the model's latency.
-
-### 4.9 Failure behaviour
-
-| Case | What happens | Time lost by the coder |
-|---|---|---|
-| No advisor configured or found | the hook exits at once; `ragon advise` prints "No advisor node on this network" | about 0 (one cached lookup) |
-| Advisor found, `state=loading` or `stopped` | no consult; status line `advisor not ready` | about 0 |
-| Address does not answer | connection timeout of 2 s, then as above | 2 s |
-| Queue too long | `advisor busy`, no consult (§4.8) | under 1 s |
-| Timeout (420 s), engine error, answer not valid JSON after one retry with the schema | no block; the raw answer is kept in the log | up to 420 s |
-| The advisor returns `revise` and the coder rejects every point | the turn ends with the coder's reasons; logged as "rejected" | the coder's extra turn |
-| The advisor node dies mid-request | as a timeout | up to 420 s |
-
-Every case is logged in `$CODEX_HOME/advisor/<thread-id>.jsonl`. The hook never exits non-zero and writes nothing to stderr: in `stop.rs`, an exit code of 2 turns stderr into a blocking reason, and a failure must never become a continuation.
-
-### 4.10 Where it runs
-
-- **Interactive `ragon`:** as above, at the level the user sets.
-- **`ragon exec`:** a blocking `Stop` hook continues an `exec` turn, checked live (§2).
-- **Night Shift:** each task's `ragon exec` reviews itself before it returns. The morning report gains a column per task: the verdict, the findings, and whether the coder acted on each. The advisor's findings are thus also the reviewer's notes for the person reading the report, even where the coder rejected them.
-- **SWE-bench:** the agent's container sits on an internal Docker network that reaches only the host's gateway (RAGON_SWE_BENCH §9). For a run with `--advisor`, the runner starts a TCP forwarder on the host, bound to the internal network's gateway address, which relays to the advisor node. The container gets `DREAMFERENCE_ADVISOR_HOST=http://<gateway>:8010`. The agent can then reach the coder's model server and the advisor, and nothing else, so the isolation the benchmark depends on holds. `ragon advise` is part of the `ragon` binary, so the relocated runtime needs nothing new. The manifest records the arm, the advisor's model id and revision, the node id, the effort, the gate's version and the system prompt's version.
-- **The egress audit** names its model server and never browses (RAGON_NODE §11). It sets the advisor level to `off`, unless run with `--advisor`, in which case the advisor's address joins the allow-list.
-- **`/airgapped`:** the advisor is a model server on the LAN, not the internet. The **hook** runs outside the command sandbox, as Codex's own model requests do, so it works at every level. The **shell form** `ragon advise` is a command, so at level `on` patch `0019` takes its network away, and it says that the hook still reviews the turn.
-
-### 4.11 Configuration
-
-| Setting | Values | Default |
-|---|---|---|
-| `ragon_advisor` (TOML), `DREAMFERENCE_RAGON_ADVISOR` | `auto` (the `Stop` review plus the command), `ask` (the command only), `off` | `auto` when an advisor is found. Whether the TUI should default to `ask` is question 2 |
-| `DREAMFERENCE_ADVISOR_HOST` | a URL | unset; the first tier of §5.2 |
-| `[advisor] max_rounds` | consults per turn | 1 |
-| `[advisor] timeout` | seconds | 420 |
-| `[advisor] packet_tokens` | packet budget | 96,000 |
-| `[advisor] effort` | `medium`, `high`, `xhigh` | chosen in Phase 0 |
-| `[advisor] triggers` | any of `stop`, `stuck`, `first-edit` | `stop` |
-
-`[night] advisor` and `swe-bench run --advisor <level>` set the level for their runs and record it.
+Night Shift tasks and automations use both consult kinds, `stuck` and `verdict` (owner answer Q105 of 2026-12-07; the advisor node also serves Night Shift and automations, A14). The cost, stated plainly: each `stuck` consult can stop the task for up to 10 minutes while the main model waits (A11), against Night Shift's 90-minute task limit, so a task with several consults loses a large part of its time to them; a `verdict` adds up to 20 minutes at the end. The limit is not raised for this. Each consult's kind, verdict or advice, findings and latency go into the task's report (Night Shift) or the inbox entry (an automation). The benchmark records the same fields per instance, and runs with the advisor off for the control arm of §6.
 
 ---
 
-## 5. Discovery: the advisor in the node design
+## 4. The SSD read path and the memory budget
 
-### 5.1 The node side
+### 4.1 What "fits the SSD" means
 
-- **`role` is a field of the matrix entry**, with values `main` (default), `advisor`, `diffusion` or `draft`. `NodeAdvertiser.is_main_model()` becomes "role is `main`". The advisor entry therefore advertises no `main` record, and RAGON_NODE §12.3's unprompted choice ("the one advertising `main=1`") still sees one coding node.
-- **A new TXT record, `advisor=1`**, present when the assigned model's role is `advisor`. Like `main`, it is a property of the entry, so nobody sets it.
-- **The rest of the advert is unchanged:** `state` tells a client whether the advisor is loading; the model and context are asked of `/v1/models`.
-- **The advisor node is a node in every other respect.** It can be paired, listed, set and stopped with RAGON_NODE's commands.
+The model is larger than the box's memory and is read from its SSD. The size bound is the disk: weights on disk must leave at least 100 GB of the filesystem free (starting value, set by the measurement of row AD2, **[E]**: for the engine's caches, the packet logs and a second model's download during a swap). The earlier draft read 292 GB free on the first DGX Spark's one filesystem, so a single node's disk is the binding fact; the advisor box's disk size is a question for the owner (§8). "Best quality that fits" is then a ranking by §6's measured score among the candidates whose files fit.
 
-### 5.2 The client side
+### 4.2 Memory budget on 128 GB
 
-The advisor is resolved separately from the coder's model server, first match wins:
-1. `DREAMFERENCE_ADVISOR_HOST`.
-2. `advisor_host` in the configuration files the launcher already reads.
-3. **The remembered advisor**: an `advisor` object in `$CODEX_HOME/node.json` (`node` id, name, address, port, `last_seen`), found again by its id.
-4. **A browse** for `_ragon-node._tcp` records with `advisor=1`. One: it is used and remembered, with one line. Several: an interactive `ragon` asks once; `exec` skips the advisor with a line naming `ragon node use --advisor <name>`, and never refuses to run.
+The numbers below come from the earlier draft's reading of a DGX Spark; nothing was measured with a model read from SSD.
 
-**Unlike the coder's server, the advisor is browsed for even on a node.** RAGON_NODE §6.1 tier 3 ("a GB10 never browses for itself") is about the node's own model; finding a *different* machine is the point here. The browse runs at launch only when nothing is remembered or the remembered advisor does not answer, alongside the wait for the coder's server, so it adds no time to a normal start.
+| Item | GiB | Basis |
+|---|---|---|
+| Memory the OS sees | 121.6 | `MemTotal` read on a DGX Spark |
+| Kept outside the arena by the pre-flight (`HOST_MEMORY_RESERVE_GB`) | 11.2 | INFERENCE |
+| earlyoom's SIGTERM line (5 percent available) | 6.1 | read from its flags |
+| OS, Docker and the engine process | about 5.5 | assumed **[E]** |
+| **Resident part of the model plus KV** | **at most 40 [E]** | attention weights, shared experts, embeddings and the KV pool for one 48,000-token packet |
+| **Page cache for the streamed expert weights** | **the rest, about 55 to 60 [E]** | reclaimable; counted as available by earlyoom |
 
-`ragon node list` gains a role column. `ragon node use --advisor <name|address>` and `ragon node forget --advisor` manage the remembered advisor.
+Notes:
+- **The most-used weights are cached in memory** (owner, 2026-12-07: the advisor caches the most-used weights in memory to run faster). The hot layers and experts are pinned resident inside the "resident part" line above; the rest is read from SSD on demand through the page cache. Which weights count as hot and how much memory the pinned set takes are starting values, set by the measurement of row AD0 (speed with and without the cache, and its hit rate); row AD11 builds the cache into the launch recipe and keeps it inside this budget.
+- The weights are memory-mapped read-only. Mapped file pages are reclaimable, so they do not count against the arena and do not push the host toward the OOM line; the pre-flight counts the mapped size against disk and page cache (field `mmap_weights_gb`), not against the arena.
+- Nothing writes to the model files at run time. Reading is the only access; the node never copies the weights into memory beyond what the page cache holds.
+- The pre-flight (`check_host_safety()`) and the PSI watchdog stay exactly as they are. The watchdog's trigger on memory pressure must be tested with the page cache churning, because streaming creates a steady reclaim that a normal load does not; Phase 0 checks that it does not fire falsely, and the thresholds are not loosened to make it pass.
+
+### 4.3 What the SSD costs in time **[E]**
+
+- **Decode** reads the experts the router picks. With the cache warm for the common ones, a token reads a fraction of the active weights from SSD; cold, all of them. For a mixture-of-experts model with about 16 GB of active weights at 4 bits and a sequential SSD read in the low single-digit GB per second, a cold token takes several seconds and a warm one under one second. A thinking answer of a few thousand tokens is then tens of minutes cold, which is why §3.5 sets limits and §6.2 measures the speed before any quality number.
+- **Prefill** of a packet of tens of thousands of tokens touches every expert once per prefill chunk, so it reads the whole model from SSD at least once, in the order of a few minutes. This is the reason for the packet cap and the prefix reuse of §3.4.
+- **Therefore** an answer takes minutes (A7). The one-at-a-time rule (§4.4) is a starting value, set by the measurement of row AD0: two requests may evict each other's cache, or a batch may share one pass over the streamed weights; AD0's throughput at several batch sizes decides.
+- Whether a model on this engine can run with its expert weights memory-mapped from a file on SM121 is not known: the engine's offload path was never run there. Phase 0 settles it per candidate, and a candidate that cannot is dropped.
+
+### 4.4 Concurrency
+
+One consult at a time per advisor node (starting value, set by the measurement of row AD0). Requests queue for at most 60 seconds (§3.5); a session behind a long one skips. Night Shift's up-to-3 tasks, automations and interactive sessions share the node under this rule, with interactive sessions first: a queued interactive consult jumps ahead of a queued Night Shift or automation consult (starting value, set by the measurement of row AD7, which records how often a queued consult is skipped).
+
+### 4.5 Exclusive node
+
+An advisor node runs no other sidecar and no diffusion model (`exclusive`): every GB of page cache is the advisor's. The node's other sidecars are stopped before the load.
+
+Requirements:
+- **ADV-M1.** The advisor's resident memory plus KV stays under the Phase 0 figure, and the host's PSI stays below the watchdog's trigger over a 10-consult run; the report names both.
+- **ADV-M2.** The pre-flight refuses a model whose files do not fit the disk rule of §4.1 and says so.
+- **ADV-M3.** A model file is opened read-only; a test asserts the open flags in the launch recipe.
 
 ---
 
-## 6. "Maxes memory" against host safety
+## 5. The matrix entry and the node
 
-### 6.1 Where the 121.6 GiB go (proposed starting point, to be set by Phase 0)
+### 5.1 Fields
 
-| Use | GiB | Kind |
+| Field | Value | Why |
 |---|---|---|
-| Resident weights: NVFP4 experts ≈ 63, BF16 side layers ≈ 6.5, MTP ≈ 3.7 | ≈ 73 (blazux reports ≈ 75) | arena |
-| KV pool | ≈ 10 (≈ 430K tokens) | arena |
-| Linear-attention state, 4 running plus cached prefixes | ≈ 3 | arena |
-| **Arena (`--mem-fraction-static` ≈ 0.72)** | **≈ 86** | GPU (not charged to the cgroup) |
-| Activations, CUDA graphs, workspace | ≈ 4–6 | outside the fraction (assumed) |
-| Engine host process, OS, Docker, a desktop | ≈ 5.5–8 | host |
-| **Page cache for the 47.7 GiB n-gram table** | **≈ 15–20** | reclaimable, counted as available |
-| earlyoom's line | 6.1 | must stay free |
+| `role` | `advisor` | §2 |
+| `exclusive` | `true` | §4.5 |
+| `mmap_weights_gb` | from the checkpoint, set per candidate | §4.2 |
+| engine | the engine that Phase 0 shows can map the weights | per candidate |
+| reasoning | thinking on, at the effort Phase 0 picks | the coder runs without thinking, so thinking is part of what the advisor adds |
+| sampling | the per-engine safe sampler recorded in INFERENCE | the known sampler trap applies |
+| context | at least the packet cap plus 8,000 tokens | §3.4 |
 
-**This is what "maxes memory" means here.** The arena is sized to the model plus the KV the advisor's concurrency needs. Everything else that host safety leaves goes to the page cache of the table, where it buys speed (fewer NVMe reads) and is given back when the kernel needs it. A larger arena would buy KV nobody uses: 430K tokens already holds four full packets. A larger KV pool does not improve answers; a warmer table cache may make them faster.
+The launch flags live in the model registry, not in the launch builder (project rule). The advisor entry is added only for the winner of §6; the candidates are loaded in Phase 0 from a scratch recipe.
 
-### 6.2 What stays exactly as it is
+### 5.2 Assigning it
 
-- `check_host_safety()`: 64 GB swap, `vm.min_free_kbytes`, the watermark factor, earlyoom at 6% or less.
-- The PSI watchdog during the load, with its thresholds unchanged.
-- earlyoom on, and the model container's `--oom-score-adj=800`, so if anything has to die it is the advisor, whose absence the coder tolerates (§4.9).
-- The 12 GB reserve outside the arena.
+`ragon-admin node set <name> <advisor-model>` assigns the model; the node downloads the weights on the user's machine as it does for any model, and the download is checked against the disk rule. `ragon-admin node list` shows "advisor" for the node.
 
-### 6.3 What the pre-flight must learn
+### 5.3 What the client needs
 
-- **Count the table as a file, not as weights.** Today `start_server()` checks that weights plus drafters fit the arena. With `mmap_weights_gb` (§3.9), the resident part is checked against the arena and the table against disk. The table must not be counted twice, and must not be left out of a "fits in free memory" check that would then pass a model that cannot run.
-- **Stop the node's sidecars before measuring free memory** (§6.4), so the pre-flight sees the memory the advisor will actually have.
-- **Bound the table's page cache.** Page cache from a memory-mapped file is charged to the cgroup that first touched it, while GPU allocations are not (RAGON_NODE §13.8 measured 3.84 GiB charged against 53.8 GB held). So the container's `--memory` cap bounds the table's cache and the engine's host memory, not the arena. The recipe sets the cap explicitly to the host process plus a table-cache budget, about 24 GiB, instead of "fraction plus headroom", which on this engine bounds nothing. Whether the engine survives that cap under load is Phase 0's first memory question.
+Nothing beyond the launcher. The consult is an HTTP request through the existing node channel and a hook, so a session on any client platform can use an advisor node (§7).
 
-### 6.4 What must not run on an advisor node
+### 5.4 The box serves only the advisor
 
-| Component | On an advisor node | Why |
-|---|---|---|
-| Diffusion sidecar (switched off, `DIFFUSION_ENABLED = False`) | **not started** (`exclusive`) | up to 8 GiB cap plus GPU memory; when enabled, it serves the coder's fast tools, which run on the coder's node |
-| Speech-to-text, image search, Gmail service | **stopped** before the load | they serve the web UI and the agent on the coder's node |
-| SearXNG | **stopped** | the advisor does no web search |
-| `ragon-code` index runs, Night Shift, benchmark containers, script jobs (RAGON_NODE §13) | **refused** while the advisor model is assigned | each assumes a coder's memory budget; a script job sent to an advisor node is refused with that reason |
-| Desktop session | allowed, not budgeted beyond the 5.5–8 GiB above | the machine is a Spark, and someone may log in |
+A node whose assigned model has role `advisor` is not offered as a coder (`main` suppressed). The advisor box is not a normal coding node (owner answer Q106 of 2026-12-07): it answers consults from interactive sessions, Night Shift and automations, and nothing else. A user who forces a coding session onto it with `ragon node use` gets a warning before the session starts (the box is the advisor node; a coding session fights the advisor's page cache and slows every consult); the session then runs, and the advisor's queue rule still applies.
 
-`server start` with an `exclusive` model prints each sidecar it stops, and `server start` with a `main` model brings them back as today. Nothing is removed.
-
-### 6.5 The table is the new risk
-
-A 47.7 GiB file paged in from NVMe for every token is a new kind of load for this host:
-- **Freezes from page-cache saturation are on record:** a forum thread traces Spark lock-ups during model loads to a page cache that grew without bound, and fixes it with a cron job that drops caches. The cgroup cap of §6.3 is this spec's answer; Phase 0 checks it.
-- **The PSI watchdog measures exactly this pressure.** A thrashing table would show up as `full` stall time. Phase 0 runs a 100K-token session of consults and records `full avg10`, `avg60` and MemAvailable. If steady state comes near the watchdog's thresholds, the fraction or the cache budget is lowered; the thresholds are not loosened.
-- **Loading:** reading 124 GiB of files fills the page cache as it goes. Phase 0 records whether the load trips the watchdog, and whether the load needs the table read at all, or only mapped.
+Requirement:
+- **ADV-N4.** `ragon node use` on a node that advertises `advisor=1` prints the warning of §5.4 before the session starts; a test reads it.
 
 ---
 
-## 7. Product and install
+## 6. Measurement plan for the candidates (A5)
 
-### 7.1 The user's path
+### 6.1 The candidates
 
-The person has a working Spark (`spark-1`) and has bought a second (`spark-2`).
+**The owner names the candidates** (owner answer Q101 of 2026-12-07). The coordinator brings the owner a short list of open models larger than 128 GB of memory whose files fit the box's SSD, made by this rule: from the earlier draft's survey, keep models whose published coding scores beat the main model's and whose size is under the disk rule; list each with its size on disk, its published score on a code-agent benchmark, its licence (read before any download) and, once measured, row AD0's speeds. Order: the short list goes to the owner; the owner names three of them; row AD0 measures those three read from SSD; with those numbers the owner confirms the two or three candidates; §6.2 to §6.4 run on them only and the owner's pick decides among them only. The survey lists these as the realistic set, all unverified on SM121: DeepSeek V4.1-Flash (763 billion parameters as published, about 246 GiB at 2 bits), GLM-5.3-Flash (about 180 GB at NVFP4 **[E]**), DeepSeek V4-Flash (167 GB as released). The survey also found no sparse-attention backend on SM121 for the older 671-billion model, so it is excluded unless that changed.
 
-1. **On `spark-2`:** the ordinary installer (RAGON_NODE §9). It detects a GB10 and installs node and client. `install.sh --model qwen3.8-flash-next-advisor` names the model so the default 27B is not downloaded first; without it, the 27B arrives and is replaced in step 3.
-2. **On `spark-1`:** `ragon-admin node add spark-2`, the existing pairing (RAGON_NODE §13.2, §18.6). The node's password is typed once.
-3. **On `spark-1`:** `ragon-admin node set spark-2 --model qwen3.8-flash-next-advisor`. This is the existing command: the node runs its own `main-model set`, `server stop`, `server start`, with its own pre-flight and watchdog. Because the entry is `exclusive`, that `server start` stops the sidecars of §6.4 by itself; the user never names them.
-   - **Shortcut on `spark-2` itself:** `ragon-admin advisor enable` = `main-model set qwen3.8-flash-next-advisor`, `server start`, `node enable --no-web`. `advisor disable` restores the default model and the sidecars.
-4. **First load:** the download is about 133 GB (NVIDIA's NVFP4 build; 140 GB of free disk recommended). That is about 22 minutes at 100 MB/s, 45 minutes at 50 MB/s, and two hours on a 150 Mbit/s line. A Spark that already holds the checkpoint can copy it over the QSFP link with RAGON_NODE §12.2's `ragon-admin node sync-model` (`NodeModelSync` in `dreamference/node/node_model_sync.py`). Then the load and compile, reported at over 5 minutes before blazux's loading patches (Phase 0 measures it). The advert says `loading` throughout.
-5. **On `spark-1`:** nothing. The next `ragon` finds the advisor by browsing (§5.2).
+Controls, measured in the same runs and not candidates: no advisor (arm A), and the main model itself with thinking on as its own advisor (the cheapest possible advisor). The earlier draft's Flash-Next (124 GiB, fits in memory) is a third control if the box has a spare night, since it is the strongest model that needs no SSD.
 
-### 7.2 What the first node shows
+### 6.2 What is measured, per candidate
 
-| Where | What |
+The speed rows (SSD read rate, prefill, decode) are row AD0's numbers for a candidate AD0 measured, and are measured by row AD2 the same way for a picked candidate AD0 did not cover; the memory, load and answer rows are row AD2's.
+
+| Measure | How | Why |
+|---|---|---|
+| Loads at all on SM121 with the weights read from SSD | the scratch recipe on the advisor box | a candidate that does not load is dropped |
+| Resident memory, page cache, PSI during load and during 10 consults | the host's own counters | §4.2, ADV-M1 |
+| SSD read rate during prefill and during decode | the block-layer counters | §4.3 |
+| Prefill time at 8,000, 32,000 and 48,000 tokens, cold and warm | timed requests | the packet cap |
+| Decode speed, cold and warm cache | timed requests | the limits of §3.5 |
+| Answer time for a real packet, median and worst of 20 | timed | whether `verdict` fits its limit |
+| Valid answer rate against the schema | parsed | fail-open rate |
+
+### 6.3 The quality set
+
+1. **Offline replay (cheap first signal).** Recorded benchmark trajectories, failed and passed, run through each candidate as a `verdict` and as a `stuck` consult at the points the rules of §3.2 would fire. Counted: failed trajectories the advisor flags (recall), passed ones it wrongly flags (harm), findings that name the real fault, scored against the reference patch with an n-gram overlap test so that an advisor that recalls a gold patch is caught. The benchmark's repositories were very likely seen by large models in training (RAGON_SWE_BENCH); a finding that copies the reference patch's lines counts as contaminated and is excluded.
+2. **The A/B on the SWE-bench slice,** run as existing nights are: the fixed slice, the fixed seed, the stratification and the paired analysis of RAGON_SWE_BENCH, with these arms: A, no advisor; B, each candidate with both consult kinds; C, the best candidate with `verdict` only (so that the gain of `stuck` is known); D, the control of the main model as its own advisor. Same box class, same nights, same runner revision.
+3. **Night Shift set.** The stored multi-attempt nights of 2026-11 re-judged by each candidate as a verdict-only pick against chooser v1, for comparison with the 2026-11-30 trial of §0.2.
+
+### 6.4 The pass bar
+
+Written before any run and not moved after (the 1.0 gate rule of 2026-11-06):
+- **Harm bar:** the advisor arm is not worse than arm A at p = 0.05 with a 3-instance margin, on the same slice and the same analysis as the existing SWE-bench nights. Every instance resolved in A and not in B where the coder acted on a finding is read by a person; a candidate that breaks correct patches does not ship on by default whatever its total.
+- **Benefit bar:** the resolved-rate difference is reported with the paired interval; the candidate ships as the default model only if its interval is above the control D's best, or equal to it with fewer harmful findings. If every interval contains zero, the report says "no measurable difference", the feature stays on by default as the owner decided (A4), the result goes to the owner with the numbers, and only the owner switches the default.
+- **Time bar:** the median consult latency is within its limit (§3.5) on at least 9 of 10 real packets, cold start excluded.
+- **Reference scale:** the 2026-11-30 trial's +3.4 points with an interval of 0.0 to +8.6 is the size of effect a judge showed on one slice; a candidate is expected to be of that order, and a measured gain far above it is checked for contamination before it is believed.
+- **The winner** is the candidate that passes the three bars with the best resolved rate; ties go to the smaller model. The numbers of the SWE-bench slice (instances, seed) are those of the current night, not new ones, so no number is set here.
+
+Requirements:
+- **ADV-Q1.** The report contains, per candidate, every row of §6.2 and every arm of §6.3.
+- **ADV-Q2.** The contamination check runs on every finding and its result is in the report.
+- **ADV-Q3.** The advisor entry is added to the matrix only after the report names a winner that passes §6.4.
+
+---
+
+## 7. Platforms
+
+| | DGX Spark | Linux AMD | Windows AMD | Windows RTX | Linux RTX | macOS |
+|---|---|---|---|---|---|---|
+| **Advisor node** (serves the large model from SSD) | **yes, the only one in 0.9.11** | no | no | no | no | no |
+| **Session that uses an advisor** (client side: hooks and `ragon advise`) | yes | yes | yes | yes | yes | yes |
+
+The advisor node is a DGX Spark only in 0.9.11: the large models are measured and tuned for its memory and SSD, and no other platform has a gate box with the disk for it. The client side is a hook and an HTTP request, so every node platform's sessions can use one; each platform's gate runs a stub-advisor test of the hooks (ADV-N2, ADV-T1) on its own box class. A session on a Windows or macOS client that cannot run the hook command is reported by `ragon advise --status` and runs as today.
+
+Requirement:
+- **ADV-P1.** On each platform's gate box a session with a stub advisor consults, receives the answer and, with the stub made slow, ends its wait at the limit.
+
+## 8. Fleet and install
+
+- The advisor box is provisioned as any further DGX Spark in the fleet (RAGON_FLEET): first-boot wizard, `node provision`, pairing. The install adds no software specific to the advisor; the model is the assignment.
+- **The owner steps:** a second DGX Spark for the fleet, if one is not already a fleet box that can be given over; **the owner names which DGX Spark becomes the advisor box.** A box taken from the fleet stops being a test box for the main model while it serves the advisor. The owner also says how large its SSD is, because §4.1's size bound is the disk. **The owner names the candidate models** from the coordinator's short list with row AD0's numbers in hand (§6.1, A8); rows AD2, AD6 and AD7 wait for that pick.
+- Nothing is bought, moved or switched by this document.
+
+## 9. Out of scope
+
+- A linked pair of DGX Sparks serving one model, and any advisor on a node that is not a DGX Spark.
+- A hosted advisor (any model on a machine outside the local network).
+- The advisor editing files, running commands or acting as a second coder.
+- Using the advisor box as an idle-time judge for Night Shift picks inside a dedicated model (replaced, §1.2); a verdict on a finished branch is the same consult as §3.3.
+- A `/advisor` slash command and `/review` with a provider override (both need a Codex patch and the patch budget).
+- Telling the coder in its prompt that its work will be reviewed; measured separately later, because it may change how the coder works.
+- Training or fine-tuning an advisor.
+
+---
+
+## 10. Rows
+
+Phase 0 in the text means rows AD0, AD2 and AD6: the measurements on the advisor box that settle every **[E]** and every starting value the text names with its row. AD0 is the first row (A9): it runs before the model is chosen, and the choice depends on it and on the owner's pick (A8). Its id is AD0 so that the existing ids stay as they were.
+
+Box classes: "DGX Spark gate box" is the advisor box (§8); "Linux build host" builds and tests without a model; "none" is writing.
+
+| Row | What | Depends on | Size (agent-days) | Box | Model |
+|---|---|---|---|---|---|
+| AD0 | **SSD speed of three candidates, before the model is chosen:** download the three models the owner names from the §6.1 short list (A8), load each read from SSD on a DGX Spark, and measure load time, decode seconds per token at batch 1, throughput at batch sizes 1, 2 and 4, prompt reading speed at 8,000, 32,000 and 48,000 tokens, and the SSD read rate observed, cold and warm, each with and without the hot-weight cache (A16) and with the cache's hit rate ("with the cache" here is a measurement-only pin of the most-used weight files in memory; AD11 turns it into the shipped recipe); the numbers go back to the owner beside the short list | the advisor box, the short list (§6.1), the owner's pick of three (A8) | 4 | DGX Spark gate box | mid |
+| AD1 | Hard security review of the consult path: what leaves the main node in a packet (user text, diff, tool outputs), the advisor box's channel and its authentication, the advice injected into the coder, the log contents, air-gap behaviour, the sandbox of the advisor's engine | AD3, AD4, AD11 | 2 | Linux build host | strongest; **gates the release** |
+| AD2 | Phase 0 on the owner's pick: each picked candidate's memory, page cache, PSI and watchdog behaviour under churn, the disk rule, the Esc check of §3.5, the Codex hook check of §3.1, and the speed rows of §6.2 for a picked candidate AD0 did not measure | AD0, the owner's pick (A8) | 3 | DGX Spark gate box | mid |
+| AD3 | Matrix fields `role`, `exclusive`, `mmap_weights_gb`; advertisement of `advisor=1`; pre-flight disk and mapped-size checks; exclusive profile | none | 3 | Linux build host | mid |
+| AD4 | `ragon advise` with the hooks, the gate rules, the packet, the schema, fail-open, limits and the log | none | 5 | Linux build host | mid |
+| AD5 | Client-side resolution of the advisor, `advisor.level`, `--status`, the status-line message, the warning when a coding session is forced onto the advisor node (ADV-N4) | AD4 | 2 | Linux build host | cheapest |
+| AD6 | Offline replay of §6.3, step 1, for each candidate | AD2, AD4 | 3 | DGX Spark gate box | mid |
+| AD7 | The model choice: the A/B nights of §6.3, step 2, and the Night Shift set, step 3; the report and the winner among the owner's pick | AD6, AD0, the owner's pick (A8) | 5 | DGX Spark gate box | strongest |
+| AD8 | The advisor matrix entry of the winner with the hot-weight cache; download and disk rule; the default on; both consult kinds for Night Shift and automations; the Night Shift, automation and benchmark report sections | AD7, AD11 | 2 | Linux build host | mid |
+| AD9 | Stub-advisor hook tests on each platform's gate box | AD4 | 3 | Windows AMD box, Mac gate box, DGX Spark gate box | cheapest |
+| AD10 | Docs: the user page for the advisor node, `docs/dev/advisor.md`, the spec's status update; the Night Shift cost of `stuck` consults (§3.7) and the warning of §5.4 | AD8 | 1 | none | cheapest |
+| AD11 | The hot-weight cache in the engine (A16): the most-used layers and experts pinned in memory, the rest read from SSD on demand, the pinned set's size from AD0's hit rate, inside the memory budget of §4.2 and under the watchdog | AD0, AD3 | 5 | DGX Spark gate box | strongest |
+
+Total about 38 agent-days (30 before the owner's answers of 2026-12-07; AD0 adds 4 agent-days, AD11 adds 5 agent-days, and AD2 shrinks by 1 agent-day because AD0 takes over its speed measurements). AD0 runs first; AD3, AD4 and AD5 run in parallel with it.
+
+### 10.1 Acceptance
+
+| Row | Accepted when |
 |---|---|
-| `ragon` start | one line, once per session: `Advisor: spark-2 · Qwen3.8-Flash-Next · ready`, or `· loading`, or nothing when there is none |
-| The status line during a review | `Advisor on spark-2 is reviewing this turn (about 2 min)` |
-| After a review | the advice as the next input when it blocks; otherwise a one-line verdict |
-| `ragon advise status`, `ragon advise log` | §4.6 |
-| `ragon node list`, `ragon-admin node list` | a role column: `main`, `advisor` |
-| Night Shift's morning report | the advisor column (§4.10) |
-| `ragon-admin swe-bench report` | the advisor arm and its consult statistics (§8) |
+| AD0 | for each of the three models: load time, decode seconds per token at batch 1, throughput at each batch size, prompt reading speed at each packet size, and the SSD read rate observed, cold and warm, with and without the hot-weight cache, plus the cache's hit rate; a model that does not load has the reason stated; the short list with these numbers is in front of the owner |
+| AD1 | the review's findings are fixed or accepted by the owner in writing; no open finding of high severity |
+| AD2 | every candidate of the owner's pick has a load verdict and the §6.2 rows, or a stated reason it was dropped; ADV-M1 holds for each loaded one; the Esc and hook checks have a recorded result |
+| AD3 | ADV-N1 and ADV-M2 pass in the suite, with the existing advertisement and pre-flight tests unchanged |
+| AD4 | ADV-T1, ADV-T2 and ADV-T3 pass against a stub advisor, including a stub that never answers |
+| AD5 | ADV-N2 and ADV-N4 pass; `--status` prints the resolved node and the level |
+| AD6 | ADV-Q1 and ADV-Q2 hold for the replay |
+| AD7 | the report names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a queued consult was skipped (§4.4) |
+| AD8 | ADV-Q3 and ADV-T4 hold; a fresh pairing on a second box assigns the model and a consult succeeds |
+| AD9 | ADV-P1 passes on every platform's gate box |
+| AD10 | the docs build, and the README line and the spec status agree |
+| AD11 | with the cache on, decode on a warm cache is faster than without it by the margin AD0 measured, the hit rate is reported, ADV-M1 holds with the pinned set resident, and the watchdog does not fire falsely |
 
 ---
 
-## 8. Proving that it improves code quality
+## 11. Checked, and not checked
 
-### 8.1 First, the runner's defects
+**Read in the repository on 2026-12-07:** that no advisor feature exists in `ragon-rs/` or `dreamference/` (§1.3); the earlier draft's reading of Codex's hook events, timeouts, the live `Stop` hook run and the DGX Spark's memory figures (taken over, not repeated here); the owner's decisions and the 2026-11-30 trial figures in the coordination log.
 
-RAGON_PROMPT §6.1 lists the defects that would be measured in place of any change to the agent. They come first, because an advisor comparison made before them measures how well each arm copes with the defects:
-1. **`/testbed` sources are not writable by the agent** (`root:root 0644`): `chmod -R a+rwX /testbed` before the agent starts (shipped in `SCRUB_SCRIPT`, `dreamference/swe_bench/swe_bench_instance_run.py`).
-2. **`rg` is missing from the images**, though the prompt names it.
-3. **Everything left behind is submitted**, test files and fixtures included. An advisor would flag these, which would credit it with fixing a runner defect (since fixed: `COLLECT_SCRIPT` diffs against `base-tree` and excludes binaries in `dreamference/swe_bench/swe_bench_instance_run.py`, `SweBenchPatchFilter` drops test hunks in `dreamference/swe_bench/swe_bench_patch_filter.py`, and `test_guard` in `ragon-rs/src/guard.rs` blocks test edits).
-4. **A fresh baseline on one build**, three times.
+**Not checked, so Phase 0 (AD0, AD2):** how much slower a model read from SSD is (no measurement exists; AD0); that any candidate loads on SM121 with its weights read from SSD; how much the hot-weight cache gains; every number marked **[E]**; the SSD's read rate; the page cache's behaviour under the watchdog; whether Esc ends a hook wait; the licence text of each candidate.
 
-And the scale question RAGON_PROMPT §6.3 already answers: validate about **100 instances** (28 were validated when written; 100 are validated now, about 2.2 GB of images each), at which three repetitions can resolve a difference of about ten points.
+## 12. Changes to other specs when this is built
 
-### 8.2 The cheap first signal: replaying recorded failures (before any node work)
-
-The trajectories of an earlier accuracy run are on disk, resolved and not, with the failures already classified (RAGON_PROMPT §1.4: wrong place, incomplete, broke something, invented behaviour).
-- **Build each packet** at the point the agent stopped, exactly as the `Stop` hook would (§4.4), and send it to the advisor offline. On this one Spark that means a window with the 27B stopped and Flash-Next loaded alone, which Phase 0 needs anyway. The 27B at `xhigh` can be replayed against the live server today.
-- **Score on the failures:** did the advisor say `revise`, did a finding name the actual cause (the reference patch's file for "wrong place", the missing second file or call site for "incomplete", the newly failing test for "broke"), and was its suggestion pointing at the reference fix? Judged by rule where possible (files named against files in the reference patch) and by reading where not.
-- **Score on the successes:** the false-alarm rate, `revise` with a `medium` or `high` finding on a resolved patch. A high rate here predicts harm, because the coder may "fix" a correct patch.
-- **Worth it** only if the advisor names the cause in a meaningful share of the 11 and rarely flags the 13. If it does neither, the A/B is not run and the spec says so.
-
-This is an afternoon's work, needs no hooks, no second Spark and no benchmark run, and is the most informative per hour of anything here.
-
-### 8.3 The A/B on the benchmark
-
-All arms on the same validated instances, the same `ragon` build, the same coder model, **three runs each**:
-
-| Arm | Coder | Advisor | Triggers |
-|---|---|---|---|
-| A | 27B, `none` | none | |
-| B | 27B, `none` | Flash-Next | `stop` |
-| C | 27B, `none` | **27B at `xhigh`** on the second Spark | `stop`: the second-look-plus-thinking control |
-| D | 27B, `none` | Flash-Next | `stop`, `stuck`, `first-edit`, prompt block (Phase 2) |
-| E | **Flash-Next**, `none` | none | why not swap the coder (§3.7) |
-
-**What is read, in order of how much it can show at this size:**
-1. **Per failure class.** For each instance A got wrong, by class: did B or C get it right, and was a finding that named the cause what made the coder change course? The classes are what a reviewer is meant to catch, and changes there are less noisy than the total.
-2. **Harm.** Instances resolved in A and not in B where the coder acted on a finding. Every one is read. A reviewer that breaks correct patches must not ship on by default, whatever the total.
-3. **Behaviour:** consults per instance; verdict mix; findings accepted and rejected by the coder; of those, how many were right (checked against the reference); consult latency and queue wait; added wall time and tokens.
-4. **The resolved rate, last,** with RAGON_SWE_BENCH's paired interval and McNemar test, and "No measurable difference." when the interval contains zero. **The expected gain is small**: Anthropic's own advisor gain was +2.7 points, while two identical runs here differed on several instances. A three-point effect needs on the order of a thousand paired instances to show; a run of a hundred cannot show it. A null total is therefore the likely outcome at this size, and readings 1–3 carry the decision.
-
-**The decision rule:**
-- B ships as the default if it causes no more harm than C, and catches more failure classes than C.
-- If C is as good as B, the gain is the second look and the thinking, not the model, and the cheaper recipe wins.
-- If E beats B, swap the coder (question 3).
-
-**Contamination cuts both ways.** Flash-Next has very likely seen SWE-bench Verified's repositories and fixes (RAGON_SWE_BENCH §8), and an advisor that recalls a gold patch would look like a good reviewer. Every finding is checked for verbatim lines of the reference patch (an n-gram overlap test) and the count is reported. The uncontaminated check is Night Shift on the project's own repositories (§8.4).
-
-### 8.4 Night Shift
-
-A fixed set of about 20 tasks from this project's own backlog, each with a test command, written down before the first run. Each runs once per arm (A and B), on alternate nights, from the same base commits. Read: tests passing; the advisor's findings and what the coder did with them; and the owner's review of each branch, merged as is, merged after edits, or discarded. Twenty tasks is a qualitative check, not a rate. Its value is that these repositories are not in any model's training data and the tasks are the ones Ragon is used for.
-
----
-
-## 9. Alternatives considered
-
-- **Codex's own `/review` with `review_model`.** It runs a full review thread, with tools, under another model name. But `spawn_review_thread` keeps the parent's provider (§2), so the review model must be served by the coder's own server, unless a patch adds a provider override. It is also user-invoked, not automatic. Rejected for Phase 1. A one-line provider override is a candidate Phase 3 patch if an agentic advisor (next item) measures better.
-- **An agentic advisor**: the advisor runs as `ragon exec -s read-only` on the client, against the advisor node, and can open files and run `git` itself. It would review more accurately than a packet, at many requests and several times the latency. Codex's agent roles carry a `config_file` layer that could name the advisor's provider for a spawned subagent (read from `agent-roles/src`, not run). But the subagent route needs the model to choose to spawn one, and no recorded benchmark trajectory contains a subagent call (RAGON_PROMPT §11.7). Kept as a Phase 2 arm, behind the packet.
-- **A second coder with a judge** (best-of-N): doubles the code execution on the client and needs a selector; the advisor is cheaper and composes with it later.
-- **A front-door proxy that routes some requests to the advisor:** rejected for the same reasons as RAGON_NODE §5.4, and a router cannot know when a review is due.
-- **A summary in place of the transcript:** the transcript fits (§4.4). Summaries lose the tool history (RAGON_COMPACTION §9), and summarising costs the coder's time.
-- **The diffusion slot as the advisor:** the 0.5B sidecar failed every reasoning role it was tried in (RAGON_COMPACTION §9.3).
-- **A cloud model as the advisor:** stronger, but Ragon's model traffic does not leave the LAN.
-- **A `/advisor` slash command now:** the patch series had 325 bytes left of its cap when written (since raised to 64,000 bytes in `tests/test_codex_branded_builder.py`). Phase 3, if the TUI needs a switch the configuration and `ragon advise` do not give.
-
----
-
-## 10. Phases
-
-| Phase | Work | Done when |
-|---|---|---|
-| 0a, this Spark, no second one | In a window with the 27B stopped: Flash-Next on SGLang with `--ple-offload-backend file` on SM121, and the blazux vLLM build if SGLang fails; resident memory, page cache, cgroup charge and PSI during the load and over a 100K-token run of consults; prefill at 8K, 32K and 96K; decode with thinking at `medium` and `xhigh`; MTP acceptance; prefix-cache hits on a second consult of the same session (PREFIX_CACHE's hybrid-GDN findings apply); the NVFP4 canary; download and load time; whether Esc ends a long `Stop` hook without killing the turn; a trusted `Stop` registration in the TUI; the character-to-token ratio of real packets | each has a measured answer recorded here, and the recipe's fraction and cache cap are set |
-| 0b | RAGON_PROMPT §6.1's runner fixes and 100 validated instances; the offline replay of §8.2 with Flash-Next and with the 27B at `xhigh` | the replay's numbers are in §8.2; a go or no-go for the A/B |
-| 1 | `role`, `exclusive` and `mmap_weights_gb` in `ModelSpec`; the advisor entry and recipe; the pre-flight changes; `server start`'s exclusive profile; the `advisor` TXT record and `main` suppression; `ragon advise` with the `Stop` hook, the gate, the packet, the schema, fail-open and the log; the client resolution and `node.json`'s `advisor` entry; `ragon-admin advisor enable\|disable`; Night Shift's report column; `swe-bench run --advisor` with the forwarder and manifest fields | arms A, B, C and E run on two Sparks, and §8.3 is filled in |
-| 2 | The `stuck` and `first-edit` triggers and the prompt block as arm D; priority scheduling; the agentic advisor as an arm; the Night Shift comparison of §8.4 | arm D and the Night Shift set measured |
-| 3 | Only if the measurements support it: a `/advisor` command (patch, cap raise); `/review` with a provider override; the advisor as a second model in node 1's web UI; a stacked advisor (§3.8) | |
-
----
-
-## 11. Tests
-
-Offline, with no network, no second machine and no model:
-- **The gate:** each condition of §4.3 alone and together; `stop_hook_active` never consults; a question-only turn, a read-only turn and a turn that stops to ask are not reviewed; outside git, the `apply_patch` headers decide.
-- **The packet:** deterministic for the same rollout, so the prefix is byte-identical between two consults of one session; the cut order of §4.4 at a small budget; the first user message, the diff and the question are never cut; outputs clipped to 1,000 + 1,000 characters; the cut list recorded.
-- **The answer:** the schema accepted; a malformed answer retried once, then logged without blocking; blocking only on `revise` with a `medium` or higher finding; the continuation text capped at 6,000 characters.
-- **Fail-open:** no advisor, `state=loading`, a refused port, a 2 s connect timeout, a queue too long, a 420 s timeout and an engine error. Each exits 0, writes nothing to stderr and blocks nothing, within its time bound, with a stand-in server.
-- **Registration:** the `Stop` hook written with its trust hash next to the ledger's (the same hash function, `compaction.rs`), the user's hooks untouched, removed at `off`.
-- **Discovery:** `advisor=1` advertised and `main` absent for the advisor entry; the choice rule unchanged with one `main` and one `advisor` node; the advisor browsed for on a node; several advisors skipped in `exec` with the hint; `ragon node use --advisor`.
-- **Node side:** `server start` with an `exclusive` model stops the listed sidecars and starts no diffusion sidecar (docker mocked, per the conftest rule); the pre-flight counts `mmap_weights_gb` against disk and not the arena; a script job and a Night Shift run refused while the advisor model is assigned.
-- **Benchmark:** the forwarder relays to a stand-in advisor and only to it; the manifest fields; resume keeps the arm.
-- **Night Shift:** the report column from a recorded consult.
-- **Egress audit:** sets the advisor level to `off` unless `--advisor`.
-
-Live, on two Sparks: the user's path of §7.1 end to end; a consult from a TUI session, from `exec`, from a Night Shift task and from a benchmark container; the advisor node stopped mid-consult; four consults at once with the queue rule; `ragon-admin audit egress` still passing on the coder's node.
-
----
-
-## 12. Checked here, and assumed
-
-| | Status |
-|---|---|
-| This machine's memory, swap, sysctl values, earlyoom arguments, free disk and sidecar footprints (§2) | **read here** |
-| A blocking `Stop` hook continuing a `ragon exec` turn; the `<hook_prompt>` user message; `stop_hook_active` on the second stop; the coder refusing out-of-scope hook text and acting on an in-scope finding (two runs, the live 27B, untrusted hook with the bypass flag) | **run here** |
-| The same in the TUI; a trusted registration of a `Stop` hook (assumed to work as the ledger's `SessionStart` registration does) | **not run** |
-| Codex hook semantics: the 600 s default timeout, `status_message`, `PreToolUse` deny, `PostToolUse` context, `CODEX_THREAD_ID`; `/review`'s pinned provider | **read from the pinned source**, not run |
-| Flash-Next's parameters, architecture, NVFP4 composition, licence and scores; the 27B's scores; DeepSeek V4-Flash's and V4.1-Flash's sizes and scores; AA indexes of 40 and 34 | **read on the model cards and AA pages** |
-| Flash-Next's 75 GiB resident set, 34 tok/s, 2,400–3,000 tok/s prefill and 505–680K KV pool on one Spark | **reported** by one repository (blazux, vLLM 0.30 with patches) |
-| SGLang's `--ple-offload-backend file` working on SM121 | **reported**, not seen run |
-| GLM-5.3-Flash's NVFP4 two-Spark speed, MiniMax M2.7's scores, Intel int4 sizes, DeepSeek V4-Flash's KV per token | **from aggregators or summaries**, not checked |
-| The latency budget, concurrency speeds, cache budget, and the arena split of §6.1 | **derived or assumed**, Phase 0 |
-| That structured output works after the reasoning block in the pinned SGLang; priority scheduling in it; Esc ending a hook | **assumed**, Phase 0 |
-| That the advisor improves anything | **unknown**; §8 |
-
----
-
-## 13. Open questions
-
-1. **Licence.** Flash-Next is under the Qwen Community License 1.0, with NVIDIA's Open Model License on the NVFP4 build. Neither text was reviewed here. The 27B is Apache 2.0, and Ragon is AGPL. The recipe would download the weights on the user's machine, as today. Is that acceptable, or should the advisor default to the 27B at `xhigh` (the runner-up) until the terms are read?
-2. **The TUI's default.** `auto` makes an interactive editing turn that ran tests or claims completion wait one to four minutes for review. `ask` leaves the review to `ragon advise`. Which is the default in the TUI, given that unattended runs use `auto` either way?
-3. **If arm E wins** (Flash-Next as the coder beats the 27B with an advisor): swap the coder, and look for an advisor larger than one Spark holds?
-4. **A stacked advisor** on two linked Sparks, three in all: wanted at about two index points for a third machine (§3.8), or only when a DeepSeek V4.1-class model fits two?
-5. **The advisor in the web UI.** In `ragon web` the question becomes a model choice for Ask threads: should the advisor's model be selectable there as a second model, so the UI can use the stronger model directly? Wanted?
-6. **Morning review of night branches.** The advisor node is idle at night. Should Night Shift also send each finished branch's full diff for a second, slower review before the report is written, apart from the in-task review?
-7. **Telling the coder it will be reviewed** (§4.6): measure it as a separate arm, or leave it out?
-
----
-
-## 14. Changes to other specs when this is built
-
-- [MODELS](./DREAMFERENCE_MODELS.md): the `role`, `exclusive` and `mmap_weights_gb` fields; the `qwen3.8-flash-next-advisor` entry and its rationale.
-- [INFERENCE](./DREAMFERENCE_INFERENCE.md): the recipe (§5); the pre-flight counting a memory-mapped table against disk and the page cache (§7); the exclusive profile of `server start`; the explicit cgroup cap for this engine.
-- [RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md): the `advisor` TXT record and `main` derived from `role` (§5.1); the advisor's resolution and the `advisor` entry in `node.json` (§6.1–§6.2); `ragon node use|forget --advisor`; `install.sh --model`; jobs refused on an advisor node (§13.4).
-- [RAGON_CODEX](./DREAMFERENCE_RAGON_CODEX.md): `advise.rs` among the launcher modules; the `Stop` hook registered beside the ledger's; the `# Advisor` prompt block.
-- [RAGON_NIGHT_SHIFT](./DREAMFERENCE_RAGON_NIGHT_SHIFT.md): `[night] advisor` and the report column.
-- [RAGON_SWE_BENCH](./DREAMFERENCE_RAGON_SWE_BENCH.md): `run --advisor`, the forwarder on the internal network, the manifest fields, and the advisor arm in `report --against`.
-- [RAGON_EGRESS](./DREAMFERENCE_RAGON_EGRESS.md): the audit sets the advisor off unless `--advisor`, which adds its address to the allow-list.
-- [RAGON_AIRGAPPED](./DREAMFERENCE_RAGON_AIRGAPPED.md): the hook allowed at every level; `ragon advise` from a command cut at `on`.
-- [RAGON_PROMPT](./DREAMFERENCE_RAGON_PROMPT.md): the advisor arms sit beside its §6.2 arms on the same fixed runner.
-- [README](./README.md): the index row, and the deployment line once a second node is supported.
-
----
-
-## Sources
-
-Model cards and indexes (read):
-- [Qwen/Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next): parameters, architecture, licence, the benchmark table against Qwen3.8-27B (Aug 2026)
-- [nvidia/Qwen3.8-Flash-Next-NVFP4](https://huggingface.co/nvidia/Qwen3.8-Flash-Next-NVFP4): what is NVFP4, BF16 and FP8; licence
-- [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B): scores and architecture (Aug 2026)
-- [deepseek-ai/DeepSeek-V4-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash): sizes and scores (2026-04)
-- [deepseek-ai/DeepSeek-V4.1-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash): sizes, KV, scores (2026-09)
-- [zai-org/GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash): parameters, scores
-- [Artificial Analysis: Qwen3.8-Flash-Next](https://artificialanalysis.ai/models/qwen3-8-flash-next) (40) and [Qwen3.8-27B](https://artificialanalysis.ai/models/qwen3-8-27b) (34)
-- [unsloth/DeepSeek-V4-Flash-0731-GGUF](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF): GGUF sizes (via research summary)
-
-Serving on the Spark:
-- [blazux/qwen3.8-Flash-DGX](https://github.com/blazux/qwen3.8-Flash-DGX): Flash-Next on one Spark, table memory-mapped, 75 GiB resident, 34 tok/s
-- [NVIDIA forum: Qwen3.8-Flash-Next](https://forums.developer.nvidia.com/t/qwen3-8-flash-next/381228): int4 with MTP, 43–47.5 tok/s
-- [NVIDIA forum: MiaAI Flash-Next recipe](https://forums.developer.nvidia.com/t/miaai-lab-new-qwen3-8-flash-next-nvfp4-recipe-for-1x-dgx-spark-1m-context-vision-video-37-tok-s-c1/382446)
-- [Classmethod: DeepSeek V4-Flash on one Spark](https://dev.classmethod.jp/en/articles/dgx-spark-dwarfstar4-deepseek-v4-flash-bench/): 2-bit, 81 GiB, peak 115 GiB
-- [MiaAI: DeepSeek V4-Flash on one Spark](https://github.com/MiaAI-Lab/DeepSeek-v4-Flash-One-DGX-Spark): 3.0 bpw, pruned, earlyoom disabled
-- [Classmethod: GLM-5.3-Flash first touch](https://dev.classmethod.jp/en/articles/dgx-spark-glm-5-3-flash-first-touch/) and [NVIDIA forum: 60 tok/s GLM-5.3-Flash](https://forums.developer.nvidia.com/t/60-tok-s-glm-5-3-flash-on-a-single-dgx-spark/382140)
-- [NVIDIA forum: DeepSeek V4-Flash on 2× Spark](https://forums.developer.nvidia.com/t/guide-deepseek-v4-flash-on-2x-dgx-spark-gb10-reproducible-vllm-serving-recipe-up-to-1m-token-context/374742); [hazyumps/deepseek-v4-flash-gb10](https://github.com/hazyumps/deepseek-v4-flash-gb10) (deprecated)
-- [PixelML: Flash-Next NVFP4 on two Sparks](https://huggingface.co/PixelML/Qwen3.8-Flash-Next-NVFP4-Dual-DGX-Spark)
-- [NVIDIA forum: page-cache saturation freezes](https://forums.developer.nvidia.com/t/fixed-dgx-spark-freezing-and-lockup-issue-unable-to-load-new-models-due-to-cache-saturation/373483)
-- [NVIDIA DGX Spark known issues](https://docs.nvidia.com/dgx/dgx-spark/known-issues.html) (updated)
-- [vLLM blog: vLLM on DGX Spark](https://vllm.ai/blog/2026-06-01-vllm-dgx-spark)
-- [vLLM #50925](https://github.com/vllm-project/vllm/issues/50925) (NVFP4 MoE falls back to Marlin on SM121), [vLLM #45317](https://github.com/vllm-project/vllm/issues/45317) and [PR #54929](https://github.com/vllm-project/vllm/pull/54929) (sparse MLA on SM121), [FlashInfer #3170](https://github.com/flashinfer-ai/flashinfer/issues/3170) (SM121 support audit)
-- [NVIDIA playbook: Connect Two Sparks, performance guide](https://raw.githubusercontent.com/NVIDIA/dgx-spark-playbooks/main/nvidia/connect-two-sparks/assets/performance_benchmarking_guide.md); [NVIDIA forum: two Sparks over ConnectX-7](https://forums.developer.nvidia.com/t/two-dgx-sparks-over-the-connectx-7-direct-link-setup-notes-throughput-numbers-and-two-questions-federated-vs-cluster-telemetry/376298); [NCCL latency on the Spark](https://contact.alessandrosangiorgi.net/posts/dgx-spark-nccl-collective-latency/)
-- [dev.to: GB10 memory sizing](https://dev.to/conatusai/dgx-spark-gb10-memory-sizing-for-llm-serving-the-numbers-42b7) (undated)
-
-The advisor pattern:
-- [Anthropic: advisor tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool) and [The advisor strategy](https://claude.com/blog/the-advisor-strategy)
-- [Anthropic: optimizing for cost and intelligence](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence) ("the advisor can only hand over capability the executor lacks")
-- [Aider: architect/editor](https://aider.chat/2024/09/26/architect.html) (2024-09-26) and [QwQ as architect](https://aider.chat/2024/12/03/qwq.html) (2024-12-03)
-- [Cline discussion #12959](https://github.com/cline/cline/discussions/12959) (2026-08/09), a plan model reviewing act attempts, no results
+- RAGON_NODE: the `advisor=1` record and the `role` field, beside decision 7.
+- MODELS: the advisor entry and the new fields.
+- RAGON_NIGHT_SHIFT and RAGON_SWE_BENCH: the advisor section of a report and the control arm.
+- RAGON_AUTOMATIONS: an automation's run makes both consult kinds and its inbox entry records them (ADV-T4).
+- RAGON_FLEET: one line naming the advisor box.
