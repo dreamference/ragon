@@ -765,3 +765,50 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
 }
+
+// DK-6: scheduled desk tasks are ordinary automations with the same undo snapshot as a live task.
+
+#[test]
+fn a_scheduled_desk_task_produces_its_file_and_its_undo_snapshot() {
+    use ragon_desk::undo::{SnapshotStore, UndoTarget};
+    let fx = fixture();
+    std::fs::write(fx.project.join("notes.txt"), "mine").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert_eq!(std::fs::read_to_string(fx.project.join("found.txt")).unwrap(), "x");
+    let store = SnapshotStore::open(&fx.codex_home, &fx.project).unwrap();
+    let snaps = store.list().unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].task_id, "run-1");
+    // The snapshot is the folder as it was before the run: undoing the task removes the new file.
+    store.undo(UndoTarget::Task(Some("run-1".to_owned()))).unwrap();
+    assert!(!fx.project.join("found.txt").exists());
+    assert_eq!(std::fs::read_to_string(fx.project.join("notes.txt")).unwrap(), "mine");
+}
+
+#[test]
+fn a_code_project_run_takes_no_desk_snapshot() {
+    use ragon_desk::undo::SnapshotStore;
+    let fx = fixture();
+    std::fs::write(fx.project.join("Cargo.toml"), "[package]").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, _log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Done);
+    assert!(!fx.codex_home.join("desk").exists());
+    let _ = SnapshotStore::open; // the store is never opened for a code project
+}
+
+#[test]
+fn a_desk_run_that_cannot_be_snapshotted_does_not_start() {
+    let fx = fixture();
+    std::fs::write(fx.project.join("notes.txt"), "mine").unwrap();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    // `desk` is a file, so the snapshot store cannot be created under the codex home.
+    std::fs::write(fx.codex_home.join("desk"), "in the way").unwrap();
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "report", touch: true }), false, None);
+    assert_eq!(rec.state, ragon_automations::RunState::Failed);
+    assert!(rec.error.as_deref().unwrap_or("").contains("undo snapshot"), "{:?}", rec.error);
+    assert!(sent(&log, "thread/start").is_none());
+    assert!(!fx.project.join("found.txt").exists());
+}

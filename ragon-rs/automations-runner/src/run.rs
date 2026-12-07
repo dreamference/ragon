@@ -144,6 +144,10 @@ pub fn dynamic_tools() -> Value {
     }])
 }
 
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
 fn iso(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .unwrap_or_default()
@@ -322,6 +326,15 @@ where
         return ctx.skip("automation was removed");
     }
     let before = git.then(|| worktree::snapshot(&thread_cwd));
+
+    // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
+    // undone does not start.
+    if !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+        if let Err(e) = crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
+            cleanup(&mut ctx, project, managed.as_ref());
+            return ctx.fail(format!("could not take the undo snapshot of the desk folder: {e}"));
+        }
+    }
 
     let memory_path = match input.store.ensure_memory_file(&input.automation.id) {
         Ok(p) => p,
