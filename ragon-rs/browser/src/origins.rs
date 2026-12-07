@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use url::{Host, Origin, Url};
 
@@ -963,6 +963,18 @@ impl OriginGate {
             saved_store,
             session: Arc::new(Mutex::new(OriginSessionState::default())),
         }
+    }
+
+    pub(crate) fn codex_home(&self) -> &Path {
+        &self.codex_home
+    }
+
+    pub(crate) fn requirements_file(&self) -> &Path {
+        &self.requirements_file
+    }
+
+    pub(crate) fn airgap_level(&self, thread_id: Option<&str>) -> ragon_airgapped::Level {
+        (self.airgap_reader)(thread_id)
     }
 
     pub fn saved_store(&self) -> &Arc<dyn SavedOriginsStore> {

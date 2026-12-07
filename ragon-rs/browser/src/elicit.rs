@@ -450,6 +450,41 @@ impl ApprovalPrompt {
         })
     }
 
+    /// Download prompt naming the canonical origin, the sanitised file name and what is known of
+    /// the content type and size (`BU18`, §7.1). Only a one-time answer is offered: a download is
+    /// never remembered, except by an explicit `origins."<o>".downloads = "allow"` rule.
+    pub fn download_file(
+        origin: &str,
+        filename: &str,
+        target_url: &str,
+        mime: Option<&str>,
+        size: Option<u64>,
+        _policy: &OriginPolicy,
+    ) -> Option<Self> {
+        let canonical = canonical_origin(origin)?;
+        let filename = sanitize_text(filename, 128);
+        let target_url = sanitize_text(target_url, MAX_PROMPT_VALUE_CHARS);
+        let mut details = Vec::new();
+        if let Some(mime) = mime.filter(|m| !m.is_empty()) {
+            details.push(sanitize_text(mime, 64));
+        }
+        if let Some(size) = size {
+            details.push(format!("{size} bytes"));
+        }
+        let details = if details.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", details.join(", "))
+        };
+        Some(Self {
+            message: format!("download from {canonical}: {filename}{details} <- {target_url}"),
+            // Every download asks, with its own name, type and size shown: nothing carries over
+            // to the next file unless the origin's policy says `downloads = "allow"` (Q7).
+            choices: ChoiceSet::once_only(),
+            key: None,
+        })
+    }
+
     /// Custom prompt for callers supplying an already-validated key and choice set.
     pub fn custom(message: &str, choices: ChoiceSet, key: Option<ApprovalKey>) -> Self {
         Self {
@@ -1389,6 +1424,38 @@ mod tests {
             access_approval_lifetime: lifetime,
             persistent_approval_permitted: persistent,
         }
+    }
+
+    #[test]
+    fn a_download_prompt_names_the_origin_file_type_and_size_and_never_offers_always() {
+        let prompt = ApprovalPrompt::download_file(
+            "https://Example.com:443",
+            "report.zip",
+            "https://example.com/files/report.zip",
+            Some("application/zip"),
+            Some(2048),
+            &policy(ApprovalLifetime::Thread, true),
+        )
+        .unwrap();
+        let message = prompt.message();
+        assert!(message.starts_with("download from https://example.com: report.zip"));
+        assert!(message.contains("application/zip, 2048 bytes"));
+        // Every download asks: no turn or thread answer, no key a later file could reuse.
+        assert!(!prompt.choices().choices().contains(&Decision::Always));
+        assert!(!prompt.choices().choices().contains(&Decision::Thread));
+        assert!(!prompt.choices().choices().contains(&Decision::Turn));
+        assert_eq!(prompt.key(), None);
+        assert!(
+            ApprovalPrompt::download_file(
+                "not an origin",
+                "a",
+                "b",
+                None,
+                None,
+                &policy(ApprovalLifetime::Turn, false)
+            )
+            .is_none()
+        );
     }
 
     fn scope(thread_id: Option<&str>, turn_id: Option<&str>) -> CallScope {

@@ -142,13 +142,10 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
-        self.elicitor.elicit_handoff(
-            self.guard,
-            origin,
-            reason,
-            step,
-            |msg| self.writer.write_message(msg),
-        )
+        self.elicitor
+            .elicit_handoff(self.guard, origin, reason, step, |msg| {
+                self.writer.write_message(msg)
+            })
     }
 }
 
@@ -195,12 +192,38 @@ fn serve_stdio() -> io::Result<()> {
             DEFAULT_TIMEOUT,
             enabled,
             |name, arguments, call| {
-                dispatcher
+                let mut output = dispatcher
                     .dispatch_read_tool(name, arguments, call)
                     .or_else(|| {
                         act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
                     })
-                    .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")))
+                    .unwrap_or_else(|| {
+                        ToolOutput::error(format!("{name} is not implemented yet."))
+                    });
+                // What happened to downloads and uploads goes to the agent with the result.
+                let (notes, origin) = dispatcher
+                    .session()
+                    .lock()
+                    .map(|mut session| {
+                        let origin = session
+                            .active_url()
+                            .map(crate::read_tools::origin_for_url)
+                            .unwrap_or_else(|_| "about:blank".to_owned());
+                        (session.take_notes(), origin)
+                    })
+                    .unwrap_or_default();
+                if !notes.is_empty() {
+                    // A note can carry a server-supplied file name: it stays inside the
+                    // untrusted frame, never beside it (§8.1).
+                    output.text.push_str("\n\n");
+                    output
+                        .text
+                        .push_str(&crate::read_tools::frame_untrusted_page(
+                            &origin,
+                            &notes.join("\n"),
+                        ));
+                }
+                output
             },
         );
     }
@@ -591,8 +614,7 @@ mod tests {
     #[test]
     fn checks_feature_on_each_tool_request_and_fails_closed_on_reload_error() {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-        let call =
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
         let input = format!("{list}\n{list}\n{call}\n{list}\n");
         let states = std::cell::RefCell::new(
             [
@@ -775,7 +797,7 @@ mod tests {
 
         #[test]
         fn stdio_loop_multiplexes_elicitations_drops_old_turn_approvals_and_denies_after_turn_ended()
-        {
+         {
             let dir = tempfile::tempdir().unwrap();
             let channel = channel_in(dir.path());
             let mut turn1 = FakeTurnOwner::start(&channel, "turn-1");
@@ -960,10 +982,7 @@ mod tests {
             let res5 = read_msg(&mut client_reader);
             assert_eq!(res5["id"], 5);
             assert_eq!(res5["result"]["isError"], true);
-            assert_eq!(
-                res5["result"]["content"][0]["text"],
-                NEEDS_APPROVAL_MESSAGE
-            );
+            assert_eq!(res5["result"]["content"][0]["text"], NEEDS_APPROVAL_MESSAGE);
 
             // 3. Turn 3 elicits, then turn_ended (ragon browser turn-ended Interrupt hook) fires
             //    BEFORE the user's "accept" arrives: server cancels and denies fail-closed.
@@ -1001,10 +1020,7 @@ mod tests {
             }
             assert_eq!(res6["id"], 6);
             assert_eq!(res6["result"]["isError"], true);
-            assert_eq!(
-                res6["result"]["content"][0]["text"],
-                NEEDS_APPROVAL_MESSAGE
-            );
+            assert_eq!(res6["result"]["content"][0]["text"], NEEDS_APPROVAL_MESSAGE);
 
             drop(client_write);
             server.join().unwrap();

@@ -18,6 +18,13 @@ use std::sync::Mutex;
 pub const SECRET_FIELD_REFUSAL: &str = "the user must enter this; call browser_handoff";
 
 /// Tool refusal when an agent action attempts to submit a form carrying a filled secret field (§6.1).
+/// Refusal for any file upload: a file input is never clicked, typed into or filled (§7.1, U12).
+pub const FILE_UPLOAD_REFUSAL: &str = "file uploads are disabled";
+/// Refusal for a permission-prompt element (`<permission>`): granting is the user's (§7.1).
+pub const PERMISSION_ELEMENT_REFUSAL: &str = "permission requests are disabled";
+/// Refusal for a download link in the user's own browser (§7.1, Q7).
+pub const ATTACHED_DOWNLOAD_REFUSAL: &str =
+    "downloads are disabled in your browser; nothing was saved";
 pub const SECRET_SUBMIT_REFUSAL: &str = "the user must submit this; call browser_handoff";
 
 /// Tool refusal when `browser_press` sends an autofill suggestion key on a secret/autofill form (§6.1).
@@ -298,6 +305,15 @@ impl<A: ActionGate> ActDispatcher<A> {
             let Some(ctrl) = inspection.controls.get(&backend_id) else {
                 return ToolOutput::error("target element is no longer in the document");
             };
+            if ctrl.is_file_input() || ctrl.file_label {
+                return ToolOutput::error(FILE_UPLOAD_REFUSAL);
+            }
+            if ctrl.tag == "permission" {
+                return ToolOutput::error(PERMISSION_ELEMENT_REFUSAL);
+            }
+            if ctrl.download_link && session.is_attached_runtime() {
+                return ToolOutput::error(ATTACHED_DOWNLOAD_REFUSAL);
+            }
             if ctrl.is_submit_control(&inspection)
                 && inspection.scope_has_filled_secret(ctrl.form_scope)
             {
@@ -395,6 +411,9 @@ impl<A: ActionGate> ActDispatcher<A> {
             let Some(ctrl) = inspection.controls.get(&backend_id) else {
                 return ToolOutput::error("target element is no longer in the document");
             };
+            if ctrl.is_file_input() {
+                return ToolOutput::error(FILE_UPLOAD_REFUSAL);
+            }
             if ctrl.secret_kind().is_some() {
                 return ToolOutput::error(SECRET_FIELD_REFUSAL);
             }
@@ -529,6 +548,9 @@ impl<A: ActionGate> ActDispatcher<A> {
                         "field `{reference}` is no longer in the document"
                     ));
                 };
+                if ctrl.is_file_input() {
+                    return ToolOutput::error(FILE_UPLOAD_REFUSAL);
+                }
                 if ctrl.secret_kind().is_some() {
                     return ToolOutput::error(SECRET_FIELD_REFUSAL);
                 }
@@ -718,6 +740,15 @@ impl<A: ActionGate> ActDispatcher<A> {
 
             if let Some(refusal) = check_press_refusal(&inspection, &parsed_key) {
                 return ToolOutput::error(refusal);
+            }
+            if session.is_attached_runtime()
+                && parsed_key.can_activate_button()
+                && inspection
+                    .focused_backend_id
+                    .and_then(|id| inspection.controls.get(&id))
+                    .is_some_and(|ctrl| ctrl.download_link)
+            {
+                return ToolOutput::error(ATTACHED_DOWNLOAD_REFUSAL);
             }
 
             let focused_target = inspection
@@ -943,6 +974,11 @@ struct ControlInfo {
     ax_checked: Option<bool>,
     form_scope: FormScopeId,
     select_options: Vec<SelectOptionInfo>,
+    /// A `<label>` that would open a file chooser: it names, or holds, a file input.
+    file_label: bool,
+    /// An element that starts a download when activated: an anchor with `download`, a `blob:` or
+    /// `data:` link, or a descendant of one.
+    download_link: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1106,6 +1142,11 @@ impl ControlInfo {
         }
     }
 
+    /// `<input type="file">`: choosing a file is an upload, which is refused (§7.1).
+    fn is_file_input(&self) -> bool {
+        self.input_type_lower() == "file"
+    }
+
     fn is_disabled(&self) -> bool {
         self.attributes.contains_key("disabled")
             || self
@@ -1190,30 +1231,44 @@ impl ControlInfo {
         ))
     }
 
-    fn is_submit_control(&self, inspection: &PageInspection) -> bool {
+    /// Whether activating this control can submit, or act for, the form it belongs to: any
+    /// button, link or button-like role inside a form or dialog container, a native submit
+    /// control anywhere, and a loose control whose label reads like a submit or a trigger word.
+    fn is_submit_control(&self, _inspection: &PageInspection) -> bool {
         if self.is_disabled() {
             return false;
         }
-        if self.tag == "input" {
-            return matches!(self.input_type_lower().as_str(), "submit" | "image");
-        }
-        if self.tag == "button" {
-            let btype = self
-                .attr("type")
-                .map(|t| t.trim().to_ascii_lowercase())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "submit".to_owned());
-            if btype != "submit" {
-                return false;
+        let in_container = matches!(self.form_scope, FormScopeId::Container(_));
+        let labelled = || {
+            classify_submit_button_label(&self.accessible_name)
+                || crate::triggers::classify_words(&self.accessible_name).is_some()
+        };
+        match self.tag.as_str() {
+            "input" => match self.input_type_lower().as_str() {
+                "submit" | "image" => true,
+                "button" => in_container || labelled(),
+                _ => false,
+            },
+            "button" => {
+                let btype = self
+                    .attr("type")
+                    .map(|t| t.trim().to_ascii_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| "submit".to_owned());
+                match btype.as_str() {
+                    "reset" => false,
+                    "submit" => true,
+                    _ => in_container || labelled(),
+                }
             }
-            return matches!(self.form_scope, FormScopeId::Container(_))
-                || inspection.scope_has_filled_secret(self.form_scope);
+            _ => {
+                matches!(
+                    self.role.as_str(),
+                    "button" | "link" | "menuitem" | "menuitemcheckbox"
+                ) && (in_container || labelled())
+                    || (self.tag == "a" && (in_container || labelled()))
+            }
         }
-        if self.role == "button" {
-            return classify_submit_button_label(&self.accessible_name)
-                && inspection.scope_has_filled_secret(self.form_scope);
-        }
-        false
     }
 
     fn secret_kind(&self) -> Option<SecretKind> {
@@ -1687,6 +1742,24 @@ struct AxNodeSummary {
     selected: Option<bool>,
 }
 
+/// The backend ids of every control on the active page that holds a secret (§6.1): the DOM
+/// classification the acting tools use, for the snapshot, find and read tools to hide their
+/// values with. A page that cannot be inspected yields none; the AX-only checks still apply.
+pub(crate) fn secret_backend_ids(
+    session: &mut BrowserSession,
+    session_id: &str,
+) -> std::collections::HashSet<u32> {
+    match inspect_active_page(session, session_id, &[]) {
+        Ok(inspection) => inspection
+            .controls
+            .values()
+            .filter(|ctrl| ctrl.secret_kind().is_some())
+            .map(|ctrl| ctrl.backend_node_id)
+            .collect(),
+        Err(_) => std::collections::HashSet::new(),
+    }
+}
+
 fn inspect_active_page(
     session: &mut BrowserSession,
     session_id: &str,
@@ -1838,7 +1911,14 @@ impl<'a> InspectionBuilder<'a> {
         let mut form_ids: HashMap<String, FormScopeId> = HashMap::new();
         let mut elements_by_id: HashMap<String, Value> = HashMap::new();
         self.collect_form_and_element_ids(scope_root, &mut form_ids, &mut elements_by_id);
-        self.walk_node(scope_root, None, unformed, &form_ids, &elements_by_id);
+        self.walk_node(
+            scope_root,
+            None,
+            unformed,
+            &form_ids,
+            &elements_by_id,
+            false,
+        );
     }
 
     fn collect_form_and_element_ids(
@@ -1887,13 +1967,17 @@ impl<'a> InspectionBuilder<'a> {
         unformed: FormScopeId,
         form_ids: &HashMap<String, FormScopeId>,
         elements_by_id: &HashMap<String, Value>,
+        in_download_link: bool,
     ) {
         let node_type = node["nodeType"].as_u64().unwrap_or(0);
         let mut current_container = ancestor_container;
+        let mut child_download_link = in_download_link;
 
         if node_type == 1 {
             let tag = dom_tag(node);
             let attrs = dom_attributes(node);
+            let download_link = in_download_link || is_download_anchor(&tag, &attrs);
+            child_download_link = download_link;
             if let Some(backend_id) = dom_backend_id(node) {
                 let ax = self.ax_by_backend.get(&backend_id);
                 if tag == "form" || is_aria_form_container(&tag, &attrs, ax) {
@@ -1935,6 +2019,8 @@ impl<'a> InspectionBuilder<'a> {
                     .or_else(|| attrs.get("role").cloned())
                     .unwrap_or_default();
                 let accessible_name = ax.map(|a| a.accessible_name.clone()).unwrap_or_default();
+                let file_label =
+                    tag == "label" && label_opens_file_chooser(node, &attrs, elements_by_id);
                 let ctrl = ControlInfo {
                     backend_node_id: backend_id,
                     tag,
@@ -1948,6 +2034,8 @@ impl<'a> InspectionBuilder<'a> {
                     ax_checked: ax.and_then(|a| a.checked),
                     form_scope: effective_scope,
                     select_options,
+                    file_label,
+                    download_link,
                 };
                 self.controls.insert(backend_id, ctrl);
             }
@@ -1955,7 +2043,14 @@ impl<'a> InspectionBuilder<'a> {
 
         if let Some(children) = node["children"].as_array() {
             for child in children {
-                self.walk_node(child, current_container, unformed, form_ids, elements_by_id);
+                self.walk_node(
+                    child,
+                    current_container,
+                    unformed,
+                    form_ids,
+                    elements_by_id,
+                    child_download_link,
+                );
             }
         }
         if let Some(shadows) = node["shadowRoots"].as_array() {
@@ -1986,6 +2081,43 @@ impl<'a> InspectionBuilder<'a> {
             }
         }
     }
+}
+
+/// An anchor that saves instead of navigating: `download`, or a `blob:` / `data:` address.
+fn is_download_anchor(tag: &str, attrs: &HashMap<String, String>) -> bool {
+    if !matches!(tag, "a" | "area") {
+        return false;
+    }
+    attrs.contains_key("download")
+        || attrs.get("href").is_some_and(|href| {
+            let lower = href.trim_start().to_ascii_lowercase();
+            lower.starts_with("blob:") || lower.starts_with("data:")
+        })
+}
+
+/// A `<label>` that opens a file chooser: `for` names a file input, or it wraps one.
+fn label_opens_file_chooser(
+    node: &Value,
+    attrs: &HashMap<String, String>,
+    elements_by_id: &HashMap<String, Value>,
+) -> bool {
+    fn is_file_input_node(node: &Value) -> bool {
+        dom_tag(node) == "input"
+            && dom_attributes(node)
+                .get("type")
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
+    }
+    fn holds_file_input(node: &Value) -> bool {
+        node["children"].as_array().is_some_and(|kids| {
+            kids.iter()
+                .any(|k| is_file_input_node(k) || holds_file_input(k))
+        })
+    }
+    attrs
+        .get("for")
+        .and_then(|id| elements_by_id.get(id))
+        .is_some_and(is_file_input_node)
+        || holds_file_input(node)
 }
 
 fn is_aria_form_container(
@@ -3369,10 +3501,17 @@ mod tests {
                 }
                 (
                     Some(sid),
-                    "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable"
-                    | "Fetch.enable",
+                    "Page.enable"
+                    | "Runtime.enable"
+                    | "Log.enable"
+                    | "Network.enable"
+                    | "Fetch.enable"
+                    | "Page.setInterceptFileChooserDialog",
                 ) => {
                     json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (None, "Browser.setDownloadBehavior" | "Browser.setPermission") => {
+                    json!({"id": id, "result": {}})
                 }
                 (Some(sid), "Fetch.continueRequest") => {
                     let request_id = params["requestId"].as_str().unwrap_or_default();
@@ -3740,6 +3879,10 @@ mod tests {
                         | "Network.getCookies"
                         | "Network.getAllCookies"
                         | "Storage.getCookies"
+                        | "DOM.setFileInputFiles"
+                        | "Input.dispatchDragEvent"
+                        | "Browser.grantPermissions"
+                        | "Page.setDownloadBehavior"
                 ),
                 "forbidden CDP method sent: {method}"
             );
@@ -4032,6 +4175,96 @@ mod tests {
     }
 
     #[test]
+    fn file_inputs_are_refused_by_click_type_and_fill_form_before_any_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Upload");
+        root["childIds"] = json!(["10", "11"]);
+        let file_ax = ax_labeled(10, "button", "Choose file", false, &[]);
+        let note_ax = ax_labeled(11, "textbox", "Note", true, &[]);
+        let form = dom_el(
+            5,
+            "form",
+            &[("id", "up")],
+            vec![
+                dom_el(10, "input", &[("type", "file"), ("name", "doc")], vec![]),
+                dom_el(11, "input", &[("type", "text"), ("name", "note")], vec![]),
+            ],
+        );
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/upload".to_owned(),
+            title: "Upload".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, file_ax, note_ax],
+            dom_root: dom_doc(vec![form]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+        let opened = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/upload"}),
+        );
+        assert!(
+            opened["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("[ref=e1]")
+        );
+        for (tool, arguments) in [
+            (
+                "browser_click",
+                json!({"ref": "e1", "element": "Choose file"}),
+            ),
+            ("browser_type", json!({"ref": "e1", "text": "/etc/passwd"})),
+            (
+                "browser_fill_form",
+                json!({"fields": [{"ref": "e2", "value": "ok"}, {"ref": "e1", "value": "/etc/passwd"}]}),
+            ),
+        ] {
+            let refused = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                tool,
+                arguments,
+            );
+            assert_eq!(refused["result"]["isError"], true, "{tool}");
+            assert_eq!(
+                refused["result"]["content"][0]["text"], FILE_UPLOAD_REFUSAL,
+                "{tool}"
+            );
+        }
+        assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+        assert!(calls(&recorded, "Input.insertText").is_empty());
+    }
+
+    #[test]
     fn type_fill_form_and_select_refuse_secret_fields_and_fill_regular_controls_without_submitting()
     {
         let dir = tempfile::tempdir().unwrap();
@@ -4173,9 +4406,11 @@ mod tests {
         // Extract refs from initial snapshot:
         // e1=Full name(10), e2=Postal code(11), e3=Remember shipping(12),
         // e4=Account password(13), e5=Enter code(14), e6=Number(15),
-        // e7=Expiry month(16), e8=01, e9=02, e10=Country(20)
+        // e7=Expiry month(16; its 01 and 02 options are secret children and pruned), e8=Country(20)
         assert!(snap_text.contains("textbox \"Full name\" [ref=e1]"));
-        assert!(snap_text.contains("combobox \"Country\" [ref=e10]"));
+        assert!(snap_text.contains("combobox \"Country\" [ref=e8]"));
+        // The expiry control is a secret: the values of its sub-nodes never reach the snapshot.
+        assert!(!snap_text.contains("\"01\"") && !snap_text.contains("\"02\""), "{snap_text}");
 
         // 1. Secret fields are refused in `browser_type` (password, OTP, cc-number).
         for secret_ref in ["e4", "e5", "e6"] {
@@ -4254,7 +4489,7 @@ mod tests {
                     {"ref": "e1", "value": "Ada\nLovelace"},
                     {"ref": "e2", "value": "10115"},
                     {"ref": "e3", "value": "true"},
-                    {"ref": "e10", "value": "PT"},
+                    {"ref": "e8", "value": "PT"},
                 ]
             }),
         );
@@ -4526,6 +4761,137 @@ mod tests {
         );
         assert_eq!(search_ok["result"]["isError"], false);
 
+        assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    fn ref_in(snapshot: &str, label: &str) -> String {
+        let line = snapshot
+            .lines()
+            .find(|line| line.contains(label))
+            .unwrap_or_else(|| panic!("no {label} in {snapshot}"));
+        let start = line.find("[ref=").unwrap() + 5;
+        line[start..line[start..].find(']').unwrap() + start].to_owned()
+    }
+
+    #[test]
+    fn a_filled_secret_form_refuses_every_activator_not_only_submit_buttons() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Checkout");
+        root["childIds"] = json!(["11", "12", "13", "14", "15"]);
+        let mut pwd_ax = ax_labeled(11, "textbox", "Password", true, &[]);
+        pwd_ax["properties"] = json!([
+            {"name": "editable", "value": {"type": "token", "value": "plaintext"}},
+            {"name": "protected", "value": {"value": true}},
+        ]);
+        let plain_button = ax_labeled(12, "button", "Continue now", false, &[]);
+        let link = ax_labeled(13, "link", "Elsewhere", false, &[]);
+        let role_button = ax_labeled(14, "button", "Place order", false, &[]);
+        let outside = ax_labeled(15, "button", "Help", false, &[]);
+        let form = dom_el(
+            5,
+            "form",
+            &[("action", "/pay"), ("method", "post")],
+            vec![
+                dom_el(11, "input", &[("type", "password"), ("name", "pw")], vec![]),
+                dom_el(
+                    12,
+                    "button",
+                    &[("type", "button")],
+                    vec![dom_text("Continue now")],
+                ),
+                dom_el(
+                    13,
+                    "a",
+                    &[("href", "/elsewhere")],
+                    vec![dom_text("Elsewhere")],
+                ),
+                dom_el(
+                    14,
+                    "div",
+                    &[("role", "button")],
+                    vec![dom_text("Place order")],
+                ),
+            ],
+        );
+        let outside_button = dom_el(15, "button", &[("type", "button")], vec![dom_text("Help")]);
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/pay".to_owned(),
+            title: "Checkout".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, pwd_ax, plain_button, link, role_button, outside],
+            dom_root: dom_doc(vec![form, outside_button]),
+            focused_id: None,
+            field_values: HashMap::from([(11, "hunter2".to_owned())]),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+        let open = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/pay"}),
+        );
+        let snapshot = open["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!snapshot.contains("hunter2"));
+        for label in ["Continue now", "Elsewhere", "Place order"] {
+            let res = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                "browser_click",
+                json!({"ref": ref_in(&snapshot, label), "element": label}),
+            );
+            assert_eq!(res["result"]["isError"], true, "{label}");
+            assert_eq!(
+                res["result"]["content"][0]["text"], SECRET_SUBMIT_REFUSAL,
+                "{label}"
+            );
+        }
+        let clicks = || {
+            recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, m, _)| m == "Input.dispatchMouseEvent")
+                .count()
+        };
+        assert_eq!(clicks(), 0, "no click reached a form activator");
+        // A loose button with a neutral label is not an activator of that form.
+        let help = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": ref_in(&snapshot, "Help"), "element": "Help"}),
+        );
+        assert_ne!(help["result"]["content"][0]["text"], SECRET_SUBMIT_REFUSAL);
         assert_no_forbidden_cdp_methods(&recorded);
     }
 
@@ -5533,13 +5899,17 @@ mod tests {
         assert_eq!(calls(&recorded, "Input.dispatchMouseEvent").len(), 3);
         // The window closed: interception is back to documents only.
         let enables = calls(&recorded, "Fetch.enable");
-        assert_eq!(
-            enables.last().unwrap()["patterns"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
+        let patterns = enables.last().unwrap()["patterns"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            patterns
+                .iter()
+                .all(|pattern| pattern["resourceType"] == "Document"),
+            "{patterns:?}"
         );
+        assert_eq!(patterns.len(), 2, "{patterns:?}");
     }
 
     #[test]
@@ -5882,7 +6252,93 @@ mod tests {
             ax_checked: None,
             form_scope: scope,
             select_options: Vec::new(),
+            file_label: false,
+            download_link: false,
         }
+    }
+
+    #[test]
+    fn any_activator_in_a_form_with_a_filled_secret_is_a_submit_control() {
+        let form = FormScopeId::Container(5);
+        let loose = FormScopeId::Unformed(1);
+        let inspection = inspection_of(vec![], vec![]);
+        // `<button type=button>`, a link and a button role inside a form container all count.
+        assert!(
+            control(1, "button", &[("type", "button")], "Go", None, form)
+                .is_submit_control(&inspection)
+        );
+        assert!(
+            control(2, "a", &[("href", "/x")], "Next page", None, form)
+                .is_submit_control(&inspection)
+        );
+        let mut role_button = control(3, "div", &[], "Place order", None, form);
+        role_button.role = "button".to_owned();
+        assert!(role_button.is_submit_control(&inspection));
+        // A loose button counts when its label reads like a submit or a trigger word.
+        assert!(
+            control(4, "button", &[("type", "button")], "Sign in", None, loose)
+                .is_submit_control(&inspection)
+        );
+        let mut loose_role = control(5, "div", &[], "Buy now", None, loose);
+        loose_role.role = "button".to_owned();
+        assert!(loose_role.is_submit_control(&inspection));
+        assert!(
+            !control(6, "button", &[("type", "button")], "Show tips", None, loose)
+                .is_submit_control(&inspection)
+        );
+        // A reset button never submits; a disabled one cannot be activated.
+        assert!(
+            !control(7, "button", &[("type", "reset")], "Clear", None, form)
+                .is_submit_control(&inspection)
+        );
+        assert!(
+            !control(8, "button", &[("disabled", "")], "Go", None, form)
+                .is_submit_control(&inspection)
+        );
+    }
+
+    #[test]
+    fn download_and_permission_anchors_are_recognised() {
+        let attrs = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert!(is_download_anchor(
+            "a",
+            &attrs(&[("href", "/f"), ("download", "x.sh")])
+        ));
+        assert!(is_download_anchor(
+            "a",
+            &attrs(&[("href", "blob:https://a.example/1")])
+        ));
+        assert!(is_download_anchor(
+            "a",
+            &attrs(&[("href", " DATA:text/plain,hi")])
+        ));
+        assert!(!is_download_anchor("a", &attrs(&[("href", "/page")])));
+        assert!(!is_download_anchor("div", &attrs(&[("download", "")])));
+        let file_input = json!({"nodeType": 1, "localName": "input", "attributes": ["type", "file", "id", "doc"]});
+        let by_id: HashMap<String, Value> = [("doc".to_owned(), file_input.clone())].into();
+        let label_for = json!({"nodeType": 1, "localName": "label", "attributes": ["for", "doc"]});
+        assert!(label_opens_file_chooser(
+            &label_for,
+            &attrs(&[("for", "doc")]),
+            &by_id
+        ));
+        let wrapping = json!({"nodeType": 1, "localName": "label", "children": [{"nodeType": 1, "localName": "span", "children": [file_input]}]});
+        assert!(label_opens_file_chooser(
+            &wrapping,
+            &attrs(&[]),
+            &HashMap::new()
+        ));
+        let plain = json!({"nodeType": 1, "localName": "label", "attributes": ["for", "name"]});
+        assert!(!label_opens_file_chooser(
+            &plain,
+            &attrs(&[("for", "name")]),
+            &HashMap::new()
+        ));
     }
 
     fn inspection_of(
@@ -6159,12 +6615,16 @@ mod tests {
         );
         assert!(prompts.is_empty(), "{prompts:?}");
         assert_eq!(result["result"]["isError"], true);
-        assert!(calls(&recorded, "Fetch.continueRequest")
-            .iter()
-            .all(|p| p["requestId"] != "req-13-0"));
-        assert!(calls(&recorded, "Fetch.failRequest")
-            .iter()
-            .any(|p| p["requestId"] == "req-13-0"));
+        assert!(
+            calls(&recorded, "Fetch.continueRequest")
+                .iter()
+                .all(|p| p["requestId"] != "req-13-0")
+        );
+        assert!(
+            calls(&recorded, "Fetch.failRequest")
+                .iter()
+                .any(|p| p["requestId"] == "req-13-0")
+        );
 
         // The same file behind a symlink is untrusted: refused rather than read.
         std::fs::remove_file(&sites).unwrap();
