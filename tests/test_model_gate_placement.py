@@ -848,3 +848,52 @@ def test_a_place_call_carries_no_client_headers_so_the_header_match_passes():
     claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "a"}}
     assert ModelGateAuth.headers_match(claims, [(b"ragon-node", b"S")])
     assert not ModelGateAuth.headers_match(claims, [(b"chatgpt-account-id", b"other")])
+
+
+def forge(key, claims):
+    """What a secondary can do with its own key: a valid MAC over any payload it likes."""
+    body = mgp.b64(json.dumps(claims, sort_keys=True).encode())
+    import hashlib
+    import hmac
+
+    mac = hmac.new(mgp.derive(key, mgp.TICKET_KEY_LABEL), body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{mac}"
+
+
+@pytest.mark.parametrize("change", [{"sub": "bob"}, {"to": "C"}, {"to": None}, {"exp_more": 600}])
+def test_a_secondary_cannot_rebind_a_nonce_the_primary_issued_to_another_account_or_node(
+    tmp_path, change
+):
+    placement = mgp.GatePlacement(str(tmp_path))
+    target = mgp.Target("S", "127.0.0.1", 1, "ca", "localhost")
+    peers = {
+        "S": mgp.Peer(target, KEY),
+        "C": mgp.Peer(mgp.Target("C", "h", 2, "ca", "h"), OTHER_KEY),
+    }
+    config = mgp.Config("P", mgp.PRIMARY, peers=peers)
+    real = placement.issue(KEY, {"aud": "P", "sub": "alice", "iss": "S", "to": "S"})
+    claims = mgp.Ticket.claims_of(real)
+    assert claims is not None
+    extra = change.pop("exp_more", 0)
+    claims.update(change)
+    claims["exp"] += extra
+    forged = forge(KEY, claims)
+    assert placement.verify_ticket(config, forged) is None
+    # The nonce is not burned by the forgery: the genuine ticket still works, once.
+    assert placement.verify_ticket(config, real) == ("alice", "S")
+
+
+@pytest.mark.parametrize(
+    "content", ["{not json", "[]", '{"node_id": "S", "role": "secondary"}', ""]
+)
+def test_a_placement_file_that_is_there_but_unusable_refuses_every_attach(tmp_path, content):
+    async def go():
+        async with cluster(tmp_path) as c:
+            (c.nodes["S"]["state"] / mgp.PLACEMENT_FILE).write_text(content)
+            bearer = await refused_at(c.nodes["S"], ALICE)
+            ticketed = await refused_at(c.nodes["S"], None, ticket_header(mint(aud="S")))
+            return bearer, ticketed, c.frames("S")
+
+    bearer, ticketed, secondary = run(go())
+    assert status(bearer) == 503 and b"no_placement" in body(bearer)
+    assert status(ticketed) == 503 and secondary == []
