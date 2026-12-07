@@ -23,15 +23,19 @@ struct Fake {
     project_missing: bool,
     started: Vec<String>,
     alive: bool,
+    disabled: bool,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, disabled: false }
     }
 }
 
 impl Machine for Fake {
+    fn automations_disabled(&self) -> bool {
+        self.disabled
+    }
     fn running(&self, night: bool) -> usize {
         if night { 0 } else { self.running }
     }
@@ -640,4 +644,33 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
     sched.tick(&mut machine, &control, T0 + HOUR + 5_000).unwrap();
     assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
     assert_eq!(machine.night_running, 1);
+}
+
+#[test]
+fn requirements_disabling_automations_keep_the_scheduler_silent_and_write_no_record() {
+    // Spec §1 row 2: under `in_app_local_automation = false` nothing is scheduled. Every condition
+    // that would otherwise write a skip (model down, benchmark) is set, so a record would show.
+    let mut rig = rig(HOURLY);
+    rig.machine.disabled = true;
+    rig.machine.model_up = false;
+    rig.machine.benchmark = Some("night benchmark".to_string());
+    rig.control.request_run("watch", "r-manual");
+    for hour in 1..=6 {
+        let report = rig.tick(T0 + hour * HOUR + 5 * MIN);
+        assert!(report.started.is_empty() && report.skipped.is_empty() && report.errors.is_empty());
+        assert_eq!((report.missed, report.interrupted), (0, 0));
+    }
+    assert!(rig.machine.started.is_empty());
+    assert!(rig.records().is_empty(), "no run record, not even a skipped one");
+    assert_eq!(rig.count(RunState::Skipped), 0);
+    assert!(rig.control.take_requested().is_empty(), "the manual request was dropped, not queued");
+
+    // Lifting the requirement does not catch up the hours spent off.
+    rig.machine.disabled = false;
+    rig.machine.model_up = true;
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 6 * HOUR + 10 * MIN);
+    assert!(rig.machine.started.is_empty() && rig.records().is_empty());
+    rig.tick(T0 + 7 * HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 1);
 }

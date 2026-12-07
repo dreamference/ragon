@@ -364,3 +364,24 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
 }
+
+#[test]
+fn host_machine_reads_the_feature_requirement_from_requirements_toml() {
+    use ragon_automations_sched::engine::Machine;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let sys = dir.path().join("system-requirements.toml");
+    let machine = || host::HostMachine::new(dir.path(), &home).with_requirements_paths(vec![sys.clone()]);
+
+    assert!(!machine().automations_disabled(), "no file disables nothing");
+    std::fs::write(&sys, "[features]\nin_app_local_automation = true\n").unwrap();
+    assert!(!machine().automations_disabled());
+    std::fs::write(&sys, "not toml {{").unwrap();
+    assert!(!machine().automations_disabled(), "an unparsable file disables nothing");
+    std::fs::write(&sys, "[features]\nin_app_local_automation = false\n").unwrap();
+    assert!(machine().automations_disabled(), "the system file");
+    std::fs::remove_file(&sys).unwrap();
+    std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
+    assert!(machine().automations_disabled(), "the user's CODEX_HOME file");
+}
