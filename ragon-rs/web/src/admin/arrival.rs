@@ -13,6 +13,8 @@ pub enum Reach {
     Lan,
     /// The remote access overlay.
     Overlay,
+    /// The public listener (PUBLIC_WEB PW8): judged as the LAN is, by owner ruling Q114.
+    Public,
 }
 
 impl Reach {
@@ -22,6 +24,8 @@ impl Reach {
             Reach::Node => "node",
             Reach::Lan => "lan",
             Reach::Overlay => "overlay",
+            // The audit's vocabulary (`admin_audit.py` `ORIGINS`) has no word for the internet yet.
+            Reach::Public => "overlay",
         }
     }
 }

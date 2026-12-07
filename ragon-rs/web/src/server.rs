@@ -460,6 +460,12 @@ impl Server {
         named.parse().ok().map(|ip| std::net::SocketAddr::new(ip, 0))
     }
 
+    /// A session token only this node holds, for the public listener to present on behalf of a
+    /// visitor it has signed in itself (public.rs): never sent to a browser.
+    pub fn mint_internal_session(&self) -> String {
+        self.new_session_with(false)
+    }
+
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
