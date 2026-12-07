@@ -49,6 +49,8 @@ pub mod public_wiring;
 pub mod public_names;
 pub mod prompts;
 pub mod public_limits;
+pub mod public_session;
+pub mod public_signin;
 pub mod qr;
 pub mod relay;
 pub mod repo_limits;
