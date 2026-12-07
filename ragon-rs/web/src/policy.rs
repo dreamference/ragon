@@ -243,16 +243,22 @@ fn string(value: &Value, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("policy.json: `{key}` must be a string"))
 }
 
+/// Whether a top-level key of `policy.json` is a rule of one listener's own: any `internet` key,
+/// or a public, overlay or listener key that lists, allows, refuses or explains requests.
+pub fn listener_rule_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key.contains("internet")
+        || (["public", "overlay", "listener"].iter().any(|word| key.contains(word))
+            && ["request", "refus", "allow", "reason", "deny", "notification"].iter().any(|word| key.contains(word)))
+}
+
 impl Policy {
     /// Parses a policy file.
     pub fn parse(text: &str) -> Result<Policy, String> {
         let value: Value = serde_json::from_str(text).map_err(|err| format!("policy.json: {err}"))?;
         // One policy for every listener (PUBLIC_WEB PW-36): a rule keyed to where a request came
         // from would be read by nothing here, so it is refused rather than ignored.
-        if let Some(key) = value.as_object().and_then(|object| object.keys().find(|key| {
-            let key = key.to_ascii_lowercase();
-            ["internet", "public", "remote", "overlay", "listener"].iter().any(|word| key.contains(word))
-        })) {
+        if let Some(key) = value.as_object().and_then(|object| object.keys().find(|key| listener_rule_key(key))) {
             return Err(format!("policy.json: `{key}`: the policy has no rules of its own for a listener"));
         }
         let monitor_notices = value
@@ -1488,8 +1494,7 @@ mod tests {
     fn the_public_listeners_policy_passes_the_same_vectors_and_has_no_rules_of_its_own() {
         let value: Value = serde_json::from_str(POLICY_JSON).unwrap();
         for key in value.as_object().unwrap().keys() {
-            let key = key.to_ascii_lowercase();
-            assert!(!["internet", "public", "remote", "overlay", "listener"].iter().any(|word| key.contains(word)), "{key}");
+            assert!(!listener_rule_key(key), "{key}");
         }
         run_vectors(&Policy::parse(POLICY_JSON).unwrap());
         for key in ["internetRefusedRequests", "publicAllowedRequests", "overlayRefusalReasons"] {

@@ -604,6 +604,9 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
 fn reach_of(server: &Server, head: &RequestParts) -> super::Reach {
     let peer = head.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
     let interface = head.extensions.get::<super::Interface>().map(|interface| interface.0);
+    if head.extensions.get::<crate::public::FromPublic>().is_some() {
+        return super::Reach::Public;
+    }
     super::classify(peer, interface, server.through_proxy(&head.headers))
 }
 

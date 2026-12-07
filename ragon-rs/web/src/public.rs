@@ -270,21 +270,81 @@ pub enum WiringError {
     NameNotServed,
 }
 
+/// Put in the extensions of every request the public application takes (a client cannot set an
+/// extension): the admin routes judge it as the LAN is judged (owner ruling Q114), not as the overlay.
+#[derive(Clone, Copy, Debug)]
+pub struct FromPublic;
+
+/// The public page's own sign-in (PW-28 to PW-31, a later row): the only credential the public
+/// listener accepts. A paired device's cookie and this machine's own session cookie are NOT
+/// credentials here (PW-59); `ragon web open`'s link is for loopback.
+pub trait PublicAuth: Send + Sync {
+    /// Whether the request carries a live public session (its `__Host-` cookie and the rest of
+    /// PW-29 to PW-32). Fail closed: false whenever unsure.
+    fn signed_in(&self, headers: &HeaderMap) -> bool;
+}
+
+/// No public sign-in exists: nobody is signed in.
+pub struct NoSignIn;
+
+impl PublicAuth for NoSignIn {
+    fn signed_in(&self, _headers: &HeaderMap) -> bool {
+        false
+    }
+}
+
+/// The one route a visitor reaches without a session: the connector's return (its `state` is the
+/// credential, `apps_connect`).
+fn session_exempt(method: &Method, path: &str) -> bool {
+    *method == Method::GET && path == "/apps/callback"
+}
+
+/// The public credential check. Everything that is not exempt needs `auth`; then the client's own
+/// `Cookie` header is dropped (a LAN session or device cookie must never reach the shared routes
+/// on the internet's word) and the node's internal session is presented in its place, so the
+/// shared routes run exactly as they do for the LAN page.
+async fn credential(
+    state: Arc<(Arc<dyn PublicAuth>, String)>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    request.extensions_mut().insert(FromPublic);
+    if session_exempt(request.method(), request.uri().path()) {
+        request.headers_mut().remove(header::COOKIE);
+        return next.run(request).await;
+    }
+    if !state.0.signed_in(request.headers()) {
+        return Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap_or_default();
+    }
+    request.headers_mut().remove(header::COOKIE);
+    if let Ok(value) = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, state.1)) {
+        request.headers_mut().insert(header::COOKIE, value);
+    }
+    next.run(request).await
+}
+
 /// The public listener's application (PW8): the LAN listener's own router over the same `server`,
-/// so the one `Policy` (`policy.json`, `policy.rs`), the credential check, the admin routes and
-/// the admin catalogue are the ones the LAN page runs, with no list of their own. Only the
-/// transport checks of `public_router` and the Apps callback (`apps_connect`) are added. Everything
-/// is behind `public_router`, so the connect routes carry its `Host` and `Origin` checks too.
+/// so the one `Policy` (`policy.json`, `policy.rs`), the admin routes and the admin catalogue are
+/// the ones the LAN page runs, with no list of its own. Added: the public credential (`auth`, a
+/// required argument: no default sign-in), the transport checks of `public_router` and the Apps
+/// callback (`apps_connect`), all in front of the shared routes.
 pub fn public_app(
     server: Arc<crate::server::Server>,
     config: PublicConfig,
     connect: Arc<crate::apps_connect::ConnectState>,
+    auth: Arc<dyn PublicAuth>,
 ) -> Result<Router, WiringError> {
     if !server.addresses.host_ok(Some(config.name())) {
         return Err(WiringError::NameNotServed);
     }
-    let lan = crate::server::router(server.clone());
-    Ok(public_router(config, lan.merge(crate::apps_connect::routes(server, connect))))
+    let state = Arc::new((auth, server.mint_internal_session()));
+    let app = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server, connect)).layer(
+        axum::middleware::from_fn(move |request: Request, next: Next| {
+            let state = state.clone();
+            async move { credential(state, request, next).await }
+        }),
+    );
+    Ok(public_router(config, app))
 }
 
 fn refuse() -> Response {
