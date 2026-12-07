@@ -182,3 +182,13 @@ Even `cargo tree` rewrites the submodule's `Cargo.lock`. The launcher's unit tes
 `ragon-admin codex test` (`runner/codex_test_runner.py`) runs Codex's own tests on the patched tree. `codex-tests/` holds what it needs: `ragon-skips.toml` (each skipped test with its reason), `snapshots/` (Ragon's accepted versions of upstream's `.snap` files) and `patches/` (test-only diffs); none of it reaches the build `ragon` comes from.
 
 Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory goes under the caller's temporary root, and upstream's tests are written for `/tmp`: once a run under a longer root with `-` in it failed 17 tests for that alone (the app-server's Unix sockets past the 108-byte path limit, the external-agent migration tests' path decoding). The run warns before it starts when the root is not `/tmp`.
+
+## The plugin mirror (release build)
+
+`scripts/plugin_mirror.py build` runs in the release build's Package step when the repository
+variable `PLUGIN_CATALOGUE_URL` is set. It fetches the vendor's plugin catalogue and the sources it
+lists at the pinned date (the build day), drops plugins whose licence does not allow redistribution
+(each drop is logged), and writes `plugins-mirror.tar.zst` with `manifest.json` (pinned date,
+catalogue digest, a SHA-256 per file) beside the release binaries. The destination goes to
+`plugins-mirror-egress.txt` in the release's egress notes and nowhere else. `plugin_mirror.py verify
+ARCHIVE` checks the archive with no network access. Nodes never fetch a catalogue.

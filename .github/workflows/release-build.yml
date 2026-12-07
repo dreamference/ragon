@@ -375,6 +375,8 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-signal -p ragon-chat -p ragon-sync -p ragon-loop-guard
       - name: Package
+        env:
+          PLUGIN_CATALOGUE_URL: ${{ vars.PLUGIN_CATALOGUE_URL }}
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           target="$(uname -m)-unknown-linux-gnu"
@@ -406,6 +408,12 @@ jobs:
             "ragon-search-$target.gz" "ragon-fetch-$target.gz" "ragon-code-$target.gz" \
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
             "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
+          # The plugin mirror (remote-sessions spec RS-6): only this build machine contacts the vendor.
+          if [ -n "${PLUGIN_CATALOGUE_URL:-}" ]; then
+            python scripts/plugin_mirror.py build --catalogue-url "$PLUGIN_CATALOGUE_URL" \
+              --pinned-date "$(date -u +%F)" --out dist
+            python scripts/plugin_mirror.py verify dist/plugins-mirror.tar.zst
+          fi
           ls -l dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
