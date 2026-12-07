@@ -24,7 +24,10 @@ import copy
 import datetime
 import json
 import os
+import shlex
+import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 from typing import Any, Final
@@ -52,6 +55,15 @@ STANDALONE: Final[tuple[str, ...]] = (
 """Crates that are not members of the exported Codex workspace: each is measured in its own folder."""
 UNMEASURED: Final[frozenset[str]] = frozenset()
 """Crates under ragon-rs/ that have no coverage unit (proc-macro and stand-in crates with no source llvm-cov reports)."""
+RUST_PATH_DEPENDENCIES: Final[tuple[str, ...]] = (
+    "ragon-rs/airgapped",
+    "ragon-rs/safegit",
+    "ragon-rs/node-locator",
+    "ragon-rs/vectors",
+)
+"""Folders the standalone crates build against or read test vectors from."""
+RUST_UNIT_BY_REPORT: Final[dict[str, str]] = {"rust-" + c.replace("/", "-"): c for c in STANDALONE}
+"""Raw report name (rust-<crate with / as ->) -> the unit that run owns."""
 TS_PACKAGES: Final[tuple[str, ...]] = ("desktop/electron", "desktop/ui")
 MARK_BEGIN: Final[str] = "<!-- coverage:begin -->"
 MARK_END: Final[str] = "<!-- coverage:end -->"
@@ -99,6 +111,8 @@ def rust_unit(path: str) -> tuple[str, str] | None:
     if "/codex-rs/ragon/" in path:
         rest = path.split("/codex-rs/ragon/", 1)[1]
         head = rest.split("/", 1)[0]
+        if "/" not in rest:
+            head = "src"
         return ("ragon-rs (launcher)" if head == "src" else "ragon-rs/" + head), "ragon-rs/" + rest
     parts = path.split("/")
     for i, part in enumerate(parts):
@@ -109,13 +123,20 @@ def rust_unit(path: str) -> tuple[str, str] | None:
     return None
 
 
-def rust_files(reports: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, list[int]]]]:
-    """Normalise llvm-cov JSON summaries (one per run); a file seen twice keeps the better count."""
+def rust_files(
+    reports: list[tuple[str | None, dict[str, Any]]],
+) -> dict[str, dict[str, dict[str, list[int]]]]:
+    """Normalise llvm-cov JSON summaries, one (unit, report) per run; a file seen twice keeps the better count.
+
+    A run of a standalone crate also reports the path dependencies it compiled (``../ragon-rs/airgapped``)
+    with only that crate's tests behind them: such a run keeps its own unit and nothing else (unit None
+    = the Codex workspace run, which owns every leaf crate in it).
+    """
     units: dict[str, dict[str, list[int]]] = {}
-    for raw in reports:
+    for only, raw in reports:
         for item in raw["data"][0]["files"]:
             mapped = rust_unit(item["filename"])
-            if mapped is None:
+            if mapped is None or (only is not None and mapped[0] != only):
                 continue
             unit, rel = mapped
             counters = _entry(item["summary"]["lines"], item["summary"].get("branches"))
@@ -145,7 +166,13 @@ def gather() -> dict[str, Any]:
     py = RAW / "py.json"
     if py.is_file():
         codebases["python"] = {"units": python_files(json.loads(py.read_text()))}
-    rust = [json.loads(p.read_text()) for p in sorted(RAW.glob("rust-*.json"))]
+    rust = [
+        (
+            None if p.stem == "rust-workspace" else RUST_UNIT_BY_REPORT.get(p.stem, p.stem),
+            json.loads(p.read_text()),
+        )
+        for p in sorted(RAW.glob("rust-*.json"))
+    ]
     if rust:
         codebases["rust"] = {"units": rust_files(rust)}
     units: dict[str, Any] = {}
@@ -345,41 +372,66 @@ def run_rust(host: str) -> int:
     from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as Builder
 
     work = f"work/coverage-{REPO.name}"
-    stage = Path(
-        subprocess.run(["mktemp", "-d"], capture_output=True, text=True, check=True).stdout.strip()
-    )
-    src = stage / "src"
-    if not Builder.prepare_source(str(src)) or Builder.fetch_rusty_v8(str(src)) is None:
-        return 2
-    repo = stage / "repo"
-    for crate in (
-        *STANDALONE,
-        "contracts",
-        "ragon-rs/airgapped",
-        "ragon-rs/safegit",
-        "ragon-rs/node-locator",
-        "ragon-rs/vectors",
-    ):
-        (repo / crate).parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix="coverage-stage-"))
+    try:
+        src = stage / "src"
+        if (
+            not Builder.prepare_source(str(src))
+            or (v8env := Builder.fetch_rusty_v8(str(src))) is None
+        ):
+            return 2
+        repo = stage / "repo"
+        for crate in (*STANDALONE, "contracts", *RUST_PATH_DEPENDENCIES):
+            (repo / crate).parent.mkdir(parents=True, exist_ok=True)
+            subprocess.check_call(
+                ["rsync", "-a", "--exclude", "target", f"{REPO / crate}/", f"{repo / crate}/"]
+            )
+        v8 = Path(v8env["RUSTY_V8_ARCHIVE"]).parent
+        subprocess.check_call(["ssh", host, f"mkdir -p {work}"])
+        # Each tree on its own: the target directories, v8, the script and the earlier output beside them stay.
+        for name in ("src", "repo"):
+            subprocess.check_call(
+                [
+                    "rsync",
+                    "-a",
+                    "--delete",
+                    "--exclude",
+                    "target",
+                    f"{stage / name}/",
+                    f"{host}:{work}/{name}/",
+                ]
+            )
         subprocess.check_call(
-            ["rsync", "-a", "--exclude", "target", f"{REPO / crate}/", f"{repo / crate}/"]
+            ["rsync", "-a", "--delete", str(v8) + "/", f"{host}:{work}/v8/{v8.name}/"]
         )
-    v8 = Path(Builder.fetch_rusty_v8(str(src))["RUSTY_V8_ARCHIVE"]).parent
-    subprocess.check_call(["ssh", host, f"mkdir -p {work}"])
-    subprocess.check_call(
-        ["rsync", "-a", "--delete", "--exclude", "target", f"{stage}/", f"{host}:{work}/"]
-    )
-    subprocess.check_call(["rsync", "-a", str(v8), f"{host}:{work}/v8/"])
-    subprocess.check_call(
-        ["scp", "-q", str(REPO / "scripts" / "coverage_rust_remote.sh"), f"{host}:{work}/run.sh"]
-    )
-    status = subprocess.call(["ssh", host, f'cd ~ && bash {work}/run.sh "$PWD/{work}"'])
+        subprocess.check_call(
+            [
+                "scp",
+                "-q",
+                str(REPO / "scripts" / "coverage_rust_remote.sh"),
+                f"{host}:{work}/run.sh",
+            ]
+        )
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    only = os.environ.get("COVERAGE_ONLY", "")
+    env = f"COVERAGE_ONLY={shlex.quote(only)} " if only else ""
+    status = subprocess.call(["ssh", host, f'cd ~ && {env}bash {work}/run.sh "$PWD/{work}"'])
     RAW.mkdir(parents=True, exist_ok=True)
-    for old in RAW.glob("rust-*.json"):
-        old.unlink()
+    if not only:
+        for old in RAW.glob("rust-*.json"):
+            old.unlink()
     subprocess.check_call(["rsync", "-a", f"{host}:{work}/out/", str(RAW / "rust-out") + "/"])
     for p in (RAW / "rust-out").glob("*.json"):
         p.rename(RAW / f"rust-{p.name}")
+    wanted = set(only.split())
+    for crate in ("workspace", *STANDALONE):
+        name = crate.replace("/", "-")
+        if wanted and crate not in wanted:
+            continue
+        if not (RAW / f"rust-{name}.json").is_file():
+            print(f"❌ no report for {crate}: see {work}/out/{name}.log on the build host")
+            status = status or 1
     return status
 
 
@@ -387,11 +439,10 @@ def main() -> int:
     """Dispatch the sub-commands."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    py = sub.add_parser(
-        "python", help="run the Python suite with coverage into coverage/raw/py.json"
-    )
-    py.add_argument(
-        "pytest_args", nargs=argparse.REMAINDER, help="extra pytest arguments (default -n 6)"
+    sub.add_parser(
+        "python",
+        help="run the Python suite with coverage into coverage/raw/py.json; "
+        "further arguments go to pytest (default -n 6)",
     )
     sub.add_parser("typescript", help="run vitest coverage in both desktop packages")
     rs = sub.add_parser("rust", help="measure every crate on the build host")
@@ -411,9 +462,11 @@ def main() -> int:
         "table", help="print the markdown table of coverage/current.json against the baseline"
     )
     sub.add_parser("trend", help="append the current figures to the baseline's history and the doc")
-    args = parser.parse_args()
+    args, extra = parser.parse_known_args()
+    if extra and args.cmd != "python":
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     if args.cmd == "python":
-        return run_python(args.pytest_args)
+        return run_python(extra)
     if args.cmd == "typescript":
         return run_ts()
     if args.cmd == "rust":

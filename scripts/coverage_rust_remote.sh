@@ -10,9 +10,9 @@ W="$1"
 # COVERAGE_ONLY="crate crate": re-measure just those crates (names as below, "workspace" for the
 # launcher and the leaf crates of the Codex workspace), keeping earlier output.
 OUT="$W/out"; [ -n "${COVERAGE_ONLY:-}" ] || rm -rf "$OUT"; mkdir -p "$OUT"
-V="$W/v8/150.4.0"
-export RUSTY_V8_ARCHIVE="$(ls "$V"/librusty_v8_*.a.gz | head -1)"
-export RUSTY_V8_SRC_BINDING_PATH="$(ls "$V"/src_binding_*.rs | head -1)"
+V="$(ls -d "$W"/v8/*/ | head -1)"
+export RUSTY_V8_ARCHIVE="$(ls "$V"librusty_v8_*.a.gz | head -1)"
+export RUSTY_V8_SRC_BINDING_PATH="$(ls "$V"src_binding_*.rs | head -1)"
 scope() { systemd-run --user --scope --quiet -p MemoryMax=14G -p MemoryHigh=12G -p MemorySwapMax=0 nice -n 10 "$@"; }
 
 if [ -z "${COVERAGE_ONLY:-}" ] || [[ " $COVERAGE_ONLY " == *" workspace "* ]]; then
@@ -21,6 +21,7 @@ if [ -z "${COVERAGE_ONLY:-}" ] || [[ " $COVERAGE_ONLY " == *" workspace "* ]]; t
 import json, sys
 d = json.load(sys.stdin)
 print(' '.join('-p ' + p['name'] for p in d['packages'] if '/codex-rs/ragon/' in p['manifest_path'] or p['manifest_path'].endswith('/codex-rs/ragon/Cargo.toml')))")
+  [ -n "$PK" ] || { echo "no ragon packages found in the export" > "$OUT/workspace.log"; exit 2; }
   export CARGO_TARGET_DIR="$W/target"
   # The release profile has thin LTO, which makes llvm-cov report "mismatched data" and ~0 % for the launcher.
   export CARGO_PROFILE_RELEASE_LTO=off
