@@ -418,3 +418,5 @@
 /desktop/ui/src/admin/style.test.ts               @dreamference/desktop
 /scripts/admin_style_shots.sh                     @dreamference/quality
 /scripts/admin_style_shots.mjs                    @dreamference/quality
+/desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
+/scripts/admin_style_app_shots.sh                 @dreamference/quality
