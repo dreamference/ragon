@@ -75,6 +75,21 @@ REQUIREMENT: Final[re.Pattern[str]] = re.compile(
     r"(?P<name>[a-z0-9]+(?:-[a-z0-9]+)*)==[0-9][a-zA-Z0-9.!+]*"
     r" --hash=sha256:(?P<digest>[a-f0-9]{64}) # license: (?P<license>\S.+)"
 )
+EXCEPTIONS: Final[dict[str, dict[str, str | tuple[str, ...]]]] = {
+    "numpy": {
+        "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+        "component": "GCC runtime library (libgfortran, libquadmath, libgcc) linked into bundled OpenBLAS",
+        "version": "2.5.5",
+        "words": ("libgfortran", "libquadmath", "libgcc", "OpenBLAS"),
+    },
+    "reportlab": {
+        "license": "GPL-2.0-or-later with a document-embedding exception",
+        "component": "DarkGarden Type 1 fonts (seven files: binaries, AFM metrics and source)",
+        "version": "5.1.2",
+        "words": ("seven DarkGarden Type 1 font files", "AFM metrics"),
+    },
+}
+NOTICES_PATH: Final[str] = "ragon-rs/desk-env/pins/THIRD_PARTY_NOTICES.md"
 SHA256: Final[re.Pattern[str]] = re.compile(r"[a-f0-9]{64}")
 SHA512_BYTES: Final[int] = 64
 NPM_LOCKFILE_VERSION: Final[int] = 3
@@ -102,9 +117,40 @@ def test_python_wheel_pins(target: str) -> None:
         if name in {"numpy", "reportlab"}:
             review = reviews[requirement["digest"]]
             assert review["distribution"] == name
-            status = "clear" if name == "numpy" and target.endswith("-apple-darwin") else "pending"
-            assert review["release_status"] == status
+            clear = name == "numpy" and target.endswith("-apple-darwin")
+            assert review["release_status"] == ("clear" if clear else "approved_exception")
     assert names == PYTHON_DISTRIBUTIONS
+
+
+def test_wheel_bundle_statuses_fail_closed() -> None:
+    """Allow only clear wheels and the two owner-approved, documented exceptions."""
+    reviews = json.loads((PINS / "wheel-bundles.json").read_text(encoding="utf-8"))
+    notices = " ".join(
+        (PINS / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8").replace("`", "").split()
+    )
+    approved = set()
+    for digest, review in reviews.items():
+        assert SHA256.fullmatch(digest), digest
+        assert review["release_status"] in {"clear", "approved_exception"}, digest
+        if review["release_status"] == "clear":
+            assert review["license"] is None and review["bundled_component"] is None, digest
+            continue
+        name = review["distribution"]
+        assert name in EXCEPTIONS, digest
+        exception = EXCEPTIONS[name]
+        assert review["license"] == exception["license"], digest
+        assert review["bundled_component"] == exception["component"], digest
+        assert review["exception_notice"] == NOTICES_PATH, digest
+        approved.add(name)
+        assert str(exception["license"]) in notices, name
+        assert digest in notices, digest
+        for word in exception["words"]:
+            assert word in notices, (name, word)
+    assert approved == set(EXCEPTIONS)
+    assert "### NumPy 2.5.5" in notices
+    assert "### ReportLab 5.1.2" in notices
+    assert "reportlab-5.1.2-py3-none-any.whl" in notices
+    assert "Approved bundled copyleft component exceptions" in notices
 
 
 def test_node_runtime_pins() -> None:
