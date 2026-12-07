@@ -217,11 +217,20 @@ pub async fn web_json(port: u16, cookie: &str, path_and_query: &str, body: Optio
 /// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`):
 /// 2xx answers return their JSON, and any other status returns its `error`.
 pub async fn web_request(port: u16, cookie: &str, method: &str, path_and_query: &str, body: Option<&Value>) -> Result<Value, String> {
+    web_request_confirmed(port, cookie, method, path_and_query, body, false).await
+}
+
+/// [`web_request`], with the owner's YES on it when `confirmed`: the header an automation create,
+/// edit or delete from the phone needs (AUTOMATIONS §3.3, §5).
+pub async fn web_request_confirmed(port: u16, cookie: &str, method: &str, path_and_query: &str, body: Option<&Value>, confirmed: bool) -> Result<Value, String> {
     let (status, raw) = if method == "GET" && body.is_none() {
         get(port, cookie, path_and_query).await?
     } else {
         let body = body.map(Value::to_string).unwrap_or_default();
-        let auth = auth_line(cookie);
+        let mut auth = auth_line(cookie);
+        if confirmed {
+            auth.push_str("\r\nX-Ragon-Phone-Confirmed: yes");
+        }
         let request = format!(
             "{method} {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
