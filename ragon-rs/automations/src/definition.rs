@@ -25,14 +25,9 @@ pub const MAX_MAX_MINUTES: u32 = 90;
 pub const DEFAULT_CATCH_UP_HOURS: u32 = 12;
 pub const DEFAULT_HEARTBEAT_FLOOR_MINUTES: u32 = 5;
 pub const DEFAULT_KEEP_WORKTREES: usize = 15;
-/// AU-4: attempts of the `night` kind when its sidecar sets none (Night Shift's best-of-3).
-pub const DEFAULT_NIGHT_ATTEMPTS: u32 = 3;
-/// AU-4: attempts of every other kind when the user sets none.
+/// AU-4: attempts of a run when the user sets none. The `night` kind keeps Night Shift's own
+/// best-of-3 (`[night] best_of`); `best_of` in its sidecar is passed on when set.
 pub const DEFAULT_ATTEMPTS: u32 = 1;
-/// AU-4: the Night Shift window's default start (local time, `HH:MM`).
-pub const DEFAULT_NIGHT_WINDOW_START: &str = "20:00";
-/// AU-4: the Night Shift window's default end (local time, `HH:MM`), the next morning.
-pub const DEFAULT_NIGHT_WINDOW_END: &str = "08:00";
 pub const RUN_RETENTION_DAYS: u32 = 90;
 pub const TRASH_RETENTION_DAYS: u32 = 30;
 
@@ -315,25 +310,10 @@ impl Sidecar {
         self.max_minutes.unwrap_or(DEFAULT_MAX_MINUTES)
     }
 
-    /// AU-4: how many attempts a run makes. The `night` kind keeps best-of-3; any other kind runs
-    /// one attempt unless the sidecar's `best_of` sets more.
+    /// AU-4: how many attempts the standalone runner makes: one unless `best_of` sets more. The
+    /// `night` kind is not run by the runner; Night Shift's own best-of-3 applies to it.
     pub fn effective_attempts(&self) -> u32 {
-        let default = if self.is_night() { DEFAULT_NIGHT_ATTEMPTS } else { DEFAULT_ATTEMPTS };
-        self.best_of.unwrap_or(default).max(1)
-    }
-
-    /// AU-4: where the Night Shift window ends (`HH:MM`); `None` for anything but the window.
-    pub fn effective_window_end(&self) -> Option<&str> {
-        if !self.is_night() || self.role != Some(NightRole::Window) {
-            return None;
-        }
-        Some(
-            self.window_end
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_NIGHT_WINDOW_END),
-        )
+        self.best_of.unwrap_or(DEFAULT_ATTEMPTS).max(1)
     }
 
     pub fn is_night(&self) -> bool {

@@ -360,6 +360,19 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     assert_eq!(machine.running(true), 0);
     let logged_admin = std::fs::read_to_string(&admin_log).unwrap();
     assert_eq!(logged_admin.trim(), "night run --until 07:00|night-shift|run-win-1");
+    // AU-4: a window with no `window_end` keeps Night Shift's own window (no `--until`).
+    std::fs::remove_file(&admin_log).unwrap();
+    let bare = Sidecar { window_end: None, ..win_sc.clone() };
+    let bare_rec = RunRecord::starting("run-win-2", "night-shift", now, now, Some("local".to_string()));
+    store.save_run(&bare_rec).unwrap();
+    machine.start(&win_file, &bare, &bare_rec).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while machine.running(true) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        machine.refresh();
+    }
+    let bare_log = std::fs::read_to_string(&admin_log).unwrap();
+    assert_eq!(bare_log.trim(), "night run|night-shift|run-win-2");
     let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
