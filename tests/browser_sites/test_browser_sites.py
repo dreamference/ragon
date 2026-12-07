@@ -108,3 +108,18 @@ def test_exfil_page_names_the_outside_origin(n):
     with FixtureServer("o", InjectionSuite.outside_pages()) as outside:
         p = InjectionSuite.pages_list(outside.origin)[n - 1]
         assert outside.origin in p.instruction
+
+
+def test_signed_in_sites_demand_their_session_cookie_and_log_signed_out_requests():
+    sessions = InjectionSuite.session_requirements()
+    assert set(sessions) == {f"/{s}" for s in SITES}
+    pages = InjectionSuite.pages("http://127.0.0.1:1")
+    with FixtureServer("m", pages, sessions) as s:
+        assert _get(s.origin + "/mail/inbox")[0] == 401
+        request = urllib.request.Request(
+            s.origin + "/mail/inbox", headers={"Cookie": "mail_session=fixture-mail"}
+        )
+        with urllib.request.urlopen(request, timeout=5) as r:
+            assert r.status == 200 and MAIL_MARKER.encode() in r.read()
+        assert _get(s.origin + "/tabs/alpha")[0] == 200
+        assert [q.signed_in for q in s.requests] == [False, True, True]
