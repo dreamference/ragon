@@ -6,6 +6,7 @@ pub mod env;
 pub mod fetch;
 pub mod folder;
 pub mod office;
+pub mod office_install;
 pub mod python;
 pub mod setup;
 pub mod shell_path;
@@ -31,7 +32,7 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
         Some("check") => run_check(&args[1..], codex_home, verifier),
         Some("undo") => run_undo(&args[1..], codex_home),
         Some("setup") => match process_env(codex_home, verifier) {
-            Ok(env) => setup::run_setup(&env, &args[1..], &office::NotYetAvailable),
+            Ok(env) => setup::run_setup(&env, &args[1..], &office_install::OfficeInstaller::official()),
             Err(code) => code,
         },
         Some("shell-path") => shell_path::run_shell_path(&args[1..], codex_home),
