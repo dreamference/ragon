@@ -832,6 +832,7 @@ impl Api {
             pinned: false,
             skip_reason,
             night_task_id: Some(task_id.to_owned()),
+            attempts: 0,
         })
     }
 

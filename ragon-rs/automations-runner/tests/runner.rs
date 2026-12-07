@@ -16,7 +16,7 @@ use ragon_automations::{
 };
 use ragon_automations_runner::appserver::{ChannelTransport, Client};
 use ragon_automations_runner::limits::Limits;
-use ragon_automations_runner::run::{Host, RunInput, run};
+use ragon_automations_runner::run::{Host, RunInput, run, run_attempts};
 use serde_json::{Value, json};
 
 thread_local! {
@@ -764,4 +764,67 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
         task_memory: None,
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
+}
+
+fn with_best_of(fx: &Fixture, best_of: Option<u32>) -> LoadedAutomation {
+    let auto = automation(fx, AutomationKind::Cron, "p", RunMode::Local);
+    let sidecar = Sidecar { run_in: Some(RunMode::Local), best_of, ..Sidecar::default() };
+    fx.store.save_sidecar(&auto.id, &sidecar).unwrap();
+    fx.store.load(&auto.id).unwrap()
+}
+
+/// Runs `run_attempts` with one stub turn per attempt; returns the record and the connects made.
+fn go_attempts(fx: &Fixture, auto: &LoadedAutomation, turns: Vec<Turn>, wait: Option<Duration>) -> (ragon_automations::RunRecord, usize) {
+    let input = RunInput {
+        store: &fx.store,
+        automation: auto,
+        run_id: "run-1".to_owned(),
+        scheduled_at_ms: 1_799_999_000_000,
+        project: fx.project.clone(),
+        machine: None,
+        limits: Limits::new(None, None),
+        deadline_override: wait,
+    };
+    let mut turns = turns.into_iter();
+    let mut connects = 0;
+    let rec = run_attempts(&input, &FakeHost { airgapped: false }, |_, _| {
+        connects += 1;
+        let turn = turns.next().expect("more attempts than turns");
+        Ok(Client::new(spawn_stub(Stub::new(turn)).0))
+    });
+    (rec, connects)
+}
+
+#[test]
+fn another_kind_runs_one_attempt_unless_the_user_sets_more() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, None);
+    let (rec, connects) = go_attempts(&fx, &auto, vec![Turn::Fail], None);
+    assert_eq!((rec.state, connects, rec.attempts), (RunState::Failed, 1, 0));
+}
+
+#[test]
+fn a_failed_attempt_is_followed_by_the_next_until_one_succeeds() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, Some(3));
+    let turns = vec![Turn::Fail, Turn::Complete { text: "NO_FINDINGS", touch: false }, Turn::Fail];
+    let (rec, connects) = go_attempts(&fx, &auto, turns, None);
+    assert_eq!((rec.state, connects, rec.attempts), (RunState::Done, 2, 2));
+    assert_eq!(fx.store.load_run(&auto.id, "run-1").unwrap().attempts, 2);
+}
+
+#[test]
+fn attempts_stop_at_the_set_number() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, Some(2));
+    let (rec, connects) = go_attempts(&fx, &auto, vec![Turn::Fail, Turn::Fail, Turn::Fail], None);
+    assert_eq!((rec.state, connects, rec.attempts), (RunState::Failed, 2, 2));
+}
+
+#[test]
+fn no_attempt_starts_after_the_time_limit() {
+    let fx = fixture();
+    let auto = with_best_of(&fx, Some(3));
+    let (rec, connects) = go_attempts(&fx, &auto, vec![Turn::Fail], Some(Duration::ZERO));
+    assert_eq!((rec.state, connects), (RunState::TimedOut, 1));
 }

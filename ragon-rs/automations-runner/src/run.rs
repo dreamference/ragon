@@ -221,6 +221,46 @@ where
     execute(ctx, connect)
 }
 
+/// AU-4: runs an automation up to `sidecar.effective_attempts()` times, one after the other, and
+/// returns the last record. A further attempt starts only after a failed one and only while the
+/// run's time limit has not passed; its deadline is what is left of it. A skipped or finished
+/// run is never repeated. The record says how many attempts were made.
+pub fn run_attempts<T, F>(input: &RunInput<'_>, host: &dyn Host, mut connect: F) -> RunRecord
+where
+    T: Transport,
+    F: FnMut(&Path, bool) -> Result<Client<T>, String>,
+{
+    let attempts = input.automation.sidecar.effective_attempts();
+    let started = Instant::now();
+    let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
+    let mut made = 0;
+    loop {
+        made += 1;
+        let left = limit.saturating_sub(started.elapsed());
+        let attempt = RunInput {
+            store: input.store,
+            automation: input.automation,
+            run_id: input.run_id.clone(),
+            scheduled_at_ms: input.scheduled_at_ms,
+            project: input.project.clone(),
+            machine: input.machine.clone(),
+            limits: input.limits.clone(),
+            deadline_override: Some(left),
+        };
+        let mut rec = run(&attempt, host, |cwd, air| connect(cwd, air));
+        let again = rec.state == RunState::Failed
+            && made < attempts
+            && !limit.saturating_sub(started.elapsed()).is_zero();
+        if !again {
+            if attempts > 1 || made > 1 {
+                rec.attempts = made;
+                let _ = input.store.save_run(&rec);
+            }
+            return rec;
+        }
+    }
+}
+
 fn execute<T, F>(mut ctx: Ctx<'_>, connect: F) -> RunRecord
 where
     T: Transport,

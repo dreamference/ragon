@@ -1093,3 +1093,22 @@ fn night_sidecar_validation_anchor_and_local_date_helpers() {
         "2026-12-06"
     );
 }
+
+#[test]
+fn au4_attempts_and_the_night_window_defaults() {
+    // The night kind keeps best-of-3, any other kind runs one attempt, a set number wins.
+    let plain = Sidecar::default();
+    assert_eq!(plain.effective_attempts(), 1);
+    assert_eq!(Sidecar { best_of: Some(4), ..plain.clone() }.effective_attempts(), 4);
+    let night = Sidecar { kind: Some(SidecarKind::Night), role: Some(NightRole::Window), ..Sidecar::default() };
+    assert_eq!(night.effective_attempts(), 3);
+    assert_eq!(Sidecar { best_of: Some(1), ..night.clone() }.effective_attempts(), 1);
+    // The window ends at 08:00 unless the sidecar says otherwise; only the window has an end.
+    assert_eq!(night.effective_window_end(), Some("08:00"));
+    assert_eq!(Sidecar { window_end: Some("06:30".to_owned()), ..night.clone() }.effective_window_end(), Some("06:30"));
+    assert_eq!(Sidecar { window_end: Some(" ".to_owned()), ..night.clone() }.effective_window_end(), Some("08:00"));
+    let template = Sidecar { role: Some(NightRole::Template), ..night };
+    assert_eq!(template.effective_window_end(), None);
+    assert_eq!(plain.effective_window_end(), None);
+    assert_eq!(ragon_automations::DEFAULT_NIGHT_WINDOW_START, "20:00");
+}
