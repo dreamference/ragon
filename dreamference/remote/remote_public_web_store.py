@@ -1,0 +1,207 @@
+"""Where the public page's certificates, keys and ACME account live on the node (PW-23).
+
+`~/.config/dreamference/web-public/` (mode 0700, owned by the user), one folder per authority
+(`production`, `staging`) so a staging certificate can never be served in place of a real one by
+mistake, and under it one folder per served name::
+
+    <root>/acme-challenge/<token>        the HTTP-01 answers `ragon web` serves on port 80 (PW-12)
+    <root>/<env>/account.key             the ACME account key (PEM, 0600)
+    <root>/<env>/<name>/serving.pem      the private key, then the certificate chain (0600)
+    <root>/<env>/<name>/state.json       dates and flags, no secret (0600)
+
+The key and the chain are one file, replaced by one rename, so `ragon web` reading it while a
+renewal lands sees the old pair or the new pair, never a key with the other certificate. Every file
+is created with its final mode (never written wide and narrowed after) and an existing file or
+folder with a wider mode, another owner or a symlink in its place is refused.
+"""
+
+import json
+import os
+import re
+import stat
+from pathlib import Path
+from typing import Any, Final
+
+from dreamference.remote.remote_public_route_error import PublicRouteError
+
+ROOT: Final[str] = "~/.config/dreamference/web-public"
+ENVIRONMENTS: Final[tuple[str, ...]] = ("production", "staging")
+SERVING: Final[str] = "serving.pem"
+STATE: Final[str] = "state.json"
+ACCOUNT: Final[str] = "account.key"
+CHALLENGES: Final[str] = "acme-challenge"
+PARENT: Final[str] = ".."
+MAX_NAME: Final[int] = 253
+MAX_LABEL: Final[int] = 63
+DIR_MODE: Final[int] = 0o700
+FILE_MODE: Final[int] = 0o600
+GROUP_OTHER: Final[int] = 0o077
+LABEL: Final[re.Pattern[str]] = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
+TOKEN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{1,128}")
+STATE_FIELDS: Final[tuple[str, ...]] = (
+    "name",
+    "not_before",
+    "not_after",
+    "issued_at",
+    "renewal_failed",
+    "last_error",
+    "last_notice",
+)
+
+
+def valid_name(name: str) -> bool:
+    """Whether `name` is a lowercase host name of letters, digits, hyphens and dots (not an address)."""
+    if not name or len(name) > MAX_NAME or name != name.strip().lower():
+        return False
+    labels = name.split(".")
+    if not all(len(label) <= MAX_LABEL and LABEL.fullmatch(label) for label in labels):
+        return False
+    return not all(label.isdigit() for label in labels)
+
+
+class PublicWebStore:
+    """One node's certificate folders; `root` is overridable for tests."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        """Takes the default root under the user's home when none is given."""
+        self.root: Path = (root or Path(ROOT)).expanduser()
+
+    # -- paths ------------------------------------------------------------------------------------
+
+    def folder(self, name: str, *, staging: bool) -> Path:
+        """The folder of one name under one authority; refuses an invalid name."""
+        if not valid_name(name):
+            raise PublicRouteError(f"not a usable public name: {name!r}")
+        return self.root / ("staging" if staging else "production") / name
+
+    def challenge_folder(self) -> Path:
+        """Where the HTTP-01 answers are written."""
+        return self.root / CHALLENGES
+
+    # -- folders and files ------------------------------------------------------------------------
+
+    def _private_dir(self, path: Path) -> Path:
+        """Creates `path` (and parents under the root) at 0700; refuses a symlink, another owner or a wider mode."""
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        folders = [self.root]
+        for part in self._parts(path):
+            folders.append(folders[-1] / part)
+        for folder in folders:
+            if not folder.is_symlink() and not folder.exists():
+                folder.mkdir(mode=DIR_MODE)
+            self._check(folder, directory=True)
+        return path
+
+    def _parts(self, path: Path) -> list[str]:
+        """The folder names from the root down to `path`; refuses a path outside the root."""
+        try:
+            relative = path.relative_to(self.root)
+        except ValueError as error:
+            raise PublicRouteError(f"{path} is outside the certificate folder") from error
+        if PARENT in relative.parts:
+            raise PublicRouteError(f"{path} is outside the certificate folder")
+        return list(relative.parts)
+
+    @staticmethod
+    def _check(path: Path, *, directory: bool) -> None:
+        """Raises when `path` is a symlink, owned by someone else or open to group or others."""
+        info = path.lstat()
+        kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+        if not kind_ok:
+            raise PublicRouteError(f"{path} is not a plain {'folder' if directory else 'file'}")
+        if info.st_uid != os.geteuid():
+            raise PublicRouteError(f"{path} belongs to another user")
+        if info.st_mode & GROUP_OTHER:
+            raise PublicRouteError(
+                f"{path} is open to other users (mode {stat.S_IMODE(info.st_mode):o})"
+            )
+
+    def _write(self, path: Path, data: bytes, mode: int = FILE_MODE) -> None:
+        """Writes `data` to a new file of the final mode beside `path`, then renames it over `path`."""
+        self._private_dir(path.parent)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.new")
+        try:
+            descriptor = os.open(
+                temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode
+            )
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _read(self, path: Path) -> bytes | None:
+        """The file's bytes, None when absent; raises on a wider mode, another owner or a symlink."""
+        if not path.is_symlink() and not path.exists():
+            return None
+        self._check(path, directory=False)
+        return path.read_bytes()
+
+    # -- account key ------------------------------------------------------------------------------
+
+    def account_key(self, *, staging: bool) -> bytes | None:
+        """The account key's PEM, None before the first registration."""
+        return self._read(self.root / ("staging" if staging else "production") / ACCOUNT)
+
+    def save_account_key(self, pem: bytes, *, staging: bool) -> None:
+        """Keeps the account key (0600)."""
+        self._write(self.root / ("staging" if staging else "production") / ACCOUNT, pem)
+
+    # -- certificate ------------------------------------------------------------------------------
+
+    def serving(self, name: str, *, staging: bool) -> bytes | None:
+        """The key and chain currently kept for `name`, None when none."""
+        return self._read(self.folder(name, staging=staging) / SERVING)
+
+    def install(self, name: str, key_pem: bytes, chain_pem: bytes, *, staging: bool) -> None:
+        """Replaces the served pair for `name` in one rename."""
+        if not key_pem.strip() or not chain_pem.strip():
+            raise PublicRouteError("an empty key or certificate is never installed")
+        self._write(
+            self.folder(name, staging=staging) / SERVING, key_pem.rstrip() + b"\n" + chain_pem
+        )
+
+    # -- state ------------------------------------------------------------------------------------
+
+    def state(self, name: str, *, staging: bool) -> dict[str, Any] | None:
+        """The state record, None when absent or unreadable (the caller then treats it as unknown)."""
+        raw = self._read(self.folder(name, staging=staging) / STATE)
+        if raw is None:
+            return None
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) else None
+
+    def save_state(self, name: str, record: dict[str, Any], *, staging: bool) -> None:
+        """Writes the state record; only the known fields are kept."""
+        kept = {field: record.get(field) for field in STATE_FIELDS}
+        kept["name"] = name
+        self._write(
+            self.folder(name, staging=staging) / STATE,
+            (json.dumps(kept, indent=2, sort_keys=True) + "\n").encode(),
+        )
+
+    # -- challenges -------------------------------------------------------------------------------
+
+    @staticmethod
+    def _token(token: str) -> str:
+        """`token` when it is a bare base64url word; the file name is never built from anything else."""
+        if not TOKEN.fullmatch(token):
+            raise PublicRouteError(
+                "an ACME token is 1 to 128 characters of letters, digits, - and _"
+            )
+        return token
+
+    def put_challenge(self, token: str, authorisation: str) -> Path:
+        """Writes the answer for `token` where the port-80 responder serves it."""
+        path = self.challenge_folder() / self._token(token)
+        self._write(path, authorisation.encode())
+        return path
+
+    def drop_challenge(self, token: str) -> None:
+        """Removes the answer for `token` (the challenge is over)."""
+        (self.challenge_folder() / self._token(token)).unlink(missing_ok=True)
