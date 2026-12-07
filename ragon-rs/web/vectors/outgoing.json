@@ -1,5 +1,5 @@
 {
-  "comment": "Conformance cases for policy.json (specs/DREAMFERENCE_RAGON_ASK.md §2.3, §13). Every implementation of the policy runs every case with the same stubs, at the air-gap level the case names in `airgapped` (\"off\" when absent): a named prompt's composed text is the string \"PROMPT:<name>\"; the scratch folders it creates are \"SCRATCH/1\", \"SCRATCH/2\", ... in order of creation, counted across the whole file; and a thread whose id starts with \"ask-\" or \"chat-\" is an existing Ask thread whose folder is \"ASK/<id>\" (no other thread has one). A folder whose path starts with \"WORK/\" is a Work folder (an existing directory outside the Ask root), and no other is. `pending` lists the ids (as JSON text) of server requests waiting for an answer before the case. `out` is the exact message forwarded to the app-server, compared as JSON values; `pendingAfter` the ids still waiting after it.",
+  "comment": "Conformance cases for policy.json (specs/DREAMFERENCE_RAGON_ASK.md §2.3, §13). Every implementation of the policy runs every case with the same stubs, at the air-gap level the case names in `airgapped` (\"off\" when absent): a named prompt's composed text is the string \"PROMPT:<name>\"; the scratch folders it creates are \"SCRATCH/1\", \"SCRATCH/2\", ... in order of creation, counted across the whole file; and a thread whose id starts with \"ask-\" or \"chat-\" is an existing Ask thread whose folder is \"ASK/<id>\" (no other thread has one). A folder whose path starts with \"WORK/\" is a Work folder (an existing directory outside the Ask root), and no other is. `pending` lists the ids (as JSON text) of server requests waiting for an answer before the case. `out` is the exact message forwarded to the app-server, compared as JSON values; `pendingAfter` the ids still waiting after it. `browserSwitchable` (false when absent) is the host's word that the user's settings have browser use off and no managed requirement forbids it, so the desktop app may switch it on for one thread; `ragon web` and a phone bridge never say so.",
   "cases": [
     {
       "name": "an allowed request passes unchanged, its jsonrpc field removed",
@@ -890,6 +890,142 @@
       "message": {"id": 367, "method": "config/value/write", "params": {"keyPath": "features.memories", "value": true, "mergeStrategy": "upsert"}},
       "accept": true,
       "out": {"id": 367, "method": "config/value/write", "params": {"keyPath": "features.memories", "value": true, "mergeStrategy": "upsert"}}
+    },
+    {
+      "name": "browserUse on thread/start gets the browser's config when the host says the switch exists",
+      "message": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "browserUse": true
+        }
+      },
+      "browserSwitchable": true,
+      "accept": true,
+      "out": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "config": {
+            "features.browser_use": true,
+            "mcp_servers.ragon_browser.enabled": true
+          }
+        }
+      }
+    },
+    {
+      "name": "browserUse is dropped, and no config written, when the host does not say the switch exists (ragon web, managed requirements)",
+      "message": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "browserUse": true
+        }
+      },
+      "accept": true,
+      "out": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo"
+        }
+      }
+    },
+    {
+      "name": "browserUse false adds nothing even where the switch exists",
+      "message": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "browserUse": false
+        }
+      },
+      "browserSwitchable": true,
+      "accept": true,
+      "out": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo"
+        }
+      }
+    },
+    {
+      "name": "a page's own config never turns browser use on",
+      "message": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "config": {
+            "features.browser_use": true,
+            "mcp_servers.ragon_browser.enabled": true
+          }
+        }
+      },
+      "browserSwitchable": true,
+      "accept": true,
+      "out": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo"
+        }
+      }
+    },
+    {
+      "name": "at on browserUse does not turn browser use on",
+      "message": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "browserUse": true
+        }
+      },
+      "airgapped": "on",
+      "browserSwitchable": true,
+      "accept": true,
+      "out": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "config": {
+            "features.plugins": false
+          }
+        }
+      }
+    },
+    {
+      "name": "browserUse must be a boolean",
+      "message": {
+        "id": 95,
+        "method": "thread/start",
+        "params": {
+          "cwd": "/work/repo",
+          "browserUse": "yes"
+        }
+      },
+      "browserSwitchable": true,
+      "accept": false
+    },
+    {
+      "name": "browserUse is only asked for when a thread is started",
+      "message": {
+        "id": 96,
+        "method": "thread/resume",
+        "params": {
+          "threadId": "t1",
+          "browserUse": true
+        }
+      },
+      "accept": false,
+      "browserSwitchable": true
     }
   ]
 }
