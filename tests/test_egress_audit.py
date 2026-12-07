@@ -2579,3 +2579,15 @@ def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_inst
     NodeSettings.set_self_primary()
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+
+
+def test_the_ide_runner_script_is_in_the_tree():
+    """T8: `--ide` finds its runner (row I12); its contract is tested by egress-run.test.ts."""
+    from pathlib import Path
+
+    from dreamference.audit.ide_editor_session import IDE_RUNNER, IdeEditorSession
+
+    runner = IdeEditorSession.runner()
+    assert runner is not None
+    assert runner.endswith(IDE_RUNNER)
+    assert "RAGON_IDE_AUDIT_RESULT" in Path(runner).read_text(encoding="utf-8")
