@@ -38,6 +38,7 @@ use tokio::sync::mpsc;
 
 const TOKEN: &str = "ilink-SECRET-bot-token";
 const BOT: &str = "bot@im.bot";
+const FAST: wechat_ilink::SetupTiming = wechat_ilink::SetupTiming { pace: Duration::from_millis(10), deadline: Duration::from_secs(5) };
 const USER: &str = "wxid-owner@im.wechat";
 
 #[derive(Clone, Debug)]
@@ -168,7 +169,7 @@ async fn setup_asks_for_the_consent_and_sends_nothing_without_the_typed_yes() {
         let root = serve(&stand).await;
         let dir = scratch("consent");
         let mut io = Script::new(&[reply]);
-        let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, &mut io).await;
+        let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await;
         assert_eq!(result, SetupResult::NoConsent, "{reply:?}");
         assert_eq!(stand.all(), 0, "{reply:?}: a request reached the stand-in before the consent");
         assert!(WechatConfig::load_unchecked(&dir).is_none());
@@ -179,7 +180,7 @@ async fn setup_asks_for_the_consent_and_sends_nothing_without_the_typed_yes() {
     let stand = Stand::default();
     let root = serve(&stand).await;
     let mut io = Script { answers: VecDeque::new(), said: vec![], asked: vec![], qr: vec![] };
-    assert_eq!(wechat_ilink::setup(&scratch("eof"), &root, &lenient(root.clone()), Lang::En, &mut io).await, SetupResult::NoConsent);
+    assert_eq!(wechat_ilink::setup(&scratch("eof"), &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await, SetupResult::NoConsent);
     assert_eq!(stand.all(), 0);
 }
 
@@ -197,7 +198,7 @@ async fn setup_binds_through_the_qr_code_and_the_pin() {
     }
     let dir = scratch("bind");
     let mut io = Script::new(&["yes", "111111", "123456"]);
-    let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, &mut io).await;
+    let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await;
     assert_eq!(result, SetupResult::Bound(USER.to_string()));
     assert_eq!(io.qr, vec!["https://liteapp.weixin.qq.com/q/abc".to_string()]);
     // The QR request carries no token and no base_info; the polls use `qrcode`, the PIN only after it was asked.
@@ -234,7 +235,7 @@ async fn setup_refuses_an_api_address_outside_tencents_names() {
         stand.statuses.lock().unwrap().push_back(json!({ "status": "confirmed", "bot_token": TOKEN, "ilink_bot_id": BOT, "baseurl": evil, "ilink_user_id": USER }));
         let dir = scratch("evil");
         let mut io = Script::new(&["yes"]);
-        let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, &mut io).await;
+        let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await;
         assert!(matches!(result, SetupResult::Failed(_)), "{evil}: {result:?}");
         assert!(!WechatConfig::path(&dir).exists(), "{evil}: nothing may be saved");
     }
@@ -243,7 +244,7 @@ async fn setup_refuses_an_api_address_outside_tencents_names() {
     let root = serve(&stand).await;
     stand.statuses.lock().unwrap().push_back(json!({ "status": "scaned_but_redirect", "redirect_host": "evil.example" }));
     let mut io = Script::new(&["yes"]);
-    let result = wechat_ilink::setup(&scratch("redirect"), &root, &lenient(root.clone()), Lang::En, &mut io).await;
+    let result = wechat_ilink::setup(&scratch("redirect"), &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await;
     assert!(matches!(result, SetupResult::Failed(_)), "{result:?}");
     // And a stored config with such an address is "not set up".
     let dir = scratch("stored");
@@ -266,14 +267,14 @@ async fn setup_gives_up_after_three_expired_codes_and_after_an_already_bound_ans
         stand.statuses.lock().unwrap().push_back(json!({ "status": "expired" }));
     }
     let mut io = Script::new(&["yes"]);
-    let result = wechat_ilink::setup(&scratch("expired"), &root, &lenient(root.clone()), Lang::En, &mut io).await;
+    let result = wechat_ilink::setup(&scratch("expired"), &root, &lenient(root.clone()), Lang::En, FAST, &mut io).await;
     assert!(matches!(result, SetupResult::Failed(_)));
     assert_eq!(stand.calls_to("/ilink/bot/get_bot_qrcode").len(), 3, "the first code and two refreshes");
     let stand = Stand::default();
     let root = serve(&stand).await;
     stand.statuses.lock().unwrap().push_back(json!({ "status": "binded_redirect" }));
     let dir = scratch("already");
-    let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, &mut Script::new(&["yes"])).await;
+    let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, FAST, &mut Script::new(&["yes"])).await;
     assert!(matches!(result, SetupResult::Failed(_)));
     assert!(!WechatConfig::path(&dir).exists());
 }
@@ -283,7 +284,7 @@ async fn the_consent_is_shown_in_the_chosen_language() {
     let stand = Stand::default();
     let root = serve(&stand).await;
     let mut io = Script::new(&["no"]);
-    wechat_ilink::setup(&scratch("zh"), &root, &lenient(root.clone()), Lang::Zh, &mut io).await;
+    wechat_ilink::setup(&scratch("zh"), &root, &lenient(root.clone()), Lang::Zh, FAST, &mut io).await;
     assert!(io.said[0].contains("腾讯") && io.said[0].contains("ClawBot"), "{:?}", io.said);
 }
 
@@ -459,15 +460,17 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
     rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1"), msg(2, "stranger@im.wechat", "hello", "ctx-2")])).await;
     settle().await;
     assert!(rig.turn_starts().is_empty(), "nobody is bound, so nobody is served");
-    assert!(!rig.stand.sent_texts().iter().any(|t| t.contains("stranger")));
-    // A binding of the binder (what `bindings::pair` writes) makes them paired.
+    // A binding of the binder (what `bindings::pair` writes) makes them paired; the stranger stays out.
     let mut bindings = ragon_chat::bindings::Bindings::load(&rig.dir);
     bindings.bind("wechat", USER, ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: format!("wechat:{USER}") });
     bindings.save(&rig.dir).unwrap();
-    rig.poll(batch("c2", vec![msg(3, USER, "hello again", "ctx-3"), msg(4, "stranger@im.wechat", "hi", "ctx-4")])).await;
-    settle().await;
-    // The hub's own agent link for a bound chat is not wired in this rig; what matters here is that the
-    // stranger's message never reached the hub and the bound one did.
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    let api = IlinkApi::new(&rig.root, TOKEN);
+    let mut poller = Poller::new(api, &config(&rig.root), rig.dir.clone(), tx, Arc::default()).with_accounts(true);
+    rig.stand.queue_updates(batch("c2", vec![msg(3, USER, "hello again", "ctx-3"), msg(4, "stranger@im.wechat", "hi", "ctx-4")]));
+    poller.step().await;
+    assert_eq!(seen.try_recv().unwrap(), Inbound::Text { chat: format!("wechat:{USER}"), text: "hello again".into() });
+    assert!(seen.try_recv().is_err(), "the stranger's message never reached the hub");
     let stranger_replies = rig.stand.calls_to("/ilink/bot/sendmessage").iter().filter(|c| c.body["msg"]["to_user_id"] == "stranger@im.wechat").count();
     assert_eq!(stranger_replies, 0);
 }
@@ -672,4 +675,140 @@ async fn a_send_that_ilink_refuses_is_not_retried_into_a_loop_and_a_pause_is_rec
     until("the pause is recorded", || WechatState::load(&rig.dir).paused_until > store::now_secs()).await;
     settle().await;
     assert_eq!(rig.stand.calls_to("/ilink/bot/sendmessage").len(), 1);
+}
+
+#[tokio::test]
+async fn setup_polls_at_a_floor_pace_and_gives_up_at_its_deadline() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let timing = wechat_ilink::SetupTiming { pace: Duration::from_millis(100), deadline: Duration::from_millis(550) };
+    let mut io = Script::new(&["yes"]);
+    let result = wechat_ilink::setup(&scratch("pace"), &root, &lenient(root.clone()), Lang::En, timing, &mut io).await;
+    assert!(matches!(result, SetupResult::Failed(ref why) if why.contains("Timed out")), "{result:?}");
+    let polls = stand.calls_to("/ilink/bot/get_qrcode_status").len();
+    assert!((4..=7).contains(&polls), "an always-instant `wait` was polled {polls} times in 550 ms at a 100 ms floor");
+    // A dead network reads as `wait` too, and is paced the same way.
+    let dead = "http://127.0.0.1:1";
+    let started = std::time::Instant::now();
+    let mut io = Script::new(&["yes"]);
+    let result = wechat_ilink::setup(&scratch("dead"), dead, &lenient(dead.to_string()), Lang::En, timing, &mut io).await;
+    assert!(matches!(result, SetupResult::Failed(_)));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn setup_refuses_a_binder_id_that_is_not_a_plain_id() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    stand.statuses.lock().unwrap().push_back(json!({ "status": "confirmed", "bot_token": TOKEN, "ilink_bot_id": BOT, "baseurl": "https://ilinkai.weixin.qq.com", "ilink_user_id": "a&b=c d" }));
+    let dir = scratch("odd-id");
+    let result = wechat_ilink::setup(&dir, &root, &lenient(root.clone()), Lang::En, FAST, &mut Script::new(&["yes"])).await;
+    assert!(matches!(result, SetupResult::Failed(_)), "{result:?}");
+    assert!(!WechatConfig::path(&dir).exists());
+}
+
+#[tokio::test]
+async fn a_message_from_an_odd_user_id_is_ignored() {
+    let mut rig = rig("odd-sender", false, false).await;
+    let mut cfg = WechatConfig::load_unchecked(&rig.dir).unwrap();
+    cfg.users.push("a&b=c d".into());
+    cfg.save(&rig.dir).unwrap();
+    rig.poll(batch("c1", vec![msg(1, "a&b=c d", "hello", "ctx-1")])).await;
+    settle().await;
+    assert!(rig.turn_starts().is_empty());
+}
+
+#[tokio::test]
+async fn minus_14_in_ret_alone_or_next_to_another_errcode_is_the_pause() {
+    for response in [json!({ "ret": -14 }), json!({ "ret": -14, "errcode": 5, "errmsg": "x" }), json!({ "errcode": 5, "ret": -14 })] {
+        let mut rig = rig("ret14", false, false).await;
+        rig.poll(response.clone()).await;
+        assert!(WechatState::load(&rig.dir).paused_until > store::now_secs(), "{response}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_sent_while_the_session_is_paused() {
+    let mut rig = rig("paused-send", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    until("task", || !rig.turn_starts().is_empty()).await;
+    WechatState::update(&rig.dir, |state| state.paused_until = store::now_secs() + 3000);
+    settle().await;
+    // Whatever typing began before the pause has stopped; count from here.
+    let (typing, config) = (rig.stand.calls_to("/ilink/bot/sendtyping").len(), rig.stand.calls_to("/ilink/bot/getconfig").len());
+    rig.events.send(event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "x" }))).unwrap();
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "late answer", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    settle().await;
+    settle().await;
+    assert!(rig.stand.calls_to("/ilink/bot/sendmessage").is_empty());
+    assert_eq!((rig.stand.calls_to("/ilink/bot/sendtyping").len(), rig.stand.calls_to("/ilink/bot/getconfig").len()), (typing, config));
+}
+
+#[test]
+fn state_updates_keep_what_another_writer_saved() {
+    let dir = scratch("state-lock");
+    let mut stale = WechatState::load(&dir);
+    WechatState::update(&dir, |state| state.paused_until = 4_000_000_000);
+    // The poller's snapshot predates the pause; its cursor update must not erase it.
+    stale.cursor = "kept".into();
+    WechatState::update(&dir, |state| state.cursor = stale.cursor.clone());
+    let now = WechatState::load(&dir);
+    assert_eq!((now.cursor.as_str(), now.paused_until), ("kept", 4_000_000_000));
+    // Many writers at once lose nothing and leave valid JSON.
+    let threads: Vec<_> = (0..8)
+        .map(|n| {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                for i in 0..20 {
+                    WechatState::update(&dir, |state| state.cursor = format!("t{n}-{i}"));
+                }
+            })
+        })
+        .collect();
+    threads.into_iter().for_each(|t| t.join().unwrap());
+    let end = WechatState::load(&dir);
+    assert!(end.cursor.starts_with('t') && end.paused_until == 4_000_000_000);
+}
+
+/// A `requestUserInput` question with these options (none: a free-text question).
+async fn open_question(rig: &mut Rig, options: &[&str], request_id: u64) {
+    rig.poll(batch("q0", vec![msg(1, USER, "ask me", "ctx-1")])).await;
+    until("the thread", || !rig.turn_starts().is_empty()).await;
+    let options: Vec<Value> = options.iter().map(|label| json!({ "label": label, "description": "" })).collect();
+    rig.events.send(json!({ "id": request_id, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [{ "id": "q1", "header": "Pick", "question": "Which one?", "options": options }] } })).unwrap();
+    until("the question text", || rig.stand.sent_texts().iter().any(|t| t.contains("Which one?"))).await;
+}
+
+#[tokio::test]
+async fn a_question_with_options_is_answered_by_its_number_and_a_yes_cannot_pick() {
+    let mut rig = rig("pick", false, false).await;
+    open_question(&mut rig, &["Red", "Blue"], 70).await;
+    let text = rig.stand.sent_texts().into_iter().find(|t| t.contains("Which one?")).unwrap();
+    assert!(text.contains("1. Red") && text.contains("2. Blue") && text.contains("3. Decline"), "{text}");
+    assert!(text.contains("Reply with the number of your choice (code "), "{text}");
+    rig.poll(batch("q1", vec![msg(2, USER, "yes", "ctx-2")])).await;
+    rig.poll(batch("q2", vec![msg(3, USER, "是", "ctx-3")])).await;
+    settle().await;
+    assert!(rig.responses.lock().unwrap().is_empty(), "a yes must not choose among three");
+    assert_eq!(rig.turn_starts().len(), 1, "and it is not a new task either");
+    rig.poll(batch("q3", vec![msg(4, USER, "2", "ctx-4")])).await;
+    until("answered", || !rig.responses.lock().unwrap().is_empty()).await;
+    assert_eq!(rig.responses.lock().unwrap()[0].1, json!({ "answers": { "q1": { "answers": ["Blue"] } } }));
+}
+
+#[tokio::test]
+async fn a_free_text_question_gets_the_users_own_words() {
+    let mut rig = rig("free", false, false).await;
+    open_question(&mut rig, &[], 71).await;
+    rig.poll(batch("q1", vec![msg(2, USER, "是", "ctx-2")])).await;
+    until("answered", || !rig.responses.lock().unwrap().is_empty()).await;
+    assert_eq!(rig.responses.lock().unwrap()[0].1, json!({ "answers": { "q1": { "answers": ["是"] } } }));
+}
+
+#[tokio::test]
+async fn the_morning_push_never_goes_to_wechat() {
+    // The hub's push filters name the messengers a user chose; WeChat is never one of them.
+    assert!(!ragon_chat::hub::pushable("wechat"));
+    assert!(ragon_chat::hub::pushable("signal") && ragon_chat::hub::pushable("matrix") && ragon_chat::hub::pushable("telegram"));
 }

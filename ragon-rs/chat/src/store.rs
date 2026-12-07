@@ -86,6 +86,9 @@ impl TelegramConfig {
     }
 }
 
+/// One lock for `wechat-state.json` in this process (see `WechatState::update`).
+static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
 /// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
 /// exception keys on; `ragon chat wechat off` deletes the file.
@@ -165,6 +168,19 @@ impl WechatState {
             cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
             paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
             version_refused: value.get("version_refused") == Some(&Value::Bool(true)),
+        }
+    }
+
+    /// Changes the state under this process's lock, on what the file holds now: the poller, the
+    /// renderer and `ragon chat status` all touch it, and a snapshot taken before a 35-second
+    /// poll must not undo what another writer saved meanwhile.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut WechatState)) {
+        let _guard = WECHAT_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        let before = state.clone();
+        change(&mut state);
+        if state != before {
+            state.save(dir);
         }
     }
 

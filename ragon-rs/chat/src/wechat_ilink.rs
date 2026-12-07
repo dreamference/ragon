@@ -105,6 +105,12 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Whether `id` is an iLink user id this adapter will use in a chat key and a URL query: a
+/// conservative charset (`wxid…@im.wechat` looks like this), at most 128 bytes.
+pub fn valid_user_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | '='))
+}
+
 /// An iLink error, without the request's URL.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApiError {
@@ -153,7 +159,7 @@ impl IlinkApi {
     /// `root` is a bare `https://host` from [`api_root`] (tests pass the stand-in's loopback
     /// address); an empty `token` makes an unauthenticated client (the QR binding).
     pub fn new(root: &str, token: &str) -> IlinkApi {
-        let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
+        let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("the HTTP client builds (rustls)");
         IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string() }
     }
 
@@ -172,7 +178,9 @@ impl IlinkApi {
             return Err(ApiError::plain(format!("HTTP {}", status.as_u16())));
         }
         let value: Value = response.json().await.map_err(|err| ApiError::plain(without_url(&err)))?;
-        let code = ["errcode", "ret"].iter().filter_map(|key| value.get(*key).and_then(Value::as_i64)).find(|code| *code != 0);
+        // Either field equal to -14 is the pause; else the first non-zero one.
+        let codes: Vec<i64> = ["errcode", "ret"].iter().filter_map(|key| value.get(*key).and_then(Value::as_i64)).filter(|code| *code != 0).collect();
+        let code = codes.iter().copied().find(|code| *code == -14).or_else(|| codes.first().copied());
         match code {
             Some(code) => Err(ApiError { message: value.get("errmsg").and_then(Value::as_str).unwrap_or("iLink refused the request").to_string(), code: Some(code) }),
             None => Ok(value),
@@ -290,10 +298,25 @@ pub enum SetupResult {
 /// Whether an address is one iLink may send the bot token to. Production: [`api_root`].
 pub type RootCheck<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
 
+/// How setup paces its status polls and how long it waits for the scan.
+#[derive(Clone, Copy, Debug)]
+pub struct SetupTiming {
+    /// The least time between two status polls (a failed or instant `wait` must not spin).
+    pub pace: Duration,
+    /// Give up after this long.
+    pub deadline: Duration,
+}
+
+impl Default for SetupTiming {
+    fn default() -> SetupTiming {
+        SetupTiming { pace: Duration::from_secs(1), deadline: Duration::from_secs(10 * 60) }
+    }
+}
+
 /// The consent, the QR code and the binding (spec §6.1). `root` is where the QR flow starts
 /// ([`API_ROOT`]); `check` validates the `baseurl` and any redirect host the server names before
 /// the token or the polling goes there. Nothing is sent to `root` before the typed `yes`.
-pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, io: &mut dyn SetupIo) -> SetupResult {
+pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, timing: SetupTiming, io: &mut dyn SetupIo) -> SetupResult {
     io.say(&render(&Line::ConsentWeChat, lang));
     if io.ask("Type yes to turn WeChat on: ", false).as_deref() != Some("yes") {
         io.say("WeChat stays off.");
@@ -309,12 +332,16 @@ pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, io:
     };
     io.say("Scan this code in WeChat: Me → Settings → Plugins → ClawBot. Enter the PIN here if WeChat asks for it.");
     io.show_qr(&content);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10 * 60);
+    let deadline = std::time::Instant::now() + timing.deadline;
     loop {
         if std::time::Instant::now() >= deadline {
             return SetupResult::Failed("Timed out waiting for the scan; run setup again.".to_string());
         }
+        let started = std::time::Instant::now();
         let status = api.qrcode_status(&qrcode, pin.as_deref()).await;
+        if let Some(rest) = timing.pace.checked_sub(started.elapsed()) {
+            tokio::time::sleep(rest).await;
+        }
         let word = status.get("status").and_then(Value::as_str).unwrap_or("wait");
         if word.contains("need_verifycode") {
             match io.ask("PIN shown in WeChat: ", false).filter(|pin| !pin.is_empty() && pin.len() <= 16 && pin.chars().all(|c| c.is_ascii_digit())) {
@@ -355,7 +382,7 @@ pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, io:
 
 fn save_binding(dir: &Path, status: &Value, consented: u64, check: RootCheck<'_>) -> SetupResult {
     let text = |key: &str| status.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
-    let (Some(bot_token), Some(ilink_bot_id), Some(binder)) = (text("bot_token"), text("ilink_bot_id"), text("ilink_user_id")) else {
+    let (Some(bot_token), Some(ilink_bot_id), Some(binder)) = (text("bot_token"), text("ilink_bot_id"), text("ilink_user_id").filter(|id| valid_user_id(id))) else {
         return SetupResult::Failed("WeChat's answer lacked the bot's credentials; nothing was saved.".to_string());
     };
     let Some(baseurl) = text("baseurl").and_then(|url| check(&url)) else {
@@ -394,7 +421,7 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
             continue;
         }
         let from = message.get("from_user_id").and_then(Value::as_str).unwrap_or_default();
-        if from.is_empty() || from == bot_id {
+        if !valid_user_id(from) || from == bot_id {
             continue;
         }
         let mut texts = Vec::new();
@@ -435,6 +462,14 @@ struct Open {
     options: usize,
 }
 
+impl Open {
+    /// A question that takes any text (its only option is the decline): a typed answer is the
+    /// user's own words and must reach the hub untouched.
+    fn free_text(&self) -> bool {
+        self.options == 1
+    }
+}
+
 /// What the poller and the renderer share: the latest `context_token` of each paired chat, and
 /// the open approvals with their codes.
 #[derive(Default)]
@@ -469,15 +504,21 @@ fn read_reply(text: &str, open: &[Open]) -> Reading {
         _ => None,
     };
     let is_code = |w: &str| w.len() == 4 && w.chars().all(|c| c.is_ascii_digit());
-    let decide = |approve: bool, entry: &Open| {
-        if approve && entry.options != 2 {
-            Reading::Refused
-        } else {
-            Reading::Answer { approval: entry.nonce.clone(), choice: if approve { 0 } else { entry.options - 1 } }
-        }
+    let decide = |approve: bool, entry: &Open| match entry.options.checked_sub(1) {
+        Some(_) if approve && entry.options != 2 => Reading::Refused,
+        Some(decline) => Reading::Answer { approval: entry.nonce.clone(), choice: if approve { 0 } else { decline } },
+        None => Reading::Refused,
     };
+    // The hub answers the newest open request to a typed yes or no.
+    let newest = open.last();
     match words.as_slice() {
-        [w] if polarity(w).is_some() && !open.is_empty() => Reading::Forward(if polarity(w) == Some(true) { "yes" } else { "no" }.to_string()),
+        // A free-text question's answer is the user's own text, even "是".
+        _ if newest.is_some_and(Open::free_text) && !matches!(words.as_slice(), [w, code] if polarity(w) == Some(false) && is_code(code)) => Reading::Forward(text.to_string()),
+        [w] if polarity(w).is_some() && newest.is_some() => match (polarity(w), newest) {
+            (Some(true), Some(entry)) if entry.options != 2 => Reading::Refused,
+            (Some(true), _) => Reading::Forward("yes".to_string()),
+            _ => Reading::Forward("no".to_string()),
+        },
         [w, code] if polarity(w).is_some() && is_code(code) => match open.iter().find(|entry| entry.code == *code) {
             Some(entry) => decide(polarity(w) == Some(true), entry),
             None => Reading::Refused,
@@ -570,7 +611,7 @@ impl Poller {
         if WechatConfig::load_unchecked(&self.dir).is_none() {
             return Step::Stop;
         }
-        let mut state = WechatState::load(&self.dir);
+        let state = WechatState::load(&self.dir);
         let now = store::now_secs();
         if state.paused_until > now {
             return Step::Again(Duration::from_secs((state.paused_until - now).min(60)));
@@ -578,37 +619,30 @@ impl Poller {
         match self.api.get_updates(&state.cursor).await {
             Ok(response) => {
                 self.backoff = Duration::from_secs(1);
-                let mut changed = false;
-                if state.version_refused || state.paused_until != 0 {
-                    state.version_refused = false;
-                    state.paused_until = 0;
-                    changed = true;
-                }
                 for message in parse_updates(&response, &self.bot_id) {
                     self.handle(message).await;
                 }
-                // After the batch: a crash in it replays it (the ids drop what was answered).
-                if let Some(cursor) = response.get("get_updates_buf").and_then(Value::as_str).filter(|c| !c.is_empty())
-                    && cursor != state.cursor
-                {
-                    state.cursor = cursor.to_string();
-                    changed = true;
-                }
-                if changed {
-                    state.save(&self.dir);
-                }
+                // After the batch: a crash in it replays it (the ids drop what was answered). The
+                // update runs under the state's lock, on what the file holds now.
+                let cursor = response.get("get_updates_buf").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+                WechatState::update(&self.dir, |state| {
+                    state.version_refused = false;
+                    state.paused_until = 0;
+                    if let Some(cursor) = cursor {
+                        state.cursor = cursor;
+                    }
+                });
                 Step::Again(Duration::ZERO)
             }
             Err(err) if err.is_pause() => {
-                state.paused_until = store::now_secs() + PAUSE_SECS;
-                state.save(&self.dir);
-                eprintln!("ragon chat: WeChat paused the session for one hour; the bridge resumes at {}.", until_text(state.paused_until));
+                let until = store::now_secs() + PAUSE_SECS;
+                WechatState::update(&self.dir, |state| state.paused_until = until);
+                eprintln!("ragon chat: WeChat paused the session for one hour; the bridge resumes at {}.", until_text(until));
                 Step::Again(Duration::from_secs(60))
             }
             Err(err) => {
-                if err.is_version_refusal() && !state.version_refused {
-                    state.version_refused = true;
-                    state.save(&self.dir);
+                if err.is_version_refusal() {
+                    WechatState::update(&self.dir, |state| state.version_refused = true);
                 }
                 eprintln!("ragon chat: WeChat: {err}; retrying in {}s", self.backoff.as_secs());
                 let wait = self.backoff;
@@ -708,6 +742,11 @@ pub fn until_text(secs: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, (rest % 3600) / 60)
 }
 
+/// Whether the one-hour pause (`errcode -14`) is running: nothing is sent to iLink meanwhile.
+pub fn paused(dir: &Path) -> bool {
+    WechatState::load(dir).paused_until > store::now_secs()
+}
+
 /// What `ragon chat status` says of the adapter's health, from `wechat-state.json`.
 pub fn health_line(dir: &Path, lang: Lang) -> Option<String> {
     let state = WechatState::load(dir);
@@ -766,14 +805,16 @@ impl Renderer {
     /// iLink is reply-only (spec §6.2).
     async fn send(&self, chat: &str, text: &str) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
+        if paused(&self.dir) {
+            return;
+        }
         for part in crate::render::split(text, MESSAGE_LIMIT) {
             match self.api.send_text(user, &part, &context).await {
                 Ok(()) => {}
                 Err(err) => {
                     if err.is_pause() {
-                        let mut state = WechatState::load(&self.dir);
-                        state.paused_until = store::now_secs() + PAUSE_SECS;
-                        state.save(&self.dir);
+                        let until = store::now_secs() + PAUSE_SECS;
+                        WechatState::update(&self.dir, |state| state.paused_until = until);
                     }
                     eprintln!("ragon chat: WeChat: could not send ({err})");
                     return;
@@ -791,10 +832,16 @@ impl Renderer {
             return;
         }
         let (Some(user), Some(context)) = (target(chat).map(str::to_string), self.context(chat)) else { return };
-        let (api, every) = (self.api.clone(), self.typing_every);
+        let (api, every, dir) = (self.api.clone(), self.typing_every, self.dir.clone());
         let task = tokio::spawn(async move {
+            if paused(&dir) {
+                return;
+            }
             let Some(ticket) = api.typing_ticket(&user, &context).await else { return };
             loop {
+                if paused(&dir) {
+                    return;
+                }
                 api.send_typing(&user, &ticket, 1).await;
                 tokio::time::sleep(every).await;
             }
@@ -929,24 +976,48 @@ mod tests {
 
     #[test]
     fn replies_read_against_the_open_approvals() {
-        let list = [open("n1", "4821", 2), open("n2", "1357", 3)];
-        assert_eq!(read_reply("YES", &list), Reading::Forward("yes".into()));
-        assert_eq!(read_reply("是", &list), Reading::Forward("yes".into()));
-        assert_eq!(read_reply("否。", &list), Reading::Forward("no".into()));
-        assert_eq!(read_reply("yes 4821", &list), Reading::Answer { approval: "n1".into(), choice: 0 });
-        assert_eq!(read_reply("NO 4821", &list), Reading::Answer { approval: "n1".into(), choice: 1 });
-        assert_eq!(read_reply("4821", &list), Reading::Answer { approval: "n1".into(), choice: 0 });
-        // A yes cannot pick among three; a no declines (the last option).
-        assert_eq!(read_reply("yes 1357", &list), Reading::Refused);
-        assert_eq!(read_reply("no 1357", &list), Reading::Answer { approval: "n2".into(), choice: 2 });
-        assert_eq!(read_reply("1357", &list), Reading::Refused);
+        let two = [open("n1", "4821", 2)];
+        assert_eq!(read_reply("YES", &two), Reading::Forward("yes".into()));
+        assert_eq!(read_reply("是", &two), Reading::Forward("yes".into()));
+        assert_eq!(read_reply("否。", &two), Reading::Forward("no".into()));
+        assert_eq!(read_reply("yes 4821", &two), Reading::Answer { approval: "n1".into(), choice: 0 });
+        assert_eq!(read_reply("NO 4821", &two), Reading::Answer { approval: "n1".into(), choice: 1 });
+        assert_eq!(read_reply("4821", &two), Reading::Answer { approval: "n1".into(), choice: 0 });
         // A stale or wrong code answers nothing.
-        assert_eq!(read_reply("yes 9999", &list), Reading::Refused);
-        // With nothing open, a bare yes is an ordinary message and so is a number.
+        assert_eq!(read_reply("yes 9999", &two), Reading::Refused);
+        assert_eq!(read_reply("no 9999", &two), Reading::Refused);
+        // With nothing open, a bare yes is an ordinary message, and a code with it is refused.
         assert_eq!(read_reply("是", &[]), Reading::Forward("是".into()));
         assert_eq!(read_reply("yes 4821", &[]), Reading::Refused);
-        assert_eq!(read_reply("4821", &list[1..]), Reading::Forward("4821".into()));
-        assert_eq!(read_reply("2", &list), Reading::Forward("2".into()));
+        assert_eq!(read_reply("4821", &[]), Reading::Forward("4821".into()));
+        assert_eq!(read_reply("2", &two), Reading::Forward("2".into()));
+        // Three options (the newest is the one a bare answer goes to): a yes cannot pick, a no declines.
+        let three = [open("n1", "4821", 2), open("n2", "1357", 3)];
+        assert_eq!(read_reply("yes", &three), Reading::Refused);
+        assert_eq!(read_reply("是", &three), Reading::Refused);
+        assert_eq!(read_reply("no", &three), Reading::Forward("no".into()));
+        assert_eq!(read_reply("yes 1357", &three), Reading::Refused);
+        assert_eq!(read_reply("1357", &three), Reading::Refused);
+        assert_eq!(read_reply("no 1357", &three), Reading::Answer { approval: "n2".into(), choice: 2 });
+        assert_eq!(read_reply("yes 4821", &three), Reading::Answer { approval: "n1".into(), choice: 0 });
+        assert_eq!(read_reply("2", &three), Reading::Forward("2".into()), "a number is the hub's to read");
+        // A question that takes any text: the user's words go through untouched, even 是 or a code.
+        let free = [open("n3", "2468", 1)];
+        assert_eq!(read_reply("是", &free), Reading::Forward("是".into()));
+        assert_eq!(read_reply("yes", &free), Reading::Forward("yes".into()));
+        assert_eq!(read_reply("4821", &free), Reading::Forward("4821".into()));
+        assert_eq!(read_reply("no 2468", &free), Reading::Answer { approval: "n3".into(), choice: 0 });
+        assert_eq!(read_reply("yes 2468", &free), Reading::Forward("yes 2468".into()));
+        // No option at all can never be answered by a code.
+        assert_eq!(read_reply("no 1111", &[open("n4", "1111", 0)]), Reading::Refused);
+    }
+
+    #[test]
+    fn a_user_id_is_conservative() {
+        assert!(valid_user_id("o9cq8abc@im.wechat") && valid_user_id("wxid_ab-c.d=e"));
+        for bad in ["", "a b", "a&b", "a?b", "a/b", "a%20b", "a\nb", &"x".repeat(129)] {
+            assert!(!valid_user_id(bad), "{bad:?}");
+        }
     }
 
     #[test]

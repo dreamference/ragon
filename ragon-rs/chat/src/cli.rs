@@ -461,11 +461,16 @@ pub fn mode_line(gate: Option<bool>, accounts: bool) -> String {
     format!("ragon chat: {how}{why}")
 }
 
+/// Whether any messenger is set up in the chat folder (`start` refuses without one).
+fn a_messenger_is_set_up(dir: &Path) -> bool {
+    TelegramConfig::load(dir).is_some() || MatrixConfig::load(dir).is_some() || DiscordConfig::load(dir).is_some() || WechatConfig::load(dir).is_some()
+}
+
 fn start(environment: &Environment) -> i32 {
     let dir = environment.dir();
-    if TelegramConfig::load(&dir).is_none() && MatrixConfig::load(&dir).is_none() && DiscordConfig::load(&dir).is_none() {
+    if !a_messenger_is_set_up(&dir) {
         eprintln!(
-            "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private) or `ragon chat discord setup` (least private) first."
+            "No messenger is set up yet: run `ragon-admin matrix start` (private), `ragon chat telegram setup` (less private), `ragon chat discord setup` (least private) or `ragon chat wechat setup` (Tencent reads it) first."
         );
         return 1;
     }
@@ -562,7 +567,7 @@ async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
     }
     let text = std::fs::read_to_string(user_config).unwrap_or_default();
     let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
-    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, &mut TerminalIo).await {
+    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo).await {
         wechat_ilink::SetupResult::Bound(_) => {
             println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
             0
@@ -1014,6 +1019,17 @@ mod tests {
         assert!(has_extra_words(&words("wechat off --yes")));
         assert!(!has_extra_words(&words("wechat remove abc")));
         assert!(has_extra_words(&words("wechat remove abc def")));
+    }
+
+    #[test]
+    fn a_node_with_only_wechat_set_up_can_start_the_bridge() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!a_messenger_is_set_up(&dir));
+        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
+        assert!(a_messenger_is_set_up(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

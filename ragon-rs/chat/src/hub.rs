@@ -108,6 +108,12 @@ pub fn off_node(adapter: &str) -> bool {
     matches!(adapter, "telegram" | "discord" | "wechat")
 }
 
+/// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
+/// may go to this messenger. WeChat's iLink only replies to a message (spec §6.2): no push.
+pub fn pushable(adapter: &str) -> bool {
+    adapter != "wechat"
+}
+
 /// An off-node messenger's name, as its user knows it.
 fn messenger_name(adapter: &str) -> &'static str {
     match adapter {
@@ -1650,6 +1656,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.night_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -1696,6 +1703,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.automation_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -1741,6 +1749,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.sync_notices_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -2471,6 +2480,7 @@ mod tests {
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
         assert!(off_node("telegram") && off_node("discord") && off_node("wechat"));
+        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));
