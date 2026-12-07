@@ -45,6 +45,7 @@ pub mod public;
 pub mod public_cert;
 mod public_restart;
 pub mod public_wiring;
+pub mod public_names;
 pub mod prompts;
 pub mod public_limits;
 pub mod qr;
