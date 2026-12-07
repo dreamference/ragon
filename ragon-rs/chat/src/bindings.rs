@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 3] = ["telegram", "discord", "matrix"];
+pub const KINDS: [&str; 4] = ["telegram", "discord", "matrix", "kakao"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -127,6 +127,14 @@ impl Bindings {
         self.map.keys().filter_map(|k| k.strip_prefix(&prefix).map(str::to_string)).collect()
     }
 
+    /// Removes every identity of one kind.
+    pub fn remove_kind(&mut self, kind: &str) -> usize {
+        let prefix = format!("{kind}:");
+        let before = self.map.len();
+        self.map.retain(|id, _| !id.starts_with(&prefix));
+        before - self.map.len()
+    }
+
     /// How many identities are bound.
     pub fn len(&self) -> usize {
         self.map.len()
@@ -135,6 +143,15 @@ impl Bindings {
     /// Whether nothing is bound.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+}
+
+/// Drops every binding of one chat kind from `bindings.json` (an adapter turned off or moved to
+/// another bot). A binding's key is held only here, so dropping it cuts that chat off at once.
+pub fn drop_kind(dir: &Path, kind: &str) {
+    let mut bindings = Bindings::load(dir);
+    if bindings.remove_kind(kind) > 0 {
+        let _ = bindings.save(dir);
     }
 }
 

@@ -26,8 +26,8 @@
 //!   waiting is not forwarded, so a stray `yes` can never answer a request nobody has seen;
 //! - a duplicate request (Kakao retries) gets the same reply and reaches the hub once.
 //!
-//! Not here: images and files (KW8), the no-edit progress form (KW8), the `ragon chat kakao setup`
-//! and `pair` commands, and the shared relay (KW14).
+//! Not here: images and files (KW8), the no-edit progress form (KW8) and the shared relay (KW14).
+//! The `ragon chat kakao setup|pair|users|remove|off` commands are in `cli.rs` (KW7b).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -178,8 +178,8 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 
 /// Everything about the adapter that a test or `[chat]` setting may change.
 pub struct Options {
-    /// Chats pair to Ragon accounts: no Kakao key can pair yet (the `kakao` binding kind is not
-    /// built), so every key is a stranger.
+    /// Chats pair to Ragon accounts: a `/pair <code>` is redeemed at the primary (the `kakao`
+    /// binding kind) and a key is paired only while `bindings.json` holds its binding.
     pub accounts: bool,
     /// After this a waiting callback is spent on "Still working" (§5.4: 285 s).
     pub still_working_after: Duration,
@@ -193,6 +193,8 @@ pub struct Options {
     pub tick: Duration,
     /// Wrong pairing codes tolerated before `/pair` stops answering.
     pub pairing_attempts: u32,
+    /// How long a reply waits for the primary to redeem an account pairing code (the listener's deadline is 4 s).
+    pub pair_wait: Duration,
     pub callback_ok: CallbackPolicy,
     /// The client that posts callbacks; none builds [`client_builder`]'s. If that fails there is no
     /// client and no callback url is ever accepted: answers wait for Answer.
@@ -209,6 +211,7 @@ impl Options {
             duplicate_window: Duration::from_secs(10),
             tick: Duration::from_secs(1),
             pairing_attempts: 10,
+            pair_wait: Duration::from_secs(3),
             callback_ok: callback_policy(&config.callback_hosts),
             client: None,
         }
@@ -290,7 +293,7 @@ impl Kakao {
         let shared = self.shared.clone();
         Arc::new(move |body| {
             let shared = shared.clone();
-            Box::pin(async move { shared.handle(&body) })
+            Box::pin(async move { shared.handle(&body).await })
         })
     }
 
@@ -419,7 +422,16 @@ impl Shared {
     }
 
     fn is_paired(&self, user: &str) -> bool {
-        !self.options.accounts && valid_user_key(user) && KakaoConfig::load(&self.dir).is_some_and(|config| config.bot_id == self.bot_id && config.users.contains(user))
+        if !valid_user_key(user) {
+            return false;
+        }
+        let Some(config) = KakaoConfig::load(&self.dir).filter(|config| config.bot_id == self.bot_id) else { return false };
+        if self.options.accounts {
+            // With accounts only a binding the primary minted counts, never `users` of kakao.json.
+            crate::bindings::Bindings::load(&self.dir).get(ADAPTER, user).is_some()
+        } else {
+            config.users.contains(user)
+        }
     }
 
     /// Posts a callback reply; true when Kakao took it.
@@ -428,11 +440,13 @@ impl Shared {
         matches!(client.post(url).json(body).send().await, Ok(response) if response.status().is_success())
     }
 
-    /// The listener's entry. Everything here is synchronous: it cannot wait on anything slow.
-    fn handle(&self, body: &[u8]) -> Option<Vec<u8>> {
+    /// The listener's entry. Nothing here waits on the hub; the one await is the account pairing's
+    /// redeem, bounded well inside the listener's deadline.
+    async fn handle(&self, body: &[u8]) -> Option<Vec<u8>> {
         let paired = |user: &str| self.is_paired(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),
+            Gate::Pair if self.options.accounts => self.pair_account(body).await,
             Gate::Pair => self.pair(body),
             Gate::Pass => self.pass(body),
         }?;
@@ -474,7 +488,7 @@ impl Shared {
         let code = request.utterance.trim_start().strip_prefix("/pair")?;
         let mut state = self.lock();
         if !(code.is_empty() || code.starts_with(char::is_whitespace)) || self.options.accounts {
-            // Not a pairing attempt (or none is possible): a stranger like any other, once a day.
+            // Not a pairing attempt: a stranger like any other, once a day.
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
         if state.wrong_codes >= self.options.pairing_attempts {
@@ -492,6 +506,49 @@ impl Shared {
             return say(Line::Failed);
         }
         say(Line::Paired)
+    }
+
+
+    /// `/pair <code>` on a node with accounts: the code is redeemed at the primary, which binds this
+    /// `botUserKey` to the code's user; the binding (and its key) is saved in `bindings.json`. The
+    /// redeem runs as its own task, so a slow primary costs this reply (a "try again" line) but never
+    /// strands a code that was redeemed. Wrong codes count like the local ones.
+    async fn pair_account(&self, body: &[u8]) -> Option<Value> {
+        let request = Request::parse(body)?;
+        let lang = lines::pick(&request.utterance, None);
+        let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
+        let code = request.utterance.trim_start().strip_prefix("/pair")?;
+        if !(code.is_empty() || code.starts_with(char::is_whitespace)) {
+            let mut state = self.lock();
+            return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        }
+        let code = code.trim().to_ascii_uppercase();
+        {
+            let state = self.lock();
+            if state.wrong_codes >= self.options.pairing_attempts {
+                return None;
+            }
+        }
+        if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) || KakaoConfig::load(&self.dir).is_none_or(|config| config.bot_id != self.bot_id) {
+            self.lock().wrong_codes += 1;
+            return say(Line::WrongCode);
+        }
+        let (dir, user) = (self.dir.clone(), request.user.clone());
+        let task = tokio::spawn(async move {
+            let home = crate::bindings::home_of(&dir);
+            crate::bindings::pair(&dir, &home, ADAPTER, &code, &user, &chat_key(&user)).await
+        });
+        match tokio::time::timeout(self.options.pair_wait, task).await {
+            Ok(Ok(Ok(_))) => {
+                self.lock().wrong_codes = 0;
+                say(Line::Paired)
+            }
+            Ok(Ok(Err(crate::bindings::Refused::Invalid))) => {
+                self.lock().wrong_codes += 1;
+                say(Line::WrongCode)
+            }
+            _ => say(Line::Failed),
+        }
     }
 
     /// A request from a paired key.

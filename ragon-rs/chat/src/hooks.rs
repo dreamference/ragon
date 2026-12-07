@@ -90,6 +90,12 @@ impl HooksConfig {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
     }
 
+    /// The path the skill URL ends in (`/kakao/<secret>`), for `ragon chat kakao setup` to print once
+    /// on a terminal. The secret is never logged.
+    pub fn skill_path(&self) -> String {
+        format!("/kakao/{}", self.secret)
+    }
+
     /// The listener's configuration under `home`, or None unless everything is present and well
     /// formed: `hooks.json` with a port, the certificate and key files, and a path secret in a
     /// file that no other user can read. None means: open no socket.

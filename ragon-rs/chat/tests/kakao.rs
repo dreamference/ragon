@@ -28,20 +28,22 @@ use tokio_rustls::TlsConnector;
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 const BOT: &str = "bot-1";
 
-struct Scratch(PathBuf);
+/// The chat folder (`.0`) inside a fake home (`.1`), which goes with it.
+struct Scratch(PathBuf, PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch() -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&dir);
+    let home = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
+    let _ = std::fs::remove_dir_all(&home);
+    let dir = home.join(".ragon").join("chat");
     std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir)
+    Scratch(dir, home)
 }
 
 // -- the stand-in callback receiver -----------------------------------------------------------
@@ -654,13 +656,117 @@ async fn the_wrong_bot_the_wrong_secret_and_a_bad_key_get_nothing_at_all() {
     assert_eq!(w.forwarded(), None);
 }
 
+// -- pairing to an account (the `kakao` binding kind) -----------------------------------------------
+
+/// A stand-in primary: `ABC234` redeems to "ada" once; anything else is a 400. `slow` delays the answer.
+async fn stand_in_primary(w: &World, slow: Duration) -> Arc<Mutex<Vec<Value>>> {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let state = seen.clone();
+    let app = Router::new().route(
+        "/ragon/v1/bindings/redeem",
+        post(move |Json(body): Json<Value>| {
+            let state = state.clone();
+            async move {
+                tokio::time::sleep(slow).await;
+                let fresh = body["code"] == "ABC234" && state.lock().unwrap().iter().all(|b| b["code"] != "ABC234");
+                state.lock().unwrap().push(body);
+                if fresh {
+                    (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-kakao" })))
+                } else {
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = w.dir.parent().unwrap().parent().unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    ragon_chat::bindings::write_primary(&w.dir, &gate, "node-one", None).unwrap();
+    seen
+}
+
 #[tokio::test]
-async fn a_node_on_accounts_has_no_kakao_pairing_yet_so_every_key_is_a_stranger() {
+async fn a_node_on_accounts_treats_a_key_as_paired_only_through_a_binding() {
     let mut w = world_with(|options, _| options.accounts = true).await;
+    // `alice` is in kakao.json's list (a 0.9.7-style pairing): with accounts that counts for nothing.
     let answer = w.say("alice", "hi", None).await;
     assert_eq!(answer.texts(), ["This chat is not paired with a Ragon user."]);
-    assert_eq!(w.say("alice", "/pair 12345678", None).await.status, 404, "a /pair is no way round the once-a-day line");
+    assert_eq!(w.say("alice", "/pairing", None).await.status, 404, "the once-a-day line");
     assert_eq!(w.forwarded(), None);
+    // A binding makes a key paired, and only for this adapter's kind.
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("kakao", "bob", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: "kakao:bob".into() });
+    bindings.bind("telegram", "carol", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-2".into(), chat: "telegram:carol".into() });
+    bindings.save(&w.dir).unwrap();
+    w.say("bob", "from bob", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:bob".into(), text: "from bob".into() }));
+    assert_eq!(w.say("carol", "from a telegram id", None).await.texts(), ["This chat is not paired with a Ragon user."]);
+    assert_eq!(w.forwarded(), None);
+}
+
+#[tokio::test]
+async fn an_account_code_binds_the_key_through_the_primary_and_a_local_code_does_not() {
+    let mut w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::ZERO).await;
+    let local = kakao::issue_pairing_code(&w.dir).unwrap();
+    let refused = w.say("dave", &format!("/pair {local}"), None).await;
+    assert_eq!(refused.texts(), ["That pairing code is not valid."], "a 0.9.7 local code pairs nobody on a node with accounts");
+    assert!(seen.lock().unwrap().is_empty(), "a code of the wrong shape never reaches the primary");
+    assert_eq!(w.say("dave", "hello", None).await.texts(), ["This chat is not paired with a Ragon user."]);
+
+    let done = w.say("carol", "/pair abc234", None).await;
+    assert_eq!(done.texts(), ["Paired. Send a message to start."]);
+    assert_eq!(seen.lock().unwrap()[0], json!({ "code": "ABC234", "chat_kind": "kakao", "chat_identity": "carol" }));
+    let bindings = ragon_chat::bindings::Bindings::load(&w.dir);
+    let binding = bindings.get("kakao", "carol").unwrap();
+    assert_eq!((binding.username.as_str(), binding.key.as_str(), binding.chat.as_str()), ("ada", "sk-ragon-kakao", "kakao:carol"));
+    assert!(!KakaoConfig::load(&w.dir).unwrap().users.contains("carol"), "kakao.json's own list is not how an account pairing is kept");
+    w.say("carol", "now I can write", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:carol".into(), text: "now I can write".into() }));
+    // The code was used: the primary refuses it a second time, for another key.
+    assert_eq!(w.say("erin", "/pair ABC234", None).await.texts(), ["That pairing code is not valid."]);
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "erin").is_none());
+}
+
+#[tokio::test]
+async fn wrong_account_codes_are_limited_and_a_bad_key_or_bot_never_binds() {
+    let mut w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::ZERO).await;
+    for n in 0..3 {
+        let wrong = w.say("mallory", &format!("/pair ZZZ99{}", n + 2), None).await;
+        assert_eq!(wrong.texts(), ["That pairing code is not valid."]);
+    }
+    assert_eq!(w.say("mallory", "/pair ABC234", None).await.status, 404, "locked: even the right code gets nothing");
+    assert_eq!(seen.lock().unwrap().len(), 3, "the locked try never reached the primary");
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).is_empty());
+    assert_eq!(w.forwarded(), None);
+    // A key that cannot be part of a chat key never gets as far as the primary.
+    let bad = w.send(&skill(BOT, "a:b", "/pair ABC234", None)).await;
+    assert_eq!(bad.status, 404);
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn an_unreachable_or_slow_primary_binds_nothing_and_the_reply_stays_inside_the_deadline() {
+    // No primary known to this bridge at all.
+    let w = world_with(|options, _| options.accounts = true).await;
+    let none = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(none.texts(), ["Something went wrong; please try again."]);
+    assert!(ragon_chat::bindings::Bindings::load(&w.dir).is_empty());
+    // A primary slower than the reply may wait.
+    let w = world_with(|options, _| {
+        options.accounts = true;
+        options.pair_wait = Duration::from_millis(200);
+    })
+    .await;
+    stand_in_primary(&w, Duration::from_millis(1500)).await;
+    let slow = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(slow.texts(), ["Something went wrong; please try again."]);
+    assert!(slow.elapsed < Duration::from_secs(2), "answered in {:?}", slow.elapsed);
+    assert_eq!(w.say("carol", "hi", None).await.texts(), ["This chat is not paired with a Ragon user."], "not paired before the redeem finished");
 }
 
 #[tokio::test]
