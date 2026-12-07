@@ -14,6 +14,32 @@ pub use api::{Api, ApiResponse};
 pub use engine::{Control, Machine, Scheduler, Settings, TickReport};
 pub use ragon_automations;
 
+/// Whether a heartbeat run is in flight on `thread_id` (a run record `Starting`, `Running` or
+/// `NeedsApproval` for a heartbeat bound to it). While one is, only the run's own connection may
+/// answer the thread's `automation_update` calls (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+pub fn heartbeat_run_active_on_thread(codex_home: &std::path::Path, thread_id: &str) -> bool {
+    if thread_id.trim().is_empty() {
+        return false;
+    }
+    let store = ragon_automations::AutomationStore::new(codex_home);
+    let Ok(items) = store.list() else { return false };
+    items.iter().any(|item| {
+        let Some(file) = item.file.as_ref() else { return false };
+        file.kind == ragon_automations::AutomationKind::Heartbeat
+            && file.target_thread_id.as_deref() == Some(thread_id)
+            && store.list_runs(Some(&item.id), None).is_ok_and(|runs| {
+                runs.iter().any(|r| {
+                    matches!(
+                        r.state,
+                        ragon_automations::RunState::Starting
+                            | ragon_automations::RunState::Running
+                            | ragon_automations::RunState::NeedsApproval
+                    )
+                })
+            })
+    })
+}
+
 /// Pauses every active local heartbeat automation bound to `thread_id` while keeping its file on
 /// disk (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md Q9, fixing upstream's deletion on chat archive).
 pub fn pause_heartbeats_for_thread(

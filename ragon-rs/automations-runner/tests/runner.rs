@@ -1058,6 +1058,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                         "id": 910,
                         "method": "item/tool/call",
                         "params": {
+                            "threadId": "thr-x",
                             "namespace": "codex_app",
                             "tool": "automation_update",
                             "arguments": {"mode": "update", "id": "other-auto", "prompt": "hijacked"}
@@ -1068,6 +1069,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                         "id": 911,
                         "method": "item/tool/call",
                         "params": {
+                            "threadId": "thr-x",
                             "namespace": "codex_app",
                             "tool": "automation_update",
                             "arguments": {"mode": "create", "name": "spawned", "prompt": "x", "rrule": "FREQ=HOURLY"}
@@ -1078,6 +1080,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                         "id": 912,
                         "method": "item/tool/call",
                         "params": {
+                            "threadId": "thr-x",
                             "namespace": "codex_app",
                             "tool": "automation_update",
                             "arguments": {"mode": "update", "id": "daily-check", "sandbox": "danger-full-access"}
@@ -1088,6 +1091,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
                         "id": 913,
                         "method": "item/tool/call",
                         "params": {
+                            "threadId": "thr-x",
                             "namespace": "codex_app",
                             "tool": "automation_update",
                             "arguments": {"mode": "update", "id": "daily-check", "prompt": "Updated self check."}
@@ -1413,6 +1417,17 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
                         "method": "item/commandExecution/requestApproval",
                         "params": {"threadId": "thr-other", "command": "ls"}
                     }));
+                    // 924/925: broadcast requests naming no thread -> not ours, never answered
+                    let _ = to_client.send(json!({
+                        "id": 924,
+                        "method": "account/chatgptAuthTokens/refresh",
+                        "params": {"reason": "unauthorized", "previousAccountId": "acct"}
+                    }));
+                    let _ = to_client.send(json!({
+                        "id": 925,
+                        "method": "applyPatchApproval",
+                        "params": {"conversationId": "thr-x", "callId": "c1", "fileChanges": {}}
+                    }));
                     // 922: own thread asks to change cwds of the heartbeat -> refused
                     let _ = to_client.send(json!({
                         "id": 922,
@@ -1468,7 +1483,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
     // The client is dropped with `run`, which closes the channel and ends the stub.
     stub.join().unwrap();
     let replies = responses.lock().unwrap();
-    assert!(replies.iter().all(|m| m["id"] != 920 && m["id"] != 921), "foreign requests answered: {replies:?}");
+    assert!(replies.iter().all(|m| m["id"] != 920 && m["id"] != 921 && m["id"] != 924 && m["id"] != 925), "foreign requests answered: {replies:?}");
     assert_eq!(replies.iter().find(|m| m["id"] == 922).unwrap()["result"]["success"], false);
     assert_eq!(replies.iter().find(|m| m["id"] == 923).unwrap()["result"]["success"], true);
     let saved = fx.store.load("daily-check").unwrap().file.unwrap();

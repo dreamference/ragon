@@ -409,7 +409,7 @@ where
 
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let deadline = started_at + limit;
-    let end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some());
+    let end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some(), false);
 
     // Steps 7 and 8: the record, the diff stat, the findings.
     // A run changed something when the working copy or `HEAD` differs from the start.
@@ -803,6 +803,7 @@ where
         turn_id.as_deref(),
         deadline,
         effective_never,
+        true,
     );
 
     let snapshot_changed = match &before {
@@ -1231,6 +1232,7 @@ fn wait_for_turn<T: Transport>(
     turn_id: Option<&str>,
     deadline: Instant,
     sent_never: bool,
+    scoped_to_thread: bool,
 ) -> TurnEnd {
     let mut final_message = String::new();
     let mut file_changed = false;
@@ -1288,7 +1290,10 @@ fn wait_for_turn<T: Transport>(
             },
             Ok(Incoming::Request { id, method, params }) => {
                 // On a shared app-server another thread's requests are not ours to answer or deny.
-                if params.get("threadId").and_then(Value::as_str).is_some_and(|t| t != thread_id) {
+                // A heartbeat shares the server with every client, so a request that names no thread
+                // (a token refresh, a v1 approval) is a broadcast for someone else: ignore it too.
+                let named = params.get("threadId").and_then(Value::as_str);
+                if named.is_some_and(|t| t != thread_id) || (scoped_to_thread && named != Some(thread_id)) {
                     continue;
                 }
                 if method == "item/tool/call" {
