@@ -876,9 +876,16 @@ function vetAnswersOnly(object: JsonObject, prompts: PromptSource, policy: Polic
     };
     let out: JsonObject = {};
     switch (method) {
-      case "initialize":
-        out = { ...params };
+      case "initialize": {
+        // Only who the client says it is: its `capabilities` are not its to set.
+        const info: JsonObject = {};
+        const given = isObject(params.clientInfo) ? params.clientInfo : {};
+        for (const field of ["name", "title", "version"]) {
+          if (typeof given[field] === "string" || given[field] === null) info[field] = given[field];
+        }
+        out = { clientInfo: info };
         break;
+      }
       case "thread/start": {
         if (params[policy.promptField] !== profile.prompt) throw new Error(`an answers-only thread runs the ${profile.prompt} prompt`);
         const config: JsonObject = { ...profile.threadConfig };

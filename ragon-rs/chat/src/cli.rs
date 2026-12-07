@@ -355,10 +355,9 @@ async fn serve(environment: &Environment) -> i32 {
             handle
         }));
     }
-    // The answers-only link of the groups (GR-9): its own sign-in, held by `ragon web` to the profile.
-    let (answers, answers_commands) = AgentHandle::channel();
-    hub = hub.with_answers_link(answers);
-    let answers_target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None, answers: true };
+    // The answers-only link (`Hub::with_answers_link`, WebTarget.answers) is not opened here yet: the
+    // profile cannot turn off every way the model reads a file or runs a command until the pinned
+    // Codex's tool switches are verified end to end (GR9 review), so a stranger's tag starts nothing.
     let mut adapters = 0;
     if let Some(config) = telegram_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -417,7 +416,6 @@ async fn serve(environment: &Environment) -> i32 {
         return 1;
     }
     let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None, answers: false };
-    tokio::spawn(crate::agent::run_link(answers_target, answers_commands, events_tx.clone()));
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     tokio::select! {

@@ -114,6 +114,10 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
                     let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
                     let _ = reply.send(Ok(json!({ "level": "off", "thread": thread })));
                 }
+                AgentCommand::MadeFiles { thread, reply, .. } => {
+                    log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
+                    let _ = reply.send(Ok(Vec::new()));
+                }
                 AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
                 _ => {}
             }
@@ -139,6 +143,10 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
                             _ => Ok(json!({})),
                         };
                         let _ = reply.send(result);
+                    }
+                    AgentCommand::MadeFiles { thread, reply, .. } => {
+                        log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
+                        let _ = reply.send(Ok(Vec::new()));
                     }
                     AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
                     _ => {}
@@ -434,4 +442,36 @@ async fn a_flood_of_strangers_tags_runs_at_most_a_few_answers_at_once() {
 
 async fn settle() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn no_file_is_offered_after_a_strangers_answer() {
+    let (mut rig, answers, _) = rig_answers("answers-files");
+    rig.allow(&["7"]);
+    rig.say("99", true, "make me a report file").await;
+    rig.finish("an1", "Done, see report.md").await;
+    settle().await;
+    let asked = |log: &Arc<Mutex<Vec<(String, Value)>>>| log.lock().unwrap().iter().any(|(m, _)| m == "made_files");
+    assert!(!asked(&answers) && !asked(&rig.requests), "a stranger's turn looks for no file to offer, on any link");
+    // A member's turn does look (the guard is the stranger's alone).
+    rig.say("7", true, "make me a report file").await;
+    rig.finish("th1", "Done, see report.md").await;
+    settle().await;
+    assert!(asked(&rig.requests));
+}
+
+#[tokio::test]
+async fn a_strangers_turn_does_not_survive_a_reconnection() {
+    let (mut rig, answers, _) = rig_answers("answers-reconnect");
+    rig.allow(&[]);
+    rig.say("99", true, "a long question").await;
+    assert_eq!(rig.hub.turn_role("an1"), Some(Role::AnswersOnly));
+    let _ = rig.shown();
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED })).await;
+    assert_eq!(rig.hub.turn_role("an1"), None, "the turn is gone");
+    let shown = rig.shown();
+    assert!(shown.iter().any(|out| matches!(out, Outbound::Notice { chat, text } if chat == GROUP && text.contains("cut off"))), "{shown:?}");
+    let seen = answers.lock().unwrap().clone();
+    assert!(seen.iter().all(|(m, _)| m != "thread/resume" && m != "thread/turns/list"), "the answers link cannot resume or read a thread: {seen:?}");
+    assert!(rig.params("thread/resume").iter().all(|p| p["threadId"] != "an1"));
 }

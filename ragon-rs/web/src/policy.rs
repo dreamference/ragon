@@ -595,7 +595,16 @@ impl Policy {
                 };
                 let mut out = Map::new();
                 match method {
-                    "initialize" => out = params.clone(),
+                    // Only who the client says it is: its `capabilities` (experimental API, opt-outs) are not its to set.
+                    "initialize" => {
+                        let mut info = Map::new();
+                        for field in ["name", "title", "version"] {
+                            if let Some(value) = params.get("clientInfo").and_then(|info| info.get(field)).filter(|value| value.is_string() || value.is_null()) {
+                                info.insert(field.to_string(), value.clone());
+                            }
+                        }
+                        out.insert("clientInfo".to_string(), Value::Object(info));
+                    }
                     "thread/start" => {
                         if params.get(&self.prompt_field).and_then(Value::as_str) != Some(profile.prompt.as_str()) {
                             return Err(format!("an answers-only thread runs the {} prompt", profile.prompt));
@@ -1624,6 +1633,10 @@ mod tests {
     fn the_answers_only_profile_is_required_and_narrower_than_a_phone_bridge() {
         let policy = Policy::embedded();
         assert!(policy.answers_only.allowed_requests.is_subset(&policy.bridge_allowed_requests));
+        // The model's own ways to run or read: off in the thread's config, whatever the caller sends.
+        for tool in ["shell_tool", "unified_exec", "js_repl", "code_mode", "view_image", "apply_patch_freeform", "plugins", "memories", "apps"] {
+            assert_eq!(policy.answers_only.thread_config.get(&format!("features.{tool}")), Some(&Value::Bool(false)), "{tool}");
+        }
         for never in ["thread/resume", "thread/turns/list", "turn/steer", "thread/shellCommand", "command/exec", "fs/readFile"] {
             assert!(!policy.answers_only.allowed_requests.contains(never), "{never}");
         }

@@ -236,6 +236,9 @@ describe("the answers-only profile (answersOnly, GR-9)", () => {
   const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
   it("is required, and narrower than a phone bridge", () => {
     expect(() => parsePolicy({ ...file, answersOnly: undefined })).toThrow(/answersOnly/);
+    for (const tool of ["shell_tool", "unified_exec", "js_repl", "code_mode", "view_image", "apply_patch_freeform", "plugins", "memories", "apps"]) {
+      expect(POLICY.answersOnly.threadConfig[`features.${tool}`], tool).toBe(false);
+    }
     for (const never of ["thread/resume", "thread/turns/list", "turn/steer", "thread/shellCommand", "command/exec", "fs/readFile"]) {
       expect(POLICY.answersOnly.allowedRequests.has(never), never).toBe(false);
     }
