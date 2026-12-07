@@ -508,14 +508,14 @@ impl Scheduler {
 
     /// How many skipped records directly precede `record` in the automation's history.
     fn skip_streak(&self, id: &str, record: &RunRecord) -> usize {
-        if record.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX)) {
+        if record.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX) || r == NOTE_GATE_WAIT) {
             return 0;
         }
         let Ok(mut history) = self.store.list_runs(Some(id), None) else { return 0 };
         history.retain(|other| {
             other.run_id != record.run_id
                 && other.scheduled_at_ms <= record.scheduled_at_ms
-                && !other.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX))
+                && !other.skip_reason.as_deref().is_some_and(|r| r.starts_with(REASON_ALREADY_QUEUED_PREFIX) || r == NOTE_GATE_WAIT)
         });
         history.iter().rev().take_while(|other| other.state == RunState::Skipped).count()
     }
@@ -585,6 +585,11 @@ impl Scheduler {
             let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else { continue };
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
+            }
+            if pending.wait == Wait::Gate && machine.benchmark().is_none() {
+                // The gate opened: the slot wait starts now, not when the run was first queued.
+                pending.first_ms = now_ms;
+                pending.wait = Wait::Slot;
             }
             match self.decide(machine, automation, file, &pending, now_ms) {
                 Decision::Start => self.start(machine, automation, file, &pending, now_ms, report)?,

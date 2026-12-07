@@ -707,3 +707,37 @@ fn a_manual_run_ignores_the_gate_wait_note() {
     rig.tick(T0 + 10 * MIN);
     assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
 }
+
+#[test]
+fn runs_held_by_the_gate_all_run_after_it_opens_and_none_is_skipped_busy() {
+    // Two automations held for hours, cap 1: the second waits for a slot, it is not skipped.
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    for step in 0..=12 {
+        rig.tick(T0 + HOUR + 10_000 + step * 10 * MIN);
+    }
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 4 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1, "cap 1");
+    rig.machine.running = 0;
+    rig.tick(T0 + 4 * HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 2, "the second runs after the first ends");
+    assert!(rig.records().iter().chain(rig.store.list_runs(Some("second"), None).unwrap().iter()).all(|r| r.skip_reason.as_deref() != Some("node busy")));
+}
+
+#[test]
+fn a_gate_note_does_not_count_toward_the_three_skip_alert() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.tick(T0 + HOUR + 10_000);
+    rig.machine.benchmark = None;
+    rig.machine.project_missing = true;
+    for hour in 2..=3 {
+        rig.tick(T0 + hour * HOUR + 10_000);
+    }
+    let alerts = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && !r.archived && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
+    assert_eq!(alerts, 0, "the gate note plus two real skips is not three");
+}
