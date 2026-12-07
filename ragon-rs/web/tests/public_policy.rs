@@ -639,3 +639,173 @@ async fn a_work_thread_takes_full_access_and_never_ask_alike_through_both_listen
     assert_eq!(answers[0], answers[1], "the same answers, frames and refusal on both listeners");
     assert!(received.try_recv().is_err(), "the refused request reached the app-server");
 }
+
+// ---- PW10: the phone page on the internet (PW-58 to PW-60) ----
+
+fn phone_get(path: &str) -> Spec {
+    Spec::get(path)
+}
+
+#[tokio::test]
+async fn the_phone_page_is_served_on_the_public_listener_to_a_signed_in_session_only_and_as_the_internet_route() {
+    let env = env("phone", &[NAME]).await;
+    let owner = owner_cookie(&env).await;
+    let (_, device) = auth::add_device(&env.server.config.state_dir, "phone").unwrap();
+    let device = format!("{}={device}", auth::DEVICE_COOKIE);
+    // There is no `phone-internet` marker: the public listener is the one switch (PW-58), and the
+    // route is the internet's whatever the request's headers say.
+    assert!(!env.server.config.state_dir.join(ragon_web_server::phone::INTERNET_MARKER).exists());
+    for path in ["/phone", "/phone.js", "/api/phone/route"] {
+        let (status, body, _) = send(&env, Side::Public, &phone_get(path).cookie(&owner)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!body.is_empty());
+        if path == "/api/phone/route" {
+            assert_eq!(json_of(&body)["route"], "internet");
+        }
+        // Not the session: a paired device's cookie, this machine's session, or nothing is asked
+        // for the password instead (401, no page).
+        for cookie in [device.clone(), owner.clone(), String::new()] {
+            let (status, body, _) = send(&env, Side::Public, &phone_get(path).public_only(&cookie)).await;
+            assert_eq!((status, body.as_str()), (StatusCode::UNAUTHORIZED, ""), "{path} with {cookie}");
+        }
+    }
+    // The LAN page is unchanged: its own route, the device cookie still opens it.
+    let (_, body, _) = send(&env, Side::Lan, &phone_get("/api/phone/route").cookie(&owner)).await;
+    assert_eq!(json_of(&body)["route"], "lan");
+    let (status, _, _) = send(&env, Side::Lan, &Spec { cookie: Some(device.clone()), ..phone_get("/phone") }).await;
+    assert_eq!(status, StatusCode::OK);
+    // A cloud task from the public page is judged like the LAN's: no primary set, the same refusal.
+    let task = || Spec { body: Some(json!({ "prompt": "go" })), ..Spec::post("/api/phone/cloud-task") };
+    let (lan_status, lan_body, _) = send(&env, Side::Lan, &task().cookie(&owner)).await;
+    let (public_status, public_body, _) = send(&env, Side::Public, &task().cookie(&owner)).await;
+    assert_eq!((lan_status, lan_body), (public_status, public_body));
+    assert_eq!(send(&env, Side::Public, &task().public_only(&device)).await.0, StatusCode::UNAUTHORIZED);
+    // A fail-closed default: with no sign-in built, the page is not served.
+    let closed = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(NoSignIn)).unwrap();
+    let mut request = Request::builder().uri("/phone").header(header::HOST, NAME).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(ClientAddr("203.0.113.9:40000".parse().unwrap()));
+    assert_eq!(closed.oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_device_paired_from_a_public_session_works_on_the_lan_and_is_asked_the_password_on_the_public_name() {
+    let env = env("pairflow", &[NAME]).await;
+    let owner = owner_cookie(&env).await;
+    // The signed-in internet session asks for a code ...
+    let (status, page, _) = send(&env, Side::Public, &Spec { form: Some(""), ..Spec::post("/devices/pair") }.cookie(&owner)).await;
+    assert_eq!(status, StatusCode::OK);
+    let code = shown_code(&page);
+    assert_eq!(code.len(), 8);
+    // ... and the new device redeems it on the LAN, where it takes its long-lived cookie.
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/pair")
+        .header(header::HOST, LAN_HOST)
+        .header(header::ORIGIN, format!("http://{LAN_HOST}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("code={code}&name=newphone")))
+        .unwrap();
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new("192.168.1.9".parse().unwrap(), 50000)));
+    let response = lan(&env).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let device = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    assert!(device.starts_with(auth::DEVICE_COOKIE));
+    // Works on the LAN (page and route) ...
+    let on_lan = Spec { cookie: Some(device.clone()), ..phone_get("/api/phone/route") };
+    let (status, body, _) = send(&env, Side::Lan, &on_lan).await;
+    assert_eq!((status, json_of(&body)["route"].clone()), (StatusCode::OK, json!("lan")));
+    // ... and on the public name it is not a credential: the password sign-in is asked instead.
+    for path in ["/phone", "/api/phone/route", "/devices", "/ws"] {
+        let (status, body, _) = send(&env, Side::Public, &phone_get(path).public_only(&device)).await;
+        assert_eq!((status, body.as_str()), (StatusCode::UNAUTHORIZED, ""), "{path}");
+    }
+    // The code is single-use: a second redemption is refused.
+    let mut again = Request::builder()
+        .method("POST")
+        .uri("/pair")
+        .header(header::HOST, LAN_HOST)
+        .header(header::ORIGIN, format!("http://{LAN_HOST}"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("code={code}&name=other")))
+        .unwrap();
+    again.extensions_mut().insert(ConnectInfo(SocketAddr::new("192.168.1.9".parse().unwrap(), 50000)));
+    assert_eq!(lan(&env).oneshot(again).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+}
+
+/// What a stand-in app-server saw, and the approval it asks for when a thread is resumed.
+async fn recording_app_server(socket: &std::path::Path) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = ragon_web_server::app_server::TestListener::bind(socket).unwrap();
+    let (frames, received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Ok(stream) = listener.accept().await {
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                use futures::{SinkExt, StreamExt};
+                use tokio_tungstenite::tungstenite::Message;
+                let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(Message::Text(text))) = websocket.next().await {
+                    let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let resumed = value["method"] == "thread/resume";
+                    let _ = frames.send(value);
+                    if resumed {
+                        let ask = json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "command": "ls" } });
+                        let _ = websocket.send(Message::Text(ask.to_string().into())).await;
+                    }
+                }
+            });
+        }
+    });
+    received
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn the_phones_list_attach_and_approve_run_through_the_public_name_as_on_the_lan() {
+    use futures::StreamExt;
+    let env = env("phonews", &[NAME]).await;
+    let owner = owner_cookie(&env).await;
+    let mut received = recording_app_server(&env.server.config.socket).await;
+    let serve = |app: Router| async move {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+        port
+    };
+    let (lan_port, public_port) = (serve(lan(&env)).await, serve(public_app(&env)).await);
+    // The page's script uses exactly the messages sent below.
+    for needle in ["thread/list", "thread/resume", "item/commandExecution/requestApproval"] {
+        assert!(ragon_web_server::phone::PHONE_JS.contains(needle), "{needle}");
+    }
+    // A paired device's cookie opens no socket on the public name; the public session does.
+    let (_, device) = auth::add_device(&env.server.config.state_dir, "phone").unwrap();
+    assert!(tab(public_port, Side::Public, &format!("{}={device}", auth::DEVICE_COOKIE)).await.is_err());
+    let mut seen = Vec::new();
+    for (side, port, cookie) in [(Side::Lan, lan_port, owner.clone()), (Side::Public, public_port, PUBLIC_COOKIE.to_string())] {
+        let (mut sink, mut stream) = tab(port, side, &cookie).await.unwrap_or_else(|err| panic!("{side:?}: {err}"));
+        assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+        let list = json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": { "limit": 30 } } });
+        assert!(call(&mut sink, &mut stream, 2, list).await.get("error").is_none(), "{side:?}");
+        let resume = json!({ "type": "work/send", "message": { "id": 2, "method": "thread/resume", "params": { "threadId": "t1" } } });
+        assert!(call(&mut sink, &mut stream, 3, resume).await.get("error").is_none(), "{side:?}");
+        // The host's approval request reaches the page ...
+        let mut asked = false;
+        while !asked {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
+                let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                asked = value.pointer("/event/payload/id") == Some(&json!("ap-1"));
+            }
+        }
+        // ... and the person's answer reaches the host.
+        let accept = json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "accept" } } });
+        assert!(call(&mut sink, &mut stream, 4, accept).await.get("error").is_none(), "{side:?}");
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            frames.push(tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap());
+        }
+        seen.push(frames);
+    }
+    assert_eq!(seen[0], seen[1], "the same frames reach the app-server from both listeners");
+    assert_eq!(seen[1][2]["result"]["decision"], "accept");
+}

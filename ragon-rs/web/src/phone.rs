@@ -7,7 +7,9 @@
 //! Three ways reach the page, and every one needs a signed-in credential: the LAN (and this
 //! machine), the user's overlay, and the internet through the user's relay box. A request that
 //! came through a front the server does not know by name is the internet route, the strictest, so
-//! an unknown route never gets more than the internet's. The internet route is separate work
+//! an unknown route never gets more than the internet's. A request the public listener took (PUBLIC_WEB PW-58) is the internet route
+//! whatever its headers say, and that listener's own switch is the only one; its credential is the
+//! public sign-in alone, a paired device's cookie being dropped before the page sees it (PW-59). The internet route is separate work
 //! (RS16): it is refused here unless the user has switched it on (`phone-internet` in the state
 //! folder, absent by default), and even then it is refused to a request with no credential.
 //!

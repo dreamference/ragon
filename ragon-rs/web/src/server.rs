@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::Form;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -722,36 +723,39 @@ async fn bridge_js() -> Response {
 
 /// The phone page's checks, run in the handler as well as in `guard`: the credential on every
 /// route, the internet route only when switched on, a watch device never changing anything.
-fn phone_check(server: &Server, path: &str, headers: &HeaderMap, changes: bool) -> Result<crate::phone::Route, Response> {
-    let route = crate::phone::route_of(
+fn phone_check(server: &Server, path: &str, headers: &HeaderMap, changes: bool, public: bool) -> Result<crate::phone::Route, Response> {
+    // A request the public listener took (PW10, PW-58): the internet route, whatever its headers
+    // say, and the public listener's own switch (its existence, PUBLIC_WEB section 10) is the only
+    // switch: no second one (`phone-internet` is for a front the server does not know by name).
+    let route = if public { crate::phone::Route::Internet } else { crate::phone::route_of(
         crate::phone::host_of(headers),
         server.public_host(header_str(headers, header::HOST)),
         server.through_proxy(headers) && !server.public_host(header_str(headers, header::HOST)),
-    );
+    ) };
     let signed_in = server.authenticated(path, headers);
-    let internet = crate::phone::internet_on(&server.config.state_dir);
+    let internet = public || crate::phone::internet_on(&server.config.state_dir);
     crate::phone::decide(route, signed_in, server.watch_device(headers), internet, changes).map_err(|refusal| {
         secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
     })?;
     Ok(route)
 }
 
-async fn phone_page(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    match phone_check(&server, "/phone", &headers, false) {
+async fn phone_page(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap) -> Response {
+    match phone_check(&server, "/phone", &headers, false, public.is_some()) {
         Ok(_) => html(StatusCode::OK, crate::phone::PHONE_HTML),
         Err(refused) => refused,
     }
 }
 
-async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    match phone_check(&server, "/phone.js", &headers, false) {
+async fn phone_js(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap) -> Response {
+    match phone_check(&server, "/phone.js", &headers, false, public.is_some()) {
         Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
         Err(refused) => refused,
     }
 }
 
-async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    match phone_check(&server, "/api/phone/route", &headers, false) {
+async fn phone_route(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap) -> Response {
+    match phone_check(&server, "/api/phone/route", &headers, false, public.is_some()) {
         Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name() })),
         Err(refused) => refused,
     }
@@ -759,8 +763,8 @@ async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
 
 /// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
 /// made on loopback with the page's own fields only; the page's credential is not passed on.
-async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, true) {
+async fn phone_cloud_task(State(server): State<Arc<Server>>, public: Option<Extension<crate::public::FromPublic>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, true, public.is_some()) {
         return refused;
     }
     let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
