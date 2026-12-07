@@ -98,6 +98,7 @@ class PublicWebCertificate:
     def obtain(self, name: str, *, staging: bool = False) -> IssuedCertificate:
         """Gets a certificate for `name` and installs it, replacing the kept one only on success."""
         self._refuse_when_airgapped()
+        self.store.prepare(name, staging=staging)
         client = AcmeClient(
             self.directory or directory_url(staging=staging),
             self.transport,
@@ -129,10 +130,12 @@ class PublicWebCertificate:
         if window is not None and not renew_due(window, now):
             return "kept"
         try:
-            self.obtain(name, staging=staging)
+            self._refuse_when_airgapped()
         except PublicRouteError:
             return "refused"
-        except (AcmeError, OSError, ValueError) as error:
+        try:
+            self.obtain(name, staging=staging)
+        except (AcmeError, PublicRouteError, OSError, ValueError) as error:
             self._record_failure(name, window, now, str(error), staging=staging)
             return "failed"
         return "renewed"
@@ -140,13 +143,19 @@ class PublicWebCertificate:
     def _record_failure(
         self, name: str, window: CertificateWindow | None, now: int, error: str, *, staging: bool
     ) -> None:
-        record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
+        try:
+            record: dict[str, Any] = dict(self.store.state(name, staging=staging) or {})
+        except (PublicRouteError, OSError):
+            return
         record["renewal_failed"] = True
         record["last_error"] = error[:ERROR_LIMIT]
         if window is not None:
             record["not_before"], record["not_after"] = window.not_before, window.not_after
         record.setdefault("issued_at", now)
-        self.store.save_state(name, record, staging=staging)
+        try:
+            self.store.save_state(name, record, staging=staging)
+        except (PublicRouteError, OSError):
+            return  # a store that refuses writes cannot keep the record; the caller still says "failed"
 
     # -- saying what is wrong ---------------------------------------------------------------------
 

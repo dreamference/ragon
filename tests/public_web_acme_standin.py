@@ -49,6 +49,8 @@ class Knobs:
     stay_pending: bool = False
     not_before_offset_s: int = 0
     pre_valid: bool = False
+    redirect_account: bool = False
+    null_challenges: bool = False
 
 
 class StandInAuthority:
@@ -159,6 +161,8 @@ class StandInAuthority:
         self, url: str, payload: Any, who: str, headers: dict[str, str]
     ) -> tuple[int, Any, dict[str, str]]:
         if url.endswith("/newAccount"):
+            if self.knobs.redirect_account:
+                return 302, {}, {"location": "https://evil.test/acct"}
             kid = f"{BASE}/acct/1"
             self.accounts[kid] = {"x": self.jwk["x"], "y": self.jwk["y"]}
             return 201, {"status": "valid"}, {"location": kid}
@@ -208,6 +212,8 @@ class StandInAuthority:
             "identifier": {"type": "dns", "value": self.knobs.authz_name or name},
             "challenges": challenges,
         }
+        if self.knobs.null_challenges:
+            self.authz[authz_url]["challenges"] = None
         self.orders[order_url] = {
             "status": "pending",
             "identifiers": [identifier],
