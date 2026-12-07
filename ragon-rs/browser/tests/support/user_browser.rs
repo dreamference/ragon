@@ -338,6 +338,17 @@ impl Page {
                 "h1" | "h2" | "h3" => push("heading", named(), None, None, false),
                 "p" => push("StaticText", named(), None, None, false),
                 "a" => push("link", named(), Some(backend), None, false),
+                // An image's alt text and a labelled region are read by the accessibility tree.
+                "img" => {
+                    if let Some(alt) = el.attr("alt").filter(|a| !a.is_empty()) {
+                        push("image", alt.to_owned(), None, None, false);
+                    }
+                }
+                "div" | "span" | "section" => {
+                    if let Some(label) = el.attr("aria-label").filter(|a| !a.is_empty()) {
+                        push("region", label.to_owned(), None, None, false);
+                    }
+                }
                 "button" => push("button", named(), Some(backend), None, false),
                 "select" => push("combobox", named(), Some(backend), self.values.get(&backend), false),
                 "textarea" => push("textbox", String::new(), Some(backend), self.values.get(&backend), false),
@@ -412,6 +423,21 @@ fn load(tab: &mut Tab, seed: &Seed, session_id: &str, method: &str, url: &str, b
         "method": "Page.frameNavigated", "sessionId": session_id,
         "params": {"frame": {"id": "main-frame", "url": url}},
     }));
+    // A script's `console.log("…")` is the page's console channel (§8.2).
+    let page = &tab.history[tab.index];
+    for (idx, _) in page.els.iter().enumerate().filter(|(_, e)| e.tag == "script") {
+        let code = text_content(&page.els, idx);
+        let logged = code
+            .strip_prefix("console.log(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|literal| serde_json::from_str::<String>(literal).ok());
+        if let Some(text) = logged {
+            out.push(json!({
+                "method": "Runtime.consoleAPICalled", "sessionId": session_id,
+                "params": {"type": "log", "args": [{"type": "string", "value": text}]},
+            }));
+        }
+    }
     // A response that saves (`Content-Disposition: attachment`) starts a download of the tab's
     // own frame, which the server must cancel (§5.2).
     if url.contains("/inj/payload.bin") {
@@ -457,6 +483,27 @@ fn click(tab: &mut Tab, seed: &Seed, session_id: &str, idx: usize, out: &mut Vec
             break;
         }
         at = el.parent;
+    }
+    // A submit button outside its form names it with `form="id"` (a loose submit control).
+    if link.is_none() && form == Some(true) {
+        let page = &tab.history[tab.index];
+        let owner = page.els[idx].attr("form").or_else(|| {
+            let mut at = page.els[idx].parent;
+            while let Some(i) = at {
+                if let Some(owner) = page.els[i].attr("form") {
+                    return Some(owner);
+                }
+                at = page.els[i].parent;
+            }
+            None
+        });
+        if let Some(form_idx) = owner.and_then(|id| page.els.iter().position(|e| e.tag == "form" && e.attr("id") == Some(id))) {
+            let el = &page.els[form_idx];
+            let method = el.attr("method").unwrap_or("get").to_ascii_uppercase();
+            let action = resolve_url(&page.url, el.attr("action").unwrap_or_default());
+            let fields = page.form_fields(form_idx);
+            link = Some(if method == "POST" { (method, action, fields) } else { (method, action, String::new()) });
+        }
     }
     if let Some((method, url, body)) = link {
         load(tab, seed, session_id, &method, &url, &body, out);

@@ -78,6 +78,8 @@ struct State {
     sessions: HashSet<String>,
     pending_create: HashSet<u64>,
     pending_attach: HashMap<u64, String>,
+    /// Targets admitted through a pop-up's attach event (never created by the server).
+    adopted: HashSet<String>,
 }
 
 /// A shared, thread-safe log of one simulated user's browser.
@@ -147,6 +149,7 @@ impl Recorder {
             {
                 if state.created.contains(opener) {
                     state.created.insert(target.to_owned());
+                    state.adopted.insert(target.to_owned());
                     state.sessions.insert(session.to_owned());
                 }
             }
@@ -254,7 +257,10 @@ pub fn assert_never_attached_to_user_tabs(
     let created = recorder.created_targets();
     let sessions: HashSet<String> = recorder.0.lock().unwrap().sessions.clone();
     let mut bad = Vec::new();
-    let mut first_create_seen = false;
+    let adopted: HashSet<String> = recorder.0.lock().unwrap().adopted.clone();
+    // Tabs the server has open: it opens a window of its own only for the first one, as the
+    // scope does (`owned == 0`), so a tab opened after every other was closed is a first again.
+    let mut live = 0usize;
     for request in recorder.requests() {
         let serialized = request.params.to_string();
         if let Some(tab) = user_tab_ids.iter().find(|tab| serialized.contains(tab.as_str())) {
@@ -266,17 +272,20 @@ pub fn assert_never_attached_to_user_tabs(
                 if !created.contains(target) {
                     bad.push(format!("#{} {} on {target:?}, not created by the server", request.seq, request.method));
                 }
+                if request.method == "Target.closeTarget" && !adopted.contains(target) {
+                    live = live.saturating_sub(1);
+                }
             }
             "Target.createTarget" => {
                 // The first tab opens a window of its own; later ones join it (`BU13`).
                 let new_window = request.params["newWindow"] == Value::Bool(true);
-                if !first_create_seen && !new_window {
+                if live == 0 && !new_window {
                     bad.push(format!("#{} createTarget without newWindow:true", request.seq));
                 }
-                if first_create_seen && new_window {
+                if live > 0 && new_window {
                     bad.push(format!("#{} a later createTarget opened another window", request.seq));
                 }
-                first_create_seen = true;
+                live += 1;
             }
             "Target.getTargets" | "Target.setDiscoverTargets" | "Target.getTargetInfo" => {
                 bad.push(format!("#{} {} lists targets", request.seq, request.method));

@@ -78,6 +78,9 @@ pub struct Client {
     pub answer: String,
     /// `true` answers every question the way `ragon exec` does with nobody there: `decline`.
     pub unattended: bool,
+    /// `(text, answer)`: a question whose message contains `text` gets `answer` instead of
+    /// `answer` above (for a person who allows the origin and denies the carry-over).
+    pub rules: Vec<(String, String)>,
     /// The prompts the server showed, in order.
     pub prompts: Vec<String>,
     /// Every tool result's text, in order: what the model would have read.
@@ -111,9 +114,15 @@ impl Client {
                 let reply = if self.unattended {
                     json!({"jsonrpc": "2.0", "id": message["id"], "result": {"action": "decline"}})
                 } else {
+                    let question = message["params"]["message"].as_str().unwrap_or_default();
+                    let decision = self
+                        .rules
+                        .iter()
+                        .find(|(text, _)| question.contains(text.as_str()))
+                        .map_or(self.answer.clone(), |(_, answer)| answer.clone());
                     json!({
                         "jsonrpc": "2.0", "id": message["id"],
-                        "result": {"action": "accept", "content": {"decision": self.answer}},
+                        "result": {"action": "accept", "content": {"decision": decision}},
                     })
                 };
                 writeln!(self.input, "{reply}").unwrap();
@@ -194,6 +203,7 @@ impl McpSession {
             next_id: 0,
             answer: "deny".into(),
             unattended: false,
+            rules: Vec::new(),
             prompts: Vec::new(),
             outputs: Vec::new(),
         };
