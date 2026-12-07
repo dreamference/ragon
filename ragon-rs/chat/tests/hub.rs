@@ -890,6 +890,100 @@ async fn a_file_the_agent_made_and_named_is_offered_and_sent_only_when_asked() {
     assert!(rig.log.responses.lock().unwrap().is_empty(), "the agent is not answered for the bridge's own question");
 }
 
+/// Desk work from the phone (DESK_WORK DK-7, row DW6): `/desk` starts a thread with the desk prompt
+/// and no folder (the phone names none), the task goes in as a turn, the file the answer names is
+/// offered, and it is sent only when the user presses "Send it".
+#[tokio::test]
+async fn a_desk_task_round_trips_its_request_and_the_file_it_made() {
+    let mut rig = rig("desk-round", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "/desk make a one-page summary of notes.docx")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("thread/start"), vec![json!({ "prompt": "desk-work" })], "no cwd, no sandbox: the primary decides where it works");
+    let turns = rig.log.params("turn/start");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["threadId"], "th1");
+    assert_eq!(turns[0]["input"][0]["text"], "make a one-page summary of notes.docx");
+    let items = json!([{ "type": "agentMessage", "id": "m", "text": "The summary is in report.md.", "phase": "final_answer" }]);
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": items } }))).unwrap();
+    let offer = loop {
+        if let Outbound::Approval { id, text, .. } = next_settled(&mut rig.telegram).await {
+            break (id, text);
+        }
+    };
+    assert_eq!(offer.1, "Ragon made report.md (2 KB). Send it here?");
+    assert!(rig.log.params("madeFile").is_empty(), "nothing is sent before the press");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: offer.0, choice: 0 }).unwrap();
+    let mut sent = None;
+    for _ in 0..4 {
+        if let Outbound::File { name, bytes, .. } = next_settled(&mut rig.telegram).await {
+            sent = Some((name, bytes));
+            break;
+        }
+    }
+    assert_eq!(sent, Some(("report.md".to_string(), b"BYTES:report.md".to_vec())));
+}
+
+/// A declined offer, and one nobody answers, send nothing.
+#[tokio::test]
+async fn a_desk_file_is_not_sent_when_declined_or_unanswered() {
+    for (tag, decline) in [("desk-no", true), ("desk-silent", false)] {
+        let mut rig = rig(tag, default_script(), false, |config| config.approval_timeout = Duration::from_millis(300));
+        rig.inbound.send(text(CHAT, "/desk summarise notes.docx")).unwrap();
+        settle().await;
+        let items = json!([{ "type": "agentMessage", "id": "m", "text": "Done: report.md.", "phase": "final_answer" }]);
+        rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": items } }))).unwrap();
+        let id = loop {
+            if let Outbound::Approval { id, .. } = next_settled(&mut rig.telegram).await {
+                break id;
+            }
+        };
+        if decline {
+            rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 1 }).unwrap();
+        } else {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            rig.inbound.send(text(CHAT, "yes")).unwrap();
+        }
+        settle().await;
+        while let Ok(out) = rig.telegram.try_recv() {
+            assert!(!matches!(out, Outbound::File { .. }), "{tag}: {out:?}");
+        }
+        assert!(rig.log.params("madeFile").is_empty(), "{tag}");
+    }
+}
+
+/// With no usable desk folder `ragon web` refuses the start, and the phone reads that sentence:
+/// no turn, and no other thread (no Ask scratch folder) takes the task instead.
+#[tokio::test]
+async fn a_desk_task_with_no_folder_is_refused_and_falls_back_to_nothing() {
+    let script: Script = Arc::new(|method, params| match method {
+        "thread/start" if params["prompt"] == "desk-work" => Err("No desk folder is chosen on the primary.".to_string()),
+        "thread/start" => Ok(json!({ "thread": { "id": "other" } })),
+        _ => Ok(json!({})),
+    });
+    let mut rig = rig("desk-nofolder", script, false, |_| {});
+    rig.inbound.send(text(CHAT, "/desk summarise notes.docx")).unwrap();
+    let notice = notice_containing(&mut rig.telegram, "Desk work did not start").await;
+    assert!(notice.contains("No desk folder is chosen"), "{notice}");
+    settle().await;
+    assert_eq!(rig.log.params("thread/start"), vec![json!({ "prompt": "desk-work" })]);
+    assert!(rig.log.params("turn/start").is_empty());
+}
+
+/// At `/airgapped on` nothing starts (the result could not be sent back), and a bare `/desk` only
+/// says what to type.
+#[tokio::test]
+async fn a_desk_task_is_not_started_at_air_gap_on_or_without_a_task() {
+    let mut rig = rig("desk-airgap", default_script(), true, |_| {});
+    rig.inbound.send(text("matrix:!r:x", "/desk summarise notes.docx")).unwrap();
+    let notice = notice_containing(&mut rig.matrix, "air gap is on").await;
+    assert!(notice.contains("desk work"), "{notice}");
+    let mut rig2 = rig_with("desk-empty", default_script(), Box::new(|| false), |_| {});
+    rig2.inbound.send(text(CHAT, "/desk")).unwrap();
+    notice_containing(&mut rig2.telegram, "Say the task").await;
+    settle().await;
+    assert!(rig.log.params("thread/start").is_empty() && rig2.log.params("thread/start").is_empty());
+}
+
 #[tokio::test]
 async fn no_file_is_offered_at_air_gap_on() {
     let mut rig = rig("files-airgap", default_script(), true, |_| {});

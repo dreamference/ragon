@@ -790,6 +790,7 @@ impl Daemon {
                 }
             }
             Action::StartThread => self.request("thread/start", json!({ "prompt": "chat" }), Pending::OpenThread).await,
+            Action::StartDeskThread => self.request("thread/start", json!({ "prompt": "desk-work" }), Pending::OpenThread).await,
             Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
