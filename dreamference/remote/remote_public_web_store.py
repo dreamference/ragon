@@ -30,6 +30,7 @@ SERVING: Final[str] = "serving.pem"
 STATE: Final[str] = "state.json"
 ACCOUNT: Final[str] = "account.key"
 CHALLENGES: Final[str] = "acme-challenge"
+NAMES: Final[str] = "names.json"
 PARENT: Final[str] = ".."
 MAX_NAME: Final[int] = 253
 MAX_LABEL: Final[int] = 63
@@ -188,6 +189,42 @@ class PublicWebStore:
         self._write(
             self.folder(name, staging=staging) / STATE,
             (json.dumps(kept, indent=2, sort_keys=True) + "\n").encode(),
+        )
+
+    # -- served names -----------------------------------------------------------------------------
+
+    def names(self) -> dict[str, str | None]:
+        """The served names `{"project": ..., "own": ...}`; both None when none is recorded.
+
+        An unreadable or odd record reads as no names: nothing is then served for them.
+        """
+        empty: dict[str, str | None] = {"project": None, "own": None}
+        raw = self._read(self.root / NAMES)
+        if raw is None:
+            return empty
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return empty
+        if not isinstance(value, dict):
+            return empty
+        return {
+            kind: value[kind]
+            if isinstance(value.get(kind), str) and valid_name(value[kind])
+            else None
+            for kind in empty
+        }
+
+    def save_names(self, project: str | None, own: str | None) -> None:
+        """Records which names are served; refuses an invalid name."""
+        for name in (project, own):
+            if name is not None and not valid_name(name):
+                raise PublicRouteError(f"not a usable public name: {name!r}")
+        self._write(
+            self.root / NAMES,
+            (
+                json.dumps({"project": project, "own": own}, indent=2, sort_keys=True) + "\n"
+            ).encode(),
         )
 
     # -- challenges -------------------------------------------------------------------------------
