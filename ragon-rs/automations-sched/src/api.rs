@@ -600,7 +600,8 @@ impl Api {
             return refused;
         }
         let mut create = create;
-        let id = format!("placed-{from}-{origin_id}");
+        // The origin's length comes first, so no two (origin, id) pairs share a name.
+        let id = format!("placed-{}-{from}-{origin_id}", from.len());
         create.id = Some(id.clone());
         create.status = AutomationStatus::Paused;
         let file = match AutomationFile::new(create, now_ms) {
@@ -609,7 +610,7 @@ impl Api {
         };
         let mut copy = sidecar;
         copy.node = Some(self.machine.clone());
-        copy.placed_from = Some(from);
+        copy.placed_from = Some(from.clone());
         if let Err(err) = copy.validate() {
             return from_store(&err);
         }
@@ -617,7 +618,9 @@ impl Api {
             return error(409, "that run was already handed to this node");
         }
         match self.store.load(&id) {
-            Ok(existing) if existing.sidecar.placed_from.is_none() => return error(409, "a different automation has that id here"),
+            Ok(existing) if existing.sidecar.placed_from.as_deref() != Some(from.as_str()) => {
+                return error(409, "a different automation has that id here");
+            }
             Ok(_) => {
                 let patch = AutomationPatch {
                     name: Some(file.name.clone()),

@@ -238,7 +238,7 @@ fn two_nodes_the_owner_is_offline_and_the_run_lands_on_the_other_node_with_its_r
     let (status, body) = post(&api_b, "/api/automations/placed", &placed_body("run-from-a-1", "box-a", Some("node")));
     assert_eq!(status, 202, "{body}");
     let id = body["automation"].as_str().unwrap().to_string();
-    assert_eq!(id, "placed-box-a-watch");
+    assert_eq!(id, "placed-5-box-a-watch");
 
     // B's scheduler takes the run up and starts it; B's own scheduler needs no client or owner.
     let tick = scheduler_b.tick(&mut machine_b, &control_b, T0 + MIN).unwrap();
@@ -294,12 +294,12 @@ fn a_node_that_was_not_set_up_for_placement_refuses_every_placed_run() {
 fn a_placed_run_cannot_overwrite_an_automation_of_this_node() {
     let dir = TempDir::new().unwrap();
     let store = AutomationStore::new(dir.path());
-    let own = AutomationFile::new(definition("placed-box-a-watch"), T0).unwrap();
+    let own = AutomationFile::new(definition("placed-5-box-a-watch"), T0).unwrap();
     store.create(&own, Some(&sidecar(Some(Placement::Computer), "box-b"))).unwrap();
     let control = Arc::new(Control::default());
     let api = api_for(&store, "box-b", &control);
     assert_eq!(post(&api, "/api/automations/placed", &placed_body("r1", "box-a", Some("node"))).0, 409);
-    assert_eq!(store.load("placed-box-a-watch").unwrap().sidecar.placement, Some(Placement::Computer));
+    assert_eq!(store.load("placed-5-box-a-watch").unwrap().sidecar.placement, Some(Placement::Computer));
 }
 
 // -- the creation question --------------------------------------------------------------------
@@ -345,4 +345,47 @@ fn the_answer_cannot_be_changed_afterwards_and_placed_from_cannot_be_forged() {
     let mut forged = serde_json::to_value(definition("two")).unwrap();
     forged["sidecar"] = json!({ "placement": "node", "placed_from": "box-z" });
     assert_eq!(post(&api, "/api/automations", forged.to_string().as_bytes()).0, 400);
+}
+
+#[test]
+fn two_origins_whose_names_run_together_never_share_a_copy() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let api = api_for(&store, "box-b", &control);
+    let body = |from: &str, id: &str, prompt: &str, run: &str| {
+        let mut value = serde_json::to_value(definition(id)).unwrap();
+        value["prompt"] = json!(prompt);
+        value["sidecar"] = json!({ "placement": "node", "node": from });
+        value["run_id"] = json!(run);
+        value["from"] = json!(from);
+        serde_json::to_vec(&value).unwrap()
+    };
+    // ("a-b", "c") and ("a", "b-c") would both have been `placed-a-b-c`.
+    assert_eq!(post(&api, "/api/automations/placed", &body("a-b", "c", "first", "r1")).0, 202);
+    assert_eq!(post(&api, "/api/automations/placed", &body("a", "b-c", "second", "r2")).0, 202);
+    let mut prompts: Vec<String> = store.list().unwrap().into_iter().map(|a| a.file.unwrap().prompt).collect();
+    prompts.sort();
+    assert_eq!(prompts, ["first", "second"], "each origin has its own copy");
+    // The same origin again refreshes only its own copy (the first run was taken up meanwhile).
+    control.take_requested();
+    assert_eq!(post(&api, "/api/automations/placed", &body("a-b", "c", "first-v2", "r3")).0, 202);
+    let mut prompts: Vec<String> = store.list().unwrap().into_iter().map(|a| a.file.unwrap().prompt).collect();
+    prompts.sort();
+    assert_eq!(prompts, ["first-v2", "second"]);
+}
+
+#[test]
+fn a_copy_of_one_origin_is_not_overwritten_by_another_origin() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let api = api_for(&store, "box-b", &Arc::new(Control::default()));
+    assert_eq!(post(&api, "/api/automations/placed", &placed_body("r1", "box-a", Some("node"))).0, 202);
+    // Plant the name another origin maps to, as a copy of box-a, and ask as box-c: refused, unchanged.
+    let copy = store.load("placed-5-box-a-watch").unwrap();
+    let mut forged = copy.file.clone().unwrap();
+    forged.id = "placed-5-box-c-watch".to_string();
+    store.create(&forged, Some(&copy.sidecar)).unwrap();
+    assert_eq!(post(&api, "/api/automations/placed", &placed_body("r2", "box-c", Some("node"))).0, 409);
+    assert_eq!(store.load("placed-5-box-c-watch").unwrap().sidecar.placed_from.as_deref(), Some("box-a"));
 }
