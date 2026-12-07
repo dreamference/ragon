@@ -25,6 +25,8 @@ pub mod read_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod scope;
 pub mod snapshot;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod summary;
 pub mod tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod triggers;
