@@ -15,9 +15,22 @@
     const s = getComputedStyle(el);
     return s.visibility !== "hidden" && s.display !== "none";
   };
+  const kind0 = (el) => (el.tagName === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : el.tagName.toLowerCase());
+  // A value is read only from a button-like input (its value is its label); never from a field
+  // a person types into, whatever it holds (autofill can put a card number in a text input).
   const nameOf = (el) =>
     (el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") ||
-      el.innerText || el.value || "").toString().trim().replace(/\s+/g, " ").slice(0, 200);
+      (el.tagName === "INPUT" ? (["submit", "button", "reset"].includes(kind0(el)) ? el.value : "") : el.innerText) ||
+      "").toString().trim().replace(/\s+/g, " ").slice(0, 200);
+  // Secret fields (spec D5): passwords, one-time codes, card number, expiry and CVC. Described,
+  // never read, never typed into. Judged by type, autocomplete token, and name, id or label words.
+  const SECRET_TOKEN = /(^|\s)(cc-[a-z-]+|one-time-code|current-password|new-password)(\s|$)/i;
+  const SECRET_WORDS = /card|cvc|cvv|csc|security[-_ ]?code|otp|one[-_ ]?time|passcode|passwd|password|pin\b|expir/i;
+  const secret = (el) => {
+    if (kind0(el) === "password") return true;
+    if (SECRET_TOKEN.test(el.getAttribute("autocomplete") || "")) return true;
+    return ["name", "id", "aria-label", "placeholder"].some((a) => SECRET_WORDS.test(el.getAttribute(a) || ""));
+  };
   const kind = (el) => (el.tagName === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : el.tagName.toLowerCase());
 
   function snapshot() {
@@ -30,8 +43,9 @@
       const ref = "e" + (++n);
       refs.set(ref, new WeakRef(el));
       const k = kind(el);
-      // a password field is described, never read
-      elements.push({ ref, kind: k, name: k === "password" ? "" : nameOf(el) });
+      // a secret field is described, never read
+      const hidden = secret(el);
+      elements.push({ ref, kind: k, name: hidden ? "" : nameOf(el), ...(hidden ? { secret: true } : {}) });
     }
     const text = (document.body?.innerText ?? "").slice(0, MAX_TEXT);
     return { url: location.href, title: document.title, text, elements };
@@ -53,7 +67,8 @@
   function type(ref, text) {
     const el = target(ref);
     const k = kind(el);
-    if (k === "password" || k === "file" || k === "hidden") throw new Error(`${k} fields are not typed into`);
+    if (secret(el)) throw new Error("secret fields are not typed into");
+    if (k === "file" || k === "hidden") throw new Error(`${k} fields are not typed into`);
     if (!(el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable)) throw new Error("not a text field");
     if (el.isContentEditable) el.textContent = text; else el.value = text;
     el.dispatchEvent(new Event("input", { bubbles: true }));

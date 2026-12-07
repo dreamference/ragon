@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "browser-extension" / "firefox"
-ALLOWED_PERMISSIONS = {"tabs", "scripting", "storage"}
+ALLOWED_PERMISSIONS = {"scripting"}
 ALLOWED_HOSTS = {"http://*/*", "https://*/*"}
 PACKAGED = ("manifest.json", "src", "popup", "icons")
 FORBIDDEN_MANIFEST_KEYS = (

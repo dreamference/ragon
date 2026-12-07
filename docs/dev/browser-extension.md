@@ -31,11 +31,15 @@ into the browser tools yet (see "Not in this row").
    that thread; another thread's tab, or the user's own tab, is refused before any API call.
 2. The page script is injected on demand into agent tabs only (no `content_scripts` in the
    manifest) and answers messages from its own extension only.
-3. It never reads password fields, never types into them, and never clicks a file input.
+3. It never reads or types into secret fields (password, one-time code, card number, expiry and
+   CVC, judged by type, `autocomplete` token and name, id or label words), never reads the value
+   of any text field, and never clicks a file input.
 4. A pop-up from an agent tab is adopted once per command, the rest are closed; an agent tab that
    reaches an internal page (redirect) is blanked and reported.
 5. Losing the link, a protocol breach or a bad frame closes the link and every agent window.
-6. Permissions: `tabs`, `scripting`, `storage` and http/https hosts; no cookies, history,
+6. Permissions: `scripting` and http/https hosts (the host access also lets it read the address
+   and title of its own tabs; an internal page shows no address and fails closed); no tabs,
+   storage, cookies, history,
    downloads, web requests or native messaging. `scripts/build_firefox_extension.py` fails the
    build if the manifest or the code widens this (tests/test_firefox_extension.py).
 7. Approvals, the policy file and `sites.toml` stay in the server; the extension never decides.
@@ -44,8 +48,8 @@ into the browser tools yet (see "Not in this row").
 
 - `file:` is refused (the spec allows it on the attach route); the extension holds no file access.
 - No persistent pairing: a browser restart needs a new code.
-- `storage` is declared but unused; it is reserved, and can be dropped at the next version if the
-  store review asks.
+- No `storage` and no `tabs` permission: neither is needed (review finding 2 and 3). A tab on an
+  internal page has no readable address, so the extension refuses to script it.
 
 ## Build and test
 

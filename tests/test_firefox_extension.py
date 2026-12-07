@@ -29,7 +29,7 @@ def test_the_tree_passes_its_own_lint():
 
 def test_the_manifest_asks_for_no_more_than_it_justifies():
     m = json.loads((EXT / "manifest.json").read_text())
-    assert set(m["permissions"]) == {"tabs", "scripting", "storage"}
+    assert set(m["permissions"]) == {"scripting"}
     assert "content_scripts" not in m  # the page script is injected on demand, agent tabs only
 
 
@@ -37,6 +37,8 @@ def test_the_manifest_asks_for_no_more_than_it_justifies():
     "edit, expect",
     [
         (lambda m: m["permissions"].append("cookies"), "permissions"),
+        (lambda m: m["permissions"].append("tabs"), "permissions"),
+        (lambda m: m["permissions"].append("storage"), "permissions"),
         (lambda m: m["permissions"].append("nativeMessaging"), "permissions"),
         (lambda m: m["host_permissions"].append("file:///*"), "host_permissions"),
         (lambda m: m.update(content_scripts=[{"matches": ["<all_urls>"], "js": ["src/content.js"]}]), "content_scripts"),
@@ -97,9 +99,11 @@ def test_the_listing_names_every_permission_and_no_data_collection():
 
 
 def test_the_extension_node_tests_pass():
-    node = shutil.which("node") or str(Path.home() / ".nvm/versions/node/v24.19.0/bin/node")
-    if not Path(node).exists():
+    found = shutil.which("node") or str(Path.home() / ".nvm/versions/node/v24.19.0/bin/node")
+    if not Path(found).exists():
         pytest.skip("no node")
+    # the real file, so a ~/.local/bin link is not taken for the installed ragon binaries
+    node = str(Path(found).resolve())
     tests = sorted(str(p) for p in (EXT / "test").glob("*.test.mjs"))
     r = subprocess.run([node, "--test", *tests], capture_output=True, text=True, timeout=120, cwd=EXT)
     assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
