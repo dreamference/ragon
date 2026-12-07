@@ -139,6 +139,11 @@ class PublicWebStore:
         self._check(path, directory=False)
         return path.read_bytes()
 
+    def prepare(self, name: str, *, staging: bool) -> None:
+        """Makes (or checks) every folder a certificate needs, before the authority is asked."""
+        self._private_dir(self.folder(name, staging=staging))
+        self._private_dir(self.challenge_folder())
+
     # -- account key ------------------------------------------------------------------------------
 
     def account_key(self, *, staging: bool) -> bytes | None:

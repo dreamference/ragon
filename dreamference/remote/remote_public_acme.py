@@ -174,8 +174,10 @@ class AcmeClient:
             headers["Accept"] = accept
         for attempt in (0, 1):
             reply = self._call("POST", url, self._sign(url, payload, self._fresh_nonce()), headers)
-            if reply.status < HTTP_BAD:
+            if reply.status in {HTTP_OK, HTTP_CREATED}:
                 return reply
+            if reply.status < HTTP_BAD:
+                raise AcmeError(f"the authority answered {reply.status}, which is not accepted")
             problem = self._problem(reply)
             if attempt == 0 and problem.get("type") == BAD_NONCE:
                 continue
@@ -218,7 +220,10 @@ class AcmeClient:
             raise AcmeError("the authorisation is for another name")
         if authorisation.get("status") == VALID:
             return {"valid": True}
-        for challenge in authorisation.get("challenges", []):
+        challenges = authorisation.get("challenges")
+        if not isinstance(challenges, list):
+            raise AcmeError("the authorisation lists no challenges")
+        for challenge in challenges:
             if isinstance(challenge, dict) and challenge.get("type") == HTTP_01:
                 token = challenge.get("token")
                 if not isinstance(token, str) or not TOKEN.fullmatch(token):
