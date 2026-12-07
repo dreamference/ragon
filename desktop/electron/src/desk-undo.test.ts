@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { listSnapshots, undo, undoArguments, vetFolder } from "./desk-undo";
+import { isWorkingFolder, listSnapshots, resolveFolder, undo, undoArguments, vetFolder } from "./desk-undo";
 
 const HOME = path.join(os.tmpdir(), "a-user-home");
 const folders: string[] = [];
@@ -49,59 +50,122 @@ describe("the arguments", () => {
   });
 });
 
+/** A store the way `ragon desk undo` keeps it, for the real path of `work`: listing starts nothing without one. */
+function seed(codexHome: string, work: string): void {
+  const store = path.join(codexHome, "desk", "undo", createHash("sha256").update(fs.realpathSync(work)).digest("hex"));
+  fs.mkdirSync(store, { recursive: true });
+  fs.writeFileSync(path.join(store, "snapshots.json"), "[]");
+}
+const envOf = (fake: { dir: string }) => ({ ...process.env, CODEX_HOME: path.join(fake.dir, "ch") });
+
 describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
   it("lists the snapshots in the folder, with CODEX_HOME passed on", async () => {
     const fake = fakeRagon("", 0, "", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5}]');
     const work = path.join(fake.dir, "Work");
     fs.mkdirSync(work);
-    const records = await listSnapshots(fake.ragon, work, HOME, { ...process.env, CODEX_HOME: "/tmp/ragon-home" });
+    seed(path.join(fake.dir, "ch"), work);
+    const records = await listSnapshots(fake.ragon, work, HOME, envOf(fake));
     expect(records).toEqual([{ id: 1, kind: "before_change", task_id: "t", created_at: 5 }]);
     const lines = fs.readFileSync(fake.log, "utf8").trim().split("\n");
-    expect(lines.slice(0, 6)).toEqual(["desk", "undo", "-C", work, "--list", "--json"]);
-    expect(lines).toContain("HOME=/tmp/ragon-home");
+    expect(lines.slice(0, 6)).toEqual(["desk", "undo", "-C", fs.realpathSync(work), "--list", "--json"]);
+    expect(lines).toContain(`HOME=${path.join(fake.dir, "ch")}`);
   });
   it("gives no snapshots when the folder has none", async () => {
     const fake = fakeRagon("", 0, "", "No snapshots recorded for this folder.\n");
     fs.mkdirSync(path.join(fake.dir, "Work"));
-    expect(await listSnapshots(fake.ragon, path.join(fake.dir, "Work"), HOME)).toEqual([]);
+    seed(path.join(fake.dir, "ch"), path.join(fake.dir, "Work"));
+    expect(await listSnapshots(fake.ragon, path.join(fake.dir, "Work"), HOME, envOf(fake))).toEqual([]);
   });
-  it("undoes the whole task with --task", async () => {
-    const fake = fakeRagon('{"restored":{"id":1},"saved_present":{"id":4},"preserved_oversized":[]}');
+  it("starts nothing for a folder with no store, so listing never makes folders on disk", async () => {
+    const fake = fakeRagon("", 0, "", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5}]');
     const work = path.join(fake.dir, "Work");
     fs.mkdirSync(work);
-    expect(await undo(fake.ragon, { dir: work, action: "task" }, HOME)).toEqual({ restored: 1, savedPresent: 4 });
+    expect(await listSnapshots(fake.ragon, work, HOME, envOf(fake))).toEqual([]);
+    expect(fs.existsSync(fake.log)).toBe(false);
+    expect(fs.existsSync(path.join(fake.dir, "ch"))).toBe(false);
+  });
+  it("undoes the whole task with --task", async () => {
+    const fake = fakeRagon('{"restored":{"id":1},"saved_present":{"id":4},"preserved_oversized":[]}', 0, "", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5}]');
+    const work = path.join(fake.dir, "Work");
+    fs.mkdirSync(work);
+    seed(path.join(fake.dir, "ch"), work);
+    expect(await undo(fake.ragon, { dir: work, action: "task" }, HOME, envOf(fake))).toEqual({ restored: 1, savedPresent: 4 });
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--task");
   });
   it("undoes a named change", async () => {
-    const fake = fakeRagon('{"restored":{"id":3},"saved_present":{"id":5}}');
+    const fake = fakeRagon('{"restored":{"id":3},"saved_present":{"id":5}}', 0, "", '[{"id":3,"kind":"before_change","task_id":"t","created_at":5}]');
     const work = path.join(fake.dir, "Work");
     fs.mkdirSync(work);
-    await undo(fake.ragon, { dir: work, action: "change", change: 3 }, HOME);
+    seed(path.join(fake.dir, "ch"), work);
+    await undo(fake.ragon, { dir: work, action: "change", change: 3 }, HOME, envOf(fake));
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--change\n3\n");
   });
   it("without a number undoes the newest snapshot, so a second press brings the change back", async () => {
-    const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}');
-    await undo(fake.ragon, { dir: path.join(fake.dir, "w"), action: "change" }, HOME);
+    const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}', 0, "", '[{"id":2,"kind":"before_change","task_id":"t","created_at":5}]');
+    seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
+    await undo(fake.ragon, { dir: path.join(fake.dir, "w"), action: "change" }, HOME, envOf(fake));
     const lines = fs.readFileSync(fake.log, "utf8").trim().split("\n");
-    expect(lines.slice(0, 5)).toEqual(["desk", "undo", "-C", path.join(fake.dir, "w"), "--json"]);
+    expect(lines.slice(0, 5)).toEqual(["desk", "undo", "-C", fs.realpathSync(path.join(fake.dir, "w")), "--json"]);
     expect(lines).not.toContain("--change");
   });
   it("refuses a folder Ragon has no snapshot of", async () => {
     const none = fakeRagon("", 0, "", "[]");
-    await expect(undo(none.ragon, { dir: path.join(none.dir, "w"), action: "change" }, HOME)).rejects.toThrow("There is nothing to undo yet");
-    await expect(undo(none.ragon, { dir: path.join(none.dir, "w"), action: "task" }, HOME)).rejects.toThrow("There is nothing to undo yet");
+    seed(path.join(none.dir, "ch"), path.join(none.dir, "w"));
+    await expect(undo(none.ragon, { dir: path.join(none.dir, "w"), action: "change" }, HOME, envOf(none))).rejects.toThrow("There is nothing to undo yet");
+    await expect(undo(none.ragon, { dir: path.join(none.dir, "w"), action: "task" }, HOME, envOf(none))).rejects.toThrow("There is nothing to undo yet");
   });
   it("passes the program's own sentence on when it fails", async () => {
-    const fake = fakeRagon("", 1, "the folder is not a task folder\nmore");
-    await expect(undo(fake.ragon, { dir: path.join(fake.dir, "w"), action: "task" }, HOME)).rejects.toThrow("the folder is not a task folder");
+    const fake = fakeRagon("", 1, "the folder is not a task folder\nmore", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5}]');
+    seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
+    await expect(undo(fake.ragon, { dir: path.join(fake.dir, "w"), action: "task" }, HOME, envOf(fake))).rejects.toThrow("the folder is not a task folder");
   });
   it("says so when the folder is gone", async () => {
     const fake = fakeRagon("[]");
-    await expect(undo(fake.ragon, { dir: path.join(fake.dir, "gone"), action: "task" }, HOME)).rejects.toThrow("that folder is not there");
+    await expect(undo(fake.ragon, { dir: path.join(fake.dir, "gone"), action: "task" }, HOME, envOf(fake))).rejects.toThrow("that folder is not there");
   });
   it("refuses a bad folder before starting anything", async () => {
     const fake = fakeRagon("[]");
     await expect(undo(fake.ragon, { dir: "relative", action: "task" }, HOME)).rejects.toThrow("full path");
     expect(fs.existsSync(fake.log)).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the folder as the file system has it", () => {
+  it("refuses a link to a disk root or to the home folder", async () => {
+    const fake = fakeRagon("[]");
+    const home = path.join(fake.dir, "home");
+    fs.mkdirSync(home);
+    fs.symlinkSync(path.parse(fake.dir).root, path.join(fake.dir, "toroot"));
+    fs.symlinkSync(home, path.join(fake.dir, "tohome"));
+    await expect(resolveFolder(path.join(fake.dir, "toroot"), home)).rejects.toThrow("whole disk");
+    await expect(resolveFolder(path.join(fake.dir, "tohome"), home)).rejects.toThrow("home folder");
+    expect(fs.existsSync(fake.log)).toBe(false);
+  });
+  it("refuses CODEX_HOME, what is inside it and what holds it", async () => {
+    const fake = fakeRagon("[]");
+    const ch = path.join(fake.dir, "ch");
+    fs.mkdirSync(path.join(ch, "desk"), { recursive: true });
+    fs.symlinkSync(ch, path.join(fake.dir, "alias"));
+    const env = { ...process.env, CODEX_HOME: ch };
+    for (const bad of [ch, path.join(ch, "desk"), path.join(fake.dir, "alias"), fake.dir]) await expect(resolveFolder(bad, HOME, env)).rejects.toThrow("Ragon's own folder");
+    const other = path.join(os.tmpdir(), "unrelated-folder-for-undo");
+    fs.mkdirSync(other, { recursive: true });
+    folders.push(other);
+    expect(await resolveFolder(other, HOME, env)).toBe(fs.realpathSync(other));
+  });
+  it("answers an unknown target before anything runs", () => {
+    expect(() => undoArguments(HOME, { dir: HOME, action: "bogus" } as never)).toThrow("unknown undo request");
+  });
+});
+
+describe("the folders Undo may work in", () => {
+  it("are only those a thread or a window works in", async () => {
+    const fake = fakeRagon("[]");
+    const work = path.join(fake.dir, "w");
+    expect(await isWorkingFolder([work], work)).toBe(true);
+    expect(await isWorkingFolder([work], path.join(fake.dir, "ch"))).toBe(false);
+    expect(await isWorkingFolder([], work)).toBe(false);
+    expect(await isWorkingFolder([work], 3)).toBe(false);
+    expect(await isWorkingFolder([work], "/etc")).toBe(false);
   });
 });

@@ -2341,6 +2341,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [deskRoot, state.server, client]);
   const deskMode = folderViewMode(deskRoot, deskProbe?.root === deskRoot && deskProbe?.isDesk === true, prefs.folderViews);
   const plainWork = deskMode === "files";
+  // Undo has snapshots only in a Desk folder (a code project shown as files has none), and only the window that holds the composer may use it.
+  const deskUndoCovered = deskProbe?.root === deskRoot && deskProbe?.isDesk === true && bridge.deskUndo.available();
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
   const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);
   const showDeskWorkspace = plainWork && !showWorkspaceTabs;
@@ -3562,7 +3564,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           // The plain view words Codex's own command and file approvals; every other request keeps the developer card.
           const phoneRepo = HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null);
           // A phone checkout keeps the developer card: it offers only once-only answers there.
-          const plain = plainWork && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on") : null;
+          const plain = plainWork && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", deskUndoCovered) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
             <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
@@ -3737,6 +3739,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             setDeskDetails(detailsOpen ? null : selected.thread.id);
           }}
           onMention={(path) => setDraft((text) => `${text}${text && !text.endsWith(" ") ? " " : ""}@${path} `)}
+          undoAvailable={deskUndoCovered && composerHere}
           onOpenTerminal={bridge.git.available() ? () => openTerminal("Terminal", null, "panel") : null} />
       ) : null}
       {taskFolderOpen && view === "work" && !selected ? (

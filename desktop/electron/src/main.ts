@@ -46,7 +46,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
-import { listSnapshots, undo as deskUndo } from "./desk-undo";
+import { isWorkingFolder, listSnapshots, undo as deskUndo } from "./desk-undo";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -924,7 +924,12 @@ export async function main(options: MainOptions): Promise<void> {
         if (!ragon) throw new Error("ragon is not installed");
         const home = codexHome();
         const env = home ? { ...process.env, CODEX_HOME: home } : process.env;
+        // Only a folder a thread or a window of this app works in: the page names no other place for Undo.
+        const known = [...server.threadFolders(), ...[...appWindows.values()].flatMap((entry) => (entry.target.cwd ? [entry.target.cwd] : []))];
+        const allowed = await isWorkingFolder(known, message.dir);
+        if (!allowed) throw new Error("Undo works only in a folder Ragon is working in");
         if (message.type === "desk/undo-list") return listSnapshots(ragon, message.dir, app.getPath("home"), env);
+        if (message.target !== "task" && message.target !== "change") throw new Error("unknown undo request");
         return deskUndo(ragon, message.target === "task" ? { dir: message.dir, action: "task" } : { dir: message.dir, action: "change", change: message.change }, app.getPath("home"), env);
       }
       case "docs/open": {

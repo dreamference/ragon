@@ -68,7 +68,9 @@ export function unwrapShell(command: string): string {
   const shell = (words[0] ?? "").replace(/^.*[\\/]/, "").toLowerCase();
   if (["bash", "sh", "zsh", "dash"].includes(shell)) {
     const flag = words.findIndex((word, index) => index > 0 && /^-[a-z]*c[a-z]*$/.test(word));
-    if (flag > 0 && words[flag + 1] !== undefined) return words[flag + 1];
+    // Words after the script are positional arguments ($0, $1…): not read as the script alone.
+    if (flag > 0 && words.length === flag + 2) return words[flag + 1];
+    return command;
   }
   if (["powershell", "pwsh", "powershell.exe", "pwsh.exe"].includes(shell)) {
     const flag = words.findIndex((word, index) => index > 0 && /^-c(ommand)?$/i.test(word));
@@ -104,26 +106,49 @@ function isForced(program: string, flags: string[]): boolean {
   return false;
 }
 
+/** Anything that chains, backgrounds, pipes, substitutes or expands: such a line is never read as one command. */
+const COMPOUND = /&&|\|\||[;|&\r\n$`]|<\(|>\(/;
+const NULL_DEVICE = /^(\/dev\/null|nul)$/i;
+const WINDOWS_PROGRAMS = new Set(["del", "erase", "rd", "rmdir", "xcopy", "copy", "move", "ren", "rename"]);
+
 /** What a command does to files, read from its words; "other" when it is none of the known shapes. */
 export function readCommand(command: string): CommandReading {
+  // The line as typed is checked before the shell is unwrapped, so an operator outside `-c "…"` is seen too.
+  if (COMPOUND.test(command)) return { kind: "other", program: "", targets: [], compound: true };
   const script = unwrapShell(command);
   // A line that chains, pipes or substitutes commands is not read: naming its first part would say less than it does.
-  if (/&&|\|\||;|\||\n|\$\(|`/.test(script)) return { kind: "other", program: "", targets: [], compound: true };
-  const first = script;
-  const redirect = />>?\s*([^\s|&;]+)/.exec(first);
-  const words = shellWords(first.replace(/>>?\s*[^\s|&;]+/g, " "));
+  if (COMPOUND.test(script)) return { kind: "other", program: "", targets: [], compound: true };
+  const redirects: { op: string; target: string }[] = [];
+  const bare = script.replace(/\d*(>>?|<)\s*([^\s<>|&;]+)/g, (_all, op: string, target: string) => {
+    redirects.push({ op, target });
+    return " ";
+  });
+  // A stray redirection character left over (a `<<` here-document, a missing target) is not read either.
+  if (/[<>]/.test(bare)) return { kind: "other", program: "", targets: [], compound: true };
+  const words = shellWords(bare);
   let index = 0;
   while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || ["sudo", "env", "command", "nohup", "time"].includes(words[index]))) index += 1;
   const program = (words[index] ?? "").replace(/^.*\//, "");
-  const rest = words.slice(index + 1);
-  const flags = rest.filter((word) => /^-/.test(word) || /^\/[A-Za-z]$/.test(word));
-  const targets = rest.filter((word) => !flags.includes(word));
   const lower = program.toLowerCase();
+  const rest = words.slice(index + 1);
+  const windows = WINDOWS_PROGRAMS.has(lower);
+  const isFlag = (word: string) => /^-/.test(word) || (windows && /^\/[A-Za-z]$/.test(word));
+  const flags = rest.filter(isFlag);
+  const targets = rest.filter((word) => !isFlag(word));
+  const real = redirects.filter((entry) => !NULL_DEVICE.test(entry.target) && !/^&\d$/.test(entry.target));
+  if (real.length > 0) {
+    // Only a bare redirect, `echo` or `printf` is named by what it writes; any other command with a redirect is not read.
+    const writes = real.filter((entry) => entry.op !== "<");
+    if (["", "echo", "printf"].includes(lower) && real.length === writes.length && writes.length > 0) {
+      return { kind: "overwrite", program: program || "echo", targets: writes.map((entry) => entry.target) };
+    }
+    return { kind: "other", program, targets: [] };
+  }
+  // Another way to name the destination or the path (`-t dir`, `--target-directory=dir`, `--flag=value`) is not read.
+  if (flags.some((flag) => flag.includes("=") || /^--target-directory/.test(flag) || (["cp", "mv", "copy", "move"].includes(lower) && /^-[a-zA-Z]*t[a-zA-Z]*$/.test(flag)))) return { kind: "other", program, targets: [] };
   if (DELETE_PROGRAMS.has(lower)) return { kind: isForced(program, flags) ? "delete-forced" : "delete", program, targets };
   if (lower === "mv" || lower === "move" || lower === "move-item" || lower === "rename" || lower === "ren") return { kind: "move", program, targets };
   if (lower === "cp" || lower === "copy" || lower === "copy-item" || lower === "xcopy") return { kind: "copy", program, targets };
-  if (redirect && !/^(\/dev\/null|nul|&\d)$/i.test(redirect[1])) return { kind: "overwrite", program: program || "echo", targets: [redirect[1]] };
-  if (lower === "sed" && flags.some((flag) => /^-[a-zA-Z]*i/.test(flag) || flag.startsWith("--in-place"))) return { kind: "overwrite", program, targets: targets.slice(1) };
   if (lower === "tee" || lower === "touch" || lower === "truncate") return { kind: "overwrite", program, targets };
   return { kind: "other", program, targets: [] };
 }
@@ -133,7 +158,7 @@ export function isInside(root: string, target: string): boolean {
   const norm = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
   const base = norm(root);
   const candidate = norm(target);
-  if (!candidate || candidate.startsWith("~") || candidate.startsWith("$")) return false;
+  if (!candidate || candidate.startsWith("~") || /[$`*?[]/.test(candidate) || /^[A-Za-z]:(?!\/)/.test(candidate)) return false;
   const absolute = candidate.startsWith("/") || /^[A-Za-z]:\//.test(candidate);
   const joined = absolute ? candidate : `${base}/${candidate}`;
   const parts: string[] = [];
@@ -145,7 +170,9 @@ export function isInside(root: string, target: string): boolean {
   const resolved = `${joined.startsWith("/") ? "/" : ""}${parts.join("/")}`;
   const resolvedBase = norm(base).split("/").filter((part) => part && part !== ".").join("/");
   const prefix = `${base.startsWith("/") ? "/" : ""}${resolvedBase}`;
-  return resolved === prefix || resolved.startsWith(`${prefix}/`);
+  if (resolved !== prefix && !resolved.startsWith(`${prefix}/`)) return false;
+  // Undo never snapshots a `.git` folder, so nothing under one counts as inside.
+  return !resolved.slice(prefix.length).split("/").some((part) => part.toLowerCase() === ".git");
 }
 
 function nameList(names: string[], full = false): string {
@@ -160,7 +187,17 @@ function extraPaths(params: Json): { write: string[]; read: string[]; network: b
   const fileSystem = isObject(permissions.fileSystem) ? permissions.fileSystem : {};
   const list = (value: unknown) => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
   const network = isObject(permissions.network) ? permissions.network.enabled === true : false;
-  return { write: list(fileSystem.write), read: list(fileSystem.read), network };
+  const read = list(fileSystem.read);
+  const write = list(fileSystem.write);
+  const entries = Array.isArray(fileSystem.entries) ? fileSystem.entries : [];
+  for (const entry of entries) {
+    if (!isObject(entry) || (entry.access !== "read" && entry.access !== "write")) continue;
+    const place = isObject(entry.path) ? entry.path : {};
+    // A glob or a special place cannot be shown to lie inside the folder: it is named as one that does not.
+    const named = place.type === "path" && typeof place.path === "string" ? place.path : place.type === "glob_pattern" && typeof place.pattern === "string" ? place.pattern : "~a special place";
+    (entry.access === "write" ? write : read).push(named);
+  }
+  return { write, read, network };
 }
 
 function choicesFor(params: Json, what: "run" | "apply"): PlainChoice[] {
@@ -188,7 +225,8 @@ export function plainCommandApproval(params: Json, root: string, airgappedOn = f
   const command = text(params.command);
   const cwd = text(params.cwd);
   const reason = text(params.reason);
-  const reading: CommandReading = command ? readCommand(command) : { kind: "other", program: "", targets: [] };
+  // Input to a program that is already running: what it does is unknown, so Undo is never promised.
+  const reading: CommandReading = command && params.kind !== "writeStdin" ? readCommand(command) : { kind: "other", program: "", targets: [] };
   const extra = extraPaths(params);
   const network = isObject(params.networkApprovalContext) ? text(params.networkApprovalContext.host) : null;
   const outsideTargets = reading.targets.filter((target) => !isInside(root, target));
@@ -197,7 +235,7 @@ export function plainCommandApproval(params: Json, root: string, airgappedOn = f
   const outside = (reading.kind !== "other" && outsideTargets.length > 0) || outsideWrites.length > 0 || (reading.kind !== "other" && cwdOutside && reading.targets.some((t) => !t.startsWith("/")));
   const names = reading.targets.length > 0 ? nameList(reading.targets) : "files";
   let sentence: string;
-  let covered = reading.kind !== "other" && !outside;
+  let covered = reading.kind !== "other" && reading.targets.length > 0 && !outside;
   switch (reading.kind) {
     case "delete-forced":
       sentence = `Ragon wants to delete ${names} permanently, without asking again (${reading.program}).`;
@@ -222,10 +260,10 @@ export function plainCommandApproval(params: Json, root: string, airgappedOn = f
       sentence = reading.compound ? "Ragon wants to run several commands in a row." : reason ? `Ragon wants to run a command: ${reason.replace(/[.?!]+$/, "")}.` : onlyLooks(params) ? "Ragon wants to look at files." : "Ragon wants to run a command on this computer.";
       covered = false;
   }
-  if (outside) sentence += " This reaches outside this folder.";
   if (outsideWrites.length > 0 && reading.kind === "other") sentence = `Ragon wants permission to change files outside this folder: ${nameList(outsideWrites, true)}.`;
+  else if (reading.kind === "other" && !reading.compound && extra.read.some((target) => !isInside(root, target))) sentence = "Ragon wants permission to read files outside this folder.";
+  if (outside && reading.kind !== "other") sentence += " This reaches outside this folder.";
   if (extra.network || network) sentence += NET_WORDS(network, airgappedOn);
-  if (reading.kind === "other" && extra.read.some((target) => !isInside(root, target)) && outsideWrites.length === 0) sentence = "Ragon wants permission to read files outside this folder.";
   const details: { label: string; value: string }[] = [];
   if (command) details.push({ label: "Command", value: command });
   if (cwd) details.push({ label: "Folder it runs in", value: cwd });
@@ -233,6 +271,7 @@ export function plainCommandApproval(params: Json, root: string, airgappedOn = f
   if (extra.write.length) details.push({ label: "Wants to write in", value: extra.write.join("\n") });
   if (extra.read.length) details.push({ label: "Wants to read in", value: extra.read.join("\n") });
   if (network) details.push({ label: "Network", value: network });
+  else if (extra.network) details.push({ label: "Network", value: "enabled" });
   return { title: "Ragon is asking first", sentence, undoNote: covered ? UNDO_NOTE : null, details, choices: choicesFor(params, "run") };
 }
 
@@ -245,11 +284,11 @@ export function plainFileChangeApproval(params: Json, root: string, files: reado
   let covered = false;
   if (grantRoot && !isInside(root, grantRoot)) {
     sentence = `Ragon wants to change files in a folder outside this one: ${nameList([grantRoot], true)}.`;
+  } else if (outsideFiles.length > 0) {
+    sentence = `Ragon wants to change ${nameList(outsideFiles, true)}, outside this folder.`;
   } else if (grantRoot) {
     sentence = `Ragon wants to keep changing files in ${nameList([grantRoot])} without asking each time.`;
     covered = true;
-  } else if (outsideFiles.length > 0) {
-    sentence = `Ragon wants to change ${nameList(outsideFiles, true)}, outside this folder.`;
   } else if (files.length > 0) {
     sentence = `Ragon wants to change ${nameList([...files])}.`;
     covered = true;
@@ -266,11 +305,12 @@ export function plainFileChangeApproval(params: Json, root: string, files: reado
 }
 
 /** The plain card for a request, or null for a request the plain view leaves to the developer card. */
-export function plainApproval(method: string, params: unknown, root: string, files: readonly string[] = [], airgappedOn = false): PlainApprovalView | null {
+export function plainApproval(method: string, params: unknown, root: string, files: readonly string[] = [], airgappedOn = false, undoCovered = true): PlainApprovalView | null {
   const p = isObject(params) ? params : {};
-  if (method === "item/commandExecution/requestApproval") return plainCommandApproval(p, root, airgappedOn);
-  if (method === "item/fileChange/requestApproval") return plainFileChangeApproval(p, root, files);
-  return null;
+  const view = method === "item/commandExecution/requestApproval" ? plainCommandApproval(p, root, airgappedOn) : method === "item/fileChange/requestApproval" ? plainFileChangeApproval(p, root, files) : null;
+  // A request that lists no decision the card can answer is left to the developer card.
+  // `undoCovered` is false where no snapshot is taken (a code project shown as files): then no card promises Undo.
+  return view && view.choices.length > 0 ? { ...view, undoNote: undoCovered ? view.undoNote : null } : null;
 }
 
 /** The paths of the file-change item a request is about (`itemId`), from the turns the window holds; none when unknown. */
