@@ -26,7 +26,7 @@ const command = (id: string, text: string, output: string | null = null): Extrac
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the plain Work view", () => {
-  it("uses code view for git roots, nested git folders and top-level project files", async () => {
+  it("follows upstream: code view only for git roots and nested git folders, plain view for other project files (DK-4)", async () => {
     const server = new ScriptedServer({
       "fs/readDirectory": ({ path }) => ({
         entries: path === "/work/git" ? [file(".git")]
@@ -35,8 +35,12 @@ describe("the plain Work view", () => {
       }),
       "command/exec": ({ cwd }) => ({ exitCode: cwd === "/work/git/examples" ? 0 : 128 }),
     });
-    for (const folder of ["/work/git", "/work/git/examples", "/work/site", "/work/solution"]) {
+    for (const folder of ["/work/git", "/work/git/examples"]) {
       expect(folderViewMode(folder, await probeDeskFolder(server.client, folder), {})).toBe("code");
+    }
+    // Upstream's project-root marker list defaults to `.git` alone, so these are not code projects.
+    for (const folder of ["/work/site", "/work/solution"]) {
+      expect(folderViewMode(folder, await probeDeskFolder(server.client, folder), {})).toBe("files");
     }
     expect(folderViewMode(root, await probeDeskFolder(server.client, root), {})).toBe("files");
     expect(isDeskFolder(["report.docx"], true)).toBe(false);

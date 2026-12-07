@@ -14,53 +14,16 @@ import { baseName } from "./tabs";
 import type { Listen } from "./turns";
 
 /**
- * Top-level entries that mark a folder as a code project (§6.1). Exported as one constant so the
- * launcher side (P1.3) mirrors the exact list. Entries starting with `*.` match by file suffix.
+ * Top-level entries that mark a folder as a code project (§6.1, DK-4). Upstream's only folder test
+ * is its project-root marker list, which defaults to `.git` (docs/dev/desk-view-upstream.md), so this
+ * is the same single entry; the launcher side (P1.3) mirrors it. Entries starting with `*.` would
+ * match by file suffix.
  */
-export const PROJECT_FILES = [
-  ".git",
-  "package.json",
-  "Cargo.toml",
-  "pyproject.toml",
-  "setup.py",
-  "setup.cfg",
-  "Pipfile",
-  "go.mod",
-  "go.work",
-  "pom.xml",
-  "build.gradle",
-  "build.gradle.kts",
-  "settings.gradle",
-  "settings.gradle.kts",
-  "build.sbt",
-  "CMakeLists.txt",
-  "Makefile",
-  "GNUmakefile",
-  "meson.build",
-  "BUILD",
-  "BUILD.bazel",
-  "WORKSPACE",
-  "WORKSPACE.bazel",
-  "flake.nix",
-  "Gemfile",
-  "composer.json",
-  "mix.exs",
-  "pubspec.yaml",
-  "Package.swift",
-  "deno.json",
-  "deno.jsonc",
-  "tsconfig.json",
-  "*.sln",
-  "*.csproj",
-  "*.fsproj",
-  "*.vbproj",
-  "*.xcodeproj",
-  "*.xcworkspace",
-] as const;
+export const PROJECT_FILES = [".git"] as const;
 
 /**
- * Whether a folder is a desk folder rather than a code project (§6.1): not inside a git repository
- * and carrying none of `PROJECT_FILES` at its top.
+ * Whether a folder is a desk folder rather than a code project (§6.1, DK-4): not inside a git
+ * repository and without a `.git` entry at its top, as upstream decides project roots.
  */
 export function isDeskFolder(entryNames: readonly string[], inGit = false): boolean {
   if (inGit) return false;
