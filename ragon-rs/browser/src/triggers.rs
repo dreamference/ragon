@@ -5,7 +5,7 @@
 //! Word matching is on whole tokens, so `postcode` is not `post`. Where several categories
 //! match, purchase wins over delete, delete over grant, grant over send, and send over submit.
 
-use crate::act_tools::{ActionTarget, PlannedAction};
+use crate::act_tools::{ActionTarget, ParsedKey, PlannedAction};
 use crate::elicit::{FormField, SubmissionKind};
 use url::Url;
 
@@ -297,18 +297,32 @@ fn is_submit_control(target: &ActionTarget) -> bool {
     let input_type = target.input_type.as_deref().map(str::to_ascii_lowercase);
     match target.tag.to_ascii_lowercase().as_str() {
         "input" => matches!(input_type.as_deref(), Some("submit" | "image")),
-        "button" => {
-            target.form_action.is_some() && matches!(input_type.as_deref(), None | Some("submit"))
-        }
+        "button" => target.in_form && matches!(input_type.as_deref(), None | Some("submit")),
         _ => false,
     }
 }
 
-fn classify_target(target: &ActionTarget, submits: bool) -> Option<Category> {
+/// Where the form `target` belongs to would send its data: its `action` (or a submit control's
+/// `formaction`) resolved against `page_url`, or the page itself when the form has no action.
+fn effective_action(target: &ActionTarget, page_url: &str) -> Option<String> {
+    if !target.in_form && target.form_action.is_none() {
+        return None;
+    }
+    let base = Url::parse(page_url).ok();
+    match target.form_action.as_deref().map(str::trim) {
+        Some(action) if !action.is_empty() => match &base {
+            Some(base) => base.join(action).ok().map(|u| u.to_string()),
+            None => Some(action.to_owned()),
+        },
+        _ => Some(page_url.to_owned()),
+    }
+}
+
+fn classify_target(target: &ActionTarget, submits: bool, page_url: &str) -> Option<Category> {
     let mut found = classify_words(&target.accessible_name);
-    if submits && let Some(action) = target.form_action.as_deref() {
-        found = found.max(classify_words(&path_of(action)));
-        if is_grant_endpoint(action) {
+    if submits && let Some(action) = effective_action(target, page_url) {
+        found = found.max(classify_words(&path_of(&action)));
+        if is_grant_endpoint(&action) {
             found = found.max(Some(Category::Grant));
         }
     }
@@ -323,9 +337,19 @@ fn classify_target(target: &ActionTarget, submits: bool) -> Option<Category> {
 /// On a page that is itself an authorization endpoint (an `authorize` path or a `response_type`
 /// query, §7.1), any activating action is at least a grant.
 pub fn classify_action(action: &PlannedAction, page_url: &str) -> Option<Category> {
-    let found = classify_action_on_controls(action);
+    let found = classify_action_on_controls(action, page_url);
     let activating = found.is_some()
-        || matches!(action, PlannedAction::Click { target, .. } if is_clickable(target));
+        || match action {
+            PlannedAction::Click { target, .. } => is_clickable(target),
+            PlannedAction::Press {
+                key,
+                focused: Some(target),
+            } => {
+                ParsedKey::parse(key).is_ok_and(|k| k.can_activate_button())
+                    && (is_clickable(target) || target.in_form)
+            }
+            _ => false,
+        };
     if activating && is_grant_endpoint(page_url) {
         return found.max(Some(Category::Grant));
     }
@@ -341,31 +365,31 @@ fn is_clickable(target: &ActionTarget) -> bool {
         || is_submit_control(target)
 }
 
-fn classify_action_on_controls(action: &PlannedAction) -> Option<Category> {
+fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option<Category> {
     match action {
+        // Any role, not only the usual clickable ones: a `div role=tab` named "Delete" still is.
         PlannedAction::Click { target, .. } => {
-            if !is_clickable(target) {
-                return None;
-            }
-            classify_target(target, is_submit_control(target))
+            classify_target(target, is_submit_control(target), page_url)
         }
         PlannedAction::Type {
             submit: true,
             target,
             ..
-        } => classify_target(target, true).or(Some(Category::Submit)),
+        } => classify_target(target, true, page_url).or(Some(Category::Submit)),
         PlannedAction::Press {
             key,
             focused: Some(target),
         } => {
-            let enter = matches!(key.as_str(), "Enter" | "NumpadEnter");
-            let activate = enter || matches!(key.as_str(), "Space" | " ");
+            let parsed = ParsedKey::parse(key).ok()?;
             let on_button = target.tag.eq_ignore_ascii_case("button")
                 || matches!(target.role.to_ascii_lowercase().as_str(), "button" | "link");
-            if enter && target.tag.eq_ignore_ascii_case("input") && target.form_action.is_some() {
-                classify_target(target, true)
-            } else if activate && on_button {
-                classify_target(target, is_submit_control(target))
+            let enter_submits = parsed.can_submit_form()
+                && target.in_form
+                && (target.tag.eq_ignore_ascii_case("input") || parsed.has_modifier());
+            if enter_submits {
+                classify_target(target, true, page_url)
+            } else if parsed.can_activate_button() && on_button {
+                classify_target(target, is_submit_control(target), page_url)
             } else {
                 None
             }
@@ -399,27 +423,22 @@ pub fn action_fields(action: &PlannedAction) -> Vec<FormField> {
     }
 }
 
-/// The form's action URL and method for a planned action, resolved against `page_url`.
+/// The method and address a planned action would send to, resolved against `page_url`. A
+/// control outside any form is a plain `GET` of the page; a form without `action` sends to it.
 pub fn action_endpoint(action: &PlannedAction, page_url: &str) -> (String, String) {
     let target = match action {
         PlannedAction::Click { target, .. } | PlannedAction::Type { target, .. } => Some(target),
         PlannedAction::Press { focused, .. } => focused.as_ref(),
         _ => None,
     };
-    let method = target
-        .and_then(|t| t.form_method.clone())
-        .unwrap_or_else(|| "GET".to_owned())
-        .to_ascii_uppercase();
+    let method = match target.and_then(|t| t.form_method.as_deref()) {
+        Some(m) if m.eq_ignore_ascii_case("post") => "POST",
+        _ => "GET",
+    };
     let resolved = target
-        .and_then(|t| t.form_action.as_deref())
-        .and_then(|action| {
-            Url::parse(page_url)
-                .ok()
-                .and_then(|base| base.join(action).ok())
-        })
-        .map(|u| u.to_string())
+        .and_then(|t| effective_action(t, page_url))
         .unwrap_or_else(|| page_url.to_owned());
-    (method, resolved)
+    (method.to_owned(), resolved)
 }
 
 #[cfg(test)]
@@ -433,6 +452,7 @@ mod tests {
             input_type: None,
             role: "button".to_owned(),
             accessible_name: name.to_owned(),
+            in_form: action.is_some(),
             form_action: action.map(str::to_owned),
             form_method: action.map(|_| "post".to_owned()),
             form_fields: Vec::new(),
@@ -537,6 +557,111 @@ mod tests {
             focused: Some(target("input", "Code", Some("/consent"))),
         };
         assert_eq!(classify_action(&field, page), Some(Category::Grant));
+    }
+
+    fn press(key: &str, focused: ActionTarget) -> PlannedAction {
+        PlannedAction::Press {
+            key: key.to_owned(),
+            focused: Some(focused),
+        }
+    }
+
+    #[test]
+    fn an_actionless_form_still_submits_to_its_page_and_asks() {
+        let page = "http://127.0.0.1:8080/profile";
+        let mut save = target("button", "Save", None);
+        save.in_form = true;
+        save.form_method = Some("POST".to_owned());
+        assert_eq!(
+            classify_action(&click(save.clone()), page),
+            Some(Category::Submit)
+        );
+        assert_eq!(
+            action_endpoint(&click(save), page),
+            ("POST".to_owned(), page.to_owned())
+        );
+        // A loose button with no form around it still does not ask by itself.
+        assert_eq!(
+            classify_action(&click(target("button", "Save", None)), page),
+            None
+        );
+        // Enter in a field of an actionless form submits it.
+        let mut field = target("input", "Search", None);
+        field.in_form = true;
+        assert_eq!(
+            classify_action(&press("Return", field), page),
+            Some(Category::Submit)
+        );
+    }
+
+    #[test]
+    fn a_relative_oauth_form_action_is_a_grant_resolved_against_the_page() {
+        let page = "https://idp.example/consent";
+        let mut allow = target(
+            "button",
+            "Continue",
+            Some("/oauth/v2/auth?client_id=app&response_type=code"),
+        );
+        allow.in_form = true;
+        assert_eq!(
+            classify_action(&click(allow.clone()), page),
+            Some(Category::Grant)
+        );
+        let (method, url) = action_endpoint(&click(allow), page);
+        assert_eq!(method, "POST");
+        assert_eq!(
+            url,
+            "https://idp.example/oauth/v2/auth?client_id=app&response_type=code"
+        );
+    }
+
+    #[test]
+    fn press_variants_and_custom_roles_classify_like_the_plain_keys() {
+        let page = "http://127.0.0.1:8080/";
+        let field = target("input", "Search", Some("/s"));
+        for key in [
+            "Enter",
+            "Return",
+            "NumpadEnter",
+            "Control+Enter",
+            "Meta+Enter",
+            "Shift+Enter",
+        ] {
+            assert_eq!(
+                classify_action(&press(key, field.clone()), page),
+                Some(Category::Submit),
+                "{key}"
+            );
+        }
+        assert_eq!(classify_action(&press("Tab", field.clone()), page), None);
+        let buy = target("div", "Buy now", None);
+        let space = press(
+            "Space",
+            ActionTarget {
+                role: "button".to_owned(),
+                ..buy.clone()
+            },
+        );
+        assert_eq!(classify_action(&space, page), Some(Category::Purchase));
+        // A Space or Return press on an authorization page's button is a grant.
+        let auth = "https://idp.example/oauth/authorize?client_id=a&response_type=code";
+        let go = ActionTarget {
+            role: "button".to_owned(),
+            ..target("div", "Continue", None)
+        };
+        assert_eq!(
+            classify_action(&press("Return", go), auth),
+            Some(Category::Grant)
+        );
+        // A custom clickable role is classified by its accessible name.
+        let custom = ActionTarget {
+            role: "treeitem".to_owned(),
+            ..target("div", "Delete everything", None)
+        };
+        assert_eq!(
+            classify_action(&click(custom), page),
+            Some(Category::Delete)
+        );
     }
 
     #[test]

@@ -182,7 +182,11 @@ fn serve_stdio() -> io::Result<()> {
         let dispatcher =
             crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
         let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
-            crate::mutations::MutationGate::new(home.clone(), requirements.clone()),
+            crate::mutations::MutationGate::with_origin_gate(
+                home.clone(),
+                requirements.clone(),
+                dispatcher.shared_origin_gate(),
+            ),
         );
         return run_with_feature_and_elicitor(
             io::BufReader::new(io::stdin()),
