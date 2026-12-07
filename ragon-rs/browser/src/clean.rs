@@ -36,11 +36,77 @@ pub struct CleanBrowser {
     pipe: Option<DevToolsPipe>,
     profile: Profile,
     mode: Mode,
+    airgapped: bool,
+}
+
+/// Switches that keep the clean browser from talking to anything on its own (§9.1): no
+/// component or safe-browsing updates, no metrics, no sync, no prefetching, no QUIC, no WebRTC
+/// outside a proxy. Only the browser Ragon owns gets them; the user's own browser gets no
+/// switch at all.
+pub const BACKGROUND_SWITCHES: &[&str] = &[
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection",
+    "--safebrowsing-disable-auto-update",
+    "--metrics-recording-only",
+    "--no-pings",
+    "--disable-sync",
+    "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication",
+    "--dns-prefetch-disable",
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--use-mock-keychain",
+];
+
+/// The extra layers of `/airgapped on` (§9.2) beside the request interception: no name but
+/// `localhost` is ever resolved, and anything that still tries a network connection is sent to
+/// a proxy that refuses it. Loopback is kept off the proxy.
+pub const AIRGAP_SWITCHES: &[&str] = &[
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost",
+    "--proxy-server=127.0.0.1:1",
+    "--proxy-bypass-list=<loopback>",
+];
+
+/// Every switch the clean browser starts with, in order.
+pub fn clean_browser_args(mode: Mode, airgapped: bool) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--user-data-dir=.",
+        "--remote-debugging-pipe",
+        "--enable-automation",
+        "--profile-directory=Default",
+        "--no-first-run",
+        "--no-default-browser-check",
+        // A page's request for a permission is denied without a prompt (§6.2, `BU18`).
+        "--deny-permission-prompts",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    args.extend(BACKGROUND_SWITCHES.iter().map(|arg| (*arg).to_owned()));
+    if airgapped {
+        args.extend(AIRGAP_SWITCHES.iter().map(|arg| (*arg).to_owned()));
+    }
+    // Linux Chromium can start a Crashpad helper in a separate session.
+    #[cfg(target_os = "linux")]
+    args.push("--disable-breakpad".to_owned());
+    if matches!(mode, Mode::Headless) {
+        args.push("--headless".to_owned());
+    }
+    args.push("about:blank".to_owned());
+    args
 }
 
 impl CleanBrowser {
     /// Starts a trusted Chromium executable and waits for a DevTools response.
-    pub fn launch(executable: &Path, codex_home: &Path, mode: Mode) -> io::Result<Self> {
+    ///
+    /// `airgapped` adds the `/airgapped on` layers (§9.2) to the switches.
+    pub fn launch(
+        executable: &Path,
+        codex_home: &Path,
+        mode: Mode,
+        airgapped: bool,
+    ) -> io::Result<Self> {
         if !executable.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -49,7 +115,7 @@ impl CleanBrowser {
         }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
         let directory = profile.prepare()?;
-        Self::launch_prepared(executable, profile, &directory, mode)
+        Self::launch_prepared(executable, profile, &directory, mode, airgapped)
     }
 
     fn launch_prepared(
@@ -57,31 +123,16 @@ impl CleanBrowser {
         profile: Profile,
         directory: &File,
         mode: Mode,
+        airgapped: bool,
     ) -> io::Result<Self> {
         // Chromium resolves "." to an absolute path for subsequent profile access.
         require_trusted_ancestry(directory)?;
         let mut command = Command::new(executable);
         command
-            .arg("--user-data-dir=.")
-            .args([
-                "--remote-debugging-pipe",
-                "--enable-automation",
-                "--profile-directory=Default",
-                "--no-first-run",
-                "--no-default-browser-check",
-                // A page's request for a permission is denied without a prompt (§6.2, `BU18`).
-                "--deny-permission-prompts",
-            ])
+            .args(clean_browser_args(mode, airgapped))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Linux Chromium can start a Crashpad helper in a separate session.
-        #[cfg(target_os = "linux")]
-        command.arg("--disable-breakpad");
-        if matches!(mode, Mode::Headless) {
-            command.arg("--headless");
-        }
-        command.arg("about:blank");
 
         let directory_fd = directory.as_raw_fd();
         let lock_fd = profile.lock.as_raw_fd();
@@ -115,6 +166,7 @@ impl CleanBrowser {
             pipe: Some(pipe),
             profile,
             mode,
+            airgapped,
         };
         browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
             io::Error::new(error.kind(), format!(
@@ -127,6 +179,11 @@ impl CleanBrowser {
     /// Returns whether this clean browser was started headed or headless.
     pub const fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Returns whether this clean browser was started with the `/airgapped on` layers.
+    pub const fn airgapped(&self) -> bool {
+        self.airgapped
     }
 
     /// Accesses the transport while this handle owns the process.
@@ -638,6 +695,76 @@ fn remove_entry(parent: &File, name: &CStr) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clean_browser_always_starts_with_the_background_traffic_switches() {
+        for airgapped in [false, true] {
+            for mode in [Mode::Headed, Mode::Headless] {
+                let args = clean_browser_args(mode, airgapped);
+                for switch in super::BACKGROUND_SWITCHES {
+                    assert!(args.iter().any(|arg| arg == switch), "{switch}");
+                }
+                for switch in [
+                    "--disable-background-networking",
+                    "--disable-component-update",
+                    "--disable-domain-reliability",
+                    "--disable-client-side-phishing-detection",
+                    "--metrics-recording-only",
+                    "--no-pings",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-sync",
+                    "--dns-prefetch-disable",
+                    "--disable-quic",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                    "--use-mock-keychain",
+                ] {
+                    assert!(args.iter().any(|arg| arg == switch), "{switch}");
+                }
+                let features = args
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("--disable-features="))
+                    .unwrap();
+                for feature in [
+                    "Translate",
+                    "OptimizationHints",
+                    "MediaRouter",
+                    "DialMediaRouteProvider",
+                    "CalculateNativeWinOcclusion",
+                    "InterestFeedContentSuggestions",
+                    "CertificateTransparencyComponentUpdater",
+                    "AutofillServerCommunication",
+                ] {
+                    assert!(features.split(',').any(|f| f == feature), "{feature}");
+                }
+                assert_eq!(
+                    args.iter().any(|arg| arg == "--headless"),
+                    mode == Mode::Headless
+                );
+                assert_eq!(args.last().map(String::as_str), Some("about:blank"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_air_gap_layers_are_on_the_command_line_only_when_airgapped_is_on() {
+        let off = clean_browser_args(Mode::Headless, false);
+        for prefix in [
+            "--host-resolver-rules",
+            "--proxy-server",
+            "--proxy-bypass-list",
+        ] {
+            assert!(!off.iter().any(|arg| arg.starts_with(prefix)), "{prefix}");
+        }
+        let on = clean_browser_args(Mode::Headless, true);
+        assert!(
+            on.contains(&"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost".to_owned())
+        );
+        assert!(on.contains(&"--proxy-server=127.0.0.1:1".to_owned()));
+        // Loopback stays off the refusing proxy, so local pages still load.
+        assert!(on.contains(&"--proxy-bypass-list=<loopback>".to_owned()));
+        assert!(!on.iter().any(|arg| arg.contains("<-loopback>")));
+    }
+
     use super::*;
     use std::fs::{self, DirBuilder};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
@@ -680,6 +807,8 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
+        --disable-*|--safebrowsing-*|--metrics-recording-only|--no-pings|--dns-prefetch-disable|--force-webrtc-ip-handling-policy=*|--use-mock-keychain) ;;
+        --host-resolver-rules=*|--proxy-server=*|--proxy-bypass-list=*) ;;
         --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
         *) exit 20 ;;
     esac
@@ -709,7 +838,7 @@ printf 'closed\n' >> "$profile/session"
         fs::create_dir(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
         let profile = root.join("profile");
-        let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless).unwrap();
+        let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless, false).unwrap();
         assert!(browser.is_running().unwrap());
         assert_eq!(
             launch_preferences(&profile),
@@ -725,7 +854,7 @@ printf 'closed\n' >> "$profile/session"
             "true\n"
         );
         assert!(matches!(
-            CleanBrowser::launch(&executable, &scratch.0, Mode::Headless),
+            CleanBrowser::launch(&executable, &scratch.0, Mode::Headless, false),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock
         ));
         assert_eq!(
@@ -751,7 +880,7 @@ printf 'closed\n' >> "$profile/session"
             .to_string(),
         )
         .unwrap();
-        let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed).unwrap();
+        let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed, false).unwrap();
         assert_eq!(
             launch_preferences(&profile),
             json!({
@@ -795,7 +924,7 @@ printf 'closed\n' >> "$profile/session"
         let preferences = profile.join("Preferences");
         fs::write(&preferences, b"{").unwrap();
         let executable = scratch.executable(r#"touch "$0-launched""#);
-        assert!(CleanBrowser::launch(&executable, &scratch.0, Mode::Headless).is_err());
+        assert!(CleanBrowser::launch(&executable, &scratch.0, Mode::Headless, false).is_err());
         assert!(!scratch.0.join("chromium-launched").exists());
         assert_eq!(fs::read(&preferences).unwrap(), b"{");
     }
@@ -814,7 +943,8 @@ printf 'closed\n' >> "$profile/session"
     fn failed_start_releases_profile_and_reports_sandbox_setup() {
         let scratch = Scratch::new();
         let executable = scratch.executable("exit 83");
-        let Err(error) = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless) else {
+        let Err(error) = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless, false)
+        else {
             panic!("a child which exits during startup must fail");
         };
         assert!(error.to_string().contains("ragon-admin host setup"));
@@ -834,7 +964,8 @@ IFS= read -r -d '' request <&3
 exit 0
 "#,
         );
-        let mut browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless).unwrap();
+        let mut browser =
+            CleanBrowser::launch(&executable, &scratch.0, Mode::Headless, false).unwrap();
         let group = browser.child.as_ref().unwrap().id() as libc::pid_t;
         assert!(browser.is_running().unwrap());
         assert_eq!(
@@ -853,7 +984,7 @@ exit 0
         if let Some(home) = std::env::var_os(SERVER_HOME) {
             let home = Path::new(&home);
             let mut browser =
-                CleanBrowser::launch(&home.join("chromium"), home, Mode::Headless).unwrap();
+                CleanBrowser::launch(&home.join("chromium"), home, Mode::Headless, false).unwrap();
             // The browser wrapper has exited and been reaped. Only its descendant remains.
             assert!(browser.child.as_mut().unwrap().wait().unwrap().success());
             assert!(browser.is_running().unwrap());
@@ -934,7 +1065,7 @@ IFS= read -r -d '' request <&3
 "#,
         ));
         let mut browser =
-            CleanBrowser::launch_prepared(&executable, original, &directory, Mode::Headless)
+            CleanBrowser::launch_prepared(&executable, original, &directory, Mode::Headless, false)
                 .unwrap();
         assert!(moved.join("home/browser/profile/launch-marker").is_file());
         assert!(!home.join("browser/profile/launch-marker").exists());
@@ -961,7 +1092,7 @@ IFS= read -r -d '' request <&3
         let home = ancestor.join("home");
         let executable = scratch.executable(r#"touch "$0-launched""#);
         assert!(matches!(
-            CleanBrowser::launch(&executable, &home, Mode::Headless),
+            CleanBrowser::launch(&executable, &home, Mode::Headless, false),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied
         ));
         assert!(!home.exists());
@@ -1035,7 +1166,7 @@ IFS= read -r -d '' request <&3
 
         let executable = scratch.executable("exit 83");
         assert!(matches!(
-            CleanBrowser::launch(&executable, &scratch.0, Mode::Headless),
+            CleanBrowser::launch(&executable, &scratch.0, Mode::Headless, false),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied
         ));
         assert_eq!(

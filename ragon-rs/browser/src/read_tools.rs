@@ -649,7 +649,9 @@ impl BrowserSession {
         Self::with_launcher(|codex_home| {
             let executable = resolve_clean_browser_executable(codex_home)?;
             let mode = default_clean_mode();
-            CleanBrowser::launch(&executable, codex_home, mode).map(BrowserRuntime::Clean)
+            let airgapped = crate::origins::airgapped_fail_closed(None);
+            CleanBrowser::launch(&executable, codex_home, mode, airgapped)
+                .map(BrowserRuntime::Clean)
         })
     }
 
@@ -715,7 +717,7 @@ impl BrowserSession {
 
     /// `/airgapped on` forces the clean browser, even mid-session (§5.1).
     pub fn enforce_airgap_switch(&mut self) {
-        let forced = self.is_attached_runtime()
+        let forced = self.runtime.is_some()
             && self
                 .chooser
                 .as_ref()
@@ -2576,8 +2578,7 @@ fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
     LazyBrowserRuntime::new(
         move |thread_id| {
             let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
+            let airgapped = crate::origins::airgapped_fail_closed(thread_id);
             Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
         },
         Seams::real(&user_home),
@@ -7768,7 +7769,7 @@ mod tests {
             attach: Box::new(|| Err(AttachError::ConsentDenied)),
             start_browser: Box::new(|_| Ok(())),
             start_wait: Duration::from_millis(10),
-            clean: Box::new(move |_, _| {
+            clean: Box::new(move |_, _, _| {
                 clean_seam
                     .lock()
                     .unwrap()
@@ -7834,7 +7835,7 @@ mod tests {
             }),
             start_browser: Box::new(|_| Ok(())),
             start_wait: Duration::from_millis(10),
-            clean: Box::new(move |_, _| {
+            clean: Box::new(move |_, _, _| {
                 for_clean
                     .lock()
                     .unwrap()
@@ -7902,7 +7903,7 @@ mod tests {
                 attach: Box::new(|| panic!("a node never attaches")),
                 start_browser: Box::new(|_| Ok(())),
                 start_wait: Duration::from_millis(10),
-                clean: Box::new(move |_, _| {
+                clean: Box::new(move |_, _, _| {
                     for_clean
                         .lock()
                         .unwrap()
@@ -7930,5 +7931,58 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    #[test]
+    fn airgapped_on_restarts_a_running_clean_browser_with_the_air_gap_layers() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let spawn = || MockChromium::spawn(sample_pages(), false).0;
+        let runtimes = Arc::new(Mutex::new(vec![spawn(), spawn()]));
+        let launches = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let airgapped = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&airgapped);
+        let (for_clean, for_launches) = (Arc::clone(&runtimes), Arc::clone(&launches));
+        let seams = Seams {
+            attach: Box::new(|| panic!("the clean browser was chosen")),
+            start_browser: Box::new(|_| Ok(())),
+            start_wait: Duration::from_millis(10),
+            clean: Box::new(move |_, _, airgapped| {
+                for_launches.lock().unwrap().push(airgapped);
+                for_clean
+                    .lock()
+                    .unwrap()
+                    .pop()
+                    .ok_or_else(|| io::Error::other("none"))
+            }),
+        };
+        let mut session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            move |_| Situation {
+                attended: true,
+                screen: true,
+                airgapped: *live.lock().unwrap(),
+                setting: crate::policy::BrowserSetting::Clean,
+            },
+            seams,
+        ));
+        session.observe_call(Some("thr-9"));
+        session.ensure_runtime(dir.path()).unwrap();
+        assert_eq!(session.take_choice_notice(), None);
+        session.observe_call(Some("thr-9"));
+        assert!(
+            session.runtime.is_some(),
+            "nothing changed, nothing restarts"
+        );
+        *airgapped.lock().unwrap() = true;
+        session.observe_call(Some("thr-9"));
+        assert!(session.runtime.is_none(), "the clean browser is closed");
+        session.ensure_runtime(dir.path()).unwrap();
+        assert_eq!(*launches.lock().unwrap(), [false, true]);
+        assert!(
+            session
+                .take_choice_notice()
+                .unwrap()
+                .contains("clean browser: airgapped;")
+        );
     }
 }

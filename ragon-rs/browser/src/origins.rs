@@ -223,6 +223,21 @@ pub fn resolve_airgap_level(thread_id: Option<&str>) -> ragon_airgapped::Level {
     ragon_airgapped::resolve(&ids).level
 }
 
+/// `true` unless the reader says `/airgapped` is `off`: a reader that fails (it cannot be read,
+/// parsed or run) counts as `on` (§9.2, fail closed).
+pub fn airgapped_with(reader: impl FnOnce() -> io::Result<ragon_airgapped::Level>) -> bool {
+    !reader().is_ok_and(|level| level == ragon_airgapped::Level::Off)
+}
+
+/// [`airgapped_with`] over the single air-gap reader, for the conversation `thread_id`. A
+/// reader that panics counts as `on` too.
+pub fn airgapped_fail_closed(thread_id: Option<&str>) -> bool {
+    airgapped_with(|| {
+        std::panic::catch_unwind(|| resolve_airgap_level(thread_id))
+            .map_err(|_| io::Error::other("the air-gap reader failed"))
+    })
+}
+
 /// Lifetime of an elicited user origin decision (§4.6, §7.1, P2.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OriginLifetime {
@@ -2219,5 +2234,13 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "");
+    }
+
+    #[test]
+    fn an_air_gap_reader_that_fails_counts_as_airgapped_on() {
+        use ragon_airgapped::Level;
+        assert!(airgapped_with(|| Err(io::Error::other("cannot spawn"))));
+        assert!(airgapped_with(|| Ok(Level::On)));
+        assert!(!airgapped_with(|| Ok(Level::Off)));
     }
 }
