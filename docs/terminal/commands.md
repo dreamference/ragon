@@ -16,6 +16,7 @@ The everyday commands and flags:
 | `ragon desk check`, `ragon desk undo` | <strong class="new-0910">New in 0.9.10</strong> — visual page check and workspace snapshot undo for offline `.docx`/`.xlsx`/`.pptx`/PDF work ([Your documents](../extend/documents.md)) |
 | `ragon ide install` | <strong class="new-0910">New in 0.9.10</strong> — install the `dreamference.ragon` VS Code extension ([Ragon in VS Code](../ide.md)) |
 | `ragon browser serve` | <strong class="new-0910">New in 0.9.10</strong> — controlled headless browser MCP server started by `ragon` (disabled at `/airgapped on`) |
+| `ragon browser status [--json]` | <strong class="new-0910">New in 0.9.10</strong> — which browser the next session uses, whether your own browser can be attached (and if not, why), the inspect page that switches the consent on, and whether the clean browser is installed. It never connects to the browser; `--test-attach` makes a real attach, and the browser then asks you |
 | `ragon server start|stop|status`, `ragon audit egress` | <strong class="new-0910">New in 0.9.10</strong> — Windows node model-server supervisor controls and Winsock loopback egress audit ([Nodes](../nodes/overview.md)) |
 
 Configuration and saved sessions live in `~/.ragon` (or `$CODEX_HOME`). If another tool left

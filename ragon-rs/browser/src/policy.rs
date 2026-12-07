@@ -97,6 +97,17 @@ impl MutationPolicy {
         user.combine(managed)
     }
 
+    /// The `browser` key of the user copy and of the managed copy, each read on its own, for
+    /// `ragon browser status`.
+    pub fn browser_settings(
+        codex_home: &Path,
+        requirements_file: &Path,
+    ) -> (BrowserSetting, BrowserSetting) {
+        let user = Self::read(&codex_home.join("browser").join("policy.toml"));
+        let managed = Self::read(&managed_policy_path(requirements_file));
+        (user.browser, managed.browser)
+    }
+
     fn combine(self, other: Self) -> Self {
         Self {
             browser: self.browser.strictest(other.browser),

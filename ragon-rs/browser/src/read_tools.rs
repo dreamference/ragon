@@ -2625,12 +2625,19 @@ fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
+    let node_home = user_home.clone();
     LazyBrowserRuntime::new(
         move |thread_id| {
             let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
             let airgapped =
                 crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+            let mut situation =
+                Situation::from_env(|name| std::env::var_os(name), airgapped, setting);
+            // A node has no user browser, whatever display it has (D3).
+            if crate::status::is_node(&node_home) {
+                situation.screen = false;
+            }
+            situation
         },
         Seams::real(&user_home),
     )
