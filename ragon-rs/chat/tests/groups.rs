@@ -354,6 +354,51 @@ async fn a_members_request_is_shown_to_the_group_and_what_cannot_be_answered_the
 }
 
 #[tokio::test]
+async fn a_request_outside_the_groups_folder_is_declined_and_never_shown() {
+    let mut rig = rig("stray", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "go").await;
+    let cases = [
+        ("item/fileChange/requestApproval", json!({ "threadId": "th1", "grantRoot": "/etc" })),
+        ("item/commandExecution/requestApproval", json!({ "threadId": "th1", "command": "ls", "cwd": "/srv/projectX" })),
+        ("item/commandExecution/requestApproval", json!({ "threadId": "th1", "command": "ls", "cwd": "/srv/project/../etc" })),
+        ("item/commandExecution/requestApproval", json!({ "threadId": "th1", "command": "ls", "cwd": "sub" })),
+    ];
+    for (i, (method, params)) in cases.into_iter().enumerate() {
+        rig.hub.on_event(json!({ "id": 10 + i, "method": method, "params": params })).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(rig.shown().iter().all(|out| !matches!(out, Outbound::Approval { .. })));
+    assert_eq!(rig.responses.lock().unwrap().len(), 4, "every one declined");
+    // Inside the folder it is shown.
+    let params = json!({ "threadId": "th1", "command": "ls", "cwd": "/srv/project/sub" });
+    rig.hub.on_event(json!({ "id": 20, "method": "item/commandExecution/requestApproval", "params": params })).await;
+    let params = json!({ "threadId": "th1", "grantRoot": "/srv/project" });
+    rig.hub.on_event(json!({ "id": 21, "method": "item/fileChange/requestApproval", "params": params })).await;
+    assert_eq!(rig.shown().iter().filter(|out| matches!(out, Outbound::Approval { .. })).count(), 2);
+}
+
+#[tokio::test]
+async fn a_change_outside_the_folder_is_flagged_in_the_diff_and_a_sibling_name_is_not_stripped() {
+    let mut rig = rig("diffout", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "go").await;
+    let item = json!({ "type": "fileChange", "id": "f1", "changes": [
+        { "path": "/srv/projectX/a", "diff": "+x" }, { "path": "/srv/project/b", "diff": "+y" } ] });
+    rig.hub.on_event(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+    rig.finish("th1", "ok").await;
+    let diff = rig
+        .shown()
+        .into_iter()
+        .find_map(|out| match out {
+            Outbound::Message { markdown, .. } if markdown.contains("```diff") => Some(markdown),
+            _ => None,
+        })
+        .unwrap();
+    assert!(diff.contains("--- /srv/projectX/a (OUTSIDE the group's folder)") && diff.contains("--- b\n"), "{diff}");
+}
+
+#[tokio::test]
 async fn gr7_a_stranger_cannot_approve_and_is_told_once_who_can_then_a_named_member_does() {
     let mut rig = rig("gr7", false);
     rig.allow(&["42"]);

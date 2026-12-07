@@ -335,11 +335,22 @@ fn text_choice(text: &str, replies: usize) -> Option<usize> {
 
 /// The diff of a group task's file changes, as the group sees it (GR-6): paths relative to the
 /// group's folder, capped, fenced so it cannot be taken for the bot's own words.
+/// Whether `path` is the group's folder or under it: absolute, no `..` step, compared by path
+/// components (so `/srv/projectX` is not inside `/srv/project`).
+fn inside_folder(folder: &str, path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    path.is_absolute() && !path.components().any(|part| matches!(part, std::path::Component::ParentDir)) && path.starts_with(folder)
+}
+
 fn diff_text(changes: &[(String, String)], folder: &str) -> String {
     const CAP: usize = 3_000;
     let mut body = String::new();
     for (path, diff) in changes {
-        let shown = path.strip_prefix(folder).map_or(path.as_str(), |rest| rest.trim_start_matches('/'));
+        let shown = if inside_folder(folder, path) {
+            std::path::Path::new(path).strip_prefix(folder).map_or_else(|_| path.clone(), |rest| rest.display().to_string())
+        } else {
+            format!("{path} (OUTSIDE the group's folder)")
+        };
         body.push_str(&format!("--- {shown}\n{}\n", diff.trim_end().replace("```", "` ` `")));
     }
     let total = body.chars().count();
@@ -2487,7 +2498,10 @@ impl Hub {
         let in_group = groups.is_allowed(&chat);
         let askable = matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/permissions/requestApproval");
         let member_turn = self.turns.get(&thread).is_some_and(|t| t.role == Some(Role::Member)) && groups.folder(&chat).is_some();
-        if (in_group && !(askable && member_turn)) || (!in_group && self.turns.get(&thread).is_some_and(|t| t.role.is_some())) {
+        // A request that names a place outside the group's folder is declined, never shown (GR-6).
+        let strays = in_group
+            && ["cwd", "grantRoot"].iter().any(|key| params.get(*key).is_some_and(|v| v.as_str().is_none_or(|path| !inside_folder(groups.folder(&chat).unwrap_or_default(), path))));
+        if strays || (in_group && !(askable && member_turn)) || (!in_group && self.turns.get(&thread).is_some_and(|t| t.role.is_some())) {
             let payload = match method {
                 "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
                 "item/tool/requestUserInput" => json!({ "answers": {} }),
