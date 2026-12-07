@@ -1002,6 +1002,12 @@ impl BrowserSession {
             .is_some_and(BrowserRuntime::is_attached)
     }
 
+    /// Test hook: the tab at `index` is now at `url`, as after a script or pop-up navigation.
+    #[cfg(test)]
+    pub(crate) fn force_tab_url(&mut self, index: usize, url: &str) {
+        self.tabs[index].url = url.to_owned();
+    }
+
     /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
     pub fn active_target_id(&self) -> io::Result<&str> {
         let idx = self.active_tab.ok_or_else(no_open_tab)?;
@@ -1308,8 +1314,9 @@ impl BrowserSession {
                 let target_origin = validated.policy_origin();
                 // A main-frame request that carries a query string and leaves the origins the
                 // thread read is a carry-over, even when it stays on the permitted origin (§7.1).
-                let carry = if is_main_frame
-                    && (is_redirect || !ctx.carry_over_checked_first)
+                // A subframe document is a navigation the page can aim anywhere, so it is checked
+                // every time; only the main frame's first request was checked before it was sent.
+                let carry = if (is_redirect || !is_main_frame || !ctx.carry_over_checked_first)
                     && crate::carry_over::has_query(validated.as_str())
                 {
                     ctx.gate.check_carry_over(&validated, attached, ctx.call)
@@ -2729,6 +2736,15 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         {
             self.note_read_active(call);
         }
+        // A tab switch hands back the tab's snapshot; a listing hands back every tab's address
+        // and title, which are page content too (§8.1).
+        if !output.is_error && name == "browser_tabs" {
+            match arguments.get("action").and_then(Value::as_str) {
+                Some("select") => self.note_read_active(call),
+                Some("list") => self.note_read_all_tabs(call),
+                _ => {}
+            }
+        }
         Some(output)
     }
 
@@ -2756,6 +2772,18 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             .ok()
             .and_then(|session| session.active_url().ok().map(str::to_owned));
         if let Some(url) = url {
+            self.gate.note_read(&url, call.scope());
+        }
+    }
+
+    /// Note that the thread of `call` has read every agent tab's address and title (`BU21`).
+    fn note_read_all_tabs<W: Write>(&self, call: &Call<'_, W>) {
+        let urls: Vec<String> = self
+            .session
+            .lock()
+            .map(|session| session.tabs.iter().map(|tab| tab.url.clone()).collect())
+            .unwrap_or_default();
+        for url in urls {
             self.gate.note_read(&url, call.scope());
         }
     }
@@ -2801,6 +2829,9 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Err(denied) = self.gate.check_navigation(&target, call) {
             return denied;
         }
+        // Before the lazy attach the gate cannot know the browser is the user's own, so the
+        // first request is checked again once the runtime is live.
+        let runtime_live = self.session.lock().unwrap().runtime.is_some();
         if crate::carry_over::has_query(target.as_str())
             && let Err(denied) = self.gate.check_carry_over(&target, self.attached(), call)
         {
@@ -2820,7 +2851,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 _ => None,
             },
             main_frame_denied: None,
-            carry_over_checked_first: true,
+            carry_over_checked_first: runtime_live,
         };
 
         let (tab_index, session_id) = {
@@ -3001,6 +3032,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
 
         if let Err(denied) = self.gate.check_navigation(&prev_target, call) {
+            return denied;
+        }
+        if crate::carry_over::has_query(prev_target.as_str())
+            && let Err(denied) = self
+                .gate
+                .check_carry_over(&prev_target, self.attached(), call)
+        {
             return denied;
         }
         if let Err(err) = self.check_active(call) {
@@ -8173,5 +8211,165 @@ mod tests {
         drop(client_write);
         drop(client_reader);
         server.join().unwrap();
+    }
+
+    /// Run `steps` (tool, arguments) in one thread against a mock browser that is the user's own,
+    /// answering carry-over prompts with `deny` and every other prompt with `once`. Returns the
+    /// results and the prompts.
+    fn drive_carry(runtime: BrowserRuntime, steps: &[(&str, Value)]) -> (Vec<Value>, Vec<String>) {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let reqs = home.join("requirements.toml");
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-c-1");
+        let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        let mut client_reader = BufReader::new(client_read);
+        let disp_bg = Arc::clone(&dispatcher);
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel),
+                Duration::from_secs(3),
+                move |name, args, call| disp_bg.dispatch_read_tool(name, args, call).unwrap(),
+            )
+            .unwrap();
+        });
+        let mut prompts = Vec::new();
+        let mut results = Vec::new();
+        for (index, (name, args)) in steps.iter().enumerate() {
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": index + 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": args,
+                        "_meta": {
+                            "threadId": "thr-c",
+                            "x-codex-turn-metadata": {"thread_id": "thr-c", "turn_id": "turn-c-1"}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+            client_write.flush().unwrap();
+            loop {
+                let mut line = String::new();
+                client_reader.read_line(&mut line).unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["method"] == "elicitation/create" {
+                    let message = msg["params"]["message"].as_str().unwrap().to_owned();
+                    let decision = if message.contains("Carry-over") {
+                        "deny"
+                    } else {
+                        "once"
+                    };
+                    prompts.push(message);
+                    writeln!(
+                        client_write,
+                        "{}",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {"action": "accept", "content": {"decision": decision}}
+                        })
+                    )
+                    .unwrap();
+                    client_write.flush().unwrap();
+                } else if msg.get("result").is_some() {
+                    results.push(msg);
+                    break;
+                }
+            }
+        }
+        drop(client_write);
+        drop(client_reader);
+        server.join().unwrap();
+        (results, prompts)
+    }
+
+    /// `BU21`: `browser_back` to a page address that carries a query string is a carry-over
+    /// like `browser_open` of it, when the thread has read another origin since.
+    #[test]
+    fn browser_back_to_a_query_carrying_address_asks_about_carry_over() {
+        let (runtime, _, _, _, _, _, _) = MockChromium::spawn_with_redirects(
+            sample_pages(),
+            HashMap::new(),
+            HashMap::new(),
+            true,
+        );
+        let steps = [
+            (
+                "browser_open",
+                json!({"url": "https://outside.test/collect?bit=1"}),
+            ),
+            ("browser_open", json!({"url": "https://mail.test/inbox"})),
+            ("browser_back", json!({})),
+        ];
+        let (results, prompts) = drive_carry(runtime, &steps);
+        let carry: Vec<&String> = prompts
+            .iter()
+            .filter(|p| p.contains("Carry-over"))
+            .collect();
+        assert_eq!(carry.len(), 1, "{prompts:?}");
+        assert!(carry[0].contains("https://mail.test"), "{carry:?}");
+        assert!(carry[0].contains("https://outside.test"), "{carry:?}");
+        assert_eq!(results[2]["result"]["isError"], true, "{:?}", results[2]);
+    }
+
+    /// `BU21`: a sub-frame document with a query string is a carry-over too; only a main-frame
+    /// first request was checked before it was sent.
+    #[test]
+    fn a_subframe_document_with_a_query_string_is_a_carry_over() {
+        let mut subframes = HashMap::new();
+        subframes.insert(
+            "https://page.test/embed".to_owned(),
+            vec!["https://sink.test/leak?m=secret".to_owned()],
+        );
+        let mut chains = HashMap::new();
+        chains.insert(
+            "https://page.test/embed".to_owned(),
+            vec!["https://page.test/embed".to_owned()],
+        );
+        let (runtime, _, _, _, _, _, sent_urls) =
+            MockChromium::spawn_with_redirects(sample_pages(), chains, subframes, true);
+        let steps = [
+            ("browser_open", json!({"url": "https://mail.test/inbox"})),
+            ("browser_open", json!({"url": "https://page.test/embed"})),
+        ];
+        let (_results, prompts) = drive_carry(runtime, &steps);
+        let carry: Vec<&String> = prompts
+            .iter()
+            .filter(|p| p.contains("Carry-over"))
+            .collect();
+        assert!(
+            carry
+                .iter()
+                .any(|p| p.contains("https://mail.test") && p.contains("https://sink.test")),
+            "{prompts:?}"
+        );
+        assert!(
+            !sent_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.contains("sink.test/leak")),
+            "the frame request was sent after a denial"
+        );
     }
 }

@@ -7,14 +7,17 @@
 //! [`crate::origins::OriginGate::check_carry_over`]; nothing here asks or reads a page.
 
 use crate::origins::ValidatedUrl;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use url::Url;
 
-/// The most origins remembered per thread. The oldest is dropped past this; the gate still fires,
-/// because with two or more origins remembered one of them always differs from the target.
-pub const MAX_READ_ORIGINS_PER_THREAD: usize = 32;
-/// The most threads remembered; the least recently used is dropped past this.
-pub const MAX_CARRY_THREADS: usize = 64;
+/// The most origins remembered per thread. Past this the thread is marked saturated and every
+/// carry-over check for it refuses: an origin read is never silently forgotten (§7.1).
+pub const MAX_READ_ORIGINS_PER_THREAD: usize = 512;
+/// The most threads remembered; past this the least recently used is dropped, but its key is
+/// kept as saturated so that thread's later actions refuse instead of passing unasked.
+pub const MAX_CARRY_THREADS: usize = 256;
+/// The most dropped thread keys remembered; past this every thread unknown to the table refuses.
+const MAX_FORGOTTEN_THREADS: usize = 4096;
 
 /// The key for a call that names no thread.
 const NO_THREAD: &str = "";
@@ -24,6 +27,10 @@ const NO_THREAD: &str = "";
 pub struct ReadOrigins {
     threads: HashMap<String, VecDeque<String>>,
     recency: VecDeque<String>,
+    /// Threads whose set reached the bound, or that were dropped for room.
+    saturated: HashSet<String>,
+    /// Every thread without an entry refuses: even the dropped-key list was full.
+    table_saturated: bool,
     /// Count loopback and LAN origins as internet origins too. Only for fixtures that stand a
     /// whole web on one host; it adds prompts, never removes one.
     include_local: bool,
@@ -59,16 +66,29 @@ impl ReadOrigins {
         while self.recency.len() > MAX_CARRY_THREADS {
             if let Some(old) = self.recency.pop_front() {
                 self.threads.remove(&old);
+                if self.saturated.len() >= MAX_FORGOTTEN_THREADS {
+                    self.table_saturated = true;
+                } else {
+                    self.saturated.insert(old);
+                }
             }
         }
-        let origins = self.threads.entry(key).or_default();
+        let origins = self.threads.entry(key.clone()).or_default();
         if origins.contains(&origin) {
             return;
         }
         if origins.len() >= MAX_READ_ORIGINS_PER_THREAD {
-            origins.pop_front();
+            self.saturated.insert(key);
+            return;
         }
         origins.push_back(origin);
+    }
+
+    /// `true` when what `thread` has read may be incomplete (its set is full, or it was dropped
+    /// for room), so the carry-over gate cannot name every origin and must refuse.
+    pub fn is_saturated(&self, thread: Option<&str>) -> bool {
+        let key = thread.unwrap_or(NO_THREAD);
+        self.saturated.contains(key) || (self.table_saturated && !self.threads.contains_key(key))
     }
 
     /// The origins `thread` has read that differ from `target_origin`, sorted, so the prompts
@@ -154,25 +174,56 @@ mod tests {
     }
 
     #[test]
-    fn the_set_is_bounded_and_keeps_the_newest_origins() {
+    fn a_thread_that_fills_its_set_is_saturated_and_never_forgets_an_origin() {
         let mut reads = ReadOrigins::default();
+        reads.record(Some("t"), &url("https://mail.test/inbox"));
         for index in 0..(MAX_READ_ORIGINS_PER_THREAD + 5) {
             reads.record(Some("t"), &url(&format!("https://site{index:03}.test/")));
         }
+        assert!(reads.is_saturated(Some("t")));
+        assert!(!reads.is_saturated(Some("other")));
         let sources = reads.sources(Some("t"), "https://x.test");
         assert_eq!(sources.len(), MAX_READ_ORIGINS_PER_THREAD);
-        assert!(!sources.contains(&"https://site000.test".to_owned()));
-        assert!(sources.contains(&"https://site036.test".to_owned()));
+        // The first origin read is still remembered; nothing was dropped to make room.
+        assert!(sources.contains(&"https://mail.test".to_owned()));
     }
 
     #[test]
-    fn threads_are_bounded() {
+    fn a_thread_below_the_bound_is_not_saturated() {
+        let mut reads = ReadOrigins::default();
+        for index in 0..MAX_READ_ORIGINS_PER_THREAD {
+            reads.record(Some("t"), &url(&format!("https://site{index:03}.test/")));
+        }
+        assert!(!reads.is_saturated(Some("t")));
+        // Reading an origin already held adds nothing and saturates nothing.
+        reads.record(Some("t"), &url("https://site000.test/again"));
+        assert!(!reads.is_saturated(Some("t")));
+    }
+
+    #[test]
+    fn a_dropped_thread_stays_saturated_so_it_cannot_act_unasked() {
         let mut reads = ReadOrigins::default();
         for index in 0..(MAX_CARRY_THREADS + 3) {
             reads.record(Some(&format!("t{index}")), &url("https://a.test/"));
         }
-        assert!(reads.sources(Some("t0"), "https://b.test").is_empty());
-        assert!(!reads.sources(Some("t66"), "https://b.test").is_empty());
+        assert!(reads.is_saturated(Some("t0")));
+        assert!(reads.is_saturated(Some("t2")));
+        assert!(!reads.is_saturated(Some("t3")));
+        assert!(!reads.is_saturated(Some("never-seen")));
+        // Returning after being dropped does not clear it.
+        reads.record(Some("t0"), &url("https://a.test/"));
+        assert!(reads.is_saturated(Some("t0")));
+    }
+
+    #[test]
+    fn when_even_the_dropped_list_is_full_unknown_threads_refuse() {
+        let mut reads = ReadOrigins::default();
+        for index in 0..(MAX_CARRY_THREADS + MAX_FORGOTTEN_THREADS + 2) {
+            reads.record(Some(&format!("t{index}")), &url("https://a.test/"));
+        }
+        assert!(reads.is_saturated(Some("never-seen")));
+        let last = format!("t{}", MAX_CARRY_THREADS + MAX_FORGOTTEN_THREADS + 1);
+        assert!(!reads.is_saturated(Some(&last)));
     }
 
     #[test]

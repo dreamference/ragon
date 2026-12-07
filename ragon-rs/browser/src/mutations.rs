@@ -19,8 +19,8 @@ use crate::read_tools::{
     validate_navigation_url,
 };
 use crate::triggers::{
-    Category, action_endpoint, action_fields, classify_action, classify_request, grant_app,
-    tool_name,
+    Category, action_endpoint, action_fields, action_unscoped_secret, classify_action,
+    classify_request, grant_app, tool_name,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -184,6 +184,11 @@ impl MutationGate {
         {
             return Err(Self::denied(SECRET_SUBMIT_REFUSAL));
         }
+        // A control outside every form container on a page that holds a filled secret may be
+        // wired to submit that form: whatever it sends is the user's to send.
+        if action_unscoped_secret(&action) {
+            return Err(Self::denied(SECRET_SUBMIT_REFUSAL));
+        }
         let policy = MutationPolicy::load(&self.codex_home, &self.requirements_file);
         if policy.for_category(category) == CategoryPolicy::Deny {
             return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));
@@ -232,15 +237,15 @@ impl MutationGate {
                 return Ok(());
             }
         }
-        // A held request that leaves for an origin the thread did not read it on is a carry-over
-        // too (a form posting to another site); the action's own page was asked at the action.
-        if phase == Phase::Request {
-            self.origin_gate.check_carry_over(
-                &validated,
-                self.attached.load(Ordering::SeqCst),
-                call,
-            )?;
-        }
+        // Carry-over (`BU21`) to the origin this very request or action is aimed at, asked before
+        // any ticket is minted: a form on `B` that posts to `C` asks about `C` here, and a held
+        // request (a redirect, an unticketed one) asks again for wherever it really goes. A ticket
+        // that covers the request spends without asking twice (see above).
+        self.origin_gate.check_carry_over(
+            &validated,
+            self.attached.load(Ordering::SeqCst),
+            call,
+        )?;
         let repeat: Option<ApprovalLifetime> = category
             .repeatable()
             .then_some(tiers.access_approval_lifetime);
@@ -322,7 +327,19 @@ impl ActionGate for MutationGate {
                     return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));
                 }
             }
-            if let Ok(validated) = validate_navigation_url(page_url) {
+            // A classified action aimed at its own page is asked about in `decide`; one aimed at
+            // another origin asks about the page here and about that origin there.
+            let endpoint_is_page_origin = category.is_some_and(|_| {
+                let (_, target) = action_endpoint(action, page_url);
+                match (
+                    validate_navigation_url(page_url),
+                    validate_navigation_url(&target),
+                ) {
+                    (Ok(page), Ok(endpoint)) => page.frame_origin() == endpoint.frame_origin(),
+                    _ => false,
+                }
+            });
+            if !endpoint_is_page_origin && let Ok(validated) = validate_navigation_url(page_url) {
                 self.origin_gate.check_carry_over(&validated, true, call)?;
             }
         }

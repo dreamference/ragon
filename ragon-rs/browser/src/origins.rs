@@ -21,6 +21,8 @@ use crate::turn::TurnLifecycle;
 
 const MAX_TRACKED_THREADS: usize = 64;
 const MAX_RETIRED_TURNS: usize = 1024;
+/// Refusal when a thread has read more sites than the carry-over gate remembers (§7.1).
+pub const CARRY_OVER_SATURATED_MESSAGE: &str = "not sent: this thread has read too many sites for the browser to ask about each one; call browser_handoff";
 const MAX_DECISIONS_PER_SCOPE: usize = 256;
 const MAX_SITES_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -1003,6 +1005,9 @@ impl OriginGate {
             let Some(origin) = reads.counted_origin(target).map(str::to_owned) else {
                 return Ok(());
             };
+            if reads.is_saturated(call.scope().thread_id.as_deref()) {
+                return Err(ToolOutput::error(CARRY_OVER_SATURATED_MESSAGE));
+            }
             let sources = reads.sources(call.scope().thread_id.as_deref(), &origin);
             (origin, sources)
         };
