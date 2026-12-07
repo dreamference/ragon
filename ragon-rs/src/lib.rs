@@ -64,6 +64,7 @@ pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod delegate;
+pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
 pub mod exec_tool;
@@ -601,9 +602,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "desk"
     {
-        std::process::exit(ragon_desk::run(
+        std::process::exit(ragon_desk::run_with(
             &user_args[index + 1..],
             ragon_node_locator::codex_home().as_deref(),
+            Some(desk_release::verify_sums),
         ));
     }
     if let Some(index) = subcommand
