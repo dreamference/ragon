@@ -576,6 +576,10 @@ impl Daemon {
     /// bridge cannot read as a tag): such a message is dropped on arrival, before anything holds it.
     fn unallowed_group(&self, params: &Value) -> bool {
         let own = envelope::OwnAccount { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
+        // A bridge with a number of its own keeps 0.9.10's path: the gate counts the group message.
+        if !self.linked() {
+            return false;
+        }
         match envelope::parse(params, own) {
             Some(envelope::Envelope { body: envelope::Body::Group(message), .. }) => !groups::Groups::load(&self.state_dir).is_allowed(&message.group_id),
             _ => false,
@@ -585,6 +589,13 @@ impl Daemon {
     /// One message of a group (GR7, §6.1). The bridge has read it; `groups::decide` says whether it
     /// is a tag of an allowed group by someone who may ask. Everything else leaves no trace.
     async fn on_group(&mut self, envelope: &envelope::Envelope, message: &envelope::GroupMessage) {
+        // A bridge with a number of its own is in none of the owner's groups: the message is only
+        // counted, as the gate always did (`strangersIgnored`), and nothing else is done with it.
+        if !self.linked() {
+            self.gate.ignored += 1;
+            self.save_conversation();
+            return;
+        }
         // At `/airgapped on` the bridge sends nothing at all (§11), and a group is no exception.
         if self.bridge.airgapped() {
             return;

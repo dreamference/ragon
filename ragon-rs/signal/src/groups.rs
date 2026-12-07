@@ -203,7 +203,7 @@ pub enum Decision {
 #[derive(Debug, Default)]
 pub struct Memory {
     sent: HashMap<String, VecDeque<u64>>,
-    seen: VecDeque<u64>,
+    seen: VecDeque<(String, u64)>,
 }
 
 impl Memory {
@@ -219,12 +219,13 @@ impl Memory {
         self.sent.get(group).is_some_and(|l| l.contains(&timestamp))
     }
 
-    /// True the first time a timestamp is seen.
-    fn first_sight(&mut self, timestamp: u64) -> bool {
-        if self.seen.contains(&timestamp) {
+    /// True the first time a sender's message of this timestamp is seen (two senders may share a
+    /// millisecond). Kept in memory only.
+    fn first_sight(&mut self, sender: &str, timestamp: u64) -> bool {
+        if self.seen.iter().any(|(s, t)| *t == timestamp && s == sender) {
             return false;
         }
-        self.seen.push_back(timestamp);
+        self.seen.push_back((sender.to_string(), timestamp));
         while self.seen.len() > SEEN_KEEP {
             self.seen.pop_front();
         }
@@ -254,15 +255,15 @@ pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, 
     let Some(group) = groups.group(&message.group_id).filter(|_| valid_id(&message.group_id)) else {
         return Decision::Drop(Drop::NotAllowed);
     };
-    if now_ms.saturating_sub(timestamp) > STALE_MS || !memory.first_sight(timestamp) {
+    let Some(sender) = sender.filter(|s| !s.is_empty()) else {
+        return Decision::Drop(Drop::UnknownSender);
+    };
+    if now_ms.saturating_sub(timestamp) > STALE_MS || !memory.first_sight(sender, timestamp) {
         return Decision::Drop(Drop::StaleOrRepeated);
     }
     if message.text.starts_with(PREFIX.trim_end()) {
         return Decision::Drop(Drop::OwnAnswer);
     }
-    let Some(sender) = sender.filter(|s| !s.is_empty()) else {
-        return Decision::Drop(Drop::UnknownSender);
-    };
     let ours = |id: &str| id == own_uuid || own.number == Some(id);
     let mentioned = message.mentions.iter().any(|m| ours(m));
     let quoted = message.quote_author.as_deref().is_some_and(ours)
@@ -371,6 +372,9 @@ mod tests {
     fn the_bridge_never_answers_its_own_answers_and_never_a_repeat_or_a_stale_message() {
         let groups = allowed("g1");
         let mut memory = Memory::default();
+        // Two senders may share a millisecond: the second is not a repeat of the first.
+        assert!(matches!(run(&groups, &mut memory, "aci-owner", NOW - 9, &tag("g1", "one")), Decision::Turn { .. }));
+        assert!(matches!(run(&groups, &mut memory, "aci-friend", NOW - 9, &tag("g1", "two")), Decision::Turn { .. }));
         assert_eq!(run(&groups, &mut memory, "aci-owner", NOW - 1, &tag("g1", "Ragon: 4")), Decision::Drop(Drop::OwnAnswer));
         assert!(matches!(run(&groups, &mut memory, "aci-owner", NOW - 2, &tag("g1", "hi")), Decision::Turn { .. }));
         assert_eq!(run(&groups, &mut memory, "aci-owner", NOW - 2, &tag("g1", "hi")), Decision::Drop(Drop::StaleOrRepeated));

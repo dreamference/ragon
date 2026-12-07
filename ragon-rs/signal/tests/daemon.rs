@@ -998,3 +998,38 @@ async fn a_group_turn_does_not_start_in_a_thread_at_airgapped_on_and_nothing_is_
     assert!(!requests(&log).iter().any(|r| r["method"] == "send"), "{:?}", requests(&log));
     daemon.abort();
 }
+
+#[tokio::test]
+async fn a_dedicated_bridge_still_counts_a_group_message_as_ignored_and_does_nothing_else() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-dedicated-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    // Even a group the owner "allowed" and a tag of the account: a dedicated number is in no group of the owner's.
+    let messages = vec![group_message("friend", "g1", "hello secret-five", true, now_ms())];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    let mut config = linked_config(port, fake_signal_cli(&dir.0, &log, &messages));
+    config.mode = Mode::Dedicated;
+    config.owner = Some(Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() });
+    config.save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap();
+    let runtime = dir.0.join("run");
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let mut asked = Vec::new();
+    while let Ok(message) = seen.try_recv() {
+        asked.push(message);
+    }
+    assert!(!asked.iter().any(|m| m["message"]["method"] == "turn/start"), "{asked:?}");
+    assert!(!requests(&log).iter().any(|r| r["method"] == "send"), "{:?}", requests(&log));
+    let conversation: Value = serde_json::from_str(&std::fs::read_to_string(state.join("conversation.json")).unwrap()).unwrap();
+    assert_eq!(conversation["ignored"], 1, "0.9.10 counted it: {conversation}");
+    assert!(!group_files_text(&state).contains("secret-five"));
+    daemon.abort();
+}
