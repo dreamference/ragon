@@ -24,6 +24,7 @@ interface Case {
   pending?: string[];
   pendingAfter?: string[];
   airgapped?: "off" | "on";
+  automations?: "on" | "off";
   repoCheckouts?: Record<string, boolean>;
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
@@ -78,6 +79,7 @@ describe("the extension's policy", () => {
       newScratchFolder: () => `SCRATCH/${++made}`,
       scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") ? `ASK/${thread}` : null),
       airgappedOn: () => testCase.airgapped === "on",
+      automationsEnabled: () => (testCase.automations ?? "on") === "on",
       repoCheckout: (cwd) => testCase.repoCheckouts?.[cwd] ?? null,
       repoThreadCwd: (thread) => testCase.repoThreads?.[thread] ?? null,
       repoThreadFullAccess: (thread) => (testCase.repoFullAccess ?? []).includes(thread),
