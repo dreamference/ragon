@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod act_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod attach;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod clean;
 pub mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -22,6 +24,8 @@ pub mod snapshot;
 pub mod tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod triggers;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod websocket;
 
 #[cfg(unix)]
 pub mod turn;
