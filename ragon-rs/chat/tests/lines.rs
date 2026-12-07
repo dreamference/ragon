@@ -26,6 +26,8 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::LabelAnswer,
         Line::LabelApprove,
         Line::LabelDecline,
+        Line::TextOnly,
+        Line::PickNumber { request: "Pick", code },
     ]
 }
 

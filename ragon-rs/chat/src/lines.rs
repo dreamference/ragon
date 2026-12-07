@@ -56,6 +56,10 @@ pub enum Line<'a> {
     LabelApprove,
     /// A quick-reply label: decline the request.
     LabelDecline,
+    /// The adapter takes text only (files and images are KW5).
+    TextOnly,
+    /// An approval with more than two options: pick one by number.
+    PickNumber { request: &'a str, code: &'a str },
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -146,5 +150,11 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelDecline, En) => "Decline".into(),
         (Line::LabelDecline, Ko) => "거절".into(),
         (Line::LabelDecline, Zh) => "拒绝".into(),
+        (Line::TextOnly, En) => "Only text messages work in this chat for now.".into(),
+        (Line::TextOnly, Ko) => "지금은 이 대화에서 텍스트 메시지만 사용할 수 있습니다.".into(),
+        (Line::TextOnly, Zh) => "目前此对话只支持文字消息。".into(),
+        (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
+        (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
+        (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
     }
 }
