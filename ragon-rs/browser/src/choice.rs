@@ -32,6 +32,9 @@ pub struct Situation {
     pub airgapped: bool,
     /// The `browser` key of `policy.toml`.
     pub setting: BrowserSetting,
+    /// An unattended read-only run (BR-2, `unattended.rs`): the clean browser, headless, and
+    /// never the user's, whatever else is true.
+    pub unattended: bool,
 }
 
 impl Situation {
@@ -42,8 +45,11 @@ impl Situation {
         setting: BrowserSetting,
     ) -> Self {
         let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+        let unattended = crate::unattended::is_on(&var);
         Self {
-            attended: set(crate::turn::CHANNEL_ENV),
+            unattended,
+            // A run the runner marked unattended is never attended, even with a stray channel.
+            attended: set(crate::turn::CHANNEL_ENV) && !unattended,
             screen: crate::attach::session_has_screen(&var),
             airgapped,
             setting,
@@ -195,6 +201,13 @@ pub fn choose_runtime(
             notice,
         })
     };
+    if situation.unattended {
+        return clean(
+            seams,
+            Mode::Headless,
+            Some("Unattended run: this is the clean browser, read-only. Nothing is clicked, typed or downloaded.".to_owned()),
+        );
+    }
     if !situation.attended {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -421,6 +434,7 @@ mod tests {
             screen: true,
             airgapped: false,
             setting: BrowserSetting::User,
+            unattended: false,
         }
     }
 
@@ -448,6 +462,57 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(error.to_string().contains("unattended"));
         assert!(log.lock().unwrap().clean.is_empty());
+    }
+
+    #[test]
+    fn an_unattended_read_only_run_gets_the_clean_headless_browser_and_never_the_users() {
+        // Even with a screen, an attended flag and the user's browser setting: `never()` panics
+        // if the attach is tried.
+        let (chosen, log) = choose(
+            Situation {
+                unattended: true,
+                ..client()
+            },
+            never(),
+        );
+        let chosen = chosen.unwrap();
+        assert_eq!(chosen.kind, Kind::Clean);
+        assert!(chosen.notice.unwrap().contains("read-only"));
+        let log = log.lock().unwrap();
+        assert_eq!(log.attaches, 0);
+        assert!(log.started.is_empty());
+        assert_eq!(log.clean.len(), 1);
+        assert_eq!(log.clean[0], Mode::Headless);
+    }
+
+    #[test]
+    fn the_runner_marker_beats_a_stray_turn_channel_and_a_screen() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(*value))
+            }
+        };
+        let both = Situation::from_env(
+            env(&[
+                ("DISPLAY", ":0"),
+                (crate::turn::CHANNEL_ENV, "/c"),
+                (crate::unattended::LOG_ENV, "/log"),
+            ]),
+            false,
+            BrowserSetting::User,
+        );
+        assert!(both.unattended && !both.attended);
+        let plain = Situation::from_env(env(&[(crate::turn::CHANNEL_ENV, "/c")]), false, BrowserSetting::User);
+        assert!(!plain.unattended && plain.attended);
+        // No marker and no channel stays an error: nothing opens by accident.
+        let (chosen, _) = choose(
+            Situation::from_env(env(&[]), false, BrowserSetting::User),
+            never(),
+        );
+        assert!(chosen.is_err());
     }
 
     #[test]
