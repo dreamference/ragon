@@ -58,7 +58,8 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote join --bundle-file <file>\n\
     On the node, on the same LAN: ragon-admin remote code\n\
-       ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store)";
+       ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
+       ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)";
 
 /// What the node sends: everything a client needs to join, and nothing that is an address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -625,7 +626,7 @@ pub const NOTHING_PINNED: i32 = 3;
 /// exit code (0, or `NOTHING_PINNED`) and the lines to print.
 fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
     if os_name() != "linux" {
-        return Ok((0, vec!["Only Linux keeps the primary's CA in the system store.".to_string()]));
+        return trust_user_store(remove);
     }
     let store = system_store().ok_or("this Linux has neither update-ca-certificates nor update-ca-trust")?;
     // The pin is looked up under the active account's primary id; a pin taken through a secondary
@@ -668,6 +669,36 @@ fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
         None => "✅ The primaries' CAs are out of the system store.".to_string(),
     };
     Ok((0, vec![done]))
+}
+
+/// Windows and macOS: the primary's pinned CA in the current user's own store, read back after the
+/// import (RS8). `--remove` leaves the store alone: taking a root out of a user store is the
+/// user's own step in the system's tool, and nothing here guesses at it.
+fn trust_user_store(remove: bool) -> Result<(i32, Vec<String>), String> {
+    if remove {
+        return Ok((0, vec!["Remove the certificate from your own store with the system's certificate manager.".to_string()]));
+    }
+    let Some((id, _)) = crate::auth::local::ragon_home().as_deref().and_then(pinned_primary) else {
+        return Ok((NOTHING_PINNED, vec!["No CA is pinned for the primary you signed in to yet: `ragon login` pins it, then run this again.".to_string()]));
+    };
+    let home = crate::auth::local::ragon_home().ok_or("no home folder")?;
+    let user_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("no home folder")?;
+    let host = crate::remote_attach::Host::current().map_err(|refusal| refusal.to_string())?;
+    let pin = crate::remote_attach::load_pin(host, &home, &id).map_err(|refusal| refusal.to_string())?;
+    let added = crate::remote_attach::ensure_user_store_trust(std::env::consts::OS, &user_home, &pin, &mut crate::remote_attach::run_command).map_err(|refusal| refusal.to_string())?;
+    Ok((0, vec![if added { format!("✅ The CA of the primary {id} is in your trust store.") } else { format!("The CA of the primary {id} is already in your trust store.") }]))
+}
+
+/// `ragon node remote attach-check <address>`: every check of an attach, then one dial that sends
+/// the sign-in only after the node proved itself under the pinned CA.
+async fn attach_check(address: &str) -> Result<String, crate::remote_attach::Refusal> {
+    use crate::remote_attach::{Refusal, prepare, probe};
+    let home = crate::auth::local::ragon_home().ok_or(Refusal::NoBearer)?;
+    let (id, _) = pinned_primary(&home).ok_or(Refusal::NotPinned("the primary".to_string()))?;
+    let bearer = crate::auth::current_bearer();
+    let plan = prepare(std::env::consts::OS, &home, &id, address, bearer.as_deref(), None)?;
+    probe(&plan, bearer.as_deref().unwrap_or_default()).await?;
+    Ok(format!("✅ {} accepted a session connection for the primary {id}.", plan.target.host))
 }
 
 /// `sudo` unless this process is root.
@@ -774,6 +805,8 @@ pub enum Request {
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
+    /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
+    AttachCheck { address: String },
     Usage,
 }
 
@@ -787,6 +820,12 @@ impl Request {
                 if let [flag, file] = rest.as_slice() {
                     if flag == "--bundle-file" && !file.is_empty() { return Request::BundleFile(PathBuf::from(file)); }
                 }
+            }
+            Some("attach-check") => {
+                return match rest.as_slice() {
+                    [address] if !address.starts_with('-') => Request::AttachCheck { address: address.clone() },
+                    _ => Request::Usage,
+                };
             }
             Some("trust-ca") => {
                 return match rest.as_slice() {
@@ -848,6 +887,18 @@ pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
     match &request {
         Request::Join { .. } | Request::BundleFile(_) => (),
+        Request::AttachCheck { address } => {
+            return match attach_check(address).await {
+                Ok(line) => {
+                    println!("{line}");
+                    0
+                }
+                Err(refusal) => {
+                    eprintln!("❌ {refusal}");
+                    1
+                }
+            };
+        }
         Request::TrustCa { remove } => {
             return match trust_ca(*remove) {
                 Ok((code, lines)) => {
