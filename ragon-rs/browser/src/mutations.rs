@@ -9,39 +9,86 @@
 //! canonical origin, the method and target, and the form's field values with secrets masked.
 
 use crate::act_tools::{ActionGate, PlannedAction};
-use crate::config::{Access, ApprovalLifetime, BrowserConfig};
-use crate::elicit::{ApprovalKey, ApprovalPrompt, ChoiceSet, NEEDS_APPROVAL_MESSAGE, Outcome};
+use crate::config::{ApprovalLifetime, BrowserConfig};
+use crate::elicit::{ApprovalKey, ApprovalPrompt, ChoiceSet, Outcome, NEEDS_APPROVAL_MESSAGE};
 use crate::mcp::{Call, ToolOutput};
-use crate::origins::resolve_airgap_level;
+use crate::origins::{resolve_airgap_level, OriginGate};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use crate::read_tools::{
-    ACTION_WINDOW, ACTION_WINDOW_QUIET, BrowserSession, HeldRequest, PumpEnd, ValidatedUrl,
-    validate_navigation_url,
+    validate_navigation_url, BrowserSession, HeldRequest, PumpEnd, ValidatedUrl, ACTION_WINDOW,
+    ACTION_WINDOW_QUIET,
 };
 use crate::triggers::{
-    Category, action_endpoint, action_fields, classify_action, classify_request, grant_app,
-    tool_name,
+    action_endpoint, action_fields, classify_action, classify_request, grant_app, tool_name,
+    Category,
 };
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use url::Url;
 
 /// Refusal when the policy forbids a category without asking (§7.4).
 pub const BLOCKED_BY_POLICY_MESSAGE: &str = "not sent: blocked by browser policy";
 
-/// Approvals that cover the requests of the action that was just approved.
-#[derive(Default)]
-struct WindowState {
-    approved: Vec<(String, Category)>,
+/// What `decide` is answering: the planned action itself, or a paused request.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Phase {
+    /// The action before input is sent: an approval leaves one ticket for its request.
+    Action,
+    /// A request paused during the window: it needs the ticket or its own approval.
+    Request,
 }
 
-impl WindowState {
-    fn covers(&self, origin: &str, category: Category) -> bool {
-        self.approved.iter().any(|(approved_origin, approved)| {
-            approved_origin == origin && (*approved == category || category == Category::Submit)
-        })
+/// The one consumable approval an action leaves behind: it covers the first request that
+/// names exactly the origin, method and address the user was shown, and nothing else. It is
+/// never a wildcard: another endpoint, another method, a redirect hop or a second identical
+/// request each ask again. Longer reuse is the `ApprovalStore`'s, under the lifetime setting.
+struct Ticket {
+    origin: String,
+    category: Category,
+    method: String,
+    target: String,
+}
+
+impl Ticket {
+    fn new(origin: &str, category: Category, method: &str, target_url: &str) -> Self {
+        let method = method.to_ascii_uppercase();
+        Self {
+            origin: origin.to_owned(),
+            category,
+            target: comparable_target(target_url),
+            method,
+        }
     }
+
+    /// `true` when a request in `category` aimed at `method` `target_url` is what was approved.
+    /// A request that is less sensitive than the approved category at the very same method and
+    /// address is covered (the user was shown the more sensitive label for it); the address is
+    /// compared exactly, query included, with only the fragment (never sent) left out.
+    fn covers(&self, origin: &str, category: Category, method: &str, target_url: &str) -> bool {
+        let method = method.to_ascii_uppercase();
+        self.origin == origin
+            && self.method == method
+            && category <= self.category
+            && self.target == comparable_target(target_url)
+    }
+}
+
+fn comparable_target(target_url: &str) -> String {
+    match Url::parse(target_url) {
+        Ok(mut url) => {
+            url.set_fragment(None);
+            url.to_string()
+        }
+        Err(_) => target_url.to_owned(),
+    }
+}
+
+#[derive(Default)]
+struct WindowState {
+    ticket: Option<Ticket>,
 }
 
 /// The production gate behind `ActDispatcher::with_action_gate` (`BU17`).
@@ -49,6 +96,8 @@ pub struct MutationGate {
     codex_home: PathBuf,
     requirements_file: PathBuf,
     airgap_reader: Box<dyn Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync>,
+    /// The navigation gate's origin gate: session `Blocked` origins and `sites.toml` (`BU16`).
+    origin_gate: Arc<OriginGate>,
     window: Mutex<WindowState>,
     /// The action being gated and its page address, for prompts about its requests.
     current: Mutex<Option<(PlannedAction, String)>>,
@@ -64,10 +113,39 @@ impl MutationGate {
         requirements_file: PathBuf,
         reader: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
     ) -> Self {
+        let origin_gate = Arc::new(OriginGate::new(
+            codex_home.clone(),
+            requirements_file.clone(),
+        ));
+        Self::with_origin_gate_and_airgap_reader(codex_home, requirements_file, origin_gate, reader)
+    }
+
+    /// A gate that shares `origin_gate` with the navigation gate, so an origin the user blocked
+    /// or saved as denied in this thread is refused here too.
+    pub fn with_origin_gate(
+        codex_home: PathBuf,
+        requirements_file: PathBuf,
+        origin_gate: Arc<OriginGate>,
+    ) -> Self {
+        Self::with_origin_gate_and_airgap_reader(
+            codex_home,
+            requirements_file,
+            origin_gate,
+            resolve_airgap_level,
+        )
+    }
+
+    pub fn with_origin_gate_and_airgap_reader(
+        codex_home: PathBuf,
+        requirements_file: PathBuf,
+        origin_gate: Arc<OriginGate>,
+        reader: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
+    ) -> Self {
         Self {
             codex_home,
             requirements_file,
             airgap_reader: Box::new(reader),
+            origin_gate,
             window: Mutex::new(WindowState::default()),
             current: Mutex::new(None),
         }
@@ -84,6 +162,7 @@ impl MutationGate {
         category: Category,
         method: &str,
         target_url: &str,
+        phase: Phase,
     ) -> Result<(), ToolOutput> {
         let Some((action, page_url)) = self.current.lock().unwrap().clone() else {
             return Err(Self::denied(NEEDS_APPROVAL_MESSAGE));
@@ -114,17 +193,27 @@ impl MutationGate {
         if !config.enabled() {
             return Err(Self::denied("browser use is disabled"));
         }
-        let tiers = config.origin_access_tiers(&origin);
-        let access = tiers
-            .managed_origin_access
-            .or(tiers.managed_default_access)
-            .or(tiers.user_origin_access)
-            .or(tiers.user_default_access);
-        if access == Some(Access::Deny) {
+        // `BU16`'s full non-interactive hierarchy: managed, user, session `Blocked`, saved
+        // `sites.toml` (an unreadable one denies), then the user default.
+        let live = !call.is_cancelled() && call.is_turn_live();
+        if self
+            .origin_gate
+            .denies_origin(&config, &origin, call.scope(), live)
+        {
             return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));
         }
-        if self.window.lock().unwrap().covers(&origin, category) {
-            return Ok(());
+        let tiers = config.origin_access_tiers(&origin);
+        if phase == Phase::Request {
+            let mut window = self.window.lock().unwrap();
+            if window
+                .ticket
+                .as_ref()
+                .is_some_and(|t| t.covers(&origin, category, method, target_url))
+            {
+                // One request per approval: the ticket is spent.
+                window.ticket = None;
+                return Ok(());
+            }
         }
         let repeat: Option<ApprovalLifetime> = category
             .repeatable()
@@ -152,11 +241,10 @@ impl MutationGate {
         };
         match call.authorize(&prompt) {
             Outcome::Approved(_) => {
-                self.window
-                    .lock()
-                    .unwrap()
-                    .approved
-                    .push((origin, category));
+                if phase == Phase::Action {
+                    self.window.lock().unwrap().ticket =
+                        Some(Ticket::new(&origin, category, method, target_url));
+                }
                 Ok(())
             }
             denied @ Outcome::Denied(_) => Err(ToolOutput::error(
@@ -170,7 +258,7 @@ impl MutationGate {
             guard.finish_request_window();
         }
         if let Ok(mut state) = self.window.lock() {
-            state.approved.clear();
+            state.ticket = None;
         }
         if let Ok(mut current) = self.current.lock() {
             *current = None;
@@ -187,11 +275,11 @@ impl ActionGate for MutationGate {
         action: &PlannedAction,
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
-        self.window.lock().unwrap().approved.clear();
+        self.window.lock().unwrap().ticket = None;
         *self.current.lock().unwrap() = Some((action.clone(), page_url.to_owned()));
         if let Some(category) = classify_action(action, page_url) {
             let (method, target) = action_endpoint(action, page_url);
-            self.decide(call, category, &method, &target)?;
+            self.decide(call, category, &method, &target, Phase::Action)?;
         }
         // Even an unclassified click can make the page POST; pause its requests.
         session
@@ -254,10 +342,97 @@ impl ActionGate for MutationGate {
         request: &HeldRequest,
     ) -> Result<(), ToolOutput> {
         let category = classify_request(&request.method, &request.url).unwrap_or(Category::Submit);
-        self.decide(call, category, &request.method, &request.url)
+        self.decide(
+            call,
+            category,
+            &request.method,
+            &request.url,
+            Phase::Request,
+        )
     }
 
     fn action_finished(&self, session: &Mutex<BrowserSession>, _session_id: &str) {
         self.close_window(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_covers_only_its_exact_request() {
+        let ticket = Ticket::new(
+            "https://a.example",
+            Category::Purchase,
+            "post",
+            "https://a.example/checkout/pay#top",
+        );
+        let covers = |origin: &str, category, method: &str, url: &str| {
+            ticket.covers(origin, category, method, url)
+        };
+        assert!(covers(
+            "https://a.example",
+            Category::Purchase,
+            "POST",
+            "https://a.example/checkout/pay"
+        ));
+        // Another endpoint, method or origin, or a more sensitive category, is never covered.
+        assert!(!covers(
+            "https://a.example",
+            Category::Purchase,
+            "POST",
+            "https://a.example/api/ssh-keys"
+        ));
+        assert!(!covers(
+            "https://a.example",
+            Category::Purchase,
+            "PUT",
+            "https://a.example/checkout/pay"
+        ));
+        assert!(!covers(
+            "https://b.example",
+            Category::Purchase,
+            "POST",
+            "https://b.example/checkout/pay"
+        ));
+        let submit = Ticket::new(
+            "https://a.example",
+            Category::Submit,
+            "POST",
+            "https://a.example/n",
+        );
+        assert!(!submit.covers(
+            "https://a.example",
+            Category::Delete,
+            "POST",
+            "https://a.example/n"
+        ));
+        // A GET approval is never a POST approval.
+        let get = Ticket::new(
+            "https://a.example",
+            Category::Grant,
+            "GET",
+            "https://a.example/authorize",
+        );
+        assert!(get.covers(
+            "https://a.example",
+            Category::Grant,
+            "GET",
+            "https://a.example/authorize#frag"
+        ));
+        // The query is part of the address: another client or scope is not what was approved.
+        assert!(!get.covers(
+            "https://a.example",
+            Category::Grant,
+            "GET",
+            "https://a.example/authorize?client_id=evil"
+        ));
+        assert!(!get.covers(
+            "https://a.example",
+            Category::Grant,
+            "POST",
+            "https://a.example/authorize"
+        ));
     }
 }
