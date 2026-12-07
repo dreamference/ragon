@@ -67,6 +67,9 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 const DRAFT_EVERY: Duration = Duration::from_secs(2);
 /// How long after `TurnEnded` a stream waits for the final message before it is finished as it stands.
 const END_GRACE: Duration = Duration::from_secs(3);
+/// The least time between two refusal lines to one member: a flood of tags must not eat the chat's budget.
+const REFUSAL_EVERY: Duration = Duration::from_secs(30);
+const REFUSED_MEMBERS: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
 const SEEN: usize = 256;
@@ -245,6 +248,7 @@ pub struct Timing {
     pub heartbeat: Duration,
     pub draft_every: Duration,
     pub end_grace: Duration,
+    pub refusal_every: Duration,
     pub rate_limit: usize,
     pub rate_window: Duration,
     pub backoff_start: Duration,
@@ -252,7 +256,7 @@ pub struct Timing {
 
 impl Default for Timing {
     fn default() -> Timing {
-        Timing { heartbeat: HEARTBEAT, draft_every: DRAFT_EVERY, end_grace: END_GRACE, rate_limit: RATE_LIMIT, rate_window: RATE_WINDOW, backoff_start: Duration::from_secs(1) }
+        Timing { heartbeat: HEARTBEAT, draft_every: DRAFT_EVERY, end_grace: END_GRACE, refusal_every: REFUSAL_EVERY, rate_limit: RATE_LIMIT, rate_window: RATE_WINDOW, backoff_start: Duration::from_secs(1) }
     }
 }
 
@@ -293,6 +297,12 @@ impl Replier {
     /// A finished one-frame answer.
     async fn say(&self, chat: &str, req_id: &str, text: &str) {
         self.send(chat, respond_frame(req_id, &request_id("s"), text, true)).await;
+    }
+
+    /// A one-frame line of the bridge's own (a refusal): never waits for a slot, and is dropped
+    /// when the chat has none, so a flood of refused messages cannot hold the handler or the budget.
+    fn say_if_free(&self, chat: &str, req_id: &str, text: &str) {
+        self.send_if_free(chat, respond_frame(req_id, &request_id("s"), text, true));
     }
 }
 
@@ -573,11 +583,38 @@ pub struct Handler {
     told: HashSet<String>,
     wrong_codes: HashMap<String, u32>,
     wrong_total: u32,
+    refusal_every: Duration,
+    refused: HashMap<String, Instant>,
 }
 
 impl Handler {
     pub fn new(dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef, replier: Replier, accounts: bool) -> Handler {
-        Handler { dir, hub, shared, language: None, replier, accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0 }
+        Handler { dir, hub, shared, language: None, replier, accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0, refusal_every: REFUSAL_EVERY, refused: HashMap::new() }
+    }
+
+    #[must_use]
+    pub fn with_refusal_every(mut self, every: Duration) -> Handler {
+        self.refusal_every = every;
+        self
+    }
+
+    /// Whether `who` may be told a refusal now: once in `refusal_every`, and the table stays bounded.
+    fn refusal_due(&mut self, who: &str) -> bool {
+        let now = Instant::now();
+        if self.refused.len() >= REFUSED_MEMBERS {
+            let every = self.refusal_every;
+            self.refused.retain(|_, at| now.duration_since(*at) < every);
+            if self.refused.len() >= REFUSED_MEMBERS {
+                return false;
+            }
+        }
+        match self.refused.get(who) {
+            Some(at) if now.duration_since(*at) < self.refusal_every => false,
+            _ => {
+                self.refused.insert(who.to_string(), now);
+                true
+            }
+        }
     }
 
     /// The members who may talk: the bound identities on a node with accounts, `wecom.json`'s
@@ -612,13 +649,15 @@ impl Handler {
             Some(group) => {
                 if !config.groups.contains(group) {
                     if self.told.len() < TOLD_GROUPS && self.told.insert(group.clone()) {
-                        self.replier.say(&group_key(group), &message.req_id, &render(&Line::GroupUnknown, self.lang(&message.text))).await;
+                        self.replier.say_if_free(&group_key(group), &message.req_id, &render(&Line::GroupUnknown, self.lang(&message.text)));
                     }
                     return;
                 }
                 let chat = group_key(group);
                 if !paired.contains(&message.from) {
-                    self.replier.say(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(&message.text))).await;
+                    if self.refusal_due(&format!("{group}/{}", message.from)) {
+                        self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(&message.text)));
+                    }
                     return;
                 }
                 (chat, strip_tag(&message.text).trim().to_string())
@@ -633,8 +672,8 @@ impl Handler {
         };
         lock(&self.shared).reqs.insert(chat.clone(), message.req_id.clone());
         if text.is_empty() {
-            if message.unsupported {
-                self.replier.say(&chat, &message.req_id, &render(&Line::TextOnly, self.lang(""))).await;
+            if message.unsupported && self.refusal_due(&format!("{chat}/{}", message.from)) {
+                self.replier.say_if_free(&chat, &message.req_id, &render(&Line::TextOnly, self.lang("")));
             }
             return;
         }
@@ -645,7 +684,11 @@ impl Handler {
             Reading::Answer { approval, choice } => {
                 let _ = self.hub.send(Inbound::Answer { chat, approval, choice });
             }
-            Reading::Refused => self.replier.say(&chat, &message.req_id, &render(&Line::NothingPending, self.lang(&text))).await,
+            Reading::Refused => {
+                if self.refusal_due(&format!("{chat}/{}", message.from)) {
+                    self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NothingPending, self.lang(&text)));
+                }
+            }
         }
     }
 
@@ -665,11 +708,11 @@ impl Handler {
                 Err(_) => {
                     self.wrong_codes.insert(message.from.clone(), tried + 1);
                     self.wrong_total += 1;
-                    self.replier.say(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text))).await;
+                    self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat, store::now_secs()) {
-            self.replier.say(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text))).await;
+            self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
         }
     }
 }
@@ -875,7 +918,7 @@ pub fn start_with(
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
     tokio::spawn(Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).run(outbound));
-    let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts);
+    let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts).with_refusal_every(timing.refusal_every);
     handler.language = language;
     tokio::spawn(handler.run(events_rx));
     tokio::spawn(Link::new(url, config, dir, events_tx, frames_rx, timing).run());
