@@ -413,11 +413,28 @@ pub struct Incoming {
     pub unsupported: bool,
 }
 
-/// The user messages in a `getupdates` answer: `message_type` 1 only, never from the bot itself.
+/// Fields a message of a group chat would carry. iLink's documented bot is one to one only
+/// (MESSENGER_GROUPS GR8; KW0's live check is pending): a message that names a group is never
+/// taken for a one-to-one message of its sender, which would answer the group's chatter in a
+/// private chat and past the group rules. It is dropped here, unread.
+const GROUP_FIELDS: [&str; 6] = ["group_id", "chat_room_id", "chatroom_id", "room_id", "group_name", "chatroom"];
+
+/// Whether `message` names a group in any of `GROUP_FIELDS` (present and not null, empty, 0 or false).
+fn names_a_group(message: &Value) -> bool {
+    GROUP_FIELDS.iter().any(|field| match message.get(*field) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Number(n)) => n.as_i64() != Some(0),
+        Some(_) => true,
+    })
+}
+
+/// The user messages in a `getupdates` answer: `message_type` 1 only, never from the bot itself,
+/// never one that names a group.
 pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
     let mut out = Vec::new();
     for message in response.get("msgs").and_then(Value::as_array).into_iter().flatten() {
-        if message.get("message_type").and_then(Value::as_i64) != Some(1) {
+        if message.get("message_type").and_then(Value::as_i64) != Some(1) || names_a_group(message) {
             continue;
         }
         let from = message.get("from_user_id").and_then(Value::as_str).unwrap_or_default();
@@ -1032,5 +1049,24 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0], Incoming { id: "7".into(), from: "u1".into(), text: "hello".into(), context: Some("c1".into()), unsupported: false });
         assert!(messages[1].unsupported && messages[1].text.is_empty());
+    }
+
+    #[test]
+    fn a_message_that_names_a_group_is_never_taken_for_a_private_one() {
+        let item = json!([{ "type": 1, "text_item": { "text": "hello" } }]);
+        let mut msgs = vec![json!({ "message_id": 1, "message_type": 1, "from_user_id": "u1", "item_list": item })];
+        for (n, (field, value)) in [("group_id", json!("g1")), ("chat_room_id", json!("r1")), ("chatroom_id", json!(5)), ("room_id", json!("r")), ("group_name", json!("Team")), ("chatroom", json!({ "id": 1 })), ("group_id", json!(true))].into_iter().enumerate() {
+            let mut message = json!({ "message_id": 10 + n, "message_type": 1, "from_user_id": "u1", "item_list": item });
+            message[field] = value;
+            msgs.push(message);
+        }
+        // Empty, null, zero and false mean "no group": those stay one-to-one messages.
+        for (n, (field, value)) in [("group_id", json!("")), ("group_id", json!(null)), ("room_id", json!(0)), ("chatroom_id", json!(false))].into_iter().enumerate() {
+            let mut message = json!({ "message_id": 100 + n, "message_type": 1, "from_user_id": "u1", "item_list": item });
+            message[field] = value;
+            msgs.push(message);
+        }
+        let ids: Vec<String> = parse_updates(&json!({ "ret": 0, "msgs": msgs }), "bot").into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["1", "100", "101", "102", "103"]);
     }
 }

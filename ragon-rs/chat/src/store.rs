@@ -201,11 +201,9 @@ pub struct WecomConfig {
     pub secret: String,
     /// When the user typed `yes` to the consent (seconds since the epoch).
     pub consented: u64,
-    /// Paired WeCom `userid`s: they may talk to the bot one to one, and, in an allowed group, start
-    /// tasks and answer approvals (the members the owner has named).
+    /// Paired WeCom `userid`s: they may talk to the bot one to one. Groups and their named
+    /// members are the hub's group model (`groups.json`, MESSENGER_GROUPS), not this file's.
     pub users: Vec<String>,
-    /// Allowed group chat ids (`chatid`); in any other group the bot says one line, then nothing.
-    pub groups: Vec<String>,
 }
 
 impl WecomConfig {
@@ -224,7 +222,6 @@ impl WecomConfig {
             secret: text("secret")?,
             consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
             users: list("users"),
-            groups: list("groups"),
         };
         (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
     }
@@ -236,7 +233,6 @@ impl WecomConfig {
             "secret": self.secret,
             "consented": self.consented,
             "users": self.users,
-            "groups": self.groups,
         });
         write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
     }

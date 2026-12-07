@@ -36,7 +36,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group list | wecom off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> [name] | wecom group remove <chatid> | wecom group list | wecom group members add|remove <chatid> <userid> | wecom group members list <chatid> | wecom off | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -221,7 +221,7 @@ async fn wecom_setup(dir: &Path, user_config: &Path) -> i32 {
     let lang = chat_language(&text).unwrap_or(wecom::Lang::En);
     match wecom::setup(dir, wecom::WS_URL, lang, &mut WecomTerminal).await {
         wecom::SetupResult::Bound(_) => {
-            println!("WeCom is on, and your account is paired. Next: `ragon chat start`, then write to the bot in WeCom. To use it in a group: `ragon chat wecom group allow <chatid>`, and `ragon chat wecom add <userid>` for each member who may start tasks there.");
+            println!("WeCom is on, and your account is paired. Next: `ragon chat start`, then write to the bot in WeCom. To use it in a group: `ragon chat wecom group allow <chatid>`, then `ragon chat wecom group members add <chatid> <userid>` for each member who may start tasks there.");
             0
         }
         wecom::SetupResult::NoConsent => 1,
@@ -249,25 +249,119 @@ fn wecom_users(dir: &Path) -> i32 {
     }
 }
 
-fn wecom_groups(dir: &Path) -> i32 {
-    match WecomConfig::load(dir) {
-        Some(config) if !config.groups.is_empty() => {
-            config.groups.iter().for_each(|group| println!("{group}"));
+/// The sentence the owner confirms before a group is allowed (MESSENGER_GROUPS GR-5).
+pub const WECOM_GROUP_NOTICE: &str = "Every answer the bot gives in this group is visible to every member of it, and anyone in the group may tag the bot and get an answer (answers only: no files, no tools). Only you and the members you name may start tasks or approve. Tencent reads every message in the group that tags the bot. Type yes to allow this group.";
+
+/// `wecom group allow|remove|list|members ...`: the hub's group model for WeCom chats
+/// (`groups.json`, one `group-admin.log` line per change; GR-1, GR-2). `io` is the terminal that
+/// asks the typed `yes`; `None` (no terminal) refuses `allow`.
+pub fn wecom_group(dir: &Path, args: &[String], io: Option<&mut dyn wecom::SetupIo>) -> i32 {
+    use crate::groups::Change;
+    use crate::groups::Groups;
+    if WecomConfig::load(dir).is_none() {
+        println!("WeCom is off.");
+        return 1;
+    }
+    let key = |id: &str| wecom::valid_id(id).then(|| wecom::group_key(id));
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let bad = || {
+        eprintln!("That is not a WeCom id.");
+        1
+    };
+    match words.as_slice() {
+        ["list"] => {
+            let groups = Groups::load(dir);
+            let mine: Vec<&String> = groups.chats().filter(|chat| wecom::group_of(chat).is_some()).collect();
+            if mine.is_empty() {
+                println!("No allowed groups: `ragon chat wecom group allow <chatid> [name]`.");
+            }
+            for chat in mine {
+                let group = groups.group(chat);
+                let members: Vec<&str> = group.map(|g| g.members.iter().map(String::as_str).collect()).unwrap_or_default();
+                println!("{} {} members: {}", wecom::group_of(chat).unwrap_or_default(), group.map(|g| g.name.as_str()).unwrap_or_default(), if members.is_empty() { "(none named)".to_string() } else { members.join(", ") });
+            }
             0
         }
-        Some(_) => {
-            println!("No allowed groups: `ragon chat wecom group allow <chatid>`.");
-            0
+        ["allow", id, rest @ ..] if rest.len() <= 1 => {
+            let Some(chat) = key(id) else { return bad() };
+            let Some(io) = io else {
+                eprintln!("`ragon chat wecom group allow` asks you to confirm at a terminal; run it in one.");
+                return 1;
+            };
+            io.say(WECOM_GROUP_NOTICE);
+            if io.ask("Type yes to allow this group: ", false).as_deref() != Some("yes") {
+                io.say("The group stays off.");
+                return 1;
+            }
+            match Groups::apply(dir, &Change::Allow { chat: &chat, name: rest.first().copied().unwrap_or(id) }) {
+                Ok(true) => {
+                    println!("{id}: allowed. Only you and the members you name start tasks there: `ragon chat wecom group members add {id} <userid>` (your own userid too, on a node without accounts).");
+                    0
+                }
+                Ok(false) => {
+                    eprintln!("{id} is already allowed.");
+                    1
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    1
+                }
+            }
         }
-        None => {
-            println!("WeCom is off.");
-            0
+        ["remove", id] => {
+            let Some(chat) = key(id) else { return bad() };
+            changed(Groups::apply(dir, &Change::Disallow { chat: &chat }), id, "removed", "is not an allowed group")
+        }
+        ["members", "list", id] => {
+            let Some(chat) = key(id) else { return bad() };
+            match Groups::load(dir).group(&chat) {
+                Some(group) => {
+                    group.members.iter().for_each(|member| println!("{member}"));
+                    0
+                }
+                None => {
+                    eprintln!("{id} is not an allowed group.");
+                    1
+                }
+            }
+        }
+        ["members", op @ ("add" | "remove"), id, user] => {
+            let Some(chat) = key(id) else { return bad() };
+            if !wecom::valid_id(user) {
+                return bad();
+            }
+            if *op == "add" {
+                changed(Groups::apply(dir, &Change::AddMember { chat: &chat, user }), user, "named", "is already named, or the group is not allowed")
+            } else {
+                changed(Groups::apply(dir, &Change::RemoveMember { chat: &chat, user }), user, "removed", "is not a named member of that group")
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
         }
     }
 }
 
-/// Adds or removes a paired member (`group` false) or an allowed group (`group` true).
-fn wecom_edit(dir: &Path, id: &str, add: bool, group: bool) -> i32 {
+fn changed(result: std::io::Result<bool>, who: &str, done: &str, not: &str) -> i32 {
+    match result {
+        Ok(true) => {
+            println!("{who}: {done}.");
+            0
+        }
+        Ok(false) => {
+            eprintln!("{who} {not}.");
+            1
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+/// Adds or removes a paired member.
+fn wecom_edit(dir: &Path, id: &str, add: bool) -> i32 {
     let Some(mut config) = WecomConfig::load(dir) else {
         eprintln!("WeCom is off.");
         return 1;
@@ -276,7 +370,7 @@ fn wecom_edit(dir: &Path, id: &str, add: bool, group: bool) -> i32 {
         eprintln!("That is not a WeCom id.");
         return 1;
     }
-    let (list, noun) = if group { (&mut config.groups, "group") } else { (&mut config.users, "member") };
+    let (list, noun) = (&mut config.users, "member");
     let present = list.iter().any(|item| item == id);
     if add == present {
         eprintln!("{id} is {} {noun}.", if add { "already a" } else { "not a" });
@@ -309,6 +403,9 @@ fn wecom_off(dir: &Path) -> i32 {
         }
         let _ = bindings.save(dir);
     }
+    for chat in crate::groups::Groups::load(dir).chats().filter(|chat| wecom::group_of(chat).is_some()).cloned().collect::<Vec<_>>() {
+        let _ = crate::groups::Groups::apply(dir, &crate::groups::Change::Disallow { chat: &chat });
+    }
     let _ = std::fs::remove_file(WecomConfig::path(dir));
     let _ = std::fs::remove_file(store::WecomState::path(dir));
     println!(
@@ -339,7 +436,12 @@ fn has_extra_words(args: &[String]) -> bool {
         (Some("wecom"), Some("setup" | "users" | "off")) => 2,
         (Some("wecom"), Some("add" | "remove")) => 3,
         (Some("wecom"), Some("group")) => match args.get(2).map(String::as_str) {
-            Some("allow" | "remove") => 4,
+            Some("allow") => 5,
+            Some("remove") => 4,
+            Some("members") => match args.get(3).map(String::as_str) {
+                Some("list") => 5,
+                _ => 6,
+            },
             _ => 3,
         },
         _ => return false,
@@ -429,6 +531,10 @@ pub async fn run_cli_with_browse(
                 2
             }
         },
+        Some("wechat" | "kakao") if args.get(1).map(String::as_str) == Some("group") => {
+            eprintln!("{}", crate::groups::NO_GROUP_LINE);
+            1
+        }
         Some("wechat") => match args.get(1).map(String::as_str) {
             Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
             Some("users") => wechat_users(&dir),
@@ -448,11 +554,13 @@ pub async fn run_cli_with_browse(
         Some("wecom") => match (args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3)) {
             (Some("setup"), _, _) => wecom_setup(&dir, &environment.user_config()).await,
             (Some("users"), _, _) => wecom_users(&dir),
-            (Some("add"), Some(who), _) => wecom_edit(&dir, who, true, false),
-            (Some("remove"), Some(who), _) => wecom_edit(&dir, who, false, false),
-            (Some("group"), Some("list"), _) => wecom_groups(&dir),
-            (Some("group"), Some("allow"), Some(group)) => wecom_edit(&dir, group, true, true),
-            (Some("group"), Some("remove"), Some(group)) => wecom_edit(&dir, group, false, true),
+            (Some("add"), Some(who), _) => wecom_edit(&dir, who, true),
+            (Some("remove"), Some(who), _) => wecom_edit(&dir, who, false),
+            (Some("group"), _, _) => {
+                let mut terminal = WecomTerminal;
+                let io: Option<&mut dyn wecom::SetupIo> = if stdin_is_terminal() { Some(&mut terminal) } else { None };
+                wecom_group(&dir, &args[2..], io)
+            }
             (Some("off"), _, _) => wecom_off(&dir),
             _ => {
                 eprintln!("{USAGE}");
@@ -679,7 +787,7 @@ fn status(dir: &Path) -> i32 {
     }
     match WecomConfig::load(dir) {
         Some(config) => {
-            println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), config.groups.len());
+            println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), crate::groups::Groups::load(dir).chats().filter(|chat| wecom::group_of(chat).is_some()).count());
             if let Some(line) = wecom::health_line(dir) {
                 println!("WeCom: {line}");
             }
@@ -727,7 +835,7 @@ async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
     let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
     match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo).await {
         wechat_ilink::SetupResult::Bound(_) => {
-            println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
+            println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat. It works one to one only: WeChat's bot cannot be added to a group.");
             0
         }
         wechat_ilink::SetupResult::NoConsent => 1,
@@ -1178,28 +1286,96 @@ mod tests {
         assert!(!has_extra_words(&words("wecom add zhangsan")));
         assert!(has_extra_words(&words("wecom add zhangsan lisi")));
         assert!(!has_extra_words(&words("wecom group allow g1")));
-        assert!(has_extra_words(&words("wecom group allow g1 g2")));
+        assert!(!has_extra_words(&words("wecom group allow g1 Team")), "the group's name");
+        assert!(has_extra_words(&words("wecom group allow g1 Team more")));
+        assert!(!has_extra_words(&words("wecom group members add g1 lisi")));
+        assert!(has_extra_words(&words("wecom group members add g1 lisi more")));
+        assert!(!has_extra_words(&words("wecom group members list g1")));
+        assert!(has_extra_words(&words("wecom group members list g1 more")));
         assert!(!has_extra_words(&words("wecom group list")));
         assert!(has_extra_words(&words("wecom group list now")));
     }
 
+    struct Typed(Vec<&'static str>);
+    impl wecom::SetupIo for Typed {
+        fn say(&mut self, _text: &str) {}
+        fn ask(&mut self, _prompt: &str, _secret: bool) -> Option<String> {
+            (!self.0.is_empty()).then(|| self.0.remove(0).to_string())
+        }
+    }
+
+    fn cmd(dir: &Path, line: &str, typed: Option<Vec<&'static str>>) -> i32 {
+        let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        match typed {
+            Some(words) => wecom_group(dir, &args, Some(&mut Typed(words))),
+            None => wecom_group(dir, &args, None),
+        }
+    }
+
     #[test]
-    fn wecom_edits_change_only_the_named_list_and_refuse_odd_ids() {
+    fn wecom_edits_change_only_the_paired_list_and_refuse_odd_ids() {
         let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wecom-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()], groups: vec![] }.save(&dir).unwrap();
-        assert_eq!(wecom_edit(&dir, "lisi", true, false), 0);
-        assert_eq!(wecom_edit(&dir, "lisi", true, false), 1, "twice is refused");
-        assert_eq!(wecom_edit(&dir, "g1", true, true), 0);
-        assert_eq!(wecom_edit(&dir, "bad id", true, false), 1);
-        assert_eq!(wecom_edit(&dir, "~x", true, true), 1);
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()] }.save(&dir).unwrap();
+        assert_eq!(wecom_edit(&dir, "lisi", true), 0);
+        assert_eq!(wecom_edit(&dir, "lisi", true), 1, "twice is refused");
+        assert_eq!(wecom_edit(&dir, "bad id", true), 1);
         let config = WecomConfig::load(&dir).unwrap();
-        assert_eq!((config.users, config.groups), (vec!["owner".to_string(), "lisi".to_string()], vec!["g1".to_string()]));
-        assert_eq!(wecom_edit(&dir, "lisi", false, false), 0);
-        assert_eq!(wecom_edit(&dir, "nobody", false, false), 1);
+        assert_eq!(config.users, vec!["owner".to_string(), "lisi".to_string()]);
+        assert_eq!(wecom_edit(&dir, "lisi", false), 0);
+        assert_eq!(wecom_edit(&dir, "nobody", false), 1);
         assert_eq!(wecom_off(&dir), 0);
         assert!(WecomConfig::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wechat_and_kakao_have_no_group_commands_and_say_why() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-nogroup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for line in ["wechat group allow g1", "kakao group allow g1", "kakao group list"] {
+            let env = Environment { codex_home: dir.clone(), home: dir.clone(), ragon: PathBuf::from("ragon"), accounts: Some(false) };
+            let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            assert_eq!(run_cli(&args, env).await, 1, "{line}");
+        }
+        assert!(!crate::groups::Groups::load(&dir).is_allowed("wechat:g1"));
+        assert!(crate::groups::NO_GROUP_LINE.contains("one to one only"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wecom_group_commands_need_the_typed_yes_log_each_change_and_leave_with_off() {
+        use crate::groups::Groups;
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wecom-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(cmd(&dir, "list", None), 1, "WeCom off: nothing changes");
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()] }.save(&dir).unwrap();
+        // Without a terminal, or without the typed yes, the group stays off (GR-5).
+        assert_eq!(cmd(&dir, "allow g1", None), 1);
+        assert_eq!(cmd(&dir, "allow g1", Some(vec!["y"])), 1);
+        assert_eq!(cmd(&dir, "allow g1", Some(vec![])), 1);
+        assert!(!Groups::load(&dir).is_allowed("wecom:~g1"));
+        assert_eq!(cmd(&dir, "allow ~bad", Some(vec!["yes"])), 1, "an id with the group marker is no id");
+        assert_eq!(cmd(&dir, "allow g1 Team", Some(vec!["yes"])), 0);
+        assert_eq!(cmd(&dir, "allow g1", Some(vec!["yes"])), 1, "twice is refused");
+        assert!(Groups::load(&dir).is_allowed("wecom:~g1"));
+        assert_eq!(cmd(&dir, "members add g1 lisi", None), 0);
+        assert_eq!(cmd(&dir, "members add g1 lisi", None), 1);
+        assert_eq!(cmd(&dir, "members add nope lisi", None), 1, "an unknown group has no members");
+        assert!(Groups::load(&dir).group("wecom:~g1").unwrap().members.contains("lisi"));
+        assert_eq!(cmd(&dir, "members remove g1 lisi", None), 0);
+        assert_eq!(cmd(&dir, "bogus", None), 2);
+        let log = std::fs::read_to_string(dir.join("group-admin.log")).unwrap();
+        assert_eq!(log.lines().count(), 3, "allow, member-add, member-remove: one line each: {log}");
+        assert!(!log.contains("Team"), "no free text in the log");
+        // Turning WeCom off takes its groups with it, and no other messenger's.
+        Groups::apply(&dir, &crate::groups::Change::Allow { chat: "telegram:-5", name: "t" }).unwrap();
+        assert_eq!(wecom_off(&dir), 0);
+        assert!(!Groups::load(&dir).is_allowed("wecom:~g1"));
+        assert!(Groups::load(&dir).is_allowed("telegram:-5"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
