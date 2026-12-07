@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use ragon_chat::hooks::{self, HooksConfig};
 use ragon_chat::hub::{Inbound, Outbound};
@@ -88,6 +88,50 @@ async fn trap(State(stand): State<Arc<Callbacks>>) -> StatusCode {
     StatusCode::OK
 }
 
+// -- the stand-in image host --------------------------------------------------------------------
+
+#[derive(Default)]
+struct Cdn {
+    /// Every path asked for.
+    hits: Mutex<Vec<String>>,
+    trap: AtomicUsize,
+}
+
+fn png(size: usize) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend((0..size).map(|n| (n * 7 % 251) as u8));
+    bytes
+}
+
+async fn image(State(stand): State<Arc<Cdn>>, AxumPath(name): AxumPath<String>) -> axum::response::Response {
+    stand.hits.lock().unwrap().push(name.clone());
+    let with = |kind: &'static str, body: Vec<u8>| ([(header::CONTENT_TYPE, kind)], body).into_response();
+    match name.as_str() {
+        "png" => with("image/png", png(100_000)),
+        "html-as-png" => with("image/png", b"<html><script>1</script></html>".to_vec()),
+        "png-as-html" => with("text/html", png(100)),
+        "svg" => with("image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()),
+        "slow" => {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            with("image/png", png(10))
+        }
+        "missing" => StatusCode::NOT_FOUND.into_response(),
+        "redirect" => (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, "/trap")]).into_response(),
+        "big" => {
+            // Without a Content-Length: 21 MiB in 1 MiB pieces.
+            let pieces = futures::stream::iter((0..21).map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![0x89u8; 1024 * 1024]))));
+            ([(header::CONTENT_TYPE, "image/png")], axum::body::Body::from_stream(pieces)).into_response()
+        }
+        "big-declared" => with("image/png", vec![0u8; 21 * 1024 * 1024]),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn cdn_trap(State(stand): State<Arc<Cdn>>) -> StatusCode {
+    stand.trap.fetch_add(1, Ordering::SeqCst);
+    StatusCode::OK
+}
+
 // -- the stand-in relay -----------------------------------------------------------------------
 
 /// A TCP pass-through: the relay box's haproxy in TCP mode, which never sees the plaintext.
@@ -148,6 +192,16 @@ fn skill(bot: &str, user: &str, utterance: &str, callback: Option<&str>) -> Valu
 }
 
 async fn tls_post(address: std::net::SocketAddr, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let (status, _, body) = tls_exchange(address, "POST", path, body).await;
+    (status, body)
+}
+
+/// GET through the stand-in relay: status, head and body.
+async fn tls_get(address: std::net::SocketAddr, path: &str) -> (u16, String, Vec<u8>) {
+    tls_exchange(address, "GET", path, b"").await
+}
+
+async fn tls_exchange(address: std::net::SocketAddr, method: &str, path: &str, body: &[u8]) -> (u16, String, Vec<u8>) {
     #[derive(Debug)]
     struct Any;
     impl rustls::client::danger::ServerCertVerifier for Any {
@@ -168,7 +222,11 @@ async fn tls_post(address: std::net::SocketAddr, path: &str, body: &[u8]) -> (u1
     let config = rustls::ClientConfig::builder().dangerous().with_custom_certificate_verifier(Arc::new(Any)).with_no_client_auth();
     let tcp = TcpStream::connect(address).await.unwrap();
     let mut tls = TlsConnector::from(Arc::new(config)).connect(ServerName::try_from("hooks.test").unwrap(), tcp).await.unwrap();
-    let mut raw = format!("POST {path} HTTP/1.1\r\nHost: hooks.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+    let mut raw = if method == "POST" {
+        format!("POST {path} HTTP/1.1\r\nHost: hooks.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes()
+    } else {
+        format!("{method} {path} HTTP/1.1\r\nHost: hooks.test\r\n\r\n").into_bytes()
+    };
     raw.extend_from_slice(body);
     let _ = tls.write_all(&raw).await;
     let mut reply = Vec::new();
@@ -176,10 +234,12 @@ async fn tls_post(address: std::net::SocketAddr, path: &str, body: &[u8]) -> (u1
     let text = String::from_utf8_lossy(&reply).to_string();
     let status = text.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     let split = reply.windows(4).position(|w| w == b"\r\n\r\n").map_or(reply.len(), |at| at + 4);
-    (status, reply[split..].to_vec())
+    (status, String::from_utf8_lossy(&reply[..split]).to_string(), reply[split..].to_vec())
 }
 
 struct World {
+    cdn: Arc<Cdn>,
+    cdn_port: u16,
     _dir: Scratch,
     dir: PathBuf,
     _hooks: hooks::Hooks,
@@ -200,8 +260,12 @@ fn write_cert(dir: &Path) {
 }
 
 /// Short windows so a test takes a second, not five minutes.
-fn quick_options(config: &KakaoConfig, callback_port: u16) -> Options {
+fn quick_options(config: &KakaoConfig, callback_port: u16, cdn_port: u16) -> Options {
     let mut options = Options::new(config);
+    options.media_ok = Arc::new(move |url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(cdn_port) && url.path().starts_with("/img/"));
+    options.media_client = Some(kakao::media_client_builder().no_proxy().build().unwrap());
+    options.media_base = Some("https://hooks.test".to_string());
+    options.media_window = Duration::from_millis(1500);
     options.still_working_after = Duration::from_millis(900);
     options.callback_window = Duration::from_millis(1500);
     options.unpaired_every = Duration::from_millis(600);
@@ -229,20 +293,26 @@ async fn world_with(tweak: impl FnOnce(&mut Options, &mut KakaoConfig)) -> World
 
     let mut config = KakaoConfig::new(BOT);
     config.users.insert("alice".to_string());
-    let mut options = quick_options(&config, callback_port);
+    let cdn = Arc::new(Cdn::default());
+    let cdn_app = Router::new().route("/img/{name}", get(image)).route("/trap", get(cdn_trap)).with_state(cdn.clone());
+    let cdn_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn_port = cdn_listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(cdn_listener, cdn_app).await.unwrap() });
+    let mut options = quick_options(&config, callback_port, cdn_port);
     tweak(&mut options, &mut config);
     config.save(&dir).unwrap();
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
     let (hub, out_rx) = mpsc::unbounded_channel();
     let adapter = Kakao::new(dir.clone(), &config, inbound_tx, options);
     let handler = adapter.handler();
+    let media = adapter.media();
     tokio::spawn(adapter.run(out_rx));
 
     write_cert(&dir);
     let hooks_config = HooksConfig::new(0, dir.join(hooks::CERT_FILE), dir.join(hooks::KEY_FILE), SECRET).unwrap();
-    let listener = hooks::start(hooks_config, handler).await.unwrap();
+    let listener = hooks::start_with_media(hooks_config, handler, Some(media)).await.unwrap();
     let relay = relay(listener.address).await;
-    World { _dir: scratch, dir, _hooks: listener, relay, callbacks, callback_port, inbound, hub, next: 0 }
+    World { cdn, cdn_port, _dir: scratch, dir, _hooks: listener, relay, callbacks, callback_port, inbound, hub, next: 0 }
 }
 
 impl World {
@@ -755,11 +825,10 @@ async fn messages_for_chats_that_never_wrote_or_with_odd_keys_are_dropped() {
     }
     w.settle().await;
     assert_eq!(w.callbacks.total(), 0);
-    // And a draft, a file and a repo notice are not rendered (no edit call; files are KW8).
+    // And a draft and a repo notice are not rendered (no edit call).
     w.say("alice", "hi", None).await;
     let _ = w.forwarded();
     w.hub_says(Outbound::Draft { chat: "kakao:alice".into(), text: "partial".into() });
-    w.hub_says(Outbound::File { chat: "kakao:alice".into(), name: "a.txt".into(), bytes: b"x".to_vec() });
     w.settle().await;
     assert_eq!(w.say("alice", "/answer", None).await.texts(), ["Still working. Tap Answer in a while."]);
 }
@@ -784,4 +853,430 @@ async fn a_turn_running_when_the_window_closes_spends_its_callback_on_what_is_st
 fn the_production_client_builds_from_the_one_function() {
     // The production client is built by one function: no redirects and a deadline.
     assert!(kakao::client_builder().build().is_ok());
+}
+
+// -- images in (KW-1) ---------------------------------------------------------------------------
+
+fn skill_media(user: &str, kind: &str, url: &str, callback: Option<&str>) -> Value {
+    let mut request = skill(BOT, user, url, callback);
+    request["userRequest"]["params"] = json!({ "surface": "Kakaotalk.plusfriend", "media": { "type": kind, "url": url } });
+    request
+}
+
+impl World {
+    fn cdn_url(&self, name: &str) -> String {
+        format!("http://127.0.0.1:{}/img/{name}", self.cdn_port)
+    }
+
+    async fn send_image(&self, user: &str, kind: &str, url: &str, callback: Option<&str>) -> Answer {
+        self.send(&skill_media(user, kind, url, callback)).await
+    }
+
+    fn fetched(&self) -> Vec<String> {
+        self.cdn.hits.lock().unwrap().clone()
+    }
+
+    /// The `simpleImage` URLs of a callback body.
+    fn image_urls(body: &Value) -> Vec<String> {
+        body.pointer("/template/outputs").and_then(Value::as_array).map(|a| a.iter().filter_map(|o| o.pointer("/simpleImage/imageUrl").and_then(Value::as_str).map(str::to_string)).collect()).unwrap_or_default()
+    }
+}
+
+async fn forwarded_media(w: &mut World) -> (String, Vec<ragon_chat::attachments::Media>, Vec<String>) {
+    let mut seen = None;
+    until("the image reaches the hub", || {
+        seen = w.inbound.try_recv().ok();
+        seen.is_some()
+    })
+    .await;
+    match seen.unwrap() {
+        Inbound::Media { text, attachments, dropped, .. } => (text, attachments, dropped),
+        other => panic!("not a media message: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_image_the_user_sends_reaches_the_hub_byte_identical_and_the_request_is_answered_at_once() {
+    let mut w = world().await;
+    let (url, _) = w.callback_url();
+    let answer = w.send_image("alice", "image", &w.cdn_url("png"), Some(&url)).await;
+    assert!(answer.uses_callback() && answer.elapsed < Duration::from_secs(4), "{:?}", answer.body);
+    let (text, attachments, dropped) = forwarded_media(&mut w).await;
+    assert_eq!(text, "");
+    assert!(dropped.is_empty());
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].bytes, png(100_000), "byte-identical");
+    assert_eq!(attachments[0].mime, "image/png");
+    assert!(attachments[0].is_image() && attachments[0].name == "image.png");
+    assert_eq!(w.fetched(), ["png"]);
+    assert_eq!(w.cdn.trap.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_retried_image_request_is_fetched_and_forwarded_once() {
+    let mut w = world().await;
+    let (url, _) = w.callback_url();
+    let first = w.send_image("alice", "image", &w.cdn_url("png"), Some(&url)).await;
+    let again = w.send_image("alice", "image", &w.cdn_url("png"), Some(&url)).await;
+    assert_eq!(first.body, again.body);
+    let _ = forwarded_media(&mut w).await;
+    w.settle().await;
+    assert!(w.forwarded().is_none());
+    assert_eq!(w.fetched(), ["png"]);
+}
+
+#[tokio::test]
+async fn an_image_off_the_list_is_never_contacted_and_nothing_reaches_the_hub() {
+    let mut w = world().await;
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = other.local_addr().unwrap().port();
+    let touched = Arc::new(AtomicUsize::new(0));
+    let t = touched.clone();
+    tokio::spawn(async move {
+        loop {
+            if other.accept().await.is_ok() {
+                t.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
+    for bad in [
+        format!("http://127.0.0.1:{port}/img/png"),
+        format!("http://127.0.0.1:{}/other/png", w.cdn_port),
+        "https://evil.example/img/png".to_string(),
+        "file:///etc/passwd".to_string(),
+        "not a url".to_string(),
+    ] {
+        let answer = w.send_image("alice", "image", &bad, None).await;
+        assert_eq!(answer.texts(), ["I couldn't receive that image; send it again."], "{bad}");
+    }
+    w.settle().await;
+    assert_eq!(touched.load(Ordering::SeqCst), 0);
+    assert!(w.fetched().is_empty());
+    assert!(w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn an_unpaired_sender_or_the_wrong_bot_never_makes_the_node_fetch() {
+    let mut w = world().await;
+    let stranger = w.send_image("mallory", "image", &w.cdn_url("png"), None).await;
+    assert!(stranger.texts().iter().all(|t| !t.contains("image")), "{:?}", stranger.body);
+    let wrong_bot = w.send(&{
+        let mut r = skill_media("alice", "image", &w.cdn_url("png"), None);
+        r["bot"]["id"] = json!("other-bot");
+        r
+    })
+    .await;
+    assert!(wrong_bot.texts().is_empty());
+    let wrong_path = w.send_raw("/kakao/wrong", &skill_media("alice", "image", &w.cdn_url("png"), None)).await;
+    assert_eq!(wrong_path.status, 404);
+    w.settle().await;
+    assert!(w.fetched().is_empty() && w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_an_image_gets_one_line_and_is_never_fetched() {
+    let mut w = world().await;
+    for kind in ["video", "file", "audio", ""] {
+        let answer = w.send_image("alice", kind, &w.cdn_url("png"), None).await;
+        assert_eq!(answer.texts(), ["KakaoTalk takes and sends images only; I can't handle this file."], "{kind}");
+    }
+    let korean = w.send(&{
+        let mut r = skill_media("alice", "file", &w.cdn_url("png"), None);
+        r["userRequest"]["utterance"] = json!("파일");
+        r
+    })
+    .await;
+    assert_eq!(korean.texts(), ["카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다."]);
+    assert!(w.fetched().is_empty() && w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn what_the_host_sends_must_be_an_image_by_its_bytes_and_its_status() {
+    for name in ["html-as-png", "png-as-html", "svg", "missing"] {
+        let mut w = world().await;
+        let (url, path) = w.callback_url();
+        let answer = w.send_image("alice", "image", &w.cdn_url(name), Some(&url)).await;
+        assert!(answer.uses_callback());
+        until("the failure line", || w.callbacks.count(&path) == 1).await;
+        let body = w.callbacks.body(&path).unwrap();
+        assert_eq!(body["template"]["outputs"][0]["simpleText"]["text"], "I couldn't receive that image; send it again.", "{name}");
+        assert!(w.forwarded().is_none(), "{name}: nothing reaches the hub");
+    }
+}
+
+#[tokio::test]
+async fn an_image_over_twenty_megabytes_is_refused_by_the_bytes_read_not_the_header() {
+    for name in ["big", "big-declared"] {
+        let mut w = world().await;
+        let (url, path) = w.callback_url();
+        w.send_image("alice", "image", &w.cdn_url(name), Some(&url)).await;
+        until("the limit line", || w.callbacks.count(&path) == 1).await;
+        assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "That image is over the 20 MB limit.", "{name}");
+        assert!(w.forwarded().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_download_without_a_callback_waits_for_the_answer_reply_and_a_redirect_is_not_followed() {
+    let mut w = world().await;
+    let answer = w.send_image("alice", "image", &w.cdn_url("redirect"), None).await;
+    assert_eq!(answer.texts(), ["Working on it. Tap Answer in a minute."]);
+    w.settle().await;
+    assert_eq!(w.cdn.trap.load(Ordering::SeqCst), 0);
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["I couldn't receive that image; send it again."]);
+    assert!(w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn an_image_while_an_answer_waits_fetches_the_answer_and_is_not_taken() {
+    let mut w = world().await;
+    w.say("alice", "hi", None).await;
+    let _ = w.forwarded();
+    w.hub_says(message("stored"));
+    w.settle().await;
+    let answer = w.send_image("alice", "image", &w.cdn_url("png"), None).await;
+    assert_eq!(answer.texts(), ["stored"]);
+    w.settle().await;
+    assert!(w.fetched().is_empty() && w.forwarded().is_none());
+}
+
+#[tokio::test]
+async fn downloads_in_flight_for_one_chat_are_bounded() {
+    let mut w = world().await;
+    let mut lines = Vec::new();
+    for n in 0..3 {
+        // Distinct urls (a duplicate is a retry); the stand-in holds each for a moment.
+        lines.push(w.send_image("alice", "image", &format!("{}?n={n}", w.cdn_url("slow")), None).await.texts());
+    }
+    assert_eq!(lines[0], ["Working on it. Tap Answer in a minute."]);
+    assert_eq!(lines[1], ["Working on it. Tap Answer in a minute."]);
+    assert_eq!(lines[2], ["I couldn't receive that image; send it again."], "a third at once is refused");
+    until("both downloads to land", || w.fetched().len() == 2).await;
+    let _ = forwarded_media(&mut w).await;
+    let _ = forwarded_media(&mut w).await;
+    let after = w.send_image("alice", "image", &format!("{}?n=9", w.cdn_url("png")), None).await;
+    assert_eq!(after.texts(), ["Working on it. Tap Answer in a minute."], "the bound frees up");
+}
+
+// -- images out (KW-2) --------------------------------------------------------------------------
+
+fn image_message(bytes: Vec<u8>) -> Outbound {
+    Outbound::File { chat: "kakao:alice".into(), name: "chart.png".into(), bytes }
+}
+
+#[tokio::test]
+async fn an_image_the_agent_makes_is_served_once_byte_identical_and_the_url_expires() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.say("alice", "draw", Some(&url)).await;
+    let _ = w.forwarded();
+    let picture = png(300_000);
+    w.hub_says(image_message(picture.clone()));
+    w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+    until("the callback", || w.callbacks.count(&path) == 1).await;
+    let body = w.callbacks.body(&path).unwrap();
+    let urls = World::image_urls(&body);
+    assert_eq!(urls.len(), 1, "{body}");
+    assert!(urls[0].starts_with("https://hooks.test/kakao-media/"), "{}", urls[0]);
+    assert!(!urls[0].contains(SECRET), "the path secret is never in an image url");
+    let token_path = urls[0].strip_prefix("https://hooks.test").unwrap().to_string();
+    let (status, head, got) = tls_get(w.relay, &token_path).await;
+    assert_eq!(status, 200);
+    assert_eq!(got, picture, "byte-identical");
+    for header in ["Content-Type: image/png", "X-Content-Type-Options: nosniff", "Cache-Control: no-store"] {
+        assert!(head.contains(header), "{head}");
+    }
+    let (second, _, empty) = tls_get(w.relay, &token_path).await;
+    assert_eq!((second, empty.len()), (404, 0), "served once");
+}
+
+#[tokio::test]
+async fn an_image_url_expires_with_the_window_and_a_wrong_token_is_the_same_404() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.say("alice", "draw", Some(&url)).await;
+    w.hub_says(image_message(png(2_000)));
+    until("the callback", || w.callbacks.count(&path) == 1).await;
+    let urls = World::image_urls(&w.callbacks.body(&path).unwrap());
+    let token_path = urls[0].strip_prefix("https://hooks.test").unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    let (late, head_late, _) = tls_get(w.relay, &token_path).await;
+    let (wrong, head_wrong, _) = tls_get(w.relay, &format!("/kakao-media/{}", "0".repeat(64))).await;
+    assert_eq!((late, wrong), (404, 404));
+    assert_eq!(head_late, head_wrong, "an expired token and an unknown one look alike");
+    let others = [
+        tls_get(w.relay, "/kakao-media/short").await.0,
+        tls_get(w.relay, &format!("{token_path}?x=1")).await.0,
+        tls_get(w.relay, &format!("/kakao-media/{}", "G".repeat(64))).await.0,
+        tls_get(w.relay, "/").await.0,
+        tls_post(w.relay, &token_path, b"{}").await.0,
+    ];
+    assert_eq!(others, [404; 5]);
+    // The media route does not open the skill path to GET, nor the other way round.
+    assert_eq!(tls_exchange(w.relay, "GET", &format!("/kakao/{SECRET}"), b"").await.0, 404);
+    assert_eq!(tls_exchange(w.relay, "HEAD", &token_path, b"").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_failed_callback_revokes_the_url_and_the_answer_reply_makes_a_new_one() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.callbacks.broken.lock().unwrap().insert(path.clone());
+    w.say("alice", "draw", Some(&url)).await;
+    w.hub_says(image_message(png(500)));
+    until("the failed post", || w.callbacks.count(&path) == 1).await;
+    let dead = World::image_urls(&w.callbacks.body(&path).unwrap())[0].strip_prefix("https://hooks.test").unwrap().to_string();
+    w.settle().await;
+    assert_eq!(tls_get(w.relay, &dead).await.0, 404, "the url of a page Kakao did not take is revoked");
+    let fetched = w.say("alice", "/answer", None).await;
+    let fresh = World::image_urls(&fetched.body);
+    assert_eq!(fresh.len(), 1);
+    let (status, _, got) = tls_get(w.relay, fresh[0].strip_prefix("https://hooks.test").unwrap()).await;
+    assert_eq!((status, got), (200, png(500)));
+}
+
+#[tokio::test]
+async fn text_and_an_image_share_a_page_and_the_last_text_carries_the_more_ending() {
+    let mut w = world().await;
+    w.say("alice", "draw", None).await;
+    w.hub_says(message("Here it is"));
+    w.hub_says(image_message(png(100)));
+    w.hub_says(message("and more words"));
+    w.hub_says(message("last"));
+    w.settle().await;
+    let page = w.say("alice", "/answer", None).await;
+    let outputs = page.body.pointer("/template/outputs").and_then(Value::as_array).unwrap().clone();
+    assert_eq!(outputs.len(), 3);
+    assert_eq!(outputs[0]["simpleText"]["text"], "Here it is");
+    assert!(outputs[1]["simpleImage"]["imageUrl"].as_str().unwrap().contains("/kakao-media/"));
+    assert!(outputs[2]["simpleText"]["text"].as_str().unwrap().ends_with("… (more)"));
+    assert_eq!(page.quick().last().unwrap().1, "/more");
+    assert_eq!(w.say("alice", "/more", None).await.texts(), ["last"]);
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_an_image_is_not_sent_whatever_it_is_called() {
+    let mut w = world().await;
+    w.say("alice", "hi", None).await;
+    let _ = w.forwarded();
+    w.hub_says(Outbound::File { chat: "kakao:alice".into(), name: "chart.png".into(), bytes: b"<svg onload=alert(1)/>".to_vec() });
+    w.hub_says(Outbound::File { chat: "kakao:alice".into(), name: "notes.txt".into(), bytes: b"hello".to_vec() });
+    w.settle().await;
+    let page = w.say("alice", "/answer", None).await;
+    assert_eq!(page.texts(), ["KakaoTalk takes and sends images only; I can't handle this file.", "KakaoTalk takes and sends images only; I can't handle this file."]);
+    assert!(World::image_urls(&page.body).is_empty());
+}
+
+#[tokio::test]
+async fn an_image_over_the_out_limit_or_without_a_hooks_name_is_one_line_not_an_image() {
+    let mut w = world().await;
+    w.say("alice", "hi", None).await;
+    let _ = w.forwarded();
+    w.hub_says(image_message(png(10 * 1024 * 1024 + 1)));
+    w.settle().await;
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["I couldn't send that image."]);
+    let mut none = world_with(|options, _| options.media_base = None).await;
+    none.say("alice", "hi", None).await;
+    none.hub_says(image_message(png(100)));
+    none.settle().await;
+    let page = none.say("alice", "/answer", None).await;
+    assert_eq!(page.texts(), ["I couldn't send that image."]);
+    assert!(World::image_urls(&page.body).is_empty());
+    let _ = &mut none;
+}
+
+#[tokio::test]
+async fn too_many_queued_images_are_refused_with_a_line_and_the_store_is_bounded() {
+    let mut w = world().await;
+    w.say("alice", "hi", None).await;
+    let _ = w.forwarded();
+    for _ in 0..6 {
+        w.hub_says(image_message(png(50)));
+    }
+    w.settle().await;
+    let first = w.say("alice", "/answer", None).await;
+    let more = w.say("alice", "/more", None).await;
+    let total = World::image_urls(&first.body).len() + World::image_urls(&more.body).len();
+    let lines = first.texts().len() + more.texts().len();
+    assert_eq!(total, 4, "four images are kept");
+    assert_eq!(lines, 2, "and the other two each get the one line");
+    let _ = &mut w;
+}
+
+// -- the no-edit progress (KW-3) ----------------------------------------------------------------
+
+#[tokio::test]
+async fn a_long_turn_is_one_working_message_then_the_answer_whatever_the_drafts() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    let working = w.say("alice", "think hard", Some(&url)).await;
+    assert!(working.uses_callback(), "the one waiting message");
+    let _ = w.forwarded();
+    for n in 0..40 {
+        w.hub_says(Outbound::Draft { chat: "kakao:alice".into(), text: format!("so far {n}") });
+        if n % 10 == 0 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    w.settle().await;
+    assert_eq!(w.callbacks.total(), 0, "a draft never spends the callback");
+    w.hub_says(message("the answer"));
+    w.hub_says(Outbound::TurnEnded { chat: "kakao:alice".into() });
+    until("the answer", || w.callbacks.count(&path) == 1).await;
+    assert_eq!(w.callbacks.total(), 1, "one answer after one working message: two messages in all");
+    assert_eq!(w.callbacks.body(&path).unwrap()["template"]["outputs"][0]["simpleText"]["text"], "the answer");
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["Nothing is waiting for your answer."], "drafts left nothing stored");
+}
+
+#[tokio::test]
+async fn without_a_callback_drafts_store_nothing_and_the_answer_is_the_second_message() {
+    let mut w = world().await;
+    let working = w.say("alice", "think hard", None).await;
+    assert_eq!(working.texts(), ["Working on it. Tap Answer in a minute."]);
+    let _ = w.forwarded();
+    for n in 0..40 {
+        w.hub_says(Outbound::Draft { chat: "kakao:alice".into(), text: format!("so far {n}") });
+    }
+    w.settle().await;
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["Still working. Tap Answer in a while."], "drafts are not answers");
+    w.hub_says(message("the answer"));
+    w.settle().await;
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["the answer"]);
+}
+
+#[test]
+fn a_config_keeps_its_image_settings_and_a_bad_hooks_name_is_dropped() {
+    let scratch = scratch();
+    let mut config = KakaoConfig::new(BOT);
+    config.media_hosts = vec!["img.example".into()];
+    config.public_host = Some("hooks.example.org".into());
+    config.save(&scratch.0).unwrap();
+    let loaded = KakaoConfig::load(&scratch.0).unwrap();
+    assert_eq!((loaded.media_hosts, loaded.public_host), (vec!["img.example".to_string()], Some("hooks.example.org".to_string())));
+    for bad in ["https://x.test", "x.test/path", "x.test:8443", "nodot", "a b.test", "-x.test", "x..test", ""] {
+        assert!(!kakao::valid_public_host(bad), "{bad}");
+    }
+    assert!(kakao::valid_public_host("hooks.example.org"));
+    config.public_host = Some("evil.test/x".into());
+    config.save(&scratch.0).unwrap();
+    assert_eq!(KakaoConfig::load(&scratch.0).unwrap().public_host, None);
+    // Without a list the production policy is Kakao's two image hosts, https, no port.
+    let policy = kakao::media_policy(&[]);
+    assert!(policy(&"https://talk.kakaocdn.net/a.png".parse().unwrap()));
+    assert!(!policy(&"http://talk.kakaocdn.net/a.png".parse().unwrap()));
+    assert!(!policy(&"https://talk.kakaocdn.net:8443/a.png".parse().unwrap()));
+    assert!(!policy(&"https://evil.test/a.png".parse().unwrap()));
+    assert!(!policy(&"https://user:pw@talk.kakaocdn.net/a.png".parse().unwrap()));
+    assert!(!policy(&"https://talk.kakaocdn.net.evil.test/a.png".parse().unwrap()));
+}
+
+#[test]
+fn only_four_kinds_of_bytes_are_images() {
+    assert_eq!(kakao::sniff_image(&png(1)), Some("image/png"));
+    assert_eq!(kakao::sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0, 0]), Some("image/jpeg"));
+    assert_eq!(kakao::sniff_image(b"GIF89a\x01"), Some("image/gif"));
+    assert_eq!(kakao::sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+    assert_eq!(kakao::sniff_image(b"RIFF\0\0\0\0WAVEfmt "), None);
+    assert_eq!(kakao::sniff_image(b"<svg/>"), None);
+    assert_eq!(kakao::sniff_image(b""), None);
 }

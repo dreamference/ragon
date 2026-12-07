@@ -26,6 +26,10 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::LabelAnswer,
         Line::LabelApprove,
         Line::LabelDecline,
+        Line::ImagesOnly,
+        Line::TooLarge,
+        Line::ImageFailed,
+        Line::ImageNotSent,
     ]
 }
 

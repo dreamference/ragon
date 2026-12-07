@@ -419,6 +419,7 @@ async fn serve(environment: &Environment) -> i32 {
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
     let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
     let mut hooks_handler = crate::hooks::refuse_all();
+    let mut hooks_media: Option<crate::hooks::MediaTake> = None;
     if let Some(config) = kakao_config {
         if hooks_config.is_none() {
             eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
@@ -427,6 +428,7 @@ async fn serve(environment: &Environment) -> i32 {
             let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
             let adapter = crate::kakao::Kakao::new(dir.clone(), &config, inbound_tx.clone(), options);
             hooks_handler = adapter.handler();
+            hooks_media = Some(adapter.media());
             tokio::spawn(adapter.run(out_rx));
             hub.add_adapter(crate::kakao::ADAPTER, out_tx);
             adapters += 1;
@@ -438,7 +440,7 @@ async fn serve(environment: &Environment) -> i32 {
     }
     let _hooks = match hooks_config {
         None => None,
-        Some(config) => match crate::hooks::start(config, hooks_handler).await {
+        Some(config) => match crate::hooks::start_with_media(config, hooks_handler, hooks_media).await {
             Ok(listener) => {
                 eprintln!("ragon chat: hooks listener on {}", listener.address);
                 Some(listener)

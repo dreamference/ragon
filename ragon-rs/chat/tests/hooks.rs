@@ -302,3 +302,48 @@ fn the_gate_wants_the_configured_bot_and_a_paired_user() {
     assert_eq!(hooks::gate(b"{", Some("b1"), &paired), Gate::Refuse);
     assert_eq!(hooks::gate(b"{}", Some("b1"), &paired), Gate::Refuse);
 }
+
+fn get(path: &str, extra: &str) -> Vec<u8> {
+    format!("GET {path} HTTP/1.1\r\nHost: hooks.test\r\n{extra}\r\n").into_bytes()
+}
+
+#[tokio::test]
+async fn the_media_route_serves_a_taken_token_once_and_everything_else_stays_the_same_404() {
+    let dir = scratch("media");
+    write_cert(&dir.0);
+    let token = "ab".repeat(32);
+    let left = Arc::new(std::sync::Mutex::new(Some(hooks::MediaBody { mime: "image/png", bytes: b"\x89PNG-bytes".to_vec() })));
+    let (l, expect) = (left.clone(), token.clone());
+    let take: hooks::MediaTake = Arc::new(move |asked| if asked == expect { l.lock().unwrap().take() } else { None });
+    let (handler, calls, _) = counting();
+    let config = HooksConfig::new(0, dir.0.join(hooks::CERT_FILE), dir.0.join(hooks::KEY_FILE), SECRET).unwrap();
+    let hooks = hooks::start_with_media(config, handler, Some(take)).await.unwrap();
+    let path = format!("{}{token}", hooks::MEDIA_PREFIX);
+    // Refused shapes first: none of them takes the image.
+    for raw in [
+        get(&path, "Content-Length: 5\r\n"),
+        get(&path, "Transfer-Encoding: chunked\r\n"),
+        get(&format!("{path}?a=1"), ""),
+        get(&format!("{path}/"), ""),
+        post(&path, b"{}"),
+        format!("HEAD {path} HTTP/1.1\r\nHost: hooks.test\r\n\r\n").into_bytes(),
+        get(&format!("{}{}", hooks::MEDIA_PREFIX, "AB".repeat(32)), ""),
+    ] {
+        assert_eq!(exchange(hooks.address, &raw).await.0, FIXED_404);
+    }
+    assert!(left.lock().unwrap().is_some(), "no refused request took the image");
+    let (reply, _) = exchange(hooks.address, &get(&path, "")).await;
+    let text = String::from_utf8_lossy(&reply).to_string();
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n") && text.ends_with("\r\n\r\n\u{fffd}PNG-bytes"), "{text}");
+    assert!(text.contains("X-Content-Type-Options: nosniff") && text.contains("Cache-Control: no-store"));
+    assert_eq!(exchange(hooks.address, &get(&path, "")).await.0, FIXED_404, "once");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the skill handler never saw a media request");
+}
+
+#[tokio::test]
+async fn without_a_media_store_the_media_path_is_a_404() {
+    let dir = scratch("nomedia");
+    let (handler, _, _) = counting();
+    let hooks = serve(&dir.0, handler).await;
+    assert_eq!(exchange(hooks.address, &get(&format!("{}{}", hooks::MEDIA_PREFIX, "ab".repeat(32)), "")).await.0, FIXED_404);
+}
