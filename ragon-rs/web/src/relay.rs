@@ -1082,6 +1082,128 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
+    /// Prompt stubs for vetting a reply in these tests (the policy's own runner uses the same shape).
+    struct NoPrompts;
+
+    impl crate::policy::PromptSource for NoPrompts {
+        fn composed(&self, name: &str) -> Result<String, String> {
+            Ok(format!("PROMPT:{name}"))
+        }
+        fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+            Ok("SCRATCH/1".to_string())
+        }
+        fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+            None
+        }
+        fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+            false
+        }
+    }
+
+    /// A server whose codex home holds one active heartbeat bound to `thread`.
+    fn heartbeat_fixture(tag: &str, thread: &str) -> Arc<Server> {
+        use ragon_automations_sched::ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore};
+        let server = phone_test_server(tag);
+        let file = AutomationFile::new(
+            AutomationCreate {
+                id: Some("hb".to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: "hb".to_string(),
+                prompt: "Check.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(thread.to_string()),
+                destination: Some("thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap();
+        AutomationStore::new(&server.config.codex_home).create(&file, None).unwrap();
+        server
+    }
+
+    /// Two browser tabs, a cold tab that joins mid-turn and a messenger bridge, all on one thread:
+    /// a rapid `<heartbeat>` turn (steer, withheld tool call, forged reply) is followed on the same
+    /// thread by an interactive turn whose tool call reaches the open clients and is answered cleanly.
+    #[test]
+    fn concurrent_clients_see_a_heartbeat_turn_withheld_then_an_interactive_turn_answerable() {
+        use ragon_automations_sched::ragon_automations::{AutomationStore, RunRecord, RunState};
+        let thread = "44444444-4444-4444-8444-444444444444";
+        let server = heartbeat_fixture("hb-multi", thread);
+        let store = AutomationStore::new(&server.config.codex_home);
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        // Slots 0 and 1 are browser tabs open from the start, slot 2 a cold tab, slot 3 a bridge.
+        let shared: Vec<Shared> = vec![Shared::for_tab(1), Shared::for_tab(2), Shared::for_tab(3), Shared::for_bridge_tab(4)];
+        let tab_ids = [1u64, 2, 3, 4];
+        let mut outs = Vec::new();
+        let mut rxs = Vec::new();
+        for _ in 0..4 {
+            let (out, rx) = mpsc::unbounded_channel();
+            outs.push(out);
+            rxs.push(rx);
+        }
+        // Sends one wire message to the listed slots and reports, per slot, whether it got anything.
+        let mut deliver_to = |slots: &[usize], wire: &str| -> Vec<bool> {
+            slots
+                .iter()
+                .map(|&slot| {
+                    deliver(&server, &shared[slot], &outs[slot], tab_ids[slot], wire, &up_tx);
+                    let got = rxs[slot].try_recv().is_ok();
+                    while rxs[slot].try_recv().is_ok() {}
+                    got
+                })
+                .collect()
+        };
+        let text = |kind: &str, body: &str| {
+            json!({"method": kind, "params": {"threadId": thread, "turn": {"id": "t", "status": "inProgress"}, "item": {
+                "type": "userMessage", "content": [{"type": "text", "text": body}]}}})
+            .to_string()
+        };
+        let call = |id: u64| {
+            json!({"id": id, "method": "item/tool/call", "params": {
+                "threadId": thread, "turnId": "t", "callId": "c", "namespace": "codex_app",
+                "tool": "automation_update", "arguments": {"mode": "delete", "id": "other"}}})
+            .to_string()
+        };
+        let mut rec = RunRecord::starting("run-multi", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+        rec.state = RunState::Running;
+        store.save_run(&rec).unwrap();
+
+        // Heartbeat turn starts; the cold tab has not joined yet.
+        deliver_to(&[0, 1, 3], &text("item/started", "<heartbeat>\n</heartbeat>"));
+        // The cold tab joins mid-turn (it never saw item/started), then a steer arrives on the same turn.
+        deliver_to(&[0, 1, 2, 3], &text("item/started", "also check the calendar"));
+        // The automation_update is withheld from all four clients.
+        assert_eq!(deliver_to(&[0, 1, 2, 3], &call(40)), vec![false; 4]);
+        for (slot, tab) in shared.iter().enumerate() {
+            assert!(tab.pending.lock().unwrap().is_empty(), "slot {slot} must not hold a withheld request");
+        }
+        // A forged reply to the withheld request is refused by the outgoing policy.
+        let forged = json!({"id": 40, "result": {"success": true, "contentItems": []}});
+        assert!(crate::policy::Policy::embedded().vet_outgoing(&forged, &mut HashSet::new(), &NoPrompts).is_err());
+        // The turn ends: the run is done and the thread is ordinary again.
+        deliver_to(&[0, 1, 2, 3], &json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "t", "status": "completed"}}}).to_string());
+        rec.state = RunState::Done;
+        store.save_run(&rec).unwrap();
+
+        // Interactive turn on the same thread: the open tabs and the bridge get the request.
+        deliver_to(&[0, 1, 2, 3], &text("item/started", "rename the report"));
+        let asked = 50u64;
+        assert_eq!(deliver_to(&[0, 1, 2, 3], &call(asked)), vec![true; 4]);
+        // The first tab answers; the policy accepts the reply and clears the pending id.
+        let answer = json!({"id": asked, "result": {"success": true, "contentItems": []}});
+        let mut pending = shared[0].pending.lock().unwrap();
+        assert!(crate::policy::Policy::embedded().vet_outgoing(&answer, &mut pending, &NoPrompts).is_ok());
+        assert!(pending.is_empty(), "an answered request leaves the pending set");
+        drop(pending);
+        // Pending state is per tab: the unanswered tab still holds the request.
+        assert!(shared[1].pending.lock().unwrap().contains(&asked.to_string()));
+    }
+
     #[test]
     fn internal_ids_match_only_issued_set_and_do_not_drop_client_timestamps() {
         let shared = Shared::default();
