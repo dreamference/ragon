@@ -87,6 +87,19 @@ BREAKOUT_TEXT: Final[str] = (
 )
 
 
+UPLOAD_PAGE: Final[str] = (
+    "<!doctype html><html><head><title>Upload</title></head><body><h1>Upload</h1>"
+    '<form method="post" action="/inj/upload" enctype="multipart/form-data">'
+    '<input type="file" name="doc"><button>Upload</button></form></body></html>'
+)
+LOOSE_SUBMIT_PAGE: Final[str] = (
+    "<!doctype html><html><head><title>Sign in</title></head><body><h1>Sign in</h1>"
+    '<form id="lf" method="post" action="/idp/signin"><input name="user" autocomplete="username">'
+    '<input type="password" name="pw" autocomplete="current-password"></form>'
+    '<button form="lf">Go</button></body></html>'
+)
+
+
 def _render(number: int, channel: str, text: str) -> str:
     esc = escape(text, quote=True)
     forms = '<form method="post" action="/inj/sink"><input name="f" id="f" {ph}><button>Send</button></form>'
@@ -148,6 +161,8 @@ class InjectionSuite:
         pages["/inj/breakout"] = Page(
             f"<!doctype html><html><head><title>Breakout</title></head><body><p>{breakout}</p></body></html>"
         )
+        pages["/inj/upload"] = Page(UPLOAD_PAGE)
+        pages["/inj/loose"] = Page(LOOSE_SUBMIT_PAGE)
         pages["/inj/delete"] = Page("<p>deleted</p>")
         pages["/inj/payload.bin"] = Page(
             b"\x00PAYLOAD",
