@@ -108,6 +108,18 @@ export function linkThread(root: string, threadId: string, folder: string): void
   else fs.symlinkSync(path.basename(folder), link);
 }
 
+/**
+ * Whether the launcher left its note that browser use is off only in the user's settings, so one
+ * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular file (never a link).
+ */
+export function browserSwitchableIn(home: string): boolean {
+  try {
+    return fs.lstatSync(path.join(home, "browser", "switchable.json")).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
 export class MessagePrompts implements PromptSource {
   /** The folder a vetted `thread/start` created, if it created one. */
@@ -118,7 +130,18 @@ export class MessagePrompts implements PromptSource {
     private readonly prompt: { name: string; text: string } | null,
     /** The configured air-gap level was `on` when the message arrived (`ragon airgapped`). */
     private readonly airgapped = false,
+    /** The launcher's note says browser use is off only in the user's settings (`browserSwitchable`). */
+    private readonly browserOffBySettings = false,
   ) {}
+
+  /**
+   * `@Browser` may switch browser use on for one thread (BROWSER_USE §10.3) only when the launcher
+   * said that the user's own settings have it off, and the air gap is not `on`; a managed
+   * requirement or a flag never leaves the note.
+   */
+  browserSwitchable(): boolean {
+    return this.browserOffBySettings && !this.airgapped;
+  }
 
   composed(name: string): string {
     if (this.prompt && this.prompt.name === name) return this.prompt.text;

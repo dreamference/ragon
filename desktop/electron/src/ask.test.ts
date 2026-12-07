@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
+import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserSwitchableIn, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
 import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
@@ -114,6 +114,21 @@ describe("Ask folders", () => {
     fs.mkdirSync(path.join(root, "..dots"));
     expect(isWorkFolder(root, path.join(root, "..dots"))).toBe(false);
     expect(new MessagePrompts(root, null).workFolder(repo)).toBe(true);
+  });
+
+  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", () => {
+    const home = scratch("browser");
+    expect(browserSwitchableIn(home)).toBe(false);
+    fs.mkdirSync(path.join(home, "browser"));
+    fs.writeFileSync(path.join(home, "outside"), "{}");
+    fs.symlinkSync(path.join(home, "outside"), path.join(home, "browser", "switchable.json"));
+    expect(browserSwitchableIn(home), "a link is not the launcher's note").toBe(false);
+    fs.rmSync(path.join(home, "browser", "switchable.json"));
+    fs.writeFileSync(path.join(home, "browser", "switchable.json"), "{}");
+    expect(browserSwitchableIn(home)).toBe(true);
+    expect(new MessagePrompts("", null, false, true).browserSwitchable()).toBe(true);
+    expect(new MessagePrompts("", null, true, true).browserSwitchable(), "never at /airgapped on").toBe(false);
+    expect(new MessagePrompts("", null).browserSwitchable()).toBe(false);
   });
 
   it("take attachments within the caps, under safe names, never over a file", () => {
