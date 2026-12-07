@@ -45,6 +45,14 @@ is not a preview.
 - **Files back.** When Ragon makes a file for you (a table, a report) and names it in the
   answer, the bridge offers to send it: press "Send it" on Telegram, or reply YES on Signal and
   Matrix. Nothing is sent unless you say so, and nothing at all while the air gap is on.
+- **Desk tasks from the phone.** `/desk <task>` starts a thread that works in one folder you
+  chose on your machine, for documents, spreadsheets and slides. You choose it only there, under
+  `[chat]` (an absolute path such as `desk_folder = "/home/you/Desk"`); the
+  phone cannot name a folder, and with none chosen, or one that is your home folder, the root or
+  Ragon's own, the command says so and nothing runs. The thread keeps the sandbox and the
+  approvals of repository work from a phone. A file the task makes is offered back like any
+  other: sent only after you say so, never while the air gap is on, and only a plain file
+  directly in that folder. Only the account that owns the machine can start one.
 - **Night Shift from the phone.** `/night add <task>` queues a task for tonight, with the
   conversation's last question and answer as context; the bridge asks which repository (and
   waits for your yes) before anything is queued. `/night status` shows the queue, and the morning
