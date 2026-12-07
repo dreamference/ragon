@@ -3692,7 +3692,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
-            context={{ view, hasThread: selected !== null }}
+            context={{ view, hasThread: selected !== null }} usage={selected?.usage ?? null}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}
             queue={queue}

@@ -5,8 +5,10 @@
 // of follow-ups waiting for the running turn, and the model and effort picker. The logic is in
 // composer.ts; this file is the component (named apart from it, for case-insensitive file systems).
 
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 
+import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
+import { countContext, debounce, ringTooltip, TYPING_PAUSE_MS } from "./contextRing";
 import {
   activeTrigger, applyCompletion, effortChoices, effortWord, enterSends, modelChipLabel, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
@@ -56,6 +58,8 @@ export interface ComposerProps {
   /** The folder `@` searches and paths are made relative to; null hides `@`. */
   root: string | null;
   context: CommandContext;
+  /** The thread's last request usage and window; the context ring counts from it. */
+  usage?: ThreadTokenUsage | null;
   history: PromptHistory;
   threadTexts: string[];
   attachments: ComposerAttachment[];
@@ -339,6 +343,7 @@ export function Composer(props: ComposerProps) {
           <AddMenu onAttach={props.onAttach} onWorkInProject={props.onWorkInProject} incognito={props.incognito ?? null} plan={props.plan} onTogglePlan={props.onTogglePlan} plugins={props.plugins ?? []} />
           {props.leading}
           <ModelPicker {...props} />
+          <ContextRing usage={props.usage ?? null} draft={props.draft} images={props.attachments.filter((a) => a.preview !== null).length} effort={props.effort} />
           <span className="spacer" />
           {props.trailing}
           {props.running ? <button className="round stop" onClick={props.onStop} title="Stop (Esc)" aria-label="Stop"><Icon name="square" size={14} /></button> : null}
@@ -365,6 +370,30 @@ function caretAtStart(element: HTMLTextAreaElement | null): boolean {
 function caretAtEnd(element: HTMLTextAreaElement | null): boolean {
   if (!element) return true;
   return element.selectionStart === element.selectionEnd && !element.value.slice(element.selectionEnd).includes("\n");
+}
+
+/** The ring beside the model chip: used/limit of the window for the next prompt; the draft is recounted after a typing pause. */
+export function ContextRing(props: { usage: ThreadTokenUsage | null; draft: string; images: number; effort: string | null; pause?: number }) {
+  const [settled, setSettled] = useState(props.draft);
+  useEffect(() => {
+    const wait = debounce(setSettled, props.pause ?? TYPING_PAUSE_MS);
+    wait.call(props.draft);
+    return wait.cancel;
+  }, [props.draft, props.pause]);
+  const count = useMemo(() => countContext(props.usage, settled, props.images, props.effort), [props.usage, settled, props.images, props.effort]);
+  if (!count) return null;
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const tip = ringTooltip(count);
+  return (
+    <span className={`context-ring ${count.level}`} role="img" aria-label={`Context ${count.percent}% used`} title={tip}>
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+        <circle cx="9" cy="9" r={radius} className="ring-track" fill="none" strokeWidth="2" />
+        <circle cx="9" cy="9" r={radius} className="ring-fill" fill="none" strokeWidth="2" strokeLinecap="round" transform="rotate(-90 9 9)"
+          strokeDasharray={circumference} strokeDashoffset={circumference * (1 - count.percent / 100)} />
+      </svg>
+    </span>
+  );
 }
 
 /**

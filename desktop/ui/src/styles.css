@@ -1636,3 +1636,10 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
   .desk-columns { grid-template-columns: minmax(80px, 1fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr) minmax(0, 32%); }
   .desk-steps { grid-column: 1 / -1; border-top: 1px solid var(--line); border-left: 0; }
 }
+
+/* The context ring beside the model chip (rival study R5). */
+.context-ring { display: inline-flex; align-items: center; margin-left: 2px; color: var(--muted); }
+.context-ring .ring-track { stroke: var(--hover); }
+.context-ring .ring-fill { stroke: currentColor; }
+.context-ring.warn { color: var(--warning, #b7791f); }
+.context-ring.full { color: var(--danger, #c53030); }
