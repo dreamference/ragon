@@ -102,7 +102,23 @@ pub fn validate_navigation_url(raw: &str) -> io::Result<ValidatedUrl> {
         )
     })?;
     match parsed.scheme() {
-        "file" => Ok(ValidatedUrl::File { url: parsed.into() }),
+        "file" => {
+            // A remote authority (`file://host/share`, a UNC/SMB path) makes the OS resolve and
+            // connect outside the browser's resolver rules and proxy (§9.2): only no host or
+            // `localhost` is a local file.
+            let local = match parsed.host() {
+                None => true,
+                Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+                Some(_) => false,
+            };
+            if !local {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refused file URL with a remote host",
+                ));
+            }
+            Ok(ValidatedUrl::File { url: parsed.into() })
+        }
         "http" | "https" => {
             if !parsed.username().is_empty() || parsed.password().is_some() {
                 return Err(io::Error::new(
@@ -220,7 +236,63 @@ pub fn resolve_airgap_level(thread_id: Option<&str>) -> ragon_airgapped::Level {
     if !env_session.is_empty() {
         ids.push(env_session.as_str());
     }
+    // Fail closed (§9.2): no `$CODEX_HOME` means no level file can be read, and an MCP server is
+    // spawned without a thread id, so with no id at all the parent `ragon`'s own seal decides.
+    if ragon_airgapped::codex_home().is_none() {
+        return ragon_airgapped::Level::On;
+    }
+    #[cfg(unix)]
+    if ids.is_empty() && ragon_airgapped::sealed_by(std::os::unix::process::parent_id()) {
+        return ragon_airgapped::Level::On;
+    }
     ragon_airgapped::resolve(&ids).level
+}
+
+/// Runs an air-gap reader and counts a reader that panics as `on` (§9.2, fail closed).
+pub(crate) fn read_level_fail_closed(
+    reader: &(dyn Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync),
+    thread_id: Option<&str>,
+) -> ragon_airgapped::Level {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| reader(thread_id)))
+        .unwrap_or(ragon_airgapped::Level::On)
+}
+
+/// Whether a request URL may leave the browser at `/airgapped on` (§9.2 Layer 1): loopback,
+/// a local `file:`, `about:blank`, `data:` (it carries its own bytes) and a `blob:` minted by
+/// such a page. A web socket is judged as the web address it would connect to. Anything that
+/// does not parse is refused.
+pub fn airgap_allows_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("data:") {
+        return true;
+    }
+    if let Some(inner) = lower.strip_prefix("blob:") {
+        return !inner.starts_with("blob:") && airgap_allows_url(&trimmed[5..]);
+    }
+    let mapped;
+    let target = if lower.starts_with("ws:") || lower.starts_with("wss:") {
+        mapped = format!("http{}", &trimmed[2..]);
+        mapped.as_str()
+    } else {
+        trimmed
+    };
+    validate_navigation_url(target).is_ok_and(|validated| validated.allowed_when_airgapped())
+}
+
+/// `true` unless the reader says `/airgapped` is `off`: a reader that fails (it cannot be read,
+/// parsed or run) counts as `on` (§9.2, fail closed).
+pub fn airgapped_with(reader: impl FnOnce() -> io::Result<ragon_airgapped::Level>) -> bool {
+    !reader().is_ok_and(|level| level == ragon_airgapped::Level::Off)
+}
+
+/// [`airgapped_with`] over the single air-gap reader, for the conversation `thread_id`. A
+/// reader that panics counts as `on` too.
+pub fn airgapped_fail_closed(thread_id: Option<&str>) -> bool {
+    airgapped_with(|| {
+        std::panic::catch_unwind(|| resolve_airgap_level(thread_id))
+            .map_err(|_| io::Error::other("the air-gap reader failed"))
+    })
 }
 
 /// Lifetime of an elicited user origin decision (§4.6, §7.1, P2.2).
@@ -974,7 +1046,7 @@ impl OriginGate {
     }
 
     pub(crate) fn airgap_level(&self, thread_id: Option<&str>) -> ragon_airgapped::Level {
-        (self.airgap_reader)(thread_id)
+        read_level_fail_closed(&*self.airgap_reader, thread_id)
     }
 
     pub fn saved_store(&self) -> &Arc<dyn SavedOriginsStore> {
@@ -1092,7 +1164,7 @@ impl OriginGate {
     ) -> OriginVerdict {
         // 0. `/airgapped on` unconditionally denies every non-loopback, non-file, non-blank URL
         // before consulting configuration, session grants, or saved approvals (§9.2).
-        if (self.airgap_reader)(scope.thread_id.as_deref()) == ragon_airgapped::Level::On
+        if self.airgap_level(scope.thread_id.as_deref()) == ragon_airgapped::Level::On
             && !target.allowed_when_airgapped()
         {
             return OriginVerdict::Deny {
@@ -2219,5 +2291,84 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "");
+    }
+
+    #[test]
+    fn an_air_gap_reader_that_fails_counts_as_airgapped_on() {
+        use ragon_airgapped::Level;
+        assert!(airgapped_with(|| Err(io::Error::other("cannot spawn"))));
+        assert!(airgapped_with(|| Ok(Level::On)));
+        assert!(!airgapped_with(|| Ok(Level::Off)));
+    }
+
+    #[test]
+    fn a_file_url_with_a_remote_host_is_refused() {
+        for raw in [
+            "file://evil.example/share/page.html",
+            "file://10.0.0.5/share/page.html",
+            "file://[::1]/share/page.html",
+        ] {
+            assert!(validate_navigation_url(raw).is_err(), "{raw}");
+        }
+        for raw in [
+            "file:///tmp/page.html",
+            "file://localhost/tmp/page.html",
+            "file://LOCALHOST/tmp/page.html",
+        ] {
+            assert!(
+                matches!(validate_navigation_url(raw), Ok(ValidatedUrl::File { .. })),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn airgap_allows_only_local_addresses() {
+        for raw in [
+            "http://127.0.0.1:8080/a.png",
+            "http://localhost/x",
+            "http://app.localhost:3000/x",
+            "http://[::1]:9/x",
+            "ws://127.0.0.1:9/socket",
+            "file:///tmp/a.png",
+            "about:blank",
+            "data:image/png;base64,AAAA",
+            "blob:http://127.0.0.1:8080/6b1c",
+            "blob:file:///6b1c",
+        ] {
+            assert!(airgap_allows_url(raw), "{raw}");
+        }
+        for raw in [
+            "http://93.184.216.34/leak",
+            "https://example.com/a.js",
+            "http://192.168.1.10/leak",
+            "wss://example.com/socket",
+            "blob:https://example.com/6b1c",
+            "file://evil.example/share/a.png",
+            "ftp://127.0.0.1/x",
+            "not a url",
+            "",
+        ] {
+            assert!(!airgap_allows_url(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_panicking_air_gap_reader_counts_as_on_in_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = OriginGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| panic!("the reader broke"),
+        );
+        assert_eq!(gate.airgap_level(None), ragon_airgapped::Level::On);
+        assert_eq!(
+            read_level_fail_closed(&|_| panic!("again"), Some("thread")),
+            ragon_airgapped::Level::On
+        );
+        assert_eq!(
+            read_level_fail_closed(&|_| ragon_airgapped::Level::Off, None),
+            ragon_airgapped::Level::Off
+        );
     }
 }

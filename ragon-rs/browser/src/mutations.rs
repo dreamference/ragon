@@ -34,7 +34,7 @@ pub const BLOCKED_BY_POLICY_MESSAGE: &str = "not sent: blocked by browser policy
 
 /// What `decide` is answering: the planned action itself, or a paused request.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Phase {
+pub(crate) enum Phase {
     /// The action before input is sent: an approval leaves one ticket for its request.
     Action,
     /// A request paused during the window: it needs the ticket or its own approval.
@@ -155,8 +155,13 @@ impl MutationGate {
         ToolOutput::error(message)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_current_for_test(&self, action: PlannedAction, page_url: &str) {
+        *self.current.lock().unwrap() = Some((action, page_url.to_owned()));
+    }
+
     /// Policy, origin and approval for one gated `category` aimed at `target_url`.
-    fn decide<W: Write>(
+    pub(crate) fn decide<W: Write>(
         &self,
         call: &Call<'_, W>,
         category: Category,
@@ -189,7 +194,7 @@ impl MutationGate {
             }
             other => other.frame_origin().to_owned(),
         };
-        if (self.airgap_reader)(call.scope().thread_id.as_deref()) == ragon_airgapped::Level::On
+        if crate::origins::read_level_fail_closed(&*self.airgap_reader, call.scope().thread_id.as_deref()) == ragon_airgapped::Level::On
             && !validated.allowed_when_airgapped()
         {
             return Err(Self::denied(

@@ -241,6 +241,18 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
+        if matches!(
+            name,
+            "browser_click"
+                | "browser_type"
+                | "browser_fill_form"
+                | "browser_select"
+                | "browser_press"
+                | "browser_handoff"
+        ) {
+            // A switch at the entry only closes the old browser; the handler then finds no page.
+            read_dispatcher.prepare_call(call);
+        }
         match name {
             "browser_click" => Some(self.handle_click(read_dispatcher, arguments, call)),
             "browser_type" => Some(self.handle_type(read_dispatcher, arguments, call)),
@@ -252,7 +264,17 @@ impl<A: ActionGate> ActDispatcher<A> {
         }
     }
 
-    fn check_active<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+    /// The start of an act tool and every point after a prompt: the air-gap state is read
+    /// again first, so a `/airgapped on` that came while a prompt was open switches the
+    /// browser before another step is taken (`BU23`, §5.1).
+    fn check_active<G: NavigationGate, W: Write>(
+        &self,
+        read_dispatcher: &BrowserDispatcher<G>,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        if read_dispatcher.prepare_call(call) {
+            return Err(ToolOutput::error(crate::read_tools::SWITCHED_MESSAGE));
+        }
         if call.is_cancelled() {
             return Err(ToolOutput::error("browser call cancelled"));
         }
@@ -278,7 +300,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> ToolOutput {
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
         let Some(reference) = non_empty_str_arg(arguments, "ref") else {
@@ -344,7 +366,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             return denied;
         }
         let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -377,7 +399,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> ToolOutput {
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
         let Some(reference) = non_empty_str_arg(arguments, "ref") else {
@@ -453,7 +475,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             return denied;
         }
         let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -507,7 +529,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> ToolOutput {
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
         let entries = match parse_fill_form_fields(arguments) {
@@ -583,7 +605,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             return denied;
         }
         let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -619,7 +641,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> ToolOutput {
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
         let Some(reference) = non_empty_str_arg(arguments, "ref") else {
@@ -679,7 +701,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             return denied;
         }
         let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -712,7 +734,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> ToolOutput {
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
         let Some(raw_key) = non_empty_str_arg(arguments, "key") else {
@@ -772,7 +794,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             return denied;
         }
         let _window = ActionScope::new(&self.action_gate, read_dispatcher.session(), &session_id);
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -810,7 +832,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> ToolOutput {
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
         let Some(reason) = non_empty_str_arg(arguments, "reason") else {
@@ -844,7 +866,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                 return ToolOutput::denied(Outcome::Denied(deny_reason));
             }
         }
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -866,7 +888,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                 return ToolOutput::denied(Outcome::Denied(deny_reason));
             }
         }
-        if let Err(err) = self.check_active(call) {
+        if let Err(err) = self.check_active(read_dispatcher, call) {
             return err;
         }
 
@@ -899,6 +921,19 @@ impl<A: ActionGate> ActDispatcher<A> {
             Err(output) => return output,
         };
 
+        // The same-origin shortcuts below never skip `/airgapped on` (`BU23`, §9.2): a page
+        // that is not local is not left open, whatever origin it started from.
+        if read_dispatcher.gate().airgapped(call) && !crate::origins::airgap_allows_url(&final_url)
+        {
+            read_dispatcher
+                .session()
+                .lock()
+                .unwrap()
+                .reset_active_tab_to_blank();
+            return ToolOutput::error(
+                "navigation refused: airgapped mode is on, so nothing opens another site",
+            );
+        }
         if final_url != pre_url {
             let post_target = match validate_navigation_url(&final_url) {
                 Ok(valid) => valid,
@@ -7195,6 +7230,104 @@ mod tests {
         assert!(
             cont.iter().any(|p| p["requestId"] == "req-13-0"),
             "{cont:?}"
+        );
+    }
+
+    #[test]
+    fn a_same_origin_click_navigation_is_refused_once_airgapped_turns_on_mid_session() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[features]\nbrowser_use = true\n[browser_use.origins.\"http://198.51.100.7\"]\naccess = \"allow\"\n",
+        )
+        .unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        let mut root = ax_root("Docs");
+        root["childIds"] = json!(["10"]);
+        let link = ax_labeled(10, "link", "Next page", false, &[]);
+        let mut click_labels = HashMap::new();
+        click_labels.insert(10, "Next page".to_owned());
+        let mut click_navigations = HashMap::new();
+        click_navigations.insert(10, "http://198.51.100.7/next".to_owned());
+        let page = MockPage {
+            url: "http://198.51.100.7/app".to_owned(),
+            title: "Docs".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, link],
+            dom_root: dom_doc(vec![dom_el(
+                10,
+                "a",
+                &[("href", "/next"), ("aria-label", "Next page")],
+                vec![],
+            )]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations,
+            click_labels,
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = Arc::clone(&on);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            move |_| {
+                if live.load(std::sync::atomic::Ordering::SeqCst) {
+                    ragon_airgapped::Level::On
+                } else {
+                    ragon_airgapped::Level::Off
+                }
+            },
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+        let opened = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://198.51.100.7/app"}),
+        );
+        assert_eq!(opened["result"]["isError"], false, "{opened}");
+        // `/airgapped on` comes while the page is open: its same-origin link must not load.
+        on.store(true, std::sync::atomic::Ordering::SeqCst);
+        let clicked = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": "e1", "element": "Next page"}),
+        );
+        assert_eq!(clicked["result"]["isError"], true, "{clicked}");
+        assert!(
+            clicked["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("airgapped mode is on"),
+            "{clicked}"
+        );
+        let navigated: Vec<Value> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, m, _)| m == "Page.navigate")
+            .map(|(_, _, p)| p.clone())
+            .collect();
+        assert!(
+            navigated.iter().any(|p| p["url"] == "about:blank"),
+            "the tab is left on about:blank: {navigated:?}"
         );
     }
 }
