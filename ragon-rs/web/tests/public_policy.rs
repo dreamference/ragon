@@ -16,7 +16,7 @@ use axum::http::{Request, StatusCode, header};
 use ragon_web_server::admin::{AuditSink, Boxed, Directory, Fleet, NodeInfo, RunAnswer, RunRequest, Runner, StepUp, StepUpFail};
 use ragon_web_server::apps_connect::{ConnectService, ConnectState, Reply};
 use ragon_web_server::auth;
-use ragon_web_server::public::{self, ClientAddr, PublicConfig, WiringError};
+use ragon_web_server::public::{self, ClientAddr, NoSignIn, PublicAuth, PublicConfig, WiringError};
 use ragon_web_server::server::{self, Config, Server};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +26,7 @@ const NAME: &str = "node.example.org";
 const N1: &str = "11111111-1111-4111-8111-111111111111";
 const LAN_HOST: &str = "192.168.1.2:3100";
 const ANA: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.ana";
+const PUBLIC_COOKIE: &str = "__Host-pw=ok";
 const CY: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.cy";
 
 struct Scratch(PathBuf);
@@ -41,6 +42,15 @@ fn scratch(tag: &str) -> Scratch {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Scratch(dir)
+}
+
+/// A stand-in for the public sign-in (a later row): the page's own cookie, and nothing else.
+struct PublicSession;
+
+impl PublicAuth for PublicSession {
+    fn signed_in(&self, headers: &axum::http::HeaderMap) -> bool {
+        headers.get_all(header::COOKIE).iter().any(|value| value.to_str().is_ok_and(|text| text.split(';').any(|part| part.trim() == PUBLIC_COOKIE)))
+    }
 }
 
 struct Quiet;
@@ -185,7 +195,7 @@ fn lan(env: &Env) -> Router {
 }
 
 fn public_app(env: &Env) -> Router {
-    public::public_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone()).unwrap()
+    public::public_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), Arc::new(PublicSession)).unwrap()
 }
 
 #[derive(Clone)]
@@ -193,24 +203,27 @@ struct Spec {
     method: &'static str,
     path: String,
     token: Option<&'static str>,
+    /// The signed-in session: this machine's cookie on the LAN, the public page's on the internet.
     cookie: Option<String>,
+    /// What the public listener gets as `Cookie`, whatever `cookie` says (a credential of the wrong kind).
+    public_cookie: Option<String>,
     body: Option<Value>,
     form: Option<&'static str>,
 }
 
 impl Spec {
     fn get(path: &str) -> Spec {
-        Spec { method: "GET", path: path.to_string(), token: None, cookie: None, body: None, form: None }
+        Spec { method: "GET", path: path.to_string(), token: None, cookie: None, public_cookie: None, body: None, form: None }
     }
     fn post(path: &str) -> Spec {
         Spec { method: "POST", ..Spec::get(path) }
     }
     fn admin(path: &str) -> Spec {
-        Spec { token: Some(ANA), ..Spec::get(&format!("/api/admin/{path}")) }
+        Spec { token: Some(ANA), public_cookie: Some(PUBLIC_COOKIE.to_string()), ..Spec::get(&format!("/api/admin/{path}")) }
     }
     fn run(action: &str, inputs: Value, nonce: u32, token: &'static str) -> Spec {
         let body = json!({ "node": N1, "action": action, "inputs": inputs, "nonce": format!("00000000-0000-4000-8000-{nonce:012}") });
-        Spec { method: "POST", token: Some(token), body: Some(body), ..Spec::get("/api/admin/run") }
+        Spec { method: "POST", token: Some(token), public_cookie: Some(PUBLIC_COOKIE.to_string()), body: Some(body), ..Spec::get("/api/admin/run") }
     }
     fn token(mut self, token: &'static str) -> Spec {
         self.token = Some(token);
@@ -218,6 +231,13 @@ impl Spec {
     }
     fn cookie(mut self, cookie: &str) -> Spec {
         self.cookie = Some(cookie.to_string());
+        self.public_cookie = Some(PUBLIC_COOKIE.to_string());
+        self
+    }
+    /// Sends `cookie` as it is to the public listener, and nothing else.
+    fn public_only(mut self, cookie: &str) -> Spec {
+        self.cookie = None;
+        self.public_cookie = Some(cookie.to_string());
         self
     }
     fn with_step_up(mut self) -> Spec {
@@ -243,7 +263,8 @@ async fn send(env: &Env, side: Side, spec: &Spec) -> (StatusCode, String, axum::
     if let Some(token) = spec.token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
-    if let Some(cookie) = &spec.cookie {
+    let cookie = if side == Side::Lan { spec.cookie.as_ref() } else { spec.public_cookie.as_ref() };
+    if let Some(cookie) = cookie {
         builder = builder.header(header::COOKIE, cookie);
     }
     let body = if let Some(body) = &spec.body {
@@ -304,10 +325,10 @@ async fn owner_cookie(env: &Env) -> String {
 #[tokio::test]
 async fn the_application_is_not_built_for_a_name_the_server_does_not_serve() {
     let env = env("wiring", &[]).await;
-    let built = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone());
+    let built = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(PublicSession));
     assert_eq!(built.err(), Some(WiringError::NameNotServed));
     let env = self::env("wiring-ok", &[NAME]).await;
-    assert!(public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone()).is_ok());
+    assert!(public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(NoSignIn)).is_ok());
 }
 
 #[tokio::test]
@@ -353,16 +374,12 @@ async fn config_and_node_control_actions_reach_the_runner_from_the_public_listen
 }
 
 #[tokio::test]
-async fn a_risky_action_from_the_internet_asks_for_the_password_and_never_refuses() {
+async fn a_risky_action_is_judged_by_the_lan_rule_on_the_public_listener() {
     let env = env("risky", &[NAME]).await;
     let pair = |nonce| Spec::run("signal.pair-code", json!({ "user": "ana", "ttl": "1h" }), nonce, ANA);
-    // The LAN page runs it at once; the internet page, like the overlay, asks for the password
-    // first (a step-up, not a refusal), and runs it with the token.
-    assert_eq!(send(&env, Side::Lan, &pair(1)).await.0, StatusCode::OK);
-    let (status, body, _) = send(&env, Side::Public, &pair(2)).await;
-    assert_eq!((status, json_of(&body)["stepUp"].as_str()), (StatusCode::PRECONDITION_REQUIRED, Some("required")));
-    assert_eq!(runs(&env), 1);
-    assert_eq!(send(&env, Side::Public, &pair(3).with_step_up()).await.0, StatusCode::OK);
+    // Owner ruling Q114: nothing is added by coming from the internet. A risky action runs at once
+    // on both; danger asks for the password on both (the admin case above).
+    assert_eq!(both(&env, &pair(1)).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 2);
 }
 
@@ -387,20 +404,65 @@ async fn a_non_admins_admin_request_gets_the_same_refusal_on_both_listeners() {
     assert_eq!(runs(&env), 0);
 }
 
+fn shown_code(page: &str) -> String {
+    let start = page.find("class=\"code\">").expect("the page shows a code") + "class=\"code\">".len();
+    page[start..].chars().take_while(|c| *c != '<').filter(char::is_ascii_digit).collect()
+}
+
 #[tokio::test]
 async fn pairing_a_new_device_works_from_a_signed_in_session_on_both_listeners() {
     let env = env("pair", &[NAME]).await;
     let owner = owner_cookie(&env).await;
-    // The Devices page's pair action answers a code for a signed-in session, on both; with no
-    // session it answers 401 on both.
+    // The Devices page's pair action shows an eight-digit code to a signed-in session, on both
+    // (the LAN's with this machine's cookie, the internet's with the public page's session).
     let pair = || Spec { form: Some(""), ..Spec::post("/devices/pair") };
     for side in [Side::Lan, Side::Public] {
         let (status, page, _) = send(&env, side, &pair().cookie(&owner)).await;
         assert_eq!(status, StatusCode::OK, "{side:?}");
-        assert!(page.contains("action=\"/devices/revoke\"") || page.contains("code"), "{side:?}");
+        assert_eq!(shown_code(&page).len(), 8, "{side:?}");
         assert_eq!(send(&env, side, &pair()).await.0, StatusCode::UNAUTHORIZED, "{side:?}");
     }
-    assert_eq!(both(&env, &Spec::get("/devices")).await.0, StatusCode::UNAUTHORIZED);
+    for side in [Side::Lan, Side::Public] {
+        assert_eq!(send(&env, side, &Spec::get("/devices")).await.0, StatusCode::UNAUTHORIZED, "{side:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_paired_devices_cookie_and_this_machines_session_open_nothing_on_the_public_listener() {
+    let env = env("kinds", &[NAME]).await;
+    let owner = owner_cookie(&env).await;
+    let (_, device) = auth::add_device(&env.server.config.state_dir, "phone").unwrap();
+    let device = format!("{}={device}", auth::DEVICE_COOKIE);
+    let routes = [
+        ("GET", "/"), ("GET", "/healthz"), ("GET", "/devices"), ("POST", "/devices/pair"), ("POST", "/devices/revoke"),
+        ("POST", "/api/apps/connect?app=gmail"), ("GET", "/api/airgapped"), ("GET", "/ws"), ("POST", "/api/upload?thread=t&kind=file"),
+        ("GET", "/api/admin/catalogue"), ("GET", "/forge/"), ("GET", "/account"),
+    ];
+    for (method, path) in routes {
+        let base = Spec { method, form: (method == "POST").then_some(""), ..Spec::get(path) };
+        // The same cookies open the LAN page's routes (the LAN is unchanged) ...
+        if path == "/healthz" {
+            assert_eq!(send(&env, Side::Lan, &base.clone().cookie(&owner)).await.0, StatusCode::OK);
+            assert_eq!(send(&env, Side::Lan, &Spec { cookie: Some(device.clone()), ..base.clone() }).await.0, StatusCode::OK);
+        }
+        // ... and on the public listener each of them, alone or together, gets 401 and no more.
+        for cookie in [owner.clone(), device.clone(), format!("{owner}; {device}"), format!("{PUBLIC_COOKIE}x"), String::new()] {
+            let (status, body, _) = send(&env, Side::Public, &base.clone().public_only(&cookie)).await;
+            assert_eq!((status, body.as_str()), (StatusCode::UNAUTHORIZED, ""), "{method} {path} with {cookie}");
+        }
+        // The owner's login link is no way in either.
+        let login = Spec::get("/login?code=x");
+        assert_eq!(send(&env, Side::Public, &login).await.0, StatusCode::UNAUTHORIZED);
+    }
+    // With the public session as well as a LAN cookie, only the public session counts: the LAN
+    // cookie is dropped before the routes see it, so `/devices` is judged on the session alone.
+    let both_kinds = Spec::get("/devices").public_only(&format!("{owner}; {PUBLIC_COOKIE}"));
+    assert_eq!(send(&env, Side::Public, &both_kinds).await.0, StatusCode::OK);
+    // A fail-closed default: an application built with no sign-in answers 401 everywhere.
+    let closed = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(NoSignIn)).unwrap();
+    let mut request = Request::builder().uri("/healthz").header(header::HOST, NAME).header(header::COOKIE, &owner).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(ClientAddr("203.0.113.9:40000".parse().unwrap()));
+    assert_eq!(closed.oneshot(request).await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -490,4 +552,90 @@ fn the_policy_has_no_internet_list_and_no_listener_input() {
     for needle in ["ClientAddr", "ConnectInfo", "PublicConfig", "Reach::"] {
         assert!(!production.contains(needle), "policy.rs reads {needle}");
     }
+}
+
+/// A browser tab on `/ws` of one listener: Full Access and "never ask" are a Work thread's
+/// `sandbox` and `approvalPolicy` at `thread/start`, and the policy decides what reaches the app-server.
+async fn tab(port: u16, side: Side, cookie: &str) -> Result<(WsSink, WsStream), String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let (host, origin) = match side {
+        Side::Lan => ("127.0.0.1:3100".to_string(), "http://127.0.0.1:3100".to_string()),
+        Side::Public => (NAME.to_string(), format!("https://{NAME}")),
+    };
+    let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert(header::HOST, host.parse().unwrap());
+    request.headers_mut().insert(header::ORIGIN, origin.parse().unwrap());
+    request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (socket, _) = tokio_tungstenite::client_async(request, tcp).await.map_err(|err| err.to_string())?;
+    Ok(futures::StreamExt::split(socket))
+}
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+type WsSink = futures::stream::SplitSink<Socket, tokio_tungstenite::tungstenite::Message>;
+type WsStream = futures::stream::SplitStream<Socket>;
+
+async fn call(sink: &mut WsSink, stream: &mut WsStream, id: u64, message: Value) -> Value {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    sink.send(Message::Text(json!({ "call": id, "message": message }).to_string().into())).await.unwrap();
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+        if let Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            if value.get("answer") == Some(&json!(id)) {
+                return value;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_work_thread_takes_full_access_and_never_ask_alike_through_both_listeners() {
+    let env = env("ws", &[NAME]).await;
+    let owner = owner_cookie(&env).await;
+    let socket = env.server.config.socket.clone();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    // A stand-in app-server: every frame it gets goes to the test.
+    let listener = ragon_web_server::app_server::TestListener::bind(&socket).unwrap();
+    let (frames, mut received) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Ok(stream) = listener.accept().await {
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                use futures::StreamExt;
+                let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                while let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) = websocket.next().await {
+                    let _ = frames.send(serde_json::from_str(text.as_str()).unwrap());
+                }
+            });
+        }
+    });
+    // The two listeners over one server: the LAN's router, and the public application.
+    let serve = |app: Router| async move {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+        port
+    };
+    let (lan_port, public_port) = (serve(lan(&env)).await, serve(public_app(&env)).await);
+    // The public listener refuses an upgrade with this machine's cookie, and takes the public session.
+    assert!(tab(public_port, Side::Public, &owner).await.is_err());
+    let mut answers = Vec::new();
+    for (side, port, cookie) in [(Side::Lan, lan_port, owner.clone()), (Side::Public, public_port, PUBLIC_COOKIE.to_string())] {
+        let (mut sink, mut stream) = tab(port, side, &cookie).await.unwrap_or_else(|err| panic!("{side:?}: {err}"));
+        assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+        let start = json!({ "type": "work/send", "message": { "id": 7, "method": "thread/start", "params": {
+            "cwd": "/work/repo", "sandbox": "danger-full-access", "approvalPolicy": "never" } } });
+        let answer = call(&mut sink, &mut stream, 2, start).await;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+        assert_eq!(frame["params"]["sandbox"], "danger-full-access", "{side:?} {frame}");
+        assert_eq!(frame["params"]["approvalPolicy"], "never", "{side:?} {frame}");
+        // A request outside the allow-list is refused with the same words, and never forwarded.
+        let refused = call(&mut sink, &mut stream, 3, json!({ "type": "work/send", "message": { "id": 8, "method": "account/login/start", "params": {} } })).await;
+        assert!(refused["error"].as_str().unwrap().contains("account/login/start"), "{side:?}");
+        answers.push((answer, frame, refused));
+    }
+    assert_eq!(answers[0], answers[1], "the same answers, frames and refusal on both listeners");
+    assert!(received.try_recv().is_err(), "the refused request reached the app-server");
 }
