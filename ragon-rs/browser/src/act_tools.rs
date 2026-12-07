@@ -4421,7 +4421,10 @@ mod tests {
         assert!(snap_text.contains("textbox \"Full name\" [ref=e1]"));
         assert!(snap_text.contains("combobox \"Country\" [ref=e8]"));
         // The expiry control is a secret: the values of its sub-nodes never reach the snapshot.
-        assert!(!snap_text.contains("\"01\"") && !snap_text.contains("\"02\""), "{snap_text}");
+        assert!(
+            !snap_text.contains("\"01\"") && !snap_text.contains("\"02\""),
+            "{snap_text}"
+        );
 
         // 1. Secret fields are refused in `browser_type` (password, OTP, cc-number).
         for secret_ref in ["e4", "e5", "e6"] {
@@ -6875,11 +6878,13 @@ mod tests {
         );
         assert_eq!(result["result"]["isError"], false, "{result}");
         let seen = recorded.lock().unwrap();
-        assert!(seen.iter().any(|(sid, m, p)| {
-            sid.as_deref() == Some("unknown-session")
-                && m == "Fetch.failRequest"
-                && p["requestId"] == "req-13-0"
-        }));
+        // A pause in a session the agent does not own is dropped at the transport: nothing is
+        // ever written to that session (`BU13`).
+        assert!(
+            !seen
+                .iter()
+                .any(|(sid, _, _)| sid.as_deref() == Some("unknown-session"))
+        );
     }
 
     #[test]

@@ -263,6 +263,8 @@ pub enum AttachError {
     NoBrowser(Vec<AttachCheck>),
     /// The endpoint file named a port nothing listens on.
     Unreachable(io::Error),
+    /// The same, for a snap or flatpak browser, whose profile lives inside its confinement.
+    Confined(io::Error),
     /// The person clicked Cancel (the socket closed before an answer).
     ConsentDenied,
     /// The dialog stayed unanswered until the deadline.
@@ -287,6 +289,7 @@ impl fmt::Display for AttachError {
                 Ok(())
             }
             Self::Unreachable(error) => write!(f, "the browser does not answer: {error}"),
+            Self::Confined(error) => write!(f, "the confined browser does not answer: {error}"),
             Self::ConsentDenied => f.write_str("the browser's remote-debugging prompt was declined"),
             Self::ConsentTimedOut => {
                 f.write_str("the browser's remote-debugging prompt was not answered in time")
@@ -323,9 +326,13 @@ impl AttachOptions {
 /// when the browser server serves an interactive session) and a screen to show the dialog on.
 pub fn session_is_interactive(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
-    if !set(crate::turn::CHANNEL_ENV) {
-        return false;
-    }
+    set(crate::turn::CHANNEL_ENV) && session_has_screen(&var)
+}
+
+/// Whether this session has a screen to show a browser and its dialog on: a display on Linux, a
+/// login that is not over SSH on macOS. A node, an SSH session and a headless box have none.
+pub fn session_has_screen(var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
     #[cfg(target_os = "macos")]
     {
         !(set("SSH_CONNECTION") || set("SSH_TTY"))
@@ -362,6 +369,7 @@ pub fn attach(options: &AttachOptions) -> Result<AttachedBrowser, AttachError> {
     }
     let checks = check_all(&options.candidates);
     let mut last_unreachable = None;
+    let mut confined = false;
     let mut any_ready = false;
     for check in &checks {
         let Ok(endpoint) = &check.status else {
@@ -380,11 +388,15 @@ pub fn attach(options: &AttachOptions) -> Result<AttachedBrowser, AttachError> {
                 });
             }
             // A stale endpoint file: the browser exited. Try the next browser.
-            Err(AttachError::Unreachable(error)) => last_unreachable = Some(error),
+            Err(AttachError::Unreachable(error)) => {
+                confined = check.browser.contains("snap") || check.browser.contains("flatpak");
+                last_unreachable = Some(error);
+            }
             Err(error) => return Err(error),
         }
     }
     match last_unreachable {
+        Some(error) if any_ready && confined => Err(AttachError::Confined(error)),
         Some(error) if any_ready => Err(AttachError::Unreachable(error)),
         _ => Err(AttachError::NoBrowser(checks)),
     }
