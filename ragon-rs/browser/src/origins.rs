@@ -1015,6 +1015,49 @@ impl OriginGate {
         }
     }
 
+    /// The non-interactive origin tiers of `evaluate_with` (§4.6), for a gate that only ever
+    /// refuses: managed origin, managed default, user origin, this thread's session `Blocked`
+    /// set and the saved `sites.toml`, then the user default. `true` means the origin is denied;
+    /// a saved file that cannot be read safely denies too. Nothing is ever prompted here.
+    pub fn denies_origin(
+        &self,
+        config: &BrowserConfig,
+        origin: &str,
+        scope: &CallScope,
+        turn_live: bool,
+    ) -> bool {
+        // The same canonical form navigation records its decisions under; anything else denies.
+        let Some(canonical) = canonical_origin(origin) else {
+            return true;
+        };
+        let canonical = canonical.as_str();
+        let tiers = config.origin_access_tiers(canonical);
+        let policy = tiers.to_origin_policy();
+        for access in [
+            tiers.managed_origin_access,
+            tiers.managed_default_access,
+            tiers.user_origin_access,
+        ] {
+            if let Some(access) = access {
+                return access == Access::Deny;
+            }
+        }
+        if let Some(hit) = self.session.lock().unwrap().lookup(
+            scope,
+            canonical,
+            policy.access_approval_lifetime,
+            turn_live,
+        ) {
+            return hit == SessionHit::Blocked;
+        }
+        match self.saved_store.load_origin(canonical) {
+            Ok(Some(Access::Deny)) | Err(_) => return true,
+            Ok(Some(Access::Allow)) if policy.persistent_approval_permitted => return false,
+            Ok(Some(Access::Allow)) | Ok(None) => {}
+        }
+        tiers.user_default_access == Some(Access::Deny)
+    }
+
     /// Evaluate `target` for a live MCP [`Call`].
     pub fn evaluate_call<W: Write>(
         &self,
@@ -1527,6 +1570,96 @@ mod tests {
             let verdict = gate.evaluate_with(&target, &scope, || true, |_| unreachable!());
             assert!(verdict.is_allowed(), "{allowed_under_airgap}");
         }
+    }
+
+    struct FailingStore;
+
+    impl SavedOriginsStore for FailingStore {
+        fn load_origin(&self, _origin: &str) -> io::Result<Option<Access>> {
+            Err(io::Error::other("corrupt"))
+        }
+
+        fn save_origin(&self, _: &str, _: Access, _: &OriginPolicy) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn denies_origin_follows_the_non_interactive_tiers_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let reqs = home.join("requirements.toml");
+        let store = Arc::new(MemorySavedOriginsStore::new());
+        let gate = OriginGate::with_airgap_and_store(
+            home.clone(),
+            reqs.clone(),
+            |_| ragon_airgapped::Level::Off,
+            store.clone(),
+        );
+        let scope = make_scope(Some("thr-mut"), Some("turn-1"));
+        // A session grant made before the user default tightens (the prompt is skipped once denied).
+        let granted = validate_navigation_url("https://s-allow.example/").unwrap();
+        gate.evaluate_with(&granted, &scope, || true, |_| {
+            Outcome::Approved(Grant::Thread)
+        });
+        std::fs::write(
+            home.join("config.toml"),
+            r#"
+            [browser_use.default_origin_policy]
+            access = "deny"
+            [browser_use.origins."https://u-allow.example"]
+            access = "allow"
+            "#,
+        )
+        .unwrap();
+        let config = BrowserConfig::load(&home, &reqs).unwrap();
+        let denies = |origin: &str| gate.denies_origin(&config, origin, &scope, true);
+
+        // The user default denies; an explicit user origin, a saved allow and a session grant
+        // each beat it (the same order as navigation).
+        assert!(denies("https://plain.example"));
+        assert!(!denies("https://u-allow.example"));
+        let policy = config
+            .origin_access_tiers("https://saved.example")
+            .to_origin_policy();
+        store
+            .save_origin("https://saved.example", Access::Allow, &policy)
+            .unwrap();
+        assert!(!denies("https://saved.example"));
+        assert!(!denies("https://s-allow.example"));
+
+        // A saved deny and a session block refuse even where the user default would allow.
+        std::fs::write(
+            home.join("config.toml"),
+            "[browser_use.default_origin_policy]\naccess = \"allow\"\n",
+        )
+        .unwrap();
+        let config = BrowserConfig::load(&home, &reqs).unwrap();
+        let denies = |origin: &str| gate.denies_origin(&config, origin, &scope, true);
+        assert!(!denies("https://plain.example"));
+        store
+            .save_origin("https://saved-deny.example", Access::Deny, &policy)
+            .unwrap();
+        assert!(denies("https://saved-deny.example"));
+        gate.session
+            .lock()
+            .unwrap()
+            .thread_mut("thr-mut")
+            .thread_blocks
+            .insert("https://blocked.example".to_owned());
+        assert!(denies("https://blocked.example"));
+        // Another thread's block does not leak into this one.
+        let other = make_scope(Some("thr-other"), Some("turn-1"));
+        assert!(!gate.denies_origin(&config, "https://blocked.example", &other, true));
+
+        // A saved-origins file that cannot be read safely denies everything it would be asked.
+        let broken = OriginGate::with_airgap_and_store(
+            home.clone(),
+            reqs.clone(),
+            |_| ragon_airgapped::Level::Off,
+            Arc::new(FailingStore),
+        );
+        assert!(broken.denies_origin(&config, "https://plain.example", &scope, true));
     }
 
     #[test]

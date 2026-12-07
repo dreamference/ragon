@@ -2,6 +2,7 @@
 
 use crate::clean::{CleanBrowser, Mode, open_browser_home, owned_dir};
 use crate::devtools::DevToolsPipe;
+use crate::elicit::NEEDS_APPROVAL_MESSAGE;
 use crate::mcp::{Call, ToolOutput};
 use crate::origins::{OriginGate, SavedOriginsStore};
 pub use crate::origins::{ValidatedUrl, validate_navigation_url};
@@ -201,13 +202,13 @@ pub trait NavigationGate: Send + Sync {
 
 /// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
 pub struct ConfigNavigationGate {
-    origin_gate: OriginGate,
+    origin_gate: Arc<OriginGate>,
 }
 
 impl ConfigNavigationGate {
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
         Self {
-            origin_gate: OriginGate::new(codex_home, requirements_file),
+            origin_gate: Arc::new(OriginGate::new(codex_home, requirements_file)),
         }
     }
 
@@ -217,7 +218,11 @@ impl ConfigNavigationGate {
         reader: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
     ) -> Self {
         Self {
-            origin_gate: OriginGate::with_airgap_reader(codex_home, requirements_file, reader),
+            origin_gate: Arc::new(OriginGate::with_airgap_reader(
+                codex_home,
+                requirements_file,
+                reader,
+            )),
         }
     }
 
@@ -228,17 +233,22 @@ impl ConfigNavigationGate {
         saved_store: Arc<dyn SavedOriginsStore>,
     ) -> Self {
         Self {
-            origin_gate: OriginGate::with_airgap_and_store(
+            origin_gate: Arc::new(OriginGate::with_airgap_and_store(
                 codex_home,
                 requirements_file,
                 reader,
                 saved_store,
-            ),
+            )),
         }
     }
 
     pub fn origin_gate(&self) -> &OriginGate {
         &self.origin_gate
+    }
+
+    /// The shared origin gate, so the mutation gate sees the same session `Blocked` set.
+    pub fn shared_origin_gate(&self) -> Arc<OriginGate> {
+        Arc::clone(&self.origin_gate)
     }
 }
 
@@ -1242,6 +1252,17 @@ impl BrowserSession {
             if now.duration_since(start) >= max {
                 return PumpEnd::Max;
             }
+            // A navigation is already held for the origin gate and no unsafe request waits for an
+            // answer: the document cannot load until `settle_after_action`, so waiting out the
+            // window here would only stall it.
+            if self.held.iter().any(HeldRequest::is_document)
+                && !self
+                    .held
+                    .iter()
+                    .any(|h| h.is_mutating() && !h.mutation_approved)
+            {
+                return PumpEnd::Quiet;
+            }
             let loading = self
                 .tabs
                 .iter()
@@ -1327,6 +1348,16 @@ impl BrowserSession {
         self.resolving = true;
         for mut held in std::mem::take(&mut self.held) {
             if held.is_mutating() && !held.mutation_approved {
+                // After a denial, a cancelled call or an ended turn nothing more is asked.
+                let stop = denied.is_some()
+                    || opt
+                        .as_ref()
+                        .is_some_and(|i| i.call.is_cancelled() || !i.call.is_turn_live());
+                if stop {
+                    self.reply_paused(&held.session_id, &held.request_id, false);
+                    denied.get_or_insert(ToolOutput::error(NEEDS_APPROVAL_MESSAGE));
+                    continue;
+                }
                 match mutation(&held) {
                     Ok(()) if held.is_document() => held.mutation_approved = true,
                     Ok(()) => {
@@ -2161,6 +2192,11 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
+    /// The navigation gate's origin gate, shared with the mutation gate (`BU17`).
+    pub fn shared_origin_gate(&self) -> Arc<OriginGate> {
+        self.gate.shared_origin_gate()
+    }
+
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
         Self {
