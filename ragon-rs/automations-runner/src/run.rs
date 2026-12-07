@@ -17,6 +17,7 @@ use ragon_automations::{
 use serde_json::{Value, json};
 
 use crate::appserver::{Client, Incoming, RpcError, Transport};
+use crate::env::{browser_log_path, take_browser_denials};
 use crate::limits::Limits;
 use crate::permissions::{
     Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, approval_policy_param,
@@ -419,11 +420,27 @@ where
         ctx.rec.diff_stat = Some(worktree::diff_stat(&thread_cwd));
     }
     let final_text = end.final_message.trim().to_owned();
-    ctx.rec.final_message = (!final_text.is_empty()).then(|| final_text.clone());
-    ctx.rec.findings = match end.state {
-        RunState::Done => has_findings(changed, &final_text),
-        _ => true,
-    };
+    // BR-2: what the read-only browser refused is part of the report, and worth a look.
+    let denials = take_browser_denials(&browser_log_path(
+        input.store,
+        &input.automation.id,
+        &input.run_id,
+    ));
+    let mut shown = final_text.clone();
+    if !denials.is_empty() {
+        shown.push_str("\n\nBrowser actions denied (unattended, read-only):\n");
+        for line in &denials {
+            shown.push_str("- ");
+            shown.push_str(line);
+            shown.push('\n');
+        }
+    }
+    ctx.rec.final_message = (!shown.trim().is_empty()).then(|| shown.trim_end().to_owned());
+    ctx.rec.findings = !denials.is_empty()
+        || match end.state {
+            RunState::Done => has_findings(changed, &final_text),
+            _ => true,
+        };
     ctx.rec.archived = !ctx.rec.findings;
     ctx.end(end.state, end.error)
 }
