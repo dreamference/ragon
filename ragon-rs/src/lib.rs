@@ -94,6 +94,7 @@ pub mod prompt;
 pub mod proxy;
 pub mod refine;
 pub mod release_signature;
+pub mod remote_attach;
 pub mod remote_join;
 pub mod sandbox_share;
 #[cfg(target_os = "linux")]
