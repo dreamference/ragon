@@ -869,7 +869,7 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 fn ws_probe_thread_read(endpoint: &Path, thread_id: &str) -> Option<Result<Value, String>> {
-    use std::io::{BufReader, Read, Write};
+    use std::io::BufReader;
 
     #[cfg(unix)]
     {
