@@ -340,6 +340,11 @@ pub fn render(message: &FirstRun) -> String {
     text
 }
 
+/// Removes the app's note when browser use is off, so the app does not offer what is not there.
+pub fn withdraw(codex_home: &Path) {
+    let _ = std::fs::remove_file(codex_home.join("browser").join("first-run.json"));
+}
+
 /// Announces browser use for an attended session. The terminal prints the message once per
 /// situation (and records that it did); the desktop app gets `browser/first-run.json`, which it
 /// shows once and remembers itself. Returns what was printed, if anything.
@@ -475,6 +480,8 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(home.path().join("browser/first-run.json")).unwrap()).unwrap();
         assert_eq!(json["key"], "clean-node-linux");
+        withdraw(home.path());
+        assert!(!home.path().join("browser/first-run.json").exists());
         assert!(json["lines"].as_array().is_some_and(|lines| !lines.is_empty()));
     }
 }

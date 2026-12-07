@@ -1055,6 +1055,8 @@ async fn with_browser_server(
     }
     let cwd = tui.then(|| code_index::session_dir(user_args));
     if !browser_use_enabled(codex_home, cwd, user_args, loader).await.unwrap_or(false) {
+        // The app reads the first-run note to know browser use is on: off, no note (BU28).
+        browser_first_run::withdraw(codex_home);
         return args;
     }
     let Ok(binary) = std::env::current_exe() else { return args };
