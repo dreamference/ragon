@@ -97,7 +97,7 @@ def test_a_mac_without_sandbox_exec_fails_every_task_step_and_runs_nothing(tmp_p
     jobs, runner, _ = rig(tmp_path, "darwin", exists=lambda p: False)
     out = jobs.run(job(), lambda d: True)
     assert out.status == "failed"
-    assert [c["argv"][0] for c in runner.calls] == ["git"]  # only the node-side clone ran
+    assert runner.calls == []
 
 
 def test_port_comes_from_the_model_endpoint_only():
@@ -159,7 +159,7 @@ def test_a_platform_with_no_sandbox_never_runs_a_task_command(tmp_path, platform
     jobs, runner, _ = rig(tmp_path, platform)
     out = jobs.run(job(), lambda d: True)
     assert out.status == "failed"
-    assert [c["argv"][0] for c in runner.calls] == ["git"]
+    assert runner.calls == []
 
 
 def test_the_runner_never_sees_an_unwrapped_command_when_wrapping_raises(tmp_path):
@@ -246,7 +246,7 @@ def test_windows_is_refused_until_its_network_denial_is_proven(tmp_path):
         Runner(),
     )
     assert jobs.run(job(), lambda d: True).status == "failed"
-    assert [c["argv"][0] for c in jobs.runner.calls] == ["git"]
+    assert jobs.runner.calls == []
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
@@ -254,3 +254,11 @@ def test_the_tasks_path_is_fixed_not_the_nodes(tmp_path, platform, monkeypatch):
     monkeypatch.setenv("PATH", "/home/user/bin:/evil")
     env = Sandbox(platform, MODEL).environment(space(tmp_path))
     assert "evil" not in env["PATH"] and "/home/user" not in env["PATH"]
+
+
+def test_tools_root_is_the_binary_never_its_folder_or_the_disk():
+    assert plat.tools_root("ragon") == "/usr"
+    assert plat.tools_root("/opt/ragon/bin/ragon") == "/opt/ragon/bin/ragon"
+    assert plat.tools_root("/ragon") == "/ragon"  # a file, not the root folder
+    with pytest.raises(plat.SandboxUnavailableError):
+        plat.tools_root("/")

@@ -152,8 +152,16 @@ def kept_windows(environ: dict[str, str]) -> dict[str, str]:
 
 
 def tools_root(ragon: str) -> str:
-    """The folder the `ragon` binary sits in (readable by the Seatbelt task); '/usr' when bare."""
-    return str(Path(ragon).parent) if Path(ragon).is_absolute() else "/usr"
+    """What the Seatbelt task may read and run of the tools: the `ragon` binary itself, never its folder.
+
+    A bare name falls back to the system folder `/usr`; the filesystem root is refused.
+    """
+    path = Path(ragon)
+    if not path.is_absolute():
+        return "/usr"
+    if path == Path(path.anchor):
+        raise SandboxUnavailableError("The tools path is not usable.")
+    return str(path)
 
 
 def own_sandbox_namespace(name: str) -> bool:

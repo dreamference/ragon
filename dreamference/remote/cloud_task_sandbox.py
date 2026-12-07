@@ -5,7 +5,7 @@ import sys
 from collections.abc import Callable
 
 from dreamference.remote import cloud_task_platform as plat
-from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, WINDOWS
+from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, TASK_HOME, WINDOWS
 from dreamference.remote.cloud_task_space import Space
 
 
@@ -42,6 +42,14 @@ class Sandbox:
         self.windows_verified = windows_verified
         self.profile = profile
         self.model_env = {k: v for k, v in (model_env or {}).items() if k.startswith("RAGON_")}
+
+    def ready(self) -> bool:
+        """Whether this platform's sandbox can wrap a task now (checked before anything is cloned)."""
+        if self.linux:
+            return True
+        if self.mac:
+            return bool(self.exists(plat.SANDBOX_EXEC))
+        return self.windows and self.windows_verified
 
     def environment(self, space: Space) -> dict[str, str]:
         """The scrubbed environment: a short allow list, the task's own home, the model settings."""
@@ -85,9 +93,9 @@ class Sandbox:
             "--pids-limit=512",
             "--userns=auto",
             "--volume", f"{space.work}:/work:rw",
-            "--volume", f"{space.home}:/home/user:rw",
+            "--volume", f"{space.home}:{TASK_HOME}:rw",
             "--workdir", "/work",
-            "--env", "HOME=/home/user",
+            "--env", f"HOME={TASK_HOME}",
             *env_flags,
             IMAGE,
             *command,

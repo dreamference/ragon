@@ -96,6 +96,9 @@ class NodeJob:
             Outcome: What was reported (a failure outcome when the job was refused or a step failed).
         """
         reason = self.valid(job)
+        if reason is None and not self.sandbox.ready():
+            # Fail closed before any clone: no sandbox here means no task on the node's folders.
+            reason = "This node cannot isolate a task yet."
         outcome = Outcome(FAILED, error=reason) if reason else None
         space = None if reason else self.isolation.create(job["task_id"])
         if not reason and space is None:
