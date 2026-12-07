@@ -430,6 +430,8 @@ export class AppServer implements Requester {
       }
       return;
     }
+    // Trailing stdout after the child exited: a server request nothing can answer must not enter the filter.
+    if (isRecord(parsed) && typeof parsed.method === "string" && "id" in parsed && !this.child?.running) return;
     const filtered = this.filter.fromServer(line);
     if (filtered === null) return;
     if ("protocolError" in filtered) {

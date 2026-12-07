@@ -9,7 +9,8 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { received, writeStandIn } from "../../../../desktop/electron/e2e/stand-in";
-import { type FakeTextDocument, FakeWebviewView, Range, registered, reset, Uri } from "../mocks/vscode";
+import { createRequire } from "node:module";
+import { ExtensionMode, type FakeTextDocument, FakeWebviewView, Range, registered, reset, Uri } from "../mocks/vscode";
 import { ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND } from "../../src/diff";
 import { activate } from "../../src/extension";
 import { CONTEXT_HEADER, REQUEST_DELIMITER } from "../../src/context";
@@ -303,7 +304,7 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     await waitForReceived(home, (line) => line.id === frame.payload.id);
   });
 
-  test("a second window's approval frames never reach the first window's coordinator", async () => {
+  test("a second window has its own coordinator and never sees the first window's items", async () => {
     const ragonPath = writeStandIn(home, home);
     startExtension(ragonPath);
     const first = openSidebarView();
@@ -311,6 +312,62 @@ describe("T7 in-process: the host drives the stand-in app-server over stdio", ()
     await a.bridge.sendMessageFromView({ type: "work/start" });
     const second = openSidebarView();
     const b = connectPreload(second.webview);
-    await expect(b.bridge.sendMessageFromView({ type: "approval/openDiff", threadId: "n-ide-1", itemId: "x" })).rejects.toThrow(/another Ragon window|owns the approvals/);
+    await expect(b.bridge.sendMessageFromView({ type: "approval/openDiff", threadId: "n-ide-1", itemId: "x" })).resolves.toMatchObject({ opened: false });
+  });
+
+  describe("the e2e hook the real-editor suites use", () => {
+    const require = createRequire(import.meta.url);
+    const frames = require("./suite/frames.cjs") as Record<string, (...args: unknown[]) => Record<string, unknown>>;
+
+    function startWithHook(ragonPath: string, extensionMode: number, flag: string | undefined) {
+      return activate({ extensionUri: new Uri("/ext"), subscriptions, extensionMode } as never, {
+        env: { CODEX_HOME: home, PATH: process.env.PATH ?? "/usr/bin", ...(flag ? { RAGON_VSCODE_E2E: flag } : {}) },
+        executableSetting: () => ragonPath,
+        workspaceFolder: () => workspace,
+        dirExists: () => true,
+        watch: () => ({ close() {} }) as never,
+        authSettleMs: 0,
+        requestTimeoutMs: 5_000,
+        restart: null,
+      });
+    }
+
+    test("is absent outside test mode and without the environment flag", () => {
+      const ragonPath = writeStandIn(home, home);
+      expect(startWithHook(ragonPath, ExtensionMode.Production, "1")).toBeUndefined();
+      reset();
+      expect(startWithHook(ragonPath, ExtensionMode.Test, undefined)).toBeUndefined();
+      reset();
+      expect(startWithHook(ragonPath, ExtensionMode.Test, "0")).toBeUndefined();
+    });
+
+    test("drives a turn and a diff approval through the same host code as a panel", async () => {
+      const ragonPath = writeStandIn(home, home);
+      const api = startWithHook(ragonPath, ExtensionMode.Test, "1");
+      const surface = api!.e2e!.attach();
+      expect(await surface.send({ type: "work/start" })).toMatchObject({ started: true });
+      await surface.send({ type: "work/send", message: frames.turnStart(5, "n-ide-1", "Fix the retry with a file change to approve") });
+      await vi.waitFor(() => expect(JSON.stringify(surface.events)).toContain("item/fileChange/requestApproval"), { timeout: 4_000 });
+      const modified = await diffTargetUri();
+      expect(await registered.commands.get(ACCEPT_DIFF_COMMAND)!(modified)).toMatchObject({ won: true });
+      await waitForReceived(home, (line) => (line.result as { decision?: unknown } | undefined)?.decision === "accept");
+      surface.dispose();
+    });
+
+    test("the audit's frames (initialize, initialized, thread/start, turn/start) pass the host's policy", async () => {
+      const ragonPath = writeStandIn(home, home);
+      const api = startWithHook(ragonPath, ExtensionMode.Test, "1");
+      const surface = api!.e2e!.attach();
+      await surface.send({ type: "work/start" });
+      const send = (message: unknown) => surface.send({ type: "work/send", message });
+      await send(frames.initialize(1));
+      await send(frames.initialized());
+      await send(frames.threadStart(2, workspace));
+      await send(frames.turnStart(3, "n-ide-1", "Say hello."));
+      const methods = (await waitForReceived(home, (line) => line.method === "turn/start")).method;
+      expect(methods).toBe("turn/start");
+      surface.dispose();
+    });
   });
 });
+

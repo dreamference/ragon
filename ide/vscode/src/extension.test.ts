@@ -4,7 +4,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, Uri } from "../test/mocks/vscode";
+import { FakeWebview, FakeWebviewView, Position, Range, registered, reset, Uri } from "../test/mocks/vscode";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -702,3 +702,265 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     }
   });
 });
+
+describe("I12 fix: per-surface approvals, lifecycle reset and thread tracking", () => {
+  const fileFrames = (id: number, itemId: string, threadId = "th-1") => [
+    {
+      method: "item/started",
+      params: {
+        threadId,
+        turnId: "tu-1",
+        item: {
+          type: "fileChange",
+          id: itemId,
+          status: "inProgress",
+          changes: [{ path: "src/a.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-a\n+b\n" }],
+        },
+      },
+    },
+    { id, method: "item/fileChange/requestApproval", params: { threadId, turnId: "tu-1", itemId, startedAtMs: 1 } },
+  ];
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  let dir: string;
+  let dirty: { uri: Uri; isDirty: boolean; getText: () => string };
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-i12-fix-"));
+    fs.mkdirSync(path.join(dir, "src"));
+    fs.writeFileSync(path.join(dir, "src/a.ts"), "a\n");
+    dirty = { uri: Uri.file(path.join(dir, "src/a.ts")), isDirty: true, getText: () => "a // unsaved\n" };
+    registered.textDocuments.push(dirty);
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const open = (overrides: Parameters<typeof createHarness>[0] = {}) => {
+    const harness = createHarness(overrides);
+    harness.options.workspaceFolder = () => dir;
+    activate(context, harness.options);
+    return harness;
+  };
+  const rawAnswer = (bridge: { sendMessageFromView(m: unknown): Promise<unknown> }, message: unknown) =>
+    bridge.sendMessageFromView({ type: "work/send", message });
+  const answers = (child: StandInChild) => child.written.filter((frame) => "result" in frame || "error" in frame);
+
+  test("two surfaces: a raw accept on either hits the dirty-buffer guard and never reaches the child", async () => {
+    const harness = open();
+    const a = connectPreload(openSidebarView().webview);
+    const tab = (registered.commands.get(OPEN_TAB_COMMAND) as () => void)();
+    void tab;
+    await a.bridge.sendMessageFromView({ type: "work/start" });
+    const panel = registered.panels[0];
+    const b = connectPreload(panel.webview);
+    await b.bridge.sendMessageFromView({ type: "work/start" });
+    expect(harness.children).toHaveLength(2);
+    for (const [n, child] of harness.children.entries()) {
+      for (const frame of fileFrames(100 + n, `it-${n}`)) child.emit(frame);
+    }
+    await settle();
+    await expect(rawAnswer(b.bridge, { id: 101, result: { decision: "accept" } })).rejects.toThrow(/Save or revert/);
+    await expect(rawAnswer(b.bridge, { id: 101, result: { decision: "acceptForSession" } })).rejects.toThrow(/Save or revert/);
+    await expect(rawAnswer(a.bridge, { id: 100, result: { decision: "accept" } })).rejects.toThrow(/Save or revert/);
+    expect(harness.children.flatMap(answers)).toEqual([]);
+    // Decline stays possible on either surface.
+    await expect(rawAnswer(b.bridge, { id: 101, result: { decision: "decline" } })).resolves.toBeNull();
+    expect(answers(harness.children[1])).toEqual([{ id: 101, result: { decision: "decline" } }]);
+  });
+
+  test("an answer sent in the same tick as the request cannot race past the coordinator", async () => {
+    const harness = open();
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    const [first, second] = fileFrames(7, "it-race");
+    harness.children[0].emit(first);
+    harness.children[0].emit(second);
+    await expect(rawAnswer(bridge, { id: 7, result: { decision: "accept" } })).rejects.toThrow(/Save or revert/);
+    expect(answers(harness.children[0])).toEqual([]);
+  });
+
+  test("a malformed answer for a pending approval is rejected, not forwarded", async () => {
+    const harness = open();
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    dirty.isDirty = false;
+    for (const frame of fileFrames(8, "it-bad")) harness.children[0].emit(frame);
+    await settle();
+    await expect(rawAnswer(bridge, { id: 8, error: { code: -1, message: "nope" } })).rejects.toThrow(/invalid/);
+    await expect(rawAnswer(bridge, { id: 8, result: {} })).rejects.toThrow(/invalid/);
+    await expect(rawAnswer(bridge, { id: 8, result: { decision: "maybe" } })).rejects.toThrow(/invalid/);
+    expect(answers(harness.children[0])).toEqual([]);
+    await expect(rawAnswer(bridge, { id: 8, result: { decision: "accept" } })).resolves.toBeNull();
+    expect(answers(harness.children[0])).toEqual([{ id: 8, result: { decision: "accept" } }]);
+  });
+
+  test("child exit clears approvals; a trailing requestApproval after the exit is ignored", async () => {
+    const harness = open();
+    const { bridge, events } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    for (const frame of fileFrames(9, "it-exit")) harness.children[0].emit(frame);
+    await settle();
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(true);
+    harness.children[0].exit(1);
+    await settle();
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(false);
+    const before = events.length;
+    harness.children[0].emit(fileFrames(10, "it-late")[1]);
+    await settle();
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(false);
+    expect(events.length).toBe(before);
+  });
+
+  test("a binary-switch restart resets the coordinator, the diff records and the active thread", async () => {
+    let binary = "/opt/ragon/bin/ragon";
+    const harness = open();
+    harness.options.findRagon = () => ({ path: binary, via: "path" });
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    for (const frame of fileFrames(11, "it-switch")) harness.children[0].emit(frame);
+    await settle();
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(true);
+    binary = "/opt/ragon/other/ragon";
+    expect(await bridge.sendMessageFromView({ type: "work/start" })).toMatchObject({ started: true });
+    expect(registered.contextKeys.get("ragon.approvalPending")).toBe(false);
+    expect(await bridge.sendMessageFromView({ type: "approval/openDiff", threadId: "th-1", itemId: "it-switch" })).toMatchObject({
+      opened: false,
+    });
+    await registered.commands.get("ragon.reviewChanges")!();
+    expect(registered.warnings.at(-1)?.message).toBe(STRINGS.noActiveThread);
+  });
+
+  test.each([
+    ["thread/started", { method: "thread/started", params: { thread: { id: "th-new", cwd: "/work/project" } } }],
+    ["a thread/start response", { id: 41, result: { thread: { id: "th-new" } } }],
+  ])("%s sets the thread Review changes acts on", async (_name, frame) => {
+    const harness = open({
+      onChildWrite: (child, written) => {
+        if (written.method === "review/start") child.emit({ id: written.id, result: { reviewThreadId: "r" } });
+      },
+    });
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    if ("method" in frame) harness.children[0].emit(frame);
+    else {
+      await rawAnswer(bridge, { id: 41, method: "thread/start", params: {} });
+      harness.children[0].emit(frame);
+    }
+    await registered.commands.get("ragon.reviewChanges")!();
+    const review = harness.children[0].written.find((w) => w.method === "review/start");
+    expect(review?.params).toMatchObject({ threadId: "th-new", target: { type: "uncommittedChanges" } });
+  });
+
+  test("withEditorContext shifts text_elements by the UTF-8 byte delta and never double-prefixes", async () => {
+    const range = new Range(new Position(0, 0), new Position(0, 1));
+    registered.activeEditor = {
+      document: { uri: Uri.file(path.join(dir, "src/a.ts")), getText: () => "a" },
+      selection: range,
+      selections: [range],
+    };
+    const harness = open();
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    const text = "héllo ünï";
+    const input = { type: "text", text, text_elements: [{ byteRange: { start: 0, end: Buffer.byteLength(text) }, placeholder: "p" }] };
+    await rawAnswer(bridge, { id: 1, method: "turn/start", params: { threadId: "th-1", input: [input] } });
+    const sent = harness.children[0].written.find((w) => w.method === "turn/start") as { params: { input: { text: string; text_elements: { byteRange: { start: number; end: number } }[] }[] } };
+    const out = sent.params.input[0];
+    const delta = Buffer.byteLength(out.text) - Buffer.byteLength(text);
+    expect(out.text.endsWith(text)).toBe(true);
+    expect(delta).toBeGreaterThan(0);
+    expect(out.text.startsWith("# Context from my IDE setup:")).toBe(true);
+    expect(out.text_elements[0].byteRange).toEqual({ start: delta, end: delta + Buffer.byteLength(text) });
+    await rawAnswer(bridge, { id: 2, method: "turn/start", params: { threadId: "th-1", input: [{ type: "text", text: out.text, text_elements: [] }] } });
+    const second = harness.children[0].written.filter((w) => w.method === "turn/start")[1] as { params: { input: { text: string }[] } };
+    expect(second.params.input[0].text).toBe(out.text);
+  });
+
+  const commandFrame = (id: number) => ({
+    id,
+    method: "item/commandExecution/requestApproval",
+    params: { threadId: "th-1", turnId: "tu-1", itemId: `cmd-${id}`, command: "ls", cwd: dir, startedAtMs: 1 },
+  });
+
+  test("a malformed answer for a pending command approval is rejected, not forwarded", async () => {
+    const harness = open();
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    harness.children[0].emit(commandFrame(21));
+    await settle();
+    await expect(rawAnswer(bridge, { id: 21, error: { code: -1, message: "x" } })).rejects.toThrow(/invalid/);
+    await expect(rawAnswer(bridge, { id: 21, result: { decision: "bogus" } })).rejects.toThrow(/invalid/);
+    await expect(rawAnswer(bridge, { id: 21, result: {} })).rejects.toThrow(/invalid/);
+    expect(answers(harness.children[0])).toEqual([]);
+  });
+
+  test("a late server request after the exit never reaches the filter, so a raw answer to it goes nowhere", async () => {
+    const harness = open();
+    const { bridge } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    harness.children[0].exit(1);
+    harness.children[0].emit(fileFrames(31, "it-late")[1]);
+    await settle();
+    await expect(rawAnswer(bridge, { id: 31, result: { decision: "accept" } })).rejects.toThrow();
+    expect(answers(harness.children[0])).toEqual([]);
+    // A trailing notification must not bring the dead thread back either.
+    harness.children[0].emit({ method: "thread/started", params: { thread: { id: "th-ghost", cwd: dir } } });
+    await settle();
+    await registered.commands.get("ragon.reviewChanges")!();
+    expect(registered.warnings.at(-1)?.message).toBe(STRINGS.noActiveThread);
+  });
+
+  describe("two surfaces share the registered providers and commands", () => {
+    const twoSurfaces = async () => {
+      const harness = open();
+      const a = connectPreload(openSidebarView().webview);
+      (registered.commands.get(OPEN_TAB_COMMAND) as () => void)();
+      const b = connectPreload(registered.panels[0].webview);
+      await a.bridge.sendMessageFromView({ type: "work/start" });
+      await b.bridge.sendMessageFromView({ type: "work/start" });
+      dirty.isDirty = false;
+      for (const [n, child] of harness.children.entries()) {
+        for (const frame of fileFrames(200 + n, `it-${n}`, `th-${n}`)) child.emit(frame);
+      }
+      await settle();
+      await settle();
+      return { harness, a, b };
+    };
+    const proposedUris = () =>
+      registered.tabGroups
+        .flatMap((group) => group.tabs)
+        .map((tab) => (tab.input as { modified?: Uri }).modified)
+        .filter((uri): uri is Uri => uri?.scheme === "ragon-proposed");
+
+    test("Accept on a surface's proposed diff answers only that surface's child, and both documents resolve", async () => {
+      const { harness } = await twoSurfaces();
+      const uris = proposedUris();
+      expect(uris).toHaveLength(2);
+      const provider = registered.contentProviders.get("ragon-proposed")!;
+      for (const uri of uris) expect(String(provider.provideTextDocumentContent(uri))).toContain("b");
+      expect(() => provider.provideTextDocumentContent(new Uri("/x", "ragon-proposed", "token=nope"))).toThrow();
+      const accept = registered.commands.get("ragon.diff.accept")!;
+      const result = (await accept(uris[1])) as { won: boolean };
+      expect(result.won).toBe(true);
+      expect(answers(harness.children[0])).toEqual([]);
+      expect(answers(harness.children[1])).toEqual([{ id: 201, result: { decision: "accept" } }]);
+    });
+
+    test("Accept with no target and two pending approvals fails closed", async () => {
+      const { harness } = await twoSurfaces();
+      registered.tabGroups.forEach((group) => {
+        group.tabs.length = 0;
+        group.activeTab = undefined;
+      });
+      expect(await registered.commands.get("ragon.diff.accept")!()).toMatchObject({ won: false });
+      expect(await registered.commands.get("ragon.diff.decline")!()).toMatchObject({ won: false });
+      expect(harness.children.flatMap(answers)).toEqual([]);
+    });
+
+    test("Review changes fails closed when two surfaces each have an active thread", async () => {
+      const { harness } = await twoSurfaces();
+      await registered.commands.get("ragon.reviewChanges")!();
+      expect(registered.warnings.at(-1)?.message).toBe(STRINGS.noActiveThread);
+      expect(harness.children.flatMap((child) => child.written.filter((w) => w.method === "review/start"))).toEqual([]);
+    });
+  });
+});
+

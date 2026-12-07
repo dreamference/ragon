@@ -493,3 +493,5 @@ export function reset(): void {
   didSaveDocEmitter.dispose();
   didCloseDocEmitter.dispose();
 }
+
+export const ExtensionMode = { Production: 1, Development: 2, Test: 3 } as const;
