@@ -315,13 +315,18 @@ def write_doc(baseline: dict[str, Any]) -> None:
     DOC.write_text(text[:start] + "\n\n" + render_doc(baseline) + "\n" + text[end:])
 
 
-def history_row(report: dict[str, Any]) -> dict[str, Any]:
-    """One trend row: the date, the commit and each code base's line coverage."""
-    return {
-        "date": report["date"],
-        "commit": report["commit"],
-        "lines": {c: percent(per[""][0], per[""][1]) for c, per in unit_totals(report).items()},
-    }
+def history_row(report: dict[str, Any], baseline: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One trend row: the date, the commit and each code base's line coverage.
+
+    A code base the run measured only in part (a hosted runner has no export of the Codex workspace)
+    is left out of the row: a total over some of its units would show a fall that is not one.
+    """
+    lines: dict[str, float | None] = {}
+    for name, per in unit_totals(report).items():
+        recorded = set(baseline["codebases"].get(name, {}).get("units", {})) if baseline else set()
+        if recorded <= set(report["codebases"][name]["units"]):
+            lines[name] = percent(per[""][0], per[""][1])
+    return {"date": report["date"], "commit": report["commit"], "lines": lines}
 
 
 def run_python(extra: list[str]) -> int:
@@ -493,7 +498,7 @@ def main() -> int:
         print(table(current, baseline))
         return 0
     if args.cmd == "trend":
-        baseline["history"] = baseline.get("history", []) + [history_row(current)]
+        baseline["history"] = baseline.get("history", []) + [history_row(current, baseline)]
         BASELINE.write_text(json.dumps(baseline, indent=1, sort_keys=True) + "\n")
         write_doc(baseline)
         return 0

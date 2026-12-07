@@ -247,3 +247,15 @@ def test_the_dev_extra_pins_the_coverage_tools():
     setup = (ROOT / "setup.py").read_text()
     assert "pytest-cov==" in setup
     assert "coverage==" in setup
+
+
+def test_a_trend_row_leaves_out_a_code_base_the_run_measured_in_part():
+    base = synthetic()
+    base["codebases"]["rust"]["units"]["ragon-rs/c"] = {
+        "files": {"ragon-rs/c/src/lib.rs": [10, 10, 0, 0]}
+    }
+    partial = synthetic()
+    row = coverage.history_row(partial, base)
+    assert set(row["lines"]) == {"python", "typescript"}
+    assert set(coverage.history_row(base, base)["lines"]) == set(coverage.CODEBASES)
+    assert set(coverage.history_row(partial)["lines"]) == set(coverage.CODEBASES)
