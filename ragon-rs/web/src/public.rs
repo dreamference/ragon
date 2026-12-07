@@ -299,6 +299,26 @@ pub fn public_router(config: PublicConfig, inner: Router) -> Router {
     }))
 }
 
+/// `inner` behind the public checks for several names at once (PW-22): each name has its own
+/// `Host` and `Origin` check, so a request whose `Host` is one served name must carry that name's
+/// `Origin`, never another's. A `Host` that is none of them is refused like any other wrong host.
+/// None when `configs` is empty or names the same host twice (fail closed).
+pub fn public_router_names(configs: Vec<PublicConfig>, inner: Router) -> Option<Router> {
+    let mut seen = std::collections::BTreeSet::new();
+    if configs.is_empty() || !configs.iter().all(|c| seen.insert(c.name.clone())) {
+        return None;
+    }
+    let configs: Arc<Vec<Arc<PublicConfig>>> = Arc::new(configs.into_iter().map(Arc::new).collect());
+    Some(inner.layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+        let configs = configs.clone();
+        async move {
+            // The first config stands in for an unknown host: `guard` then refuses it by `host_ok`.
+            let chosen = configs.iter().find(|c| host_ok(c, request.headers())).unwrap_or(&configs[0]).clone();
+            guard(chosen, request, next).await
+        }
+    })))
+}
+
 fn refuse() -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::FORBIDDEN;
