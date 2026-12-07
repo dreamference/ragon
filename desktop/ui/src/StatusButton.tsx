@@ -22,6 +22,8 @@ export function statusLines(input: {
   airgap: { level: string; source: string } | null;
   usage: { used: number; window: number; percent: number } | null;
   onCompress: (() => void) | null;
+  /** R4: the model server's live request line (from `requestsLine`), when a status feed exists. */
+  requests?: { label: string; detail: string; warn: boolean } | null;
 }): StatusLine[] {
   const lines: StatusLine[] = [];
   if (input.working > 1) lines.push({ key: "working", label: `${input.working} working`, detail: "Chats and subagents working at once share the one model server." });
@@ -33,6 +35,7 @@ export function statusLines(input: {
     lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens`, tone: input.usage.percent >= 90 ? "warn" : "ok",
       ...(input.onCompress ? { action: { label: "Compress", run: input.onCompress } } : {}) });
   }
+  if (input.requests) lines.push({ key: "requests", label: input.requests.label, detail: input.requests.detail, tone: input.requests.warn ? "warn" : "ok" });
   return lines;
 }
 
