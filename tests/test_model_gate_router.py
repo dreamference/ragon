@@ -203,6 +203,11 @@ class Driver:
     async def get(self):
         return await asyncio.wait_for(self.link.recv(), TIMEOUT)
 
+    def drain(self):
+        """Moves what already arrived into `seen`."""
+        while not self.link.inbox.empty():
+            self.seen.append(self.link.inbox.get_nowait())
+
     async def reply(self):
         while True:
             item = await self.get()
@@ -1309,15 +1314,31 @@ def test_no_list_shows_a_thread_another_node_holds(method):
         async with rig:
             await rig.start()
             await rig.driver.call("thread/list", {"limit": 10})
+            # A no longer lists a1; only B (which does not hold it) does, and it sorts first.
+            nodes["A"].threads = [item for item in nodes["A"].threads if item["id"] != "a1"]
             nodes["B"].threads.append(thread("a1", 999))
             answer = await rig.driver.call(method, {"limit": 20})
             listed = [
                 item if isinstance(item, str) else item["id"] for item in answer["result"]["data"]
             ]
-            assert listed.count("a1") == 1
-            if method != "thread/loaded/list":
-                shown = next(i for i in answer["result"]["data"] if i["id"] == "a1")
-                assert shown["createdAt"] == 10
+            assert "a1" not in listed
+            assert "b1" in listed
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/list", "thread/loaded/list", "thread/search"])
+def test_admit_refuses_an_id_mapped_to_another_node_and_takes_the_holders_own(method):
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            router = rig.router
+            router.threads["a1"] = "A"
+            position = mgr.Order.sorter(method, {})
+            forged = "a1" if method == "thread/loaded/list" else {"id": "a1", "createdAt": 1}
+            assert router.admit("B", method, forged, None, position) is False
+            assert router.admit("A", method, forged, None, position) is True
 
     run(go())
 
@@ -1327,17 +1348,32 @@ def test_nothing_from_a_node_in_its_handshake_reaches_the_client():
         _nodes, rig = make()
         async with rig:
             await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
             held = mgr.Upstream("B", QueueLink())
-            await rig.router.node_notification(held, "warning", {"threadId": "b1"})
-            await rig.router.node_request(
-                held, "item/fileChange/requestApproval", {"id": 4, "params": {}}
-            )
+            blocked = ("warning", "turn/started", "item/fileChange/requestApproval")
+
+            async def speak():
+                await rig.router.node_notification(held, "turn/started", {"threadId": "b1"})
+                for params in ({"threadId": "b1"}, {}):
+                    message = {
+                        "id": 4,
+                        "method": "item/fileChange/requestApproval",
+                        "params": params,
+                    }
+                    await rig.router.node_request(held, "item/fileChange/requestApproval", message)
+
+            await speak()
             await asyncio.sleep(0.05)
-            assert [
-                m
-                for m in rig.driver.seen
-                if m.get("method") in ("warning", "item/fileChange/requestApproval")
-            ] == []
+            rig.driver.drain()
+            assert [m for m in rig.driver.seen if m.get("method") in blocked] == []
+            held.ready = True
+            await speak()
+            first = await rig.driver.until(lambda m: m.get("method") == "turn/started")
+            assert first["params"]["threadId"] == "b1"
+            request = await rig.driver.until(
+                lambda m: m.get("method") == "item/fileChange/requestApproval"
+            )
+            assert request["params"] == {"threadId": "b1"}
 
     run(go())
 
