@@ -641,3 +641,204 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
     assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
     assert_eq!(machine.night_running, 1);
 }
+
+#[test]
+fn heartbeat_admission_enforces_five_minute_floor_and_never_catches_up_on_busy_benchmark_or_model_down() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[automations]\nmax_parallel = 2\nheartbeat_floor_minutes = 1 # clamped to >= 5\n",
+    )
+    .unwrap();
+    let settings = Settings::load(dir.path(), "box-a", "UTC");
+    assert_eq!(settings.max_parallel, 2);
+    assert_eq!(settings.heartbeat_floor_minutes, 5);
+
+    create(
+        &store,
+        "hb-fast",
+        AutomationKind::Heartbeat,
+        "RRULE:FREQ=MINUTELY;INTERVAL=1",
+        T0,
+        None,
+    );
+    let mut sched = Scheduler::new(store.clone(), settings);
+    let control = Control::default();
+    let mut machine = Fake::new();
+
+    // Ticks at +1m, +2m, +3m, +4m do not fire a 1-minute rule because of the 5-minute floor.
+    for m in 1..=4 {
+        sched.tick(&mut machine, &control, T0 + m * MIN + 5_000).unwrap();
+    }
+    assert!(machine.started.is_empty());
+
+    // At +5m it fires once.
+    sched.tick(&mut machine, &control, T0 + 5 * MIN + 5_000).unwrap();
+    assert_eq!(machine.started.len(), 1);
+    machine.running = 0;
+
+    // Benchmark at +10m skips with "benchmark running" and NEVER catches up after benchmark clears at +12m.
+    machine.benchmark = Some("swe-bench".to_string());
+    let bench_tick = sched.tick(&mut machine, &control, T0 + 10 * MIN + 5_000).unwrap();
+    assert_eq!(
+        bench_tick.skipped,
+        vec![("hb-fast".to_string(), "benchmark running".to_string())]
+    );
+    machine.benchmark = None;
+    sched.tick(&mut machine, &control, T0 + 12 * MIN).unwrap();
+    assert_eq!(machine.started.len(), 1, "heartbeats never catch up after benchmark");
+
+    // Model down at +15m skips immediately with "model down" (no 30-min wait queue).
+    machine.model_up = false;
+    let down_tick = sched.tick(&mut machine, &control, T0 + 15 * MIN + 5_000).unwrap();
+    assert_eq!(
+        down_tick.skipped,
+        vec![("hb-fast".to_string(), "model down".to_string())]
+    );
+    machine.model_up = true;
+    sched.tick(&mut machine, &control, T0 + 16 * MIN).unwrap();
+    assert_eq!(machine.started.len(), 1, "heartbeats never retry model-down ticks");
+
+    // Node busy (slot full on another thread) at +20m skips immediately with "node busy".
+    struct SlotFullOtherThread;
+    impl Machine for SlotFullOtherThread {
+        fn running(&self, _night: bool) -> usize {
+            2
+        }
+        fn automation_running(&self, _id: &str) -> bool {
+            false
+        }
+        fn benchmark(&self) -> Option<String> {
+            None
+        }
+        fn model_up(&self) -> bool {
+            true
+        }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+            None
+        }
+        fn start(
+            &mut self,
+            _file: &AutomationFile,
+            _sidecar: &Sidecar,
+            _record: &RunRecord,
+        ) -> Result<(), String> {
+            unreachable!("slot is full")
+        }
+    }
+    let mut busy_machine = SlotFullOtherThread;
+    let busy_tick = sched
+        .tick(&mut busy_machine, &control, T0 + 20 * MIN + 5_000)
+        .unwrap();
+    assert_eq!(
+        busy_tick.skipped,
+        vec![("hb-fast".to_string(), "node busy".to_string())]
+    );
+
+    // Wake-up right on an on-time tick (+35m) after missing +25m and +30m records the missed ticks as skipped
+    // without catching them up, and fires only the on-time +35m tick.
+    let wake_tick = sched.tick(&mut machine, &control, T0 + 35 * MIN + 5_000).unwrap();
+    assert_eq!(wake_tick.started.len(), 1);
+    assert_eq!(wake_tick.skipped.len(), 1);
+    assert!(wake_tick.skipped[0].1.contains("2 due"), "{wake_tick:?}");
+}
+
+#[test]
+fn heartbeats_never_run_two_at_once_on_same_thread_or_mid_turn_thread() {
+    use std::collections::HashSet;
+
+    struct ThreadAwareMachine {
+        active_threads: HashSet<String>,
+        mid_turn_threads: HashSet<String>,
+        started_automations: Vec<String>,
+    }
+
+    impl Machine for ThreadAwareMachine {
+        fn running(&self, night: bool) -> usize {
+            if night { 0 } else { self.active_threads.len() }
+        }
+        fn automation_running(&self, _id: &str) -> bool {
+            false
+        }
+        fn thread_running(&self, thread_id: &str) -> bool {
+            self.active_threads.contains(thread_id)
+        }
+        fn thread_mid_turn(&self, thread_id: &str) -> bool {
+            self.mid_turn_threads.contains(thread_id)
+        }
+        fn benchmark(&self) -> Option<String> {
+            None
+        }
+        fn model_up(&self) -> bool {
+            true
+        }
+        fn project_problem(&self, _file: &AutomationFile) -> Option<String> {
+            None
+        }
+        fn start(
+            &mut self,
+            file: &AutomationFile,
+            _sidecar: &Sidecar,
+            _record: &RunRecord,
+        ) -> Result<(), String> {
+            if let Some(tid) = &file.target_thread_id {
+                self.active_threads.insert(tid.clone());
+            }
+            self.started_automations.push(file.id.clone());
+            Ok(())
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    for (id, tid) in [("hb-a", "thread-shared"), ("hb-b", "thread-shared"), ("hb-mid", "thread-busy")] {
+        let file = AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: id.to_string(),
+                prompt: "Check status.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "RRULE:FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(tid.to_string()),
+                destination: Some("thread".to_string()),
+                extra: BTreeMap::new(),
+            },
+            T0,
+        )
+        .unwrap();
+        store.create(&file, None).unwrap();
+    }
+
+    let mut settings = Settings::new("box-a", "UTC");
+    settings.max_parallel = 2;
+    let mut sched = Scheduler::new(store, settings);
+    let control = Control::default();
+    let mut machine = ThreadAwareMachine {
+        active_threads: HashSet::new(),
+        mid_turn_threads: ["thread-busy".to_string()].into_iter().collect(),
+        started_automations: Vec::new(),
+    };
+
+    sched.tick(&mut machine, &control, T0 + MIN).unwrap();
+    let report = sched.tick(&mut machine, &control, T0 + 5 * MIN + 5_000).unwrap();
+    // Even with max_parallel=2, only ONE of (hb-a, hb-b) starts on `thread-shared`; the other skips,
+    // and `hb-mid` skips because `thread-busy` is mid-turn.
+    assert_eq!(machine.started_automations, vec!["hb-a".to_string()]);
+    assert!(
+        report
+            .skipped
+            .contains(&("hb-b".to_string(), "the previous run is still running".to_string())),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .skipped
+            .contains(&("hb-mid".to_string(), "the target thread is mid-turn".to_string())),
+        "{report:?}"
+    );
+}
