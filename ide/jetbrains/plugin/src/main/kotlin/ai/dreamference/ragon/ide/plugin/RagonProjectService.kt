@@ -1,6 +1,14 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.AnswerResult
 import ai.dreamference.ragon.ide.AppServerSession
+import ai.dreamference.ragon.ide.ApprovalCoordinator
+import ai.dreamference.ragon.ide.ApprovalEvent
+import ai.dreamference.ragon.ide.ApprovalHost
+import ai.dreamference.ragon.ide.ApprovalIdentity
+import ai.dreamference.ragon.ide.ApprovalSource
+import ai.dreamference.ragon.ide.PendingApproval
+import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
 import ai.dreamference.ragon.ide.EditorHost
 import ai.dreamference.ragon.ide.EditorPrompts
@@ -38,7 +46,47 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     interface Observer {
         fun stateChanged(state: RagonState)
         fun logLine(line: String)
+        /** An approval appeared, changed or was answered (any thread). */
+        fun approvalsChanged(event: ApprovalEvent) {}
     }
+
+    /** Diffs and approvals (IX4c): the agent applies an accepted change; the plugin never writes a file from a diff. */
+    val approvals = ApprovalCoordinator(
+        object : ApprovalHost {
+            override fun sendResponse(id: Any, decision: Any): Boolean =
+                session?.send(linkedMapOf("id" to id, "result" to linkedMapOf("decision" to decision))) == null && session != null
+
+            override fun requestServer(method: String, params: Map<String, Any?>) {
+                session?.request(method, params)
+            }
+
+            override fun notify(event: ApprovalEvent) = observers.forEach { it.approvalsChanged(event) }
+        },
+        IdeBuffers,
+        { listOfNotNull(projectDir()?.path) },
+    )
+
+    /** Answers a file-change approval (panel or diff view); the refusal text is returned for display, or null when it won. */
+    fun answerFileChange(approval: PendingApproval, decision: String, source: ApprovalSource): String? =
+        when (val r = approvals.answerFileChange(ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision, source)) {
+            is AnswerResult.Won -> null
+            is AnswerResult.Lost -> r.message ?: r.reason
+        }
+
+    fun answerCommand(approval: PendingApproval, decision: String): String? =
+        when (val r = approvals.answerCommand(ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision)) {
+            is AnswerResult.Won -> null
+            is AnswerResult.Lost -> r.message ?: r.reason
+        }
+
+    fun openDiff(threadId: String, itemId: String): Boolean =
+        DiffOpener.open(project, approvals, threadId, itemId) { decision ->
+            approvals.answerFromDiff(threadId, itemId, decision).let { r ->
+                if (r is AnswerResult.Lost && r.message != null) log(r.message!!)
+            }
+        }
+
+    fun undoLastTurn(): UndoResult? = approvals.undoTurn(IdeUndoApplier(project))
 
     private val observers = CopyOnWriteArrayList<Observer>()
     @Volatile var state: RagonState = RagonState.Idle
@@ -115,9 +163,13 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
         return EditorHost(s, found.path, projectDir()).send(message)
     }
 
-    override fun message(message: Map<String, Any?>) = log(ai.dreamference.ragon.ide.Json.stringify(message))
+    override fun message(message: Map<String, Any?>) {
+        log(ai.dreamference.ragon.ide.Json.stringify(message))
+        approvals.handleServerMessage(message)
+    }
     override fun diagnostic(text: String) = log(text)
     override fun exited(code: Int?) {
+        approvals.reset()
         log("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))
         val found = (state as? RagonState.Ready)?.found ?: (state as? RagonState.Starting)?.found
         // Stopped by the window (restart or close) leaves the state to the caller; an exit of its own is shown.
