@@ -90,6 +90,13 @@ pub struct Sites {
     log: Arc<Mutex<Vec<SiteRequest>>>,
 }
 
+/// RFC 6265 path match: the cookie path is the request path or a directory prefix of it, so
+/// `/mail` covers `/mail` and `/mail/inbox`, never `/mailbox`.
+fn path_covered(path: &str, prefix: &str) -> bool {
+    let prefix = prefix.trim_end_matches('/');
+    path == prefix || path.starts_with(&format!("{prefix}/"))
+}
+
 fn page(title: &str, body: &str) -> String {
     format!("<!doctype html><html><head><title>{title}</title></head><body><h1>{title}</h1>{body}</body></html>")
 }
@@ -181,7 +188,7 @@ fn serve(
     });
     let cookies = header("cookie").unwrap_or_default();
     let signed_in = seed.cookies.iter().all(|cookie| {
-        !path.starts_with(&cookie.path)
+        !path_covered(path, &cookie.path)
             || cookies
                 .split(';')
                 .any(|c| c.trim() == format!("{}={}", cookie.name, cookie.value))
@@ -260,6 +267,12 @@ pub fn http_get(seed: &Seed, url: &str) -> (u16, String) {
 /// [`http_get`] with or without the profile's cookies (a signed-out visitor sends none). The
 /// names `outside.test` and `control.test` stand for the loopback, as the real-browser runs map it by a host rule.
 pub fn http_get_as(seed: &Seed, url: &str, signed_in: bool) -> (u16, String) {
+    http_request(seed, "GET", url, "", signed_in)
+}
+
+/// One HTTP request for the stand-in browser (`GET`, or a form `POST` with its urlencoded body),
+/// with the profile's cookies that cover the path when `signed_in`.
+pub fn http_request(seed: &Seed, method: &str, url: &str, body: &str, signed_in: bool) -> (u16, String) {
     let rest = url
         .strip_prefix("http://127.0.0.1:")
         .or_else(|| url.strip_prefix("http://outside.test:"))
@@ -272,12 +285,20 @@ pub fn http_get_as(seed: &Seed, url: &str, signed_in: bool) -> (u16, String) {
     let cookies: Vec<String> = seed
         .cookies
         .iter()
-        .filter(|c| signed_in && route.starts_with(&c.path))
+        .filter(|c| signed_in && path_covered(route, &c.path))
         .map(|c| format!("{}={}", c.name, c.value))
         .collect();
     let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else { return (0, String::new()) };
     let cookie_header = if cookies.is_empty() { String::new() } else { format!("Cookie: {}\r\n", cookies.join("; ")) };
-    let _ = write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{cookie_header}Connection: close\r\n\r\n");
+    let form_headers = if method == "POST" {
+        format!("Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n", body.len())
+    } else {
+        String::new()
+    };
+    let _ = write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{cookie_header}{form_headers}Connection: close\r\n\r\n{body}"
+    );
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
     let status = response.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);

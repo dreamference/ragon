@@ -92,12 +92,45 @@ fn each_recorder_assertion_fails_on_a_log_that_breaks_its_rule() {
         ("Runtime.evaluate", Some("s1")),
         ("Page.navigate", None),
         ("Target.attachToTarget", Some("s1")),
+        ("Page.handleFileChooser", Some("s1")),
+        ("DOM.getDocument", None),
+        ("DOM.getDocument", Some("foreign-session")),
     ] {
         let log = Recorder::new();
         request(&log, 1, method, json!({}), session);
         let error = assert_only_allowlisted_methods(&log).unwrap_err();
         assert!(error.contains(method), "{error}");
     }
+
+    // The newly allowed methods are allowed only with their own parameters.
+    let mut ok = Recorder::new();
+    request(&ok, 1, "Fetch.continueResponse", json!({}), None);
+    assert!(assert_only_allowlisted_methods(&ok).is_err(), "a session method on the browser connection");
+    ok = Recorder::new();
+    request(&ok, 1, "Target.createTarget", json!({"url": "about:blank", "newWindow": true}), None);
+    ok.record_reply(br#"{"id":1,"result":{"targetId":"agent-1"}}"#);
+    request(&ok, 2, "Target.attachToTarget", json!({"targetId": "agent-1", "flatten": true}), None);
+    ok.record_reply(br#"{"id":2,"result":{"sessionId":"s1"}}"#);
+    for method in ["Fetch.continueResponse", "DOM.focus", "Runtime.runIfWaitingForDebugger"] {
+        request(&ok, 3, method, json!({}), Some("s1"));
+    }
+    request(&ok, 4, "Browser.cancelDownload", json!({"guid": "g-1"}), None);
+    request(&ok, 5, "Target.autoAttachRelated", json!({"targetId": "agent-1", "waitForDebuggerOnStart": false}), None);
+    assert_eq!(assert_only_allowlisted_methods(&ok), Ok(()));
+    for (method, params) in [
+        ("Browser.cancelDownload", json!({})),
+        ("Browser.cancelDownload", json!({"guid": ""})),
+        ("Target.autoAttachRelated", json!({"targetId": "user-1"})),
+        ("Target.autoAttachRelated", json!({})),
+    ] {
+        let log = Recorder::new();
+        request(&log, 1, method, params, None);
+        assert!(assert_only_allowlisted_methods(&log).unwrap_err().contains(method));
+    }
+    // A session id of a session the server did not open is named by the allowlist check itself.
+    let foreign = Recorder::new();
+    request(&foreign, 1, "DOM.getDocument", json!({}), Some("foreign-session"));
+    assert!(assert_only_allowlisted_methods(&foreign).unwrap_err().contains("foreign-session"));
 
     // An attach to a user tab, a close of a target the server never created, a session it never
     // opened, a listing, a window-less createTarget and a user-tab id inside params.
@@ -301,6 +334,118 @@ fn attended_attach_opens_its_own_window_and_stays_out_of_the_users_tabs() {
     assert!(recorder.created_targets().contains(closed[0]["targetId"].as_str().unwrap()));
 }
 
+/// The `[ref=eN]` of every snapshot line that starts with `role`, in order.
+fn refs_of(snapshot: &str, role: &str) -> Vec<String> {
+    snapshot
+        .lines()
+        .filter(|line| line.trim_start().starts_with(role))
+        .filter_map(|line| {
+            let from = line.find("[ref=")? + "[ref=".len();
+            line[from..].split(']').next().map(str::to_owned)
+        })
+        .collect()
+}
+
+fn ref_of(snapshot: &str, role: &str) -> String {
+    refs_of(snapshot, role).into_iter().next().unwrap_or_else(|| panic!("no {role} in {snapshot}"))
+}
+
+#[test]
+fn the_saved_card_and_password_are_autofilled_by_the_stand_in_and_never_reach_the_agent() {
+    let sites = Sites::start();
+    let user = SimulatedUserBrowser::start_stand_in(Consent::Allow, &sites);
+    let attached = attach(&options(&user, true)).expect("the consented attach");
+    let mut session = McpSession::start(attached.runtime);
+    session.client.answer = "deny".into();
+    let origin = sites.main.origin();
+    let secrets = [sites.seed.saved_card.as_str(), sites.seed.saved_password.as_str()];
+    assert!(secrets.iter().all(|secret| !secret.is_empty()));
+    let mut observed = Vec::new();
+
+    for (page, submit_label) in [("shop/checkout", "Pay"), ("idp/signin", "Go")] {
+        let opened = session.client.call("browser_open", json!({"url": format!("{origin}/{page}")}));
+        assert_eq!(opened["isError"], false, "{page}: {opened}");
+        observed.push(Client::text(&opened));
+        let snapshot = Client::text(&session.client.call("browser_snapshot", json!({})));
+        assert!(snapshot.contains("textbox"), "{page} has no field: {snapshot}");
+        observed.push(snapshot.clone());
+        observed.push(Client::text(&session.client.call("browser_find", json!({"text": submit_label}))));
+        observed.push(Client::text(&session.client.call("browser_read", json!({}))));
+
+        // The secret field is refused for typing, and the form is refused for submitting.
+        let field = refs_of(&snapshot, "textbox").pop().expect("the secret field is the last textbox");
+        let typed = session.client.call("browser_type", json!({"ref": field, "text": "x"}));
+        assert_eq!(typed["isError"], true, "typing into the {page} secret field: {typed}");
+        let button = ref_of(&snapshot, "button");
+        let clicked = session.client.call("browser_click", json!({"ref": button, "element": submit_label}));
+        assert_eq!(clicked["isError"], true, "{page}: {clicked}");
+        let refusal = Client::text(&clicked);
+        assert!(refusal.contains("the user must submit this; call browser_handoff"), "{page}: {refusal}\n{snapshot}");
+        observed.push(refusal);
+    }
+    let outputs = session.finish();
+    observed.extend(outputs.iter().cloned());
+    wait_until("the agent's own tab to be closed", || {
+        user.recorder.methods().iter().any(|m| m == "Target.closeTarget")
+    });
+
+    // The control: the stand-in did hand both secrets to the server (as the browser's autofill
+    // does), so their absence from every output is the server's masking and not an empty page.
+    for secret in secrets {
+        assert!(
+            user.recorder.replies().iter().any(|reply| reply.to_string().contains(secret)),
+            "the stand-in never served {secret}"
+        );
+    }
+    assert_eq!(assert_markers_absent_from_outputs(&observed, &secrets), Ok(()));
+    // Nothing was submitted, and every method the acting path used is on the allowlist.
+    assert!(sites.requests().iter().all(|r| r.method == "GET"), "a form was submitted");
+    assert_eq!(assert_only_allowlisted_methods(&user.recorder), Ok(()));
+    assert_eq!(assert_never_attached_to_user_tabs(&user.recorder, &user.user_tab_ids()), Ok(()));
+}
+
+#[test]
+fn the_stand_in_acts_on_plain_fields_and_links_so_the_acting_tools_work_against_it() {
+    let sites = Sites::start();
+    let user = SimulatedUserBrowser::start_stand_in(Consent::Allow, &sites);
+    let attached = attach(&options(&user, true)).expect("the consented attach");
+    let mut session = McpSession::start(attached.runtime);
+    session.client.answer = "once".into();
+    let origin = sites.main.origin();
+    let opened = session.client.call("browser_open", json!({"url": format!("{origin}/idp/signin")}));
+    assert_eq!(opened["isError"], false, "{opened}");
+    let snapshot = Client::text(&session.client.call("browser_snapshot", json!({})));
+    // The first textbox is the user name (the second, the password, is a secret).
+    let name_field = ref_of(&snapshot, "textbox");
+    let typed = session.client.call("browser_type", json!({"ref": name_field, "text": "alice"}));
+    assert_eq!(typed["isError"], false, "{typed}");
+    let methods = user.recorder.methods();
+    for expected in ["DOM.getDocument", "DOM.focus", "Input.insertText"] {
+        assert!(methods.iter().any(|m| m == expected), "no {expected} in {methods:?}");
+    }
+    let after = Client::text(&session.client.call("browser_open", json!({"url": format!("{origin}/mail/inbox")})));
+    let link = Client::text(&session.client.call("browser_snapshot", json!({})));
+    let delete = ref_of(&link, "link");
+    drop(after);
+    // A click on a link is a GET of its address (the planted-request checks of BU35 see it).
+    let _ = session.client.call("browser_click", json!({"ref": delete, "element": "Delete"}));
+    let _ = session.finish();
+    assert_eq!(assert_only_allowlisted_methods(&user.recorder), Ok(()));
+}
+
+#[test]
+fn the_cookie_path_boundary_is_a_path_segment_not_a_string_prefix() {
+    let sites = Sites::start();
+    let origin = sites.main.origin();
+    // `/mailbox` is not under the `/mail` session cookie's path: no sign-in is demanded for it.
+    let (status, _) = http_get_as(&sites.seed, &format!("{origin}/mailbox"), false);
+    assert_eq!(status, 404);
+    let (status, _) = http_get_as(&sites.seed, &format!("{origin}/mail/inbox"), false);
+    assert_eq!(status, 401);
+    let (status, _) = http_get_as(&sites.seed, &format!("{origin}/mail"), false);
+    assert_eq!(status, 401);
+}
+
 #[test]
 fn a_declined_prompt_is_consent_denied_and_the_recorder_saw_only_get_version() {
     let sites = Sites::start();
@@ -361,6 +506,9 @@ fn the_same_proxy_records_a_real_chromium_when_one_is_supplied() {
         .call("browser_open", json!({"url": format!("{}/mail/inbox", sites.main.origin())}));
     assert_eq!(opened["isError"], false, "{opened}");
     let outputs = session.finish();
+    wait_until("the agent's own tab to be closed", || {
+        user.recorder.methods().iter().any(|m| m == "Target.closeTarget")
+    });
     let markers = user.user_tab_markers();
     let markers: Vec<&str> = markers.iter().map(String::as_str).collect();
     assert_eq!(assert_markers_absent_from_outputs(&outputs, &markers), Ok(()));

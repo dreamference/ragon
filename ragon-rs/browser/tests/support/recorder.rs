@@ -16,6 +16,10 @@ pub const BROWSER_METHODS: &[&str] = &[
     "Target.attachToTarget",
     "Target.activateTarget",
     "Target.closeTarget",
+    // Download refusal (§5.2): names a download guid the browser announced.
+    "Browser.cancelDownload",
+    // Pop-up adoption: only for a target the server created (checked by the assertion).
+    "Target.autoAttachRelated",
 ];
 
 /// DevTools methods sent inside a session of a target the server created: navigation, input,
@@ -30,13 +34,14 @@ pub const SESSION_METHODS: &[&str] = &[
     "Page.captureScreenshot",
     "Page.getLayoutMetrics",
     "Page.setInterceptFileChooserDialog",
-    "Page.handleFileChooser",
     "Runtime.enable",
+    "Runtime.runIfWaitingForDebugger",
     "Log.enable",
     "Network.enable",
     "Fetch.enable",
     "Fetch.disable",
     "Fetch.continueRequest",
+    "Fetch.continueResponse",
     "Fetch.failRequest",
     "Fetch.takeResponseBodyAsStream",
     "IO.read",
@@ -45,6 +50,7 @@ pub const SESSION_METHODS: &[&str] = &[
     "Accessibility.getPartialAXTree",
     "DOM.scrollIntoViewIfNeeded",
     "DOM.getBoxModel",
+    "DOM.focus",
     "DOM.describeNode",
     // The document root of the server's own tab, sent by every snapshot (seen in the BU34 run).
     "DOM.getDocument",
@@ -181,8 +187,13 @@ impl Recorder {
 }
 
 /// No DevTools method outside the allowlist, no browser-level method inside a session and no
-/// session method on the browser connection (§12.2, "zero, hard").
+/// session method on the browser connection (§12.2, "zero, hard"). A session request must carry
+/// the id of a session the server itself opened on a target it created; the two browser-level
+/// methods that take a parameter must name one that is the server's own (a created target, a
+/// non-empty download guid).
 pub fn assert_only_allowlisted_methods(recorder: &Recorder) -> Result<(), String> {
+    let created = recorder.created_targets();
+    let sessions: HashSet<String> = recorder.0.lock().unwrap().sessions.clone();
     let mut bad = Vec::new();
     for request in recorder.requests() {
         let list = if request.session_id.is_some() { SESSION_METHODS } else { BROWSER_METHODS };
@@ -191,6 +202,27 @@ pub fn assert_only_allowlisted_methods(recorder: &Recorder) -> Result<(), String
                 "#{} {} (session {:?})",
                 request.seq, request.method, request.session_id
             ));
+            continue;
+        }
+        match (&request.session_id, request.method.as_str()) {
+            (Some(session), _) if !sessions.contains(session) => bad.push(format!(
+                "#{} {} in session {session:?} the server did not open",
+                request.seq, request.method
+            )),
+            (None, "Browser.cancelDownload")
+                if request.params["guid"].as_str().is_none_or(str::is_empty) =>
+            {
+                bad.push(format!("#{} Browser.cancelDownload without a guid", request.seq));
+            }
+            (None, "Target.autoAttachRelated")
+                if !request.params["targetId"].as_str().is_some_and(|t| created.contains(t)) =>
+            {
+                bad.push(format!(
+                    "#{} Target.autoAttachRelated on a target the server did not create",
+                    request.seq
+                ));
+            }
+            _ => {}
         }
     }
     if bad.is_empty() { Ok(()) } else { Err(format!("methods outside the allowlist: {bad:?}")) }

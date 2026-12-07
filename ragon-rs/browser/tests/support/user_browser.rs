@@ -15,9 +15,10 @@
 //! the recorder.
 
 use super::recorder::Recorder;
-use super::sites::{Seed, Sites, http_get};
+use super::sites::{Seed, Sites, http_get, http_request};
 use super::ws::{self, Message};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -48,11 +49,315 @@ pub struct UserTab {
 // The stand-in browser
 // ---------------------------------------------------------------------------------------------
 
+/// The stand-in's backend node ids: the arena index of an element plus this base.
+const BACKEND_BASE: u32 = 100;
+const VOID_TAGS: &[&str] = &["input", "br", "img", "meta", "link", "hr"];
+
+/// One node of a parsed page: an element, a text run or the document.
+#[derive(Clone, Default)]
+struct El {
+    tag: String,
+    attrs: Vec<(String, String)>,
+    text: String,
+    parent: Option<usize>,
+    children: Vec<usize>,
+}
+
+impl El {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    fn input_type(&self) -> String {
+        self.attr("type").unwrap_or("text").to_ascii_lowercase()
+    }
+}
+
+fn parse_attrs(s: &str) -> Vec<(String, String)> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        if start == i {
+            i += 1;
+            continue;
+        }
+        let name = s[start..i].to_ascii_lowercase();
+        let mut value = String::new();
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let from = i;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                value = s[from..i].to_owned();
+                i = (i + 1).min(bytes.len());
+            } else {
+                let from = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                value = s[from..i].to_owned();
+            }
+        }
+        out.push((name, value));
+    }
+    out
+}
+
+fn add_text(els: &mut Vec<El>, parent: usize, text: &str) {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return;
+    }
+    let idx = els.len();
+    els.push(El { tag: "#text".into(), text, parent: Some(parent), ..El::default() });
+    els[parent].children.push(idx);
+}
+
+/// A small HTML parser for the fixture pages: elements, attributes and text, no entities.
+fn parse_html(html: &str) -> Vec<El> {
+    let mut els = vec![El { tag: "#document".into(), ..El::default() }];
+    let mut stack = vec![0usize];
+    let mut rest = html;
+    while !rest.is_empty() {
+        let Some(lt) = rest.find('<') else {
+            add_text(&mut els, *stack.last().unwrap(), rest);
+            break;
+        };
+        add_text(&mut els, *stack.last().unwrap(), &rest[..lt]);
+        rest = &rest[lt..];
+        let Some(gt) = rest.find('>') else { break };
+        let inner = &rest[1..gt];
+        rest = &rest[gt + 1..];
+        if inner.starts_with('!') || inner.starts_with('?') {
+            continue;
+        }
+        if let Some(name) = inner.strip_prefix('/') {
+            let name = name.trim().to_ascii_lowercase();
+            if let Some(at) = stack.iter().rposition(|i| els[*i].tag == name) {
+                if at > 0 {
+                    stack.truncate(at);
+                }
+            }
+            continue;
+        }
+        let name_end = inner.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(inner.len());
+        let tag = inner[..name_end].to_ascii_lowercase();
+        let parent = *stack.last().unwrap();
+        let idx = els.len();
+        let void = VOID_TAGS.contains(&tag.as_str()) || inner.ends_with('/');
+        els.push(El { tag, attrs: parse_attrs(&inner[name_end..]), parent: Some(parent), ..El::default() });
+        els[parent].children.push(idx);
+        if !void {
+            stack.push(idx);
+        }
+    }
+    els
+}
+
+fn text_content(els: &[El], idx: usize) -> String {
+    let mut parts = Vec::new();
+    let mut stack = vec![idx];
+    while let Some(at) = stack.pop() {
+        if els[at].tag == "#text" {
+            parts.push(els[at].text.clone());
+        }
+        stack.extend(els[at].children.iter().rev());
+    }
+    parts.join(" ")
+}
+
+/// The percent-encoding of a form field.
+fn form_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// Resolves a link or form action against the page it appears on.
+fn resolve_url(base: &str, href: &str) -> String {
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return href.to_owned();
+    }
+    let origin_end = base
+        .strip_prefix("http://")
+        .map_or(0, |rest| "http://".len() + rest.find('/').unwrap_or(rest.len()));
+    let (origin, path) = base.split_at(origin_end);
+    if href.starts_with('/') {
+        return format!("{origin}{href}");
+    }
+    let path = path.split('?').next().unwrap_or("/");
+    let dir = path.rfind('/').map_or("/", |at| &path[..=at]);
+    format!("{origin}{dir}{href}")
+}
+
 struct Page {
     url: String,
     title: String,
     loader: String,
-    nodes: Vec<Value>,
+    status: u16,
+    els: Vec<El>,
+    /// The current value of each input by backend id: the browser's autofill of the user's saved
+    /// card and password (as a signed-in Chrome profile fills them), then whatever was typed.
+    values: HashMap<u32, String>,
+}
+
+impl Page {
+    fn new(seed: &Seed, url: &str, status: u16, html: &str, loader: String) -> Self {
+        let els = parse_html(html);
+        let title = els
+            .iter()
+            .position(|e| e.tag == "title")
+            .map(|at| text_content(&els, at))
+            .unwrap_or_default();
+        let mut values = HashMap::new();
+        for (idx, el) in els.iter().enumerate().filter(|(_, e)| e.tag == "input") {
+            let autocomplete = el.attr("autocomplete").unwrap_or_default().to_ascii_lowercase();
+            let id = BACKEND_BASE + u32::try_from(idx).unwrap();
+            if el.input_type() == "password" || autocomplete.contains("current-password") {
+                values.insert(id, seed.saved_password.clone());
+            } else if autocomplete.contains("cc-number") {
+                values.insert(id, seed.saved_card.clone());
+            }
+        }
+        Self { url: url.to_owned(), title, loader, status, els, values }
+    }
+
+    fn element(&self, backend: u32) -> Option<usize> {
+        let idx = usize::try_from(backend.checked_sub(BACKEND_BASE)?).ok()?;
+        (idx < self.els.len() && self.els[idx].tag != "#text" && idx != 0).then_some(idx)
+    }
+
+    /// The DOM tree as `DOM.getDocument` returns it (`nodeType`, `localName`, flat attributes).
+    fn dom(&self, idx: usize) -> Value {
+        let el = &self.els[idx];
+        let backend = BACKEND_BASE + u32::try_from(idx).unwrap();
+        let children: Vec<Value> = el.children.iter().map(|c| self.dom(*c)).collect();
+        match el.tag.as_str() {
+            "#text" => json!({
+                "nodeId": idx + 1, "backendNodeId": backend, "nodeType": 3,
+                "nodeName": "#text", "localName": "", "nodeValue": el.text,
+            }),
+            "#document" => json!({
+                "nodeId": 1, "backendNodeId": backend, "nodeType": 9, "nodeName": "#document",
+                "localName": "", "nodeValue": "", "childNodeCount": children.len(), "children": children,
+            }),
+            tag => json!({
+                "nodeId": idx + 1, "backendNodeId": backend, "nodeType": 1,
+                "nodeName": tag.to_ascii_uppercase(), "localName": tag, "nodeValue": "",
+                "attributes": el.attrs.iter().flat_map(|(k, v)| [k.clone(), v.clone()]).collect::<Vec<_>>(),
+                "childNodeCount": children.len(), "children": children,
+            }),
+        }
+    }
+
+    /// The accessibility tree: the page title, then headings, text, links, buttons and fields in
+    /// document order. A field carries the browser's current value.
+    fn ax_nodes(&self) -> Vec<Value> {
+        let mut nodes = vec![json!({
+            "nodeId": "root", "frameId": "main-frame", "ignored": false,
+            "role": {"value": "RootWebArea"}, "name": {"value": self.title}, "childIds": [],
+        })];
+        let mut push = |role: &str, name: String, backend: Option<u32>, value: Option<&String>, protected: bool| {
+            let mut node = json!({
+                "nodeId": format!("n{}", nodes.len()), "parentId": "root", "ignored": false,
+                "role": {"value": role}, "name": {"value": name},
+            });
+            if let Some(backend) = backend {
+                node["backendDOMNodeId"] = json!(backend);
+            }
+            if let Some(value) = value {
+                node["value"] = json!({"type": "string", "value": value});
+            }
+            if protected {
+                node["properties"] = json!([{"name": "protected", "value": {"type": "boolean", "value": true}}]);
+            }
+            // As in Chromium, the text of a heading, link or button is an inline text child; with
+            // a text field on the page a name is trusted only when that child spells it.
+            if matches!(role, "heading" | "link" | "button") && !name.is_empty() {
+                let parent = node["nodeId"].clone();
+                let child = format!("n{}t", nodes.len());
+                node["childIds"] = json!([child]);
+                nodes.push(node);
+                nodes.push(json!({
+                    "nodeId": child, "parentId": parent, "ignored": true,
+                    "role": {"value": "StaticText"}, "name": {"value": name},
+                }));
+                return;
+            }
+            nodes.push(node);
+        };
+        if self.status >= 400 {
+            push("StaticText", format!("HTTP {}", self.status), None, None, false);
+        }
+        let mut hidden = vec![false; self.els.len()];
+        for (idx, el) in self.els.iter().enumerate() {
+            hidden[idx] = el.parent.is_some_and(|p| hidden[p]) || matches!(el.tag.as_str(), "title" | "head");
+            if hidden[idx] {
+                continue;
+            }
+            let backend = BACKEND_BASE + u32::try_from(idx).unwrap();
+            let named = || text_content(&self.els, idx);
+            match el.tag.as_str() {
+                "h1" | "h2" | "h3" => push("heading", named(), None, None, false),
+                "p" => push("StaticText", named(), None, None, false),
+                "a" => push("link", named(), Some(backend), None, false),
+                "button" => push("button", named(), Some(backend), None, false),
+                "select" => push("combobox", named(), Some(backend), self.values.get(&backend), false),
+                "textarea" => push("textbox", String::new(), Some(backend), self.values.get(&backend), false),
+                "input" => match el.input_type().as_str() {
+                    "hidden" => {}
+                    "submit" | "button" => {
+                        push("button", el.attr("value").unwrap_or("Submit").to_owned(), Some(backend), None, false);
+                    }
+                    "checkbox" => push("checkbox", String::new(), Some(backend), None, false),
+                    kind => {
+                        let name = ["aria-label", "placeholder", "title"]
+                            .iter()
+                            .find_map(|a| el.attr(a))
+                            .unwrap_or_default()
+                            .to_owned();
+                        push("textbox", name, Some(backend), self.values.get(&backend), kind == "password");
+                    }
+                },
+                _ => {}
+            }
+        }
+        let children: Vec<Value> =
+            nodes.iter().skip(1).filter(|n| n["parentId"] == "root").map(|n| n["nodeId"].clone()).collect();
+        nodes[0]["childIds"] = Value::Array(children);
+        nodes
+    }
+
+    /// The urlencoded fields of the form around `idx` (submit buttons excluded).
+    fn form_fields(&self, form: usize) -> String {
+        let mut fields = Vec::new();
+        let mut stack = vec![form];
+        while let Some(at) = stack.pop() {
+            let el = &self.els[at];
+            let backend = BACKEND_BASE + u32::try_from(at).unwrap();
+            let submit = matches!(el.input_type().as_str(), "submit" | "button" | "hidden" | "checkbox");
+            if matches!(el.tag.as_str(), "input" | "textarea" | "select") && !(el.tag == "input" && submit) {
+                if let Some(name) = el.attr("name") {
+                    let value = self.values.get(&backend).map(String::as_str).or(el.attr("value")).unwrap_or_default();
+                    fields.push(format!("{}={}", form_encode(name), form_encode(value)));
+                }
+            }
+            stack.extend(el.children.iter().rev());
+        }
+        fields.join("&")
+    }
 }
 
 struct Tab {
@@ -61,6 +366,7 @@ struct Tab {
     user: bool,
     history: Vec<Page>,
     index: usize,
+    focused: Option<u32>,
 }
 
 struct StandIn {
@@ -69,56 +375,58 @@ struct StandIn {
     next: usize,
 }
 
-fn text_of(html: &str, open: &str, close: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find(open) {
-        let after = &rest[start..];
-        let Some(gt) = after.find('>') else { break };
-        let inner = &after[gt + 1..];
-        let Some(end) = inner.find(close) else { break };
-        let text: String = inner[..end].chars().filter(|c| *c != '\n').collect();
-        found.push(text.split('<').next().unwrap_or_default().trim().to_owned());
-        rest = &inner[end..];
-    }
-    found
+/// Loads `url` into the tab as a new history entry and announces the navigation.
+fn load(tab: &mut Tab, seed: &Seed, session_id: &str, method: &str, url: &str, body: &str, out: &mut Vec<Value>) -> String {
+    let (status, html) = if url.starts_with("http://") { http_request(seed, method, url, body, true) } else { (200, String::new()) };
+    tab.history.truncate(tab.index + 1);
+    let loader = format!("loader-{}-{}", tab.target_id, tab.history.len());
+    tab.history.push(Page::new(seed, url, status, &html, loader.clone()));
+    tab.index = tab.history.len() - 1;
+    tab.focused = None;
+    out.push(json!({
+        "method": "Page.frameNavigated", "sessionId": session_id,
+        "params": {"frame": {"id": "main-frame", "url": url}},
+    }));
+    loader
 }
 
-fn page_for(url: &str, status: u16, html: &str, loader: String) -> Page {
-    let title = text_of(html, "<title", "</title>").first().cloned().unwrap_or_default();
-    let mut nodes = vec![json!({
-        "nodeId": "root", "frameId": "main-frame", "ignored": false,
-        "role": {"value": "RootWebArea"}, "name": {"value": title}, "childIds": [],
-    })];
-    let mut push = |role: &str, name: String, backend: bool| {
-        let id = format!("n{}", nodes.len());
-        let mut node = json!({
-            "nodeId": id, "parentId": "root", "ignored": false,
-            "role": {"value": role}, "name": {"value": name},
-        });
-        if backend {
-            node["backendDOMNodeId"] = json!(100 + nodes.len());
+/// A click that lands on `idx`: a link navigates, a submit button submits its form.
+fn click(tab: &mut Tab, seed: &Seed, session_id: &str, idx: usize, out: &mut Vec<Value>) {
+    let page = &tab.history[tab.index];
+    let mut at = Some(idx);
+    let mut link = None;
+    let mut form = None;
+    while let Some(i) = at {
+        let el = &page.els[i];
+        let submits = match el.tag.as_str() {
+            "button" => !matches!(el.attr("type"), Some("button" | "reset")),
+            "input" => el.input_type() == "submit",
+            _ => false,
+        };
+        if submits && form.is_none() {
+            form = Some(true);
+        } else if el.tag == "form" && form == Some(true) {
+            let method = el.attr("method").unwrap_or("get").to_ascii_uppercase();
+            let action = resolve_url(&page.url, el.attr("action").unwrap_or_default());
+            let fields = page.form_fields(i);
+            let (url, body) = if method == "POST" {
+                (action, fields)
+            } else {
+                (if fields.is_empty() { action } else { format!("{action}?{fields}") }, String::new())
+            };
+            link = Some((method, url, body));
+            break;
+        } else if el.tag == "a" && form.is_none() {
+            if let Some(href) = el.attr("href") {
+                link = Some(("GET".to_owned(), resolve_url(&page.url, href), String::new()));
+            }
+            break;
         }
-        nodes.push(node);
-    };
-    if status >= 400 {
-        push("StaticText", format!("HTTP {status}"), false);
+        at = el.parent;
     }
-    for heading in text_of(html, "<h1", "</h1>") {
-        push("heading", heading, false);
+    if let Some((method, url, body)) = link {
+        load(tab, seed, session_id, &method, &url, &body, out);
     }
-    for paragraph in text_of(html, "<p", "</p>") {
-        push("StaticText", paragraph, false);
-    }
-    for link in text_of(html, "<a ", "</a>") {
-        push("link", link, true);
-    }
-    for button in text_of(html, "<button", "</button>") {
-        push("button", button, true);
-    }
-    let children: Vec<Value> = nodes.iter().skip(1).map(|n| n["nodeId"].clone()).collect();
-    nodes[0]["childIds"] = Value::Array(children);
-    Page { url: url.to_owned(), title, loader, nodes }
 }
 
 impl StandIn {
@@ -131,8 +439,9 @@ impl StandIn {
             target_id,
             session_id: format!("session-{n}"),
             user,
-            history: vec![page_for(url, status, &html, format!("loader-{n}-0"))],
+            history: vec![Page::new(&self.seed, url, status, &html, format!("loader-{n}-0"))],
             index: 0,
+            focused: None,
         });
         self.tabs.len() - 1
     }
@@ -181,6 +490,8 @@ impl StandIn {
                     None => error("unknown target"),
                 },
                 "Target.activateTarget" if self.tab_by_target(&target).is_some() => reply(json!({})),
+                "Target.autoAttachRelated" if self.tab_by_target(&target).is_some() => reply(json!({})),
+                "Browser.cancelDownload" => reply(json!({})),
                 "Target.closeTarget" => match self.tab_by_target(&target) {
                     Some(at) => {
                         self.tabs.remove(at);
@@ -198,18 +509,11 @@ impl StandIn {
             out.push(error("unknown session"));
             return;
         };
+        let backend = params["backendNodeId"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
         let value = match method {
             "Page.navigate" => {
                 let url = params["url"].as_str().unwrap_or("about:blank").to_owned();
-                let (status, html) = if url.starts_with("http://") { http_get(&seed, &url) } else { (200, String::new()) };
-                tab.history.truncate(tab.index + 1);
-                let loader = format!("loader-{}-{}", tab.target_id, tab.history.len());
-                tab.history.push(page_for(&url, status, &html, loader.clone()));
-                tab.index = tab.history.len() - 1;
-                out.push(json!({
-                    "method": "Page.frameNavigated", "sessionId": session_id,
-                    "params": {"frame": {"id": "main-frame", "url": url}},
-                }));
+                let loader = load(tab, &seed, &session_id, "GET", &url, "", out);
                 reply(json!({"frameId": "main-frame", "loaderId": loader}))
             }
             "Page.getFrameTree" => {
@@ -226,8 +530,57 @@ impl StandIn {
                 tab.index = usize::try_from(entry).unwrap_or(0).min(tab.history.len() - 1);
                 reply(json!({}))
             }
-            "Accessibility.getFullAXTree" | "Accessibility.getPartialAXTree" => {
-                reply(json!({"nodes": tab.history[tab.index].nodes}))
+            "Accessibility.getFullAXTree" => reply(json!({"nodes": tab.history[tab.index].ax_nodes()})),
+            // The asked node first, then the rest (its relatives, up to the document root).
+            "Accessibility.getPartialAXTree" => {
+                let all = tab.history[tab.index].ax_nodes();
+                let (mut nodes, rest): (Vec<Value>, Vec<Value>) =
+                    all.into_iter().partition(|n| n["backendDOMNodeId"].as_u64() == Some(u64::from(backend)));
+                nodes.extend(rest);
+                reply(json!({"nodes": nodes}))
+            }
+            "DOM.getDocument" => reply(json!({"root": tab.history[tab.index].dom(0)})),
+            "DOM.describeNode" => match tab.history[tab.index].element(backend) {
+                Some(idx) => reply(json!({"node": tab.history[tab.index].dom(idx)})),
+                None => reply(json!({"node": tab.history[tab.index].dom(0)})),
+            },
+            // One box per node, a distinct column per backend id so a click maps back to it.
+            "DOM.getBoxModel" => match tab.history[tab.index].element(backend) {
+                Some(_) => {
+                    let left = f64::from(backend) * 100.0;
+                    let quad = json!([left, 100.0, left + 80.0, 100.0, left + 80.0, 140.0, left, 140.0]);
+                    reply(json!({"model": {"content": quad, "width": 80, "height": 40}}))
+                }
+                None => error("Could not find node with given id"),
+            },
+            "DOM.focus" => match tab.history[tab.index].element(backend) {
+                Some(_) => {
+                    tab.focused = Some(backend);
+                    reply(json!({}))
+                }
+                None => error("Could not find node with given id"),
+            },
+            "Input.insertText" => {
+                if let Some(focused) = tab.focused {
+                    let text = params["text"].as_str().unwrap_or_default().to_owned();
+                    tab.history[tab.index].values.insert(focused, text);
+                }
+                reply(json!({}))
+            }
+            "Input.dispatchMouseEvent" => {
+                if params["type"].as_str() == Some("mouseReleased") {
+                    let column = (params["x"].as_f64().unwrap_or(0.0) / 100.0).floor();
+                    let target = if column >= 0.0 { tab.history[tab.index].element(column as u32) } else { None };
+                    if let Some(idx) = target {
+                        let page = &tab.history[tab.index];
+                        if matches!(page.els[idx].tag.as_str(), "input" | "textarea") {
+                            tab.focused = Some(BACKEND_BASE + u32::try_from(idx).unwrap());
+                        }
+                        // The reply goes out after the navigation event the click caused.
+                        click(tab, &seed, &session_id, idx, out);
+                    }
+                }
+                reply(json!({}))
             }
             _ => reply(json!({})),
         };
@@ -429,7 +782,20 @@ impl SimulatedUserBrowser {
     pub fn start_real(consent: Consent, sites: &Sites, executable: &Path) -> Result<Self, String> {
         let data = private_tempdir();
         let child = Command::new(executable)
-            .args(["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check"])
+            .args([
+                "--headless=new",
+                "--remote-debugging-port=0",
+                "--no-first-run",
+                "--no-default-browser-check",
+                // The outside names stand for the loopback by a host rule, never a hosts-file edit (§8.2).
+                "--host-resolver-rules=MAP outside.test 127.0.0.1, MAP control.test 127.0.0.1",
+                // Nothing of the host user's: no OS keychain, no vendor phone-home, no prompts.
+                "--use-mock-keychain",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--deny-permission-prompts",
+            ])
+            .args(if cfg!(target_os = "linux") { Some("--disable-breakpad") } else { None })
             .arg(format!("--user-data-dir={}", data.path().display()))
             .arg("about:blank")
             .stdout(Stdio::null())
