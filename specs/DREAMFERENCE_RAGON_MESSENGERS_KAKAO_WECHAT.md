@@ -1,6 +1,6 @@
 # Ragon on KakaoTalk and WeChat: two more adapters for `ragon chat`
 
-**Status:** written 2026-11-27 on branch `spec/kakao-wechat` for 1.0; landed 2026-12-07 for **0.9.11**, which the owner moved both bridges into on 2026-12-07, with Telegram's feature set (text, approvals, files, images, message edits) as the first version (§16). Nothing built. The owner's answers of 2026-11-27 are in §0; the 0.9.11 requirements, rows and open points with their defaults are in §16.
+**Status:** written 2026-11-27 on branch `spec/kakao-wechat` for 1.0; landed 2026-12-07 for **0.9.11**, which the owner moved both bridges into on 2026-12-07, with Telegram's feature set (text, approvals, files, images, message edits) as the first version (§16). Nothing built. The owner's answers of 2026-11-27 are in §0; the 0.9.11 requirements, rows and open points are in §16, with every owner answer of 2026-12-07 up to Q124 folded in; Q124 is a coordinator default the owner may veto.
 
 **Spec owner:** the owner. **Depends on:** [RAGON_CHAT](./DREAMFERENCE_RAGON_CHAT.md) (the bridge, its hub, threads, approvals, rendering, splitting, bounds), [RAGON_DISCORD](./DREAMFERENCE_RAGON_DISCORD.md) (the shape of a third-party adapter, "the vendor reads it" consent), [RAGON_SIGNAL](./DREAMFERENCE_RAGON_SIGNAL.md) §8 (approvals by typed YES/NO), [RAGON_REMOTE_ACCESS](./DREAMFERENCE_RAGON_REMOTE_ACCESS.md) §2, §15 (the user's relay box, its SNI pass-through on 443, public certificates issued on the node), [RAGON_EGRESS](./DREAMFERENCE_RAGON_EGRESS.md) §10.9 (declared exceptions), [RAGON_AIRGAPPED](./DREAMFERENCE_RAGON_AIRGAPPED.md).
 
@@ -442,7 +442,7 @@ Empty until the owner's accounts exist (§10, §11.1).
 
 ### 16.1 What changed
 
-- **Both bridges are 0.9.11 features** (owner, 2026-12-07: KakaoTalk and WeChat join 0.9.11). Every "1.0" in §0 to §12 that names the release of these bridges now reads "0.9.11"; "1.0.1" for WeCom reads "after 0.9.11". The lane arithmetic of §12.3 and the dated weeks are history: 0.9.11 has no date (owner Q1) and waits for both bridges (owner Q3).
+- **Both bridges are 0.9.11 features** (owner, 2026-12-07: KakaoTalk and WeChat join 0.9.11). Every "1.0" in §0 to §12 that names the release of these bridges now reads "0.9.11"; WeCom's team mode, once "1.0.1", is required in 0.9.11 (owner answer Q54 of 2026-12-07; KW10). The lane arithmetic of §12.3 and the dated weeks are history: 0.9.11 has no date (owner Q1) and waits for both bridges (owner Q3).
 - **First version = Telegram's feature set** (owner BRIDGE-a, 2026-12-07): text, approvals, **files, images and message edits**. This replaces A7 ("text and approvals").
 - **Bridges run on the primary only** (BRIDGES_ON_PRIMARY, 0.9.10): both adapters run inside `ragon chat` on the primary; a secondary never runs them.
 - **Who builds them:** Ragon rows first, the cheapest model for the rest; pairing, consent and auth rows get a review by the strongest model; a row that fails twice moves up one step (owner, 2026-11-27).
@@ -467,7 +467,7 @@ The bridges run on the primary; the primary is a Linux node in 0.9.11 (REMOTE_SE
 
 | | DGX Spark | Linux AMD | Windows AMD | Windows RTX | macOS |
 |---|---|---|---|---|---|
-| Runs the bridges (as primary) | yes | yes | no (not a primary in 0.9.11) | no | no |
+| Runs the bridges (as primary) | yes | yes | yes once a Windows primary exists (owner answer Q113, a new item of RELEASE_0911_PLAN §1) | the same | the same |
 | A task from the bridge runs on this node (placed by the primary) | yes | yes | yes | yes, once its box exists | yes |
 | Gate box in the fleet | yes | yes | yes | no | yes |
 
@@ -488,13 +488,13 @@ Sizes are agent-days. Box classes: *none*, *DGX Spark primary* (the test fleet's
 | KW8 | Kakao images in and out, the no-edit progress (KW-1 to KW-3) | KW7, KW0 | 2 | DGX Spark primary, relay box | cheapest |
 | KW9 | KW-5 to KW-8 with their tests | KW4, KW7 | 1 | none | cheapest |
 | KW10 | WeCom team bot (§7), required in 0.9.11 (owner answer Q54 of 2026-12-07) | KW4 | 4 | DGX Spark primary | cheapest |
-| KW11 | Docs (`docs/messengers.md`, `docs/dev/messengers.md`) and the acceptance script | KW5, KW8 | 1.5 | none | cheapest |
+| KW11 | Docs (`docs/messengers.md`, `docs/dev/messengers.md`) and the acceptance script; the KakaoTalk page states SR-3's sentence on what the shared relay reads, in the same words | KW5, KW8, KW14 | 1.5 | none | cheapest |
 | KW12 | Security review: consent, pairing, the inbound path, media URLs, the egress lines | KW5, KW8 | 1 | none | strongest |
 | KW14 | The shared KakaoTalk relay (§16.5): the service, the node's outbound tunnel client, the opt-in step in setup, the per-node token | KW6 | 5 | relay box, DGX Spark primary | strongest |
-| KW15 | Hard security review of the shared relay: what it can see, tokens, abuse limits, the operator's access | KW14 | 1.5 | none | strongest |
+| KW15 | Hard security review of the shared relay: the plaintext in transit (SR-3, SR-8), tokens, abuse limits, the operator's access, isolation from the owner's other services on the box | KW14 | 1.5 | none | strongest |
 | KW13 | Live acceptance by the owner with the test accounts in Korea and China (§11.2; owner answer Q55 of 2026-12-07: after the owner is back on 12-17; the bridges are built against the stand-ins until then) | KW11, KW12 | owner time | the owner's phones | – |
 
-About 39.5 agent-days plus the owner's live run, WeCom and the shared relay included.
+About 35.5 agent-days, summed from the rows, plus the owner's live run, WeCom and the shared relay included.
 
 **Acceptance per row.**
 
@@ -511,9 +511,9 @@ About 39.5 agent-days plus the owner's live run, WeCom and the shared relay incl
 | KW8 | An image in and out through the stand-in, byte-identical; the URL expires after the window |
 | KW9 | Each requirement's test passes |
 | KW10 | The stand-in test passes, a group message that tags the bot is answered, and an approval from a member the owner has not named is refused |
-| KW11 | The acceptance script runs against both stand-ins end to end |
+| KW11 | The acceptance script runs against both stand-ins end to end; the KakaoTalk docs page carries SR-3's sentence word for word (a test compares it with the setup text) |
 | KW12 | Findings fixed or ruled out in writing |
-| KW14 | A KakaoTalk message reaches a node with no relay box through the shared relay in the Docker rehearsal; the relay's own log holds no message body; opting out closes the name |
+| KW14 | A KakaoTalk message reaches a node with no relay box through the shared relay in the Docker rehearsal; the relay's own log and disk hold no message body; setup shows SR-3's sentence and refuses without a typed `yes`; the units run under their own user on the relay box with no change to the box's other services; opting out closes the name |
 | KW15 | Findings fixed or ruled out in writing |
 | KW13 | The owner's run recorded; a run that cannot happen is a named release blocker (owner Q3), never silently waived |
 
@@ -523,11 +523,12 @@ Kakao POSTs every message to a public HTTPS address (§4). A user without a rela
 
 - **SR-1. Opt-in.** `ragon chat kakao setup` offers it only when no relay box is configured, and only after a typed `yes` to a sentence that says what the relay sees (SR-3). Off is the default; `ragon chat kakao relay off` ends it and frees the name.
 - **SR-2. The node dials out.** The node keeps one outbound TLS tunnel to the relay, authenticated by a per-node token issued at opt-in; no port opens at home. The relay forwards only to the tunnel whose name was called.
-- **SR-3. What passes through it, stated exactly.** DEFAULT, open point P1 (question Q123): TLS pass-through by SNI, as the user's relay box does (§4): the relay sees the name called, the time, the sizes and the address of Kakao's servers, never the message text, because TLS ends on the node with the node's own certificate for its name. If pass-through cannot be kept (a certificate the node cannot obtain for the project's domain), the relay terminates TLS and then sees the message text in transit; setup must then say so plainly, and the owner decides before it ships.
+- **SR-3. What passes through it, stated exactly** (owner answer Q123 of 2026-12-07). **The shared relay terminates TLS for the project's names and sees the message text in transit:** every KakaoTalk message to the node and every answer back passes through it in plain text inside the relay's process, with the name called, the time, the sizes and the address of Kakao's servers. It stores none of it (SR-4); it re-encrypts to the node over the node's outbound tunnel. This is the owner's choice, and the cost is stated plainly, not softened: whoever operates the relay, or anyone who takes over its host, can read those messages while they pass, and a change to the relay's code could keep them. SR-1's setup sentence, the docs page and `ragon chat kakao relay status` all say so in these words: "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it." A user with a relay box keeps the pass-through of §4, where the box sees ciphertext only.
 - **SR-4. Minimal storage.** The relay keeps the name-to-tunnel table and per-name counters (requests, bytes, refusals) for 30 days; no request bodies, no headers beyond the name. A test of the relay's storage after a rehearsal finds no body.
-- **SR-5. Abuse limits.** Requests only from Kakao's published address ranges where Kakao publishes them **[?]**, otherwise a rate limit per name (DEFAULT, open point P2, question Q124: 60 requests per minute per name), a size limit equal to KW-1's, and a name that stays silent 30 days is released.
+- **SR-5. Abuse limits.** Requests only from Kakao's published address ranges where Kakao publishes them **[?]**, otherwise a rate limit per name (coordinator default, owner may veto, question Q124: 60 requests per minute per name), a size limit equal to KW-1's, and a name that stays silent 30 days is released.
 - **SR-6. Names.** One random name per node under the project's domain; no user-chosen names in 0.9.11.
-- **SR-7. Hosting is an owner step:** the domain, the server and who operates it, its terms and its privacy notice. Until the owner names them, KW14 is built and rehearsed in Docker only.
+- **SR-7. Hosting: the owner's existing relay box** (owner's word, 2026-12-07). The relay runs there as its own units under its own system user and its own ports; the owner's own services on that box are never touched, read or restarted, and the deployment there is a step the owner sees and confirms first. The domain, its terms and its privacy notice stay owner steps. Until the deployment is confirmed, KW14 is built and rehearsed in Docker only.
+- **SR-8. Operator access.** The relay's process holds plaintext only in memory; its logs are SR-4's counters; a debug switch that would log bodies does not exist in the build, and a test greps the binary's configuration surface for one.
 - **Out of scope:** WeChat and WeCom through the relay (both connect outbound already, §6 and §7); any other bridge through it.
 
 ### 16.6 Open points (each with its default)
@@ -539,8 +540,8 @@ Kakao POSTs every message to a public HTTPS address (§4). A user without a rela
 | Q55 test accounts | ANSWERED: after the owner is back (12-17) |
 | Q56 translation check | ANSWERED: two models agreeing |
 | Q57 group chats | ANSWERED (replaced): groups on every messenger, answers when tagged, named members may start tasks and approve (KW-5) |
-| P1 (Q123) what the shared relay sees | TLS pass-through by SNI; the relay never sees message text (SR-3) |
-| P2 (Q124) the shared relay's rate limit | 60 requests per minute per name (SR-5) |
+| P1 (Q123) what the shared relay sees | ANSWERED: it ends TLS and sees the message text in transit; nothing stored; said plainly in setup and the docs (SR-3) |
+| P2 (Q124) the shared relay's rate limit | Coordinator default (owner may veto): 60 requests per minute per name (SR-5) |
 | Q58 file size | ANSWERED: The vendor's limit and at most 20 MB into the session |
 | Q59 the add-on page | Coordinator default (owner may veto): In the docs only |
 | Q60 message log | ANSWERED: a 30-day message log for the admin (KW-6) |
