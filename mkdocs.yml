@@ -90,6 +90,7 @@ nav:
           - Queue tasks: night-shift/queue-tasks.md
           - The morning report: night-shift/morning-report.md
           - Manage Night Shift: night-shift/manage.md
+      - Scheduled automations: automations.md
       - Extend Ragon:
           - Overview: extend/overview.md
           - Skills: extend/skills.md
