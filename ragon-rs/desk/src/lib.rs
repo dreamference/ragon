@@ -1,6 +1,7 @@
 //! Subcommand dispatch and file-safety stores for desk work (`specs/DREAMFERENCE_RAGON_DESK_WORK.md`).
 
 pub mod look;
+pub mod snapshot;
 pub mod undo;
 
 use std::ffi::OsString;
@@ -13,6 +14,7 @@ pub fn run(args: &[String], codex_home: Option<&Path>) -> i32 {
         Some("check") => run_check(&args[1..], codex_home),
         Some("undo") => run_undo(&args[1..], codex_home),
         Some("look-hook") if args.len() == 1 => look::run_hook(codex_home),
+        Some("snapshot") if args.len() == 1 => snapshot::run_hook(codex_home),
         _ => usage(),
     }
 }
@@ -82,7 +84,7 @@ fn run_undo(args: &[String], codex_home: Option<&Path>) -> i32 {
     )
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
@@ -132,6 +134,7 @@ mod tests {
         assert_eq!(run(&["check".into()], None), 2);
         assert_eq!(run(&["check".into(), "file.pdf".into()], None), 2);
         assert_eq!(run(&["check".into(), "file.pdf".into()], Some(Path::new(""))), 2);
+        assert_eq!(run(&["snapshot".into(), "--extra".into()], None), 2);
     }
 
     #[test]
