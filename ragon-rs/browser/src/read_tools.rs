@@ -1968,8 +1968,13 @@ impl BrowserSession {
         }
         self.ensure_runtime(codex_home)?;
         self.harden_runtime();
-        let created =
-            self.send_command("Target.createTarget", json!({"url": "about:blank"}), None)?;
+        // In the user's own browser every agent tab opens in a window of its own, so it never
+        // lands among the user's tabs (§5.2).
+        let mut create_params = json!({"url": "about:blank"});
+        if self.is_attached_runtime() {
+            create_params["newWindow"] = json!(true);
+        }
+        let created = self.send_command("Target.createTarget", create_params, None)?;
         let target_id = created["targetId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -2375,6 +2380,16 @@ impl BrowserSession {
             runtime.shutdown()?;
         }
         Ok(())
+    }
+}
+
+impl Drop for BrowserSession {
+    fn drop(&mut self) {
+        // The user's browser outlives the session: close only the agent's own targets, and
+        // never send `Browser.close`.
+        if self.is_attached_runtime() && !self.tabs.is_empty() {
+            let _ = self.close_all();
+        }
     }
 }
 
@@ -5807,6 +5822,156 @@ mod tests {
             json!({}),
         );
         assert_eq!(sym_res["isError"], true);
+    }
+
+    /// A loopback WebSocket "browser" in front of [`MockChromium`]: it answers `Browser.getVersion`
+    /// after a delay (the person's click) and passes every other command to the mock.
+    fn websocket_front(
+        mock_runtime: BrowserRuntime,
+        consent_delay: Duration,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use crate::websocket::test_server as server;
+        use std::io::{BufRead, Write};
+        use std::os::fd::AsRawFd;
+        let BrowserRuntime::Pipe { pipe, .. } = mock_runtime else {
+            panic!("expected a pipe runtime");
+        };
+        let (client_read, mut client_write) = pipe.into_pipes();
+        for fd in [client_read.as_raw_fd(), client_write.as_raw_fd()] {
+            // SAFETY: both descriptors are open pipe ends owned here.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+            }
+        }
+        let (listener, port) = server::listen();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_by_server = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            std::thread::sleep(consent_delay);
+            server::accept(&mut stream, &request);
+            let mut outbound = stream.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let mut reader = io::BufReader::new(client_read);
+                loop {
+                    let mut frame = Vec::new();
+                    if reader.read_until(0, &mut frame).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    frame.pop();
+                    server::write_frame(&mut outbound, true, 1, &frame);
+                }
+            });
+            while let Ok(text) = server::read_text(&mut stream) {
+                let message: Value = serde_json::from_slice(&text).unwrap();
+                let method = message["method"].as_str().unwrap().to_owned();
+                seen_by_server.lock().unwrap().push(method.clone());
+                if method == "Browser.getVersion" {
+                    let reply = json!({"id": message["id"],
+                        "result": {"product": "Chrome/158.0.8127.107"}});
+                    server::write_text(&mut stream, &reply.to_string());
+                    continue;
+                }
+                let mut frame = text;
+                frame.push(0);
+                if client_write.write_all(&frame).is_err() {
+                    return;
+                }
+            }
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn an_attach_over_websocket_opens_its_own_window_and_never_closes_the_users_browser() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        let (mock_runtime, recorded, closed_targets, browser_closed, _, _) =
+            MockChromium::spawn(sample_pages(), true);
+        let (port, seen) = websocket_front(mock_runtime, Duration::from_millis(200));
+
+        let profile = dir.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            profile.join("Local State"),
+            r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("DevToolsActivePort"),
+            format!("{port}\n/devtools/browser/mock-id\n"),
+        )
+        .unwrap();
+        let attached = crate::attach::attach(&crate::attach::AttachOptions {
+            candidates: vec![crate::attach::Candidate {
+                browser: "Test Browser".into(),
+                root: profile,
+            }],
+            consent_timeout: Duration::from_secs(10),
+            interactive: true,
+        })
+        .unwrap();
+
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(attached.runtime),
+            gate,
+        ));
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+        let url = "http://127.0.0.1:8080/shop";
+        let opened = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_open",
+            json!({"url": url}),
+        );
+        assert_eq!(opened["isError"], false, "{opened}");
+        let snapshot = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        assert_eq!(snapshot["isError"], false, "{snapshot}");
+        assert!(!snapshot.to_string().contains("SECRET_USER_MAIL_MARKER"));
+
+        let created = recorded_methods(&recorded, "Target.createTarget");
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0]["newWindow"], true, "{created:?}");
+        let attaches = recorded_methods(&recorded, "Target.attachToTarget");
+        assert_eq!(attaches.len(), 1);
+        assert_eq!(attaches[0]["flatten"], true);
+        assert!(recorded_methods(&recorded, "Target.getTargets").is_empty());
+        assert!(recorded_methods(&recorded, "Browser.setDownloadBehavior").is_empty());
+        assert!(recorded_methods(&recorded, "Browser.setPermission").is_empty());
+        assert_eq!(seen.lock().unwrap().first().map(String::as_str), Some("Browser.getVersion"));
+
+        drop(dispatcher);
+        let started = Instant::now();
+        while closed_targets.lock().unwrap().is_empty() && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(closed_targets.lock().unwrap().len(), 1, "only the agent's own tab is closed");
+        assert!(!closed_targets.lock().unwrap().contains(&"foreign-user-tab".to_owned()));
+        assert!(!browser_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!seen.lock().unwrap().iter().any(|m| m == "Browser.close"));
     }
 
     fn recorded_methods(

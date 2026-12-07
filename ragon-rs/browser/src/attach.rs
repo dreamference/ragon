@@ -1,0 +1,776 @@
+//! Finding the user's own browser and attaching to it with the browser's consent (`BU12`,
+//! specs/DREAMFERENCE_RAGON_BROWSER_USE.md section 5.2).
+//!
+//! The user switches on "Allow remote debugging for this browser instance" once; the browser
+//! then writes `DevToolsActivePort` into its user-data directory and asks, for every
+//! connection, "Allow remote debugging?". Ragon reads the endpoint file with `O_NOFOLLOW`,
+//! connects to `127.0.0.1` only, and treats the pending dialog as a deadline: a click on Allow
+//! answers `Browser.getVersion`, a click on Cancel closes the socket. Ragon never starts the
+//! user's browser with debugging switches, never calls `/json/version` (it answers nothing,
+//! BU1) and never asks for `Target.getTargets`: it works only in a window it creates itself.
+
+use crate::devtools::DevToolsPipe;
+use crate::read_tools::BrowserRuntime;
+use crate::websocket::WebSocket;
+use rustix::fs::{Mode, OFlags, fstat, openat};
+use rustix::io::Errno;
+use serde_json::{Value, json};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The longest wait for the person to answer the browser's dialog.
+pub const DEFAULT_CONSENT_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_LOCAL_STATE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_ENDPOINT_BYTES: u64 = 4096;
+const PATH_PREFIX: &str = "/devtools/browser/";
+
+/// Where a Chromium-family browser keeps its user-data directory, in priority order, below the
+/// user's home. Linux first, then macOS; a directory that does not exist is skipped.
+#[cfg(target_os = "linux")]
+const PROFILE_ROOTS: &[(&str, &str)] = &[
+    ("Google Chrome", ".config/google-chrome"),
+    ("Brave", ".config/BraveSoftware/Brave-Browser"),
+    ("Chromium", ".config/chromium"),
+    ("Chromium (snap)", "snap/chromium/common/chromium"),
+];
+#[cfg(target_os = "macos")]
+const PROFILE_ROOTS: &[(&str, &str)] = &[
+    (
+        "Google Chrome",
+        "Library/Application Support/Google/Chrome",
+    ),
+    (
+        "Brave",
+        "Library/Application Support/BraveSoftware/Brave-Browser",
+    ),
+    ("Chromium", "Library/Application Support/Chromium"),
+];
+
+/// A user-data directory to look in.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Candidate {
+    pub browser: String,
+    pub root: PathBuf,
+}
+
+/// The default candidates below `home`, in priority order.
+pub fn default_candidates(home: &Path) -> Vec<Candidate> {
+    PROFILE_ROOTS
+        .iter()
+        .map(|(browser, relative)| Candidate {
+            browser: (*browser).to_owned(),
+            root: home.join(relative),
+        })
+        .collect()
+}
+
+/// The loopback DevTools endpoint a browser published.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Endpoint {
+    pub port: u16,
+    /// Always `/devtools/browser/<id>`.
+    pub path: String,
+}
+
+impl Endpoint {
+    /// `ws://127.0.0.1:<port><path>`: the host is never anything else.
+    pub fn url(&self) -> String {
+        format!("ws://127.0.0.1:{}{}", self.port, self.path)
+    }
+}
+
+/// Why a browser cannot be attached to, for `ragon browser status` and the first-run message.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AttachReason {
+    /// No user-data directory.
+    NoProfile,
+    /// The directory or a file in it is not safe to trust (a symlink, another user's, writable
+    /// by everyone, not a regular file, too large).
+    Unsafe(String),
+    /// `Local State` is absent or unreadable JSON.
+    LocalStateUnreadable,
+    /// `devtools.remote_debugging.user-enabled` is not `true`: the user has not ticked the box.
+    NotEnabled,
+    /// Enabled, but no endpoint file: the browser is not running.
+    NotRunning,
+    /// The endpoint file is not a port and a `/devtools/browser/` path.
+    BadEndpoint(String),
+}
+
+impl fmt::Display for AttachReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoProfile => f.write_str("no user-data directory"),
+            Self::Unsafe(why) => write!(f, "not trusted: {why}"),
+            Self::LocalStateUnreadable => f.write_str("`Local State` is missing or unreadable"),
+            Self::NotEnabled => f.write_str(
+                "remote debugging is not switched on (chrome://inspect/#remote-debugging)",
+            ),
+            Self::NotRunning => f.write_str("the browser is not running"),
+            Self::BadEndpoint(why) => write!(f, "the endpoint file is invalid: {why}"),
+        }
+    }
+}
+
+/// One candidate's result.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttachCheck {
+    pub browser: String,
+    pub root: PathBuf,
+    pub status: Result<Endpoint, AttachReason>,
+}
+
+/// Checks every candidate, in order, without connecting to anything.
+pub fn check_all(candidates: &[Candidate]) -> Vec<AttachCheck> {
+    candidates
+        .iter()
+        .map(|candidate| AttachCheck {
+            browser: candidate.browser.clone(),
+            root: candidate.root.clone(),
+            status: check_root(&candidate.root),
+        })
+        .collect()
+}
+
+/// Checks one user-data directory.
+pub fn check_root(root: &Path) -> Result<Endpoint, AttachReason> {
+    let directory = open_directory(root)?;
+    let local_state = read_file(&directory, "Local State", MAX_LOCAL_STATE_BYTES)?
+        .ok_or(AttachReason::LocalStateUnreadable)?;
+    let enabled = serde_json::from_slice::<Value>(&local_state)
+        .map_err(|_| AttachReason::LocalStateUnreadable)?
+        .pointer("/devtools/remote_debugging/user-enabled")
+        .and_then(Value::as_bool)
+        == Some(true);
+    if !enabled {
+        return Err(AttachReason::NotEnabled);
+    }
+    let endpoint = read_file(&directory, "DevToolsActivePort", MAX_ENDPOINT_BYTES)?
+        .ok_or(AttachReason::NotRunning)?;
+    parse_endpoint(&endpoint)
+}
+
+fn unsafe_file(why: &str) -> AttachReason {
+    AttachReason::Unsafe(why.to_owned())
+}
+
+fn open_directory(root: &Path) -> Result<File, AttachReason> {
+    let flags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    let fd = match rustix::fs::open(root, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Err(AttachReason::NoProfile),
+        Err(_) => return Err(unsafe_file("the user-data directory cannot be opened safely")),
+    };
+    let stat = fstat(&fd).map_err(|_| unsafe_file("the user-data directory cannot be examined"))?;
+    // SAFETY: geteuid has no preconditions.
+    if stat.st_uid != unsafe { libc::geteuid() } {
+        return Err(unsafe_file("the user-data directory is owned by another user"));
+    }
+    if u32::from(stat.st_mode) & 0o002 != 0 {
+        return Err(unsafe_file("the user-data directory is writable by everyone"));
+    }
+    Ok(File::from(fd))
+}
+
+/// Reads `name` in `directory` with `O_NOFOLLOW`: `Ok(None)` when absent.
+fn read_file(directory: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>, AttachReason> {
+    let flags = OFlags::RDONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC)
+        .union(OFlags::NONBLOCK);
+    let fd = match openat(directory, name, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(unsafe_file(&format!("`{name}` is a link or cannot be opened"))),
+    };
+    let stat = fstat(&fd).map_err(|_| unsafe_file(&format!("`{name}` cannot be examined")))?;
+    let mode = u32::from(stat.st_mode);
+    if mode & 0o170_000 != 0o100_000 {
+        return Err(unsafe_file(&format!("`{name}` is not a regular file")));
+    }
+    // SAFETY: geteuid has no preconditions.
+    if stat.st_uid != unsafe { libc::geteuid() } {
+        return Err(unsafe_file(&format!("`{name}` is owned by another user")));
+    }
+    if mode & 0o002 != 0 {
+        return Err(unsafe_file(&format!("`{name}` is writable by everyone")));
+    }
+    if u64::try_from(stat.st_size).map_or(true, |size| size > limit) {
+        return Err(unsafe_file(&format!("`{name}` is too large")));
+    }
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unsafe_file(&format!("`{name}` cannot be read")))?;
+    if bytes.len() as u64 > limit {
+        return Err(unsafe_file(&format!("`{name}` is too large")));
+    }
+    Ok(Some(bytes))
+}
+
+fn bad(why: &str) -> AttachReason {
+    AttachReason::BadEndpoint(why.to_owned())
+}
+
+/// Parses `DevToolsActivePort`: a port, then a `/devtools/browser/<id>` path.
+pub fn parse_endpoint(bytes: &[u8]) -> Result<Endpoint, AttachReason> {
+    let text = std::str::from_utf8(bytes).map_err(|_| bad("not text"))?;
+    let mut lines = text.split('\n');
+    let port_line = lines.next().unwrap_or_default();
+    let path_line = lines.next().ok_or_else(|| bad("no path line"))?;
+    if lines.any(|line| !line.trim_end_matches('\r').is_empty()) {
+        return Err(bad("unexpected extra lines"));
+    }
+    let port_line = port_line.trim_end_matches('\r');
+    if port_line.is_empty() || !port_line.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad("the port is not a number"));
+    }
+    let port: u16 = port_line.parse().map_err(|_| bad("the port is out of range"))?;
+    if port < 1024 {
+        return Err(bad("the port is out of range"));
+    }
+    let path = path_line.trim_end_matches('\r');
+    let id = path
+        .strip_prefix(PATH_PREFIX)
+        .ok_or_else(|| bad("the path is not /devtools/browser/<id>"))?;
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(bad("the path has characters outside a browser id"));
+    }
+    Ok(Endpoint {
+        port,
+        path: path.to_owned(),
+    })
+}
+
+/// Why an attach did not happen.
+#[derive(Debug)]
+pub enum AttachError {
+    /// Nobody is at the screen to answer the browser's dialog (unattended, no display, SSH).
+    NotInteractive,
+    /// No candidate can be attached to; one check per candidate says why.
+    NoBrowser(Vec<AttachCheck>),
+    /// The endpoint file named a port nothing listens on.
+    Unreachable(io::Error),
+    /// The person clicked Cancel (the socket closed before an answer).
+    ConsentDenied,
+    /// The dialog stayed unanswered until the deadline.
+    ConsentTimedOut,
+    /// The browser answered something that is not DevTools.
+    Protocol(String),
+}
+
+impl fmt::Display for AttachError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotInteractive => {
+                f.write_str("attaching to the user's browser needs a person at the screen")
+            }
+            Self::NoBrowser(checks) => {
+                f.write_str("no browser can be attached to")?;
+                for check in checks {
+                    if let Err(reason) = &check.status {
+                        write!(f, "; {}: {reason}", check.browser)?;
+                    }
+                }
+                Ok(())
+            }
+            Self::Unreachable(error) => write!(f, "the browser does not answer: {error}"),
+            Self::ConsentDenied => f.write_str("the browser's remote-debugging prompt was declined"),
+            Self::ConsentTimedOut => {
+                f.write_str("the browser's remote-debugging prompt was not answered in time")
+            }
+            Self::Protocol(why) => write!(f, "the browser did not speak DevTools: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for AttachError {}
+
+/// What the attach needs to know.
+#[derive(Clone, Debug)]
+pub struct AttachOptions {
+    pub candidates: Vec<Candidate>,
+    pub consent_timeout: Duration,
+    /// Whether a person can answer the browser's dialog. `false` refuses before anything is
+    /// read or opened.
+    pub interactive: bool,
+}
+
+impl AttachOptions {
+    /// The default candidates below `home` and the live session's interactivity.
+    pub fn for_home(home: &Path) -> Self {
+        Self {
+            candidates: default_candidates(home),
+            consent_timeout: DEFAULT_CONSENT_TIMEOUT,
+            interactive: session_is_interactive(|name| std::env::var_os(name)),
+        }
+    }
+}
+
+/// Whether a person is at this session: a live managed turn (the launcher sets the channel only
+/// when the browser server serves an interactive session) and a screen to show the dialog on.
+pub fn session_is_interactive(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+    if !set(crate::turn::CHANNEL_ENV) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        !(set("SSH_CONNECTION") || set("SSH_TTY"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        set("DISPLAY") || set("WAYLAND_DISPLAY")
+    }
+}
+
+/// A connected, consented attach.
+pub struct AttachedBrowser {
+    pub browser: String,
+    /// `Browser.getVersion`'s `product`, such as `Chrome/158.0.8127.107`.
+    pub product: String,
+    /// An attached runtime: `is_attached()` holds, `Browser.close` is never sent, and the first
+    /// tab it opens is a new window (`BrowserSession::create_agent_tab`).
+    pub runtime: BrowserRuntime,
+}
+
+impl fmt::Debug for AttachedBrowser {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttachedBrowser")
+            .field("browser", &self.browser)
+            .field("product", &self.product)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Finds the first attachable browser and connects, waiting for the person's consent.
+pub fn attach(options: &AttachOptions) -> Result<AttachedBrowser, AttachError> {
+    if !options.interactive {
+        return Err(AttachError::NotInteractive);
+    }
+    let checks = check_all(&options.candidates);
+    let mut last_unreachable = None;
+    let mut any_ready = false;
+    for check in &checks {
+        let Ok(endpoint) = &check.status else {
+            continue;
+        };
+        any_ready = true;
+        match connect(endpoint, options.consent_timeout) {
+            Ok((pipe, product)) => {
+                return Ok(AttachedBrowser {
+                    browser: check.browser.clone(),
+                    product,
+                    runtime: BrowserRuntime::Pipe {
+                        pipe,
+                        attached: true,
+                    },
+                });
+            }
+            // A stale endpoint file: the browser exited. Try the next browser.
+            Err(AttachError::Unreachable(error)) => last_unreachable = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    match last_unreachable {
+        Some(error) if any_ready => Err(AttachError::Unreachable(error)),
+        _ => Err(AttachError::NoBrowser(checks)),
+    }
+}
+
+/// Connects to one endpoint and asks `Browser.getVersion` under the consent deadline.
+fn connect(endpoint: &Endpoint, consent: Duration) -> Result<(DevToolsPipe, String), AttachError> {
+    let deadline = Instant::now() + consent;
+    let socket = WebSocket::connect(endpoint.port, &endpoint.path, deadline)
+        .map_err(|error| classify(error, true))?;
+    let mut pipe = DevToolsPipe::from_socket(socket);
+    let id = pipe
+        .send("Browser.getVersion", json!({}), None, deadline)
+        .map_err(|error| classify(error, false))?;
+    loop {
+        let message = pipe
+            .receive(deadline)
+            .map_err(|error| classify(error, false))?;
+        if message["id"].as_u64() != Some(id) {
+            continue;
+        }
+        if message.get("error").is_some() {
+            return Err(AttachError::Protocol("Browser.getVersion failed".into()));
+        }
+        let product = message["result"]["product"]
+            .as_str()
+            .filter(|product| !product.is_empty() && product.len() < 256)
+            .ok_or_else(|| AttachError::Protocol("Browser.getVersion has no product".into()))?;
+        return Ok((pipe, product.to_owned()));
+    }
+}
+
+fn classify(error: io::Error, connecting: bool) -> AttachError {
+    use io::ErrorKind::{
+        BrokenPipe, ConnectionAborted, ConnectionRefused, ConnectionReset, InvalidData,
+        TimedOut, UnexpectedEof, WouldBlock,
+    };
+    match error.kind() {
+        TimedOut | WouldBlock => AttachError::ConsentTimedOut,
+        ConnectionRefused if connecting => AttachError::Unreachable(error),
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => {
+            AttachError::ConsentDenied
+        }
+        InvalidData => AttachError::Protocol(error.to_string()),
+        _ if connecting => AttachError::Unreachable(error),
+        _ => AttachError::Protocol(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::websocket::test_server as server;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::thread;
+
+    fn profile(enabled: Option<bool>, endpoint: Option<&str>) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        if let Some(enabled) = enabled {
+            let state = json!({"devtools": {"remote_debugging": {"user-enabled": enabled}}});
+            std::fs::write(dir.path().join("Local State"), state.to_string()).unwrap();
+        }
+        if let Some(endpoint) = endpoint {
+            std::fs::write(dir.path().join("DevToolsActivePort"), endpoint).unwrap();
+        }
+        dir
+    }
+
+    fn options(root: &Path, consent: Duration) -> AttachOptions {
+        AttachOptions {
+            candidates: vec![Candidate {
+                browser: "Test Browser".into(),
+                root: root.to_owned(),
+            }],
+            consent_timeout: consent,
+            interactive: true,
+        }
+    }
+
+    #[test]
+    fn the_default_roots_follow_the_documented_order() {
+        let roots = default_candidates(Path::new("/home/u"));
+        let names: Vec<_> = roots.iter().map(|c| c.browser.as_str()).collect();
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(names, ["Google Chrome", "Brave", "Chromium", "Chromium (snap)"]);
+            assert_eq!(roots[0].root, Path::new("/home/u/.config/google-chrome"));
+            assert_eq!(
+                roots[3].root,
+                Path::new("/home/u/snap/chromium/common/chromium")
+            );
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(names, ["Google Chrome", "Brave", "Chromium"]);
+    }
+
+    #[test]
+    fn a_running_enabled_browser_yields_a_loopback_endpoint() {
+        let dir = profile(Some(true), Some("9222\n/devtools/browser/80348a7e-c597-434c\n"));
+        let endpoint = check_root(dir.path()).unwrap();
+        assert_eq!(endpoint.port, 9222);
+        assert_eq!(
+            endpoint.url(),
+            "ws://127.0.0.1:9222/devtools/browser/80348a7e-c597-434c"
+        );
+    }
+
+    #[test]
+    fn each_way_of_not_being_attachable_has_its_own_reason() {
+        let port = "9222\n/devtools/browser/abc\n";
+        assert_eq!(
+            check_root(profile(Some(false), Some(port)).path()),
+            Err(AttachReason::NotEnabled)
+        );
+        assert_eq!(
+            check_root(profile(None, Some(port)).path()),
+            Err(AttachReason::LocalStateUnreadable)
+        );
+        let dir = profile(Some(true), None);
+        assert_eq!(check_root(dir.path()), Err(AttachReason::NotRunning));
+        std::fs::write(dir.path().join("Local State"), r#"{"devtools":{}}"#).unwrap();
+        assert_eq!(check_root(dir.path()), Err(AttachReason::NotEnabled));
+        std::fs::write(dir.path().join("Local State"), "not json").unwrap();
+        assert_eq!(check_root(dir.path()), Err(AttachReason::LocalStateUnreadable));
+        assert_eq!(
+            check_root(&dir.path().join("absent")),
+            Err(AttachReason::NoProfile)
+        );
+    }
+
+    #[test]
+    fn symlinks_and_unsafe_files_are_refused() {
+        let port = "9222\n/devtools/browser/abc\n";
+        // A symlinked endpoint file.
+        let dir = profile(Some(true), None);
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("port"), port).unwrap();
+        symlink(elsewhere.path().join("port"), dir.path().join("DevToolsActivePort")).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        // A symlinked `Local State`.
+        let dir = profile(None, Some(port));
+        std::fs::write(
+            elsewhere.path().join("state"),
+            r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#,
+        )
+        .unwrap();
+        symlink(elsewhere.path().join("state"), dir.path().join("Local State")).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        // A symlinked user-data directory.
+        let real = profile(Some(true), Some(port));
+        let link = elsewhere.path().join("link");
+        symlink(real.path(), &link).unwrap();
+        assert!(matches!(check_root(&link), Err(AttachReason::Unsafe(_))));
+        // A world-writable file, a world-writable directory, a directory in place of a file.
+        let dir = profile(Some(true), Some(port));
+        let file = dir.path().join("DevToolsActivePort");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        // An oversized endpoint file.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, "9".repeat(5000)).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+    }
+
+    #[test]
+    fn malformed_endpoints_are_refused() {
+        for text in [
+            "",
+            "9222\n",
+            "9222",
+            "80\n/devtools/browser/abc\n",
+            "1023\n/devtools/browser/abc\n",
+            "65536\n/devtools/browser/abc\n",
+            "-9222\n/devtools/browser/abc\n",
+            "92 22\n/devtools/browser/abc\n",
+            "9222\n/json/version\n",
+            "9222\n/devtools/browser/\n",
+            "9222\n/devtools/browser/../x\n",
+            "9222\n/devtools/browser/a/b\n",
+            "9222\n/devtools/browser/a b\n",
+            "9222\n/devtools/browser/a?x=1\n",
+            "9222\n/devtools/browser/a#f\n",
+            "9222\n/devtools/browser/a@evil.example\n",
+            "9222\n@evil.example/devtools/browser/a\n",
+            "9222\n//evil.example/devtools/browser/a\n",
+            "9222\nws://evil.example/devtools/browser/a\n",
+            "9222\n/devtools/browser/a\nextra\n",
+            "9222\n/devtools/browser/a%2e\n",
+        ] {
+            assert!(
+                matches!(parse_endpoint(text.as_bytes()), Err(AttachReason::BadEndpoint(_))),
+                "{text:?}"
+            );
+        }
+        assert!(parse_endpoint(b"1024\r\n/devtools/browser/A_b-1\r\n").is_ok());
+        assert!(parse_endpoint(b"65535\n/devtools/browser/abc").is_ok());
+        assert!(parse_endpoint(&[0xff, 0xfe]).is_err());
+    }
+
+    #[test]
+    fn a_session_with_nobody_at_the_screen_never_looks_at_the_profile() {
+        let dir = profile(Some(true), Some("9222\n/devtools/browser/abc\n"));
+        let mut unattended = options(dir.path(), Duration::from_secs(1));
+        unattended.interactive = false;
+        assert!(matches!(attach(&unattended), Err(AttachError::NotInteractive)));
+        let env = |present: &'static [&'static str]| {
+            move |name: &str| present.contains(&name).then(|| "x".into())
+        };
+        assert!(!session_is_interactive(env(&[])));
+        assert!(!session_is_interactive(env(&["DISPLAY"])));
+        assert!(!session_is_interactive(env(&[crate::turn::CHANNEL_ENV])) || cfg!(target_os = "macos"));
+        #[cfg(target_os = "linux")]
+        assert!(session_is_interactive(env(&[crate::turn::CHANNEL_ENV, "WAYLAND_DISPLAY"])));
+    }
+
+    fn browser_dir(port: u16) -> tempfile::TempDir {
+        profile(
+            Some(true),
+            Some(&format!("{port}\n/devtools/browser/mock-id\n")),
+        )
+    }
+
+    /// A browser that waits `consent_delay`, then allows or cancels.
+    fn mock_browser(
+        consent_delay: Duration,
+        allow: bool,
+    ) -> (u16, thread::JoinHandle<Vec<String>>) {
+        let (listener, port) = server::listen();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            assert!(request.starts_with("GET /devtools/browser/mock-id HTTP/1.1"));
+            assert!(request.contains(&format!("Host: 127.0.0.1:{port}\r\n")));
+            thread::sleep(consent_delay);
+            if !allow {
+                return Vec::new(); // the stream drops: close 1006
+            }
+            server::accept(&mut stream, &request);
+            let mut methods = Vec::new();
+            while let Ok(text) = server::read_text(&mut stream) {
+                let message: Value = serde_json::from_slice(&text).unwrap();
+                methods.push(message["method"].as_str().unwrap().to_owned());
+                let reply = json!({"id": message["id"], "result": {
+                    "protocolVersion": "1.3", "product": "Chrome/158.0.8127.107"}});
+                server::write_text(&mut stream, &reply.to_string());
+            }
+            methods
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn allow_after_a_delayed_click_attaches_and_sends_only_get_version() {
+        let (port, handle) = mock_browser(Duration::from_millis(300), true);
+        let dir = browser_dir(port);
+        let attached = attach(&options(dir.path(), Duration::from_secs(10))).unwrap();
+        assert_eq!(attached.browser, "Test Browser");
+        assert_eq!(attached.product, "Chrome/158.0.8127.107");
+        assert!(matches!(
+            attached.runtime,
+            BrowserRuntime::Pipe { attached: true, .. }
+        ));
+        drop(attached);
+        assert_eq!(handle.join().unwrap(), ["Browser.getVersion"]);
+    }
+
+    #[test]
+    fn cancel_is_consent_denied() {
+        let (port, handle) = mock_browser(Duration::from_millis(100), false);
+        let dir = browser_dir(port);
+        let result = attach(&options(dir.path(), Duration::from_secs(10)));
+        assert!(matches!(result, Err(AttachError::ConsentDenied)), "{result:?}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_close_frame_after_the_handshake_is_consent_denied_too() {
+        let (listener, port) = server::listen();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            server::accept(&mut stream, &request);
+            server::read_text(&mut stream).unwrap();
+            server::write_frame(&mut stream, true, 0x8, &1006u16.to_be_bytes());
+        });
+        let dir = browser_dir(port);
+        let result = attach(&options(dir.path(), Duration::from_secs(10)));
+        assert!(matches!(result, Err(AttachError::ConsentDenied)), "{result:?}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_stalled_dialog_times_out_and_closes_the_socket() {
+        let (listener, port) = server::listen();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            server::read_request(&mut stream);
+            // The dialog is up: nothing is sent. The client must hang up on its own.
+            let mut byte = [0u8; 1];
+            std::io::Read::read(&mut stream, &mut byte).unwrap()
+        });
+        let dir = browser_dir(port);
+        let started = Instant::now();
+        let result = attach(&options(dir.path(), Duration::from_millis(400)));
+        assert!(matches!(result, Err(AttachError::ConsentTimedOut)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(handle.join().unwrap(), 0, "the client closed the socket");
+    }
+
+    #[test]
+    fn a_stalled_answer_after_the_handshake_times_out_too() {
+        let (listener, port) = server::listen();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            server::accept(&mut stream, &request);
+            let _ = server::read_text(&mut stream);
+            // Hold the socket until the client gives up.
+            let _ = server::read_frame(&mut stream);
+        });
+        let dir = browser_dir(port);
+        let result = attach(&options(dir.path(), Duration::from_millis(400)));
+        assert!(matches!(result, Err(AttachError::ConsentTimedOut)), "{result:?}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_stale_endpoint_falls_through_to_the_next_browser() {
+        let stale = {
+            let (listener, port) = server::listen();
+            drop(listener);
+            port
+        };
+        let (port, handle) = mock_browser(Duration::ZERO, true);
+        let (first, second) = (browser_dir(stale), browser_dir(port));
+        let mut both = options(first.path(), Duration::from_secs(10));
+        both.candidates.push(Candidate {
+            browser: "Second".into(),
+            root: second.path().to_owned(),
+        });
+        assert_eq!(attach(&both).unwrap().browser, "Second");
+        handle.join().unwrap();
+        let only_stale = options(first.path(), Duration::from_secs(10));
+        assert!(matches!(attach(&only_stale), Err(AttachError::Unreachable(_))));
+    }
+
+    #[test]
+    fn no_candidate_lists_a_reason_for_each() {
+        let off = profile(Some(false), None);
+        let missing = off.path().join("absent");
+        let mut none = options(off.path(), Duration::from_secs(1));
+        none.candidates.push(Candidate {
+            browser: "Gone".into(),
+            root: missing,
+        });
+        let error = attach(&none).err().unwrap();
+        let text = error.to_string();
+        assert!(text.contains("remote debugging is not switched on"), "{text}");
+        assert!(text.contains("Gone: no user-data directory"), "{text}");
+        assert!(matches!(error, AttachError::NoBrowser(checks) if checks.len() == 2));
+    }
+
+    #[test]
+    fn a_non_devtools_listener_is_a_protocol_error_and_a_wrong_accept_is_refused() {
+        let (listener, port) = server::listen();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            server::read_request(&mut stream);
+            std::io::Write::write_all(
+                &mut stream,
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                  Connection: Upgrade\r\nSec-WebSocket-Accept: wrong\r\n\r\n",
+            )
+            .unwrap();
+        });
+        let dir = browser_dir(port);
+        let result = attach(&options(dir.path(), Duration::from_secs(10)));
+        assert!(matches!(result, Err(AttachError::Protocol(_))), "{result:?}");
+        handle.join().unwrap();
+    }
+}
