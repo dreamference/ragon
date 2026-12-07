@@ -32,7 +32,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao relay on | kakao relay off | kakao relay status | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -212,6 +212,7 @@ fn has_extra_words(args: &[String]) -> bool {
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
         (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
         (Some("telegram" | "discord"), Some("remove")) => 3,
+        (Some("kakao"), Some("relay")) => 3,
         _ => return false,
     };
     args.len() > takes
@@ -225,7 +226,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
         (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
-    )
+    ) || matches!(args, [a, b, c] if a == "kakao" && b == "relay" && c == "on")
 }
 
 /// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
@@ -316,9 +317,62 @@ pub async fn run_cli_with_browse(
                 2
             }
         },
+        Some("kakao") => match (args.get(1).map(String::as_str), args.get(2).map(String::as_str)) {
+            (Some("relay"), Some("on")) => kakao_relay_on(&dir, &environment).await,
+            (Some("relay"), Some("off")) => kakao_relay_off(&dir).await,
+            (Some("relay"), Some("status")) => {
+                println!("{}", crate::relay_client::status(&dir));
+                0
+            }
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             2
+        }
+    }
+}
+
+/// `ragon chat kakao relay on` (KW14, SR-1): offered only without a relay box, after SR-3's sentence
+/// and a typed `yes`.
+async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("`ragon chat kakao relay on` asks for your consent at a terminal; run it in one.");
+        return 1;
+    }
+    let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+    let endpoint = crate::relay_client::Endpoint::from_config(&text);
+    let relay_box = crate::hooks::HooksConfig::load(&environment.home).is_some();
+    let say = |line: &str| println!("{line}\n");
+    let ask = |prompt: &str| read_line(prompt, false);
+    match crate::relay_client::setup(dir, endpoint.as_ref(), relay_box, &None, &say, &ask).await {
+        Ok(url) => {
+            println!("The shared relay is on. Paste this skill URL into the chatbot admin center (keep it private):\n{url}\nThen `ragon chat kakao pair` and `ragon chat start`.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+async fn kakao_relay_off(dir: &Path) -> i32 {
+    match crate::relay_client::off(dir, &None).await {
+        None => {
+            println!("The shared relay is already off.");
+            0
+        }
+        Some(true) => {
+            println!("The shared relay is off and its name is freed.");
+            0
+        }
+        Some(false) => {
+            println!("The shared relay is off on this node. The relay could not be reached, so it frees the name itself after 30 days without a request.");
+            0
         }
     }
 }
@@ -419,9 +473,11 @@ async fn serve(environment: &Environment) -> i32 {
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
     let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
     let mut hooks_handler = crate::hooks::refuse_all();
+    let relay_config = if hooks_config.is_none() { crate::relay_client::ClientConfig::load(&dir) } else { None };
+    let mut _relay_tunnel = None;
     if let Some(config) = kakao_config {
-        if hooks_config.is_none() {
-            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
+        if hooks_config.is_none() && relay_config.is_none() {
+            eprintln!("ragon chat: KakaoTalk is set up but no way in is: run `ragon-admin remote hooks on` (own relay box) or `ragon chat kakao relay on`; no Kakao request can arrive.");
         } else {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
             let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
@@ -430,7 +486,12 @@ async fn serve(environment: &Environment) -> i32 {
             tokio::spawn(adapter.run(out_rx));
             hub.add_adapter(crate::kakao::ADAPTER, out_tx);
             adapters += 1;
-            eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+            if let Some(relay) = relay_config {
+                eprintln!("ragon chat: KakaoTalk: answering through the shared relay (outbound tunnel)");
+                _relay_tunnel = Some(crate::relay_client::run(relay, hooks_handler.clone(), None));
+            } else {
+                eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+            }
         }
     }
     if adapters == 0 {
