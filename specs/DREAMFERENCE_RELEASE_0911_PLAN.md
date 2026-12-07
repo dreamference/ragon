@@ -189,6 +189,7 @@ Every "yes" or "new" cell is one test row in the gate run of §3.8, on that plat
 
 - Eight hours per node platform under the agent-long load, zero failures (owner answer Q90 of 2026-12-07).
 - A remote-session soak: eight clients on one node for four hours (owner answer Q92 of 2026-12-07).
+- Every engine platform's soak also runs the leak gate (`bench/leak/soak_sample.py` every minute, `soak_gate.py` at the end, engine `docs/memory-tracking.md`). After the first hour no leak counter on `/metrics` grows. Resident and device memory grow by at most max(2 MiB/h, 0.25 % of the mean per hour), four times the worst slope of the 0.9.10 soaks. The soak's load drains for 2 minutes at least every 30 minutes so the counters are read at idle points. Before the soak, each platform's box runs the leak test once (`bench/leak/workload.py`, about 30 minutes), and it must pass. The soak report carries the gate's table.
 
 ### 3.5 Feature quality sets
 
@@ -212,7 +213,7 @@ Automated before the release by screen tests and test bots; the owner checks aft
 | RG-1 | Every feature's own gate on every platform in its table (§3.1) | each report green |
 | RG-2 | Quality nights (§3.2) | no loss by the rule on any engine platform |
 | RG-3 | Speed (§3.3) | the Mac at 0.95x or better; no regression elsewhere |
-| RG-4 | Soaks (§3.4) | zero failures |
+| RG-4 | Soaks (§3.4) | zero failures; the leak test and the leak gate pass on every engine platform |
 | RG-5 | Feature quality sets (§3.5) | desk at 70 % or more; browser at its bar |
 | RG-6 | Egress audit, every new path (§3.6) | exit 0 |
 | RG-7 | The full test suite on the release branch, and Codex's own tests on the patched tree | green |
