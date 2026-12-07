@@ -109,7 +109,17 @@ pub fn is_installed(desk_root: &Path) -> bool {
 pub fn write_memory_cap(desk_root: &Path, cap: &str) -> Result<(), String> {
     let temp = desk_root.join(".memory-cap.tmp");
     let write = || -> std::io::Result<()> {
-        let mut file = fs::File::create(&temp)?;
+        // A stale or planted temp file (or link) is removed, then the new one is created
+        // exclusively and without following a link, so the write never lands elsewhere.
+        let _ = fs::remove_file(&temp);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o644).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(&temp)?;
         file.write_all(format!("{cap}\n").as_bytes())?;
         file.sync_all()?;
         fs::rename(&temp, desk_root.join("memory-cap"))
@@ -189,7 +199,7 @@ fn download_release(env: &Env, into: &Path) -> Result<PathBuf, String> {
     let expected = fetch::parse_sums(&String::from_utf8_lossy(&sums))
         .remove(&archive_name)
         .ok_or_else(|| format!("{sums_name} lists no {archive_name}; this release has no desk bundle"))?;
-    fs::create_dir_all(into).map_err(|error| error.to_string())?;
+    bundle::create_private_dir_all(into).map_err(|error| error.to_string())?;
     let path = into.join(&archive_name);
     let mut file = fs::File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let url = format!("{}/{archive_name}", env.release_base);
@@ -230,7 +240,7 @@ fn install_locked(env: &Env, source: Source, memory_cap: Option<&str>) -> Result
         bundle::unpack(&archive, &staging, Limits::default())?;
         bundle::finish_staging(&staging)?;
         if let Some(cap) = memory_cap {
-            fs::write(staging.join("memory-cap"), format!("{cap}\n")).map_err(|error| error.to_string())?;
+            write_memory_cap(&staging, cap)?;
         }
         bundle::swap_in(&staging, &env.desk_root(), &old)
     })();
@@ -287,6 +297,9 @@ pub fn run_setup(env: &Env, args: &[String], office_source: &dyn OfficeSource) -
             eprintln!("❌ {error}");
             return 1;
         }
+    } else if env.airgapped && parsed.from.is_none() && is_installed(&root) {
+        // Nothing to download and nothing missing: say so instead of the "not installed" sentence.
+        println!("✅ The desk tools are already installed in {}; /airgapped is on, so nothing is downloaded.", root.display());
     } else if env.airgapped && parsed.from.is_none() {
         eprintln!(
             "❌ /airgapped is on, so nothing is downloaded: {NOT_INSTALLED_AIRGAPPED}.\n   Run: ragon desk setup --from <bundle>"
@@ -515,6 +528,67 @@ mod tests {
         assert_eq!(run_setup(&failing, &[], &NotYetAvailable), 1);
         assert!(!home.path().join("desk").exists());
         assert_eq!(server.hits(), 1, "only the checksum file was fetched, once");
+    }
+
+    #[test]
+    fn setup_without_flags_at_airgapped_on_with_the_tools_present_is_not_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = bundle_dir(&installable());
+        let env = env_without_network(home.path(), true);
+        assert_eq!(run_setup(&env, &args(&["--from", dir.path().to_str().unwrap()]), &NotYetAvailable), 0);
+        assert_eq!(run_setup(&env, &[], &NotYetAvailable), 0);
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(run_setup(&env_without_network(other.path(), true), &[], &NotYetAvailable), 2);
+    }
+
+    #[test]
+    fn an_update_keeps_the_undo_store_and_the_desk_folder_stays_private() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = bundle_dir(&installable());
+        let env = env_without_network(home.path(), true);
+        let from = dir.path().to_str().unwrap();
+        assert_eq!(run_setup(&env, &args(&["--from", from]), &NotYetAvailable), 0);
+        let snapshot = home.path().join("desk/undo/folder1/snap");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("file"), b"before").unwrap();
+        assert_eq!(run_setup(&env, &args(&["--from", from, "--memory-cap", "512M"]), &NotYetAvailable), 0);
+        assert_eq!(fs::read(snapshot.join("file")).unwrap(), b"before");
+        assert_eq!(fs::read_to_string(home.path().join("desk/memory-cap")).unwrap(), "512M\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(home.path().join("desk")).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_with_a_linked_extra_or_memory_cap_installs_nothing() {
+        for slot in ["extra", "memory-cap", "undo"] {
+            let home = tempfile::tempdir().unwrap();
+            let bytes = build(&[
+                Item::Dir("bin"),
+                Item::File("bin/desk_tool.py", b"x", 0o644),
+                Item::Dir("outside"),
+                Item::Link(slot, "outside"),
+            ]);
+            let dir = bundle_dir(&bytes);
+            let env = env_without_network(home.path(), true);
+            assert_eq!(run_setup(&env, &args(&["--from", dir.path().to_str().unwrap()]), &NotYetAvailable), 1, "{slot}");
+            assert!(!home.path().join("desk").exists());
+        }
+    }
+
+    #[test]
+    fn first_use_keeps_an_undo_store_that_was_there_before_the_tools() {
+        let server = serve(release_routes(&installable()));
+        let home = tempfile::tempdir().unwrap();
+        let snapshot = home.path().join("desk/undo/folder1/snap");
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::write(snapshot.join("file"), b"before").unwrap();
+        ensure_installed(&env(home.path(), false, &server.base)).unwrap();
+        assert!(is_installed(&home.path().join("desk")));
+        assert_eq!(fs::read(snapshot.join("file")).unwrap(), b"before");
     }
 
     #[test]

@@ -25,6 +25,19 @@ const MAX_WHEEL_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
+
+/// The unpack limits of one wheel (the tests lower them). They count the bytes actually
+/// decompressed, never the sizes the archive's directory claims.
+#[derive(Clone, Copy)]
+struct WheelLimits {
+    file: u64,
+    total: u64,
+}
+
+const WHEEL_LIMITS: WheelLimits = WheelLimits {
+    file: MAX_FILE_BYTES,
+    total: MAX_TOTAL_BYTES,
+};
 const INDEX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The usage line of `ragon desk add`.
@@ -41,7 +54,7 @@ pub fn run_add(env: &Env, args: &[String]) -> i32 {
         return 2;
     }
     let root = env.desk_root();
-    if !root.join("bin").is_dir() {
+    if !crate::setup::is_installed(&root) {
         eprintln!(
             "❌ {}",
             if env.airgapped {
@@ -183,6 +196,11 @@ fn fetch_from_index(env: &Env, name: &str, version: Option<&str>, into: &Path) -
         .map(|leaf| leaf.to_string_lossy().into_owned())
         .filter(|leaf| leaf == &file.filename && !leaf.contains(['/', '\\']))
         .ok_or("the package index named an unsafe file")?;
+    // A download address in the page may be plain `http` to this machine only when the index
+    // itself is on this machine over `http` (a mirror or a test), never from an `https` index.
+    if !fetch::follow_allowed(&env.index_base, &file.url) {
+        return Err("the package index named a download address that is not allowed (https only)".to_string());
+    }
     let path = into.join(&leaf);
     let mut out = fs::File::create(&path).map_err(|error| error.to_string())?;
     match env.fetcher.fetch(&file.url, &mut out, MAX_WHEEL_BYTES)? {
@@ -268,6 +286,10 @@ fn header(text: &str, key: &str) -> Option<String> {
 
 /// Verifies and installs one wheel into `extra`; returns what to tell the user.
 pub fn install_wheel(wheel: &Path, extra: &Path, expected_name: Option<&str>) -> Result<String, String> {
+    install_wheel_limited(wheel, extra, expected_name, WHEEL_LIMITS)
+}
+
+fn install_wheel_limited(wheel: &Path, extra: &Path, expected_name: Option<&str>, limits: WheelLimits) -> Result<String, String> {
     let stem = wheel
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -299,7 +321,10 @@ pub fn install_wheel(wheel: &Path, extra: &Path, expected_name: Option<&str>) ->
     let read_text = |archive: &mut zip::ZipArchive<fs::File>, name: &str| -> Result<String, String> {
         let mut file = archive.by_name(name).map_err(|_| format!("the wheel has no {name}"))?;
         let mut text = String::new();
-        file.by_ref().take(MAX_SMALL_BYTES).read_to_string(&mut text).map_err(|error| format!("{name}: {error}"))?;
+        file.by_ref().take(MAX_SMALL_BYTES + 1).read_to_string(&mut text).map_err(|error| format!("{name}: {error}"))?;
+        if text.len() as u64 > MAX_SMALL_BYTES {
+            return Err(format!("{name} is larger than the allowed {MAX_SMALL_BYTES} bytes"));
+        }
         Ok(text)
     };
     let wheel_meta = read_text(&mut archive, &format!("{dist_info}/WHEEL"))?;
@@ -317,7 +342,7 @@ pub fn install_wheel(wheel: &Path, extra: &Path, expected_name: Option<&str>) ->
     let staging = extra.join(".add-staging");
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
-    let staged = unpack_wheel(&mut archive, &staging, &data_prefix, &record);
+    let staged = unpack_wheel(&mut archive, &staging, &WheelNames { dist_info: &dist_info, data_prefix: &data_prefix }, &record, limits);
     let staged = match staged {
         Ok(staged) => staged,
         Err(error) => {
@@ -355,12 +380,33 @@ struct Staged {
     skipped: usize,
 }
 
+/// The two folder names that belong to this wheel.
+struct WheelNames<'a> {
+    dist_info: &'a str,
+    data_prefix: &'a str,
+}
+
+/// Where a wheel path lands in `extra/`: `<dist>-<version>.data/purelib|platlib/<inner>` is the
+/// root, the other `.data` folders (scripts, headers, data) are not installed (`None`).
+fn install_path(path: &str, data_prefix: &str) -> Result<Option<PathBuf>, String> {
+    match path.strip_prefix(data_prefix) {
+        Some(rest) => match rest.split_once('/') {
+            Some(("purelib" | "platlib", inner)) => Ok(Some(safe_relative(Path::new(inner))?.ok_or("empty path in the wheel")?)),
+            _ => Ok(None),
+        },
+        None => Ok(safe_relative(Path::new(path))?),
+    }
+}
+
 fn unpack_wheel(
     archive: &mut zip::ZipArchive<fs::File>,
     staging: &Path,
-    data_prefix: &str,
+    names: &WheelNames,
     record: &Record,
+    limits: WheelLimits,
 ) -> Result<Staged, String> {
+    let (dist_info, data_prefix) = (names.dist_info, names.data_prefix);
+    let unhashed = [format!("{dist_info}/RECORD"), format!("{dist_info}/RECORD.jws"), format!("{dist_info}/RECORD.p7s")];
     let mut seen = HashSet::new();
     let (mut files, mut skipped, mut total) = (Vec::new(), 0usize, 0u64);
     for index in 0..archive.len() {
@@ -374,41 +420,39 @@ fn unpack_wheel(
         {
             return Err(format!("the wheel holds {name}, which is not a plain file; refusing it"));
         }
-        let relative = safe_relative(Path::new(&name))?.ok_or("the wheel has an empty file name")?;
+        safe_relative(Path::new(&name))?.ok_or("the wheel has an empty file name")?;
         if name.starts_with('/') || name.contains("//") {
             return Err(format!("unsafe path in the wheel: {name}"));
         }
-        let is_record = name.ends_with(".dist-info/RECORD");
+        // Another package's metadata or data folder has no business in this wheel.
+        let top = name.split('/').next().unwrap_or("");
+        if (top.ends_with(".dist-info") && top != dist_info) || (top.ends_with(".data") && format!("{top}/") != data_prefix) {
+            return Err(format!("{name} belongs to another package's folder; refusing the wheel"));
+        }
+        // Only the wheel's own RECORD (and its signatures) may go unhashed.
         let listed = match record.get(&name) {
-            Some(digest) => digest.clone(),
-            None if is_record => None,
-            None if name.ends_with(".dist-info/RECORD.jws") || name.ends_with(".dist-info/RECORD.p7s") => None,
+            Some(Some(digest)) => Some(digest.clone()),
+            Some(None) | None if unhashed.contains(&name) => None,
+            Some(None) => return Err(format!("{name} has no checksum in the wheel's RECORD; refusing it")),
             None => return Err(format!("{name} is in the wheel but not in its RECORD; refusing it")),
         };
         seen.insert(name.clone());
-        total = total.saturating_add(entry.size());
-        if entry.size() > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES {
-            return Err("the wheel unpacks to more than the allowed size".to_string());
-        }
         // Where it goes: `<dist>.data/purelib|platlib/...` is the root; scripts, headers and data
         // are not installed (the desk has no command line to put them on).
-        let destination = match name.strip_prefix(data_prefix) {
-            Some(rest) => match rest.split_once('/') {
-                Some(("purelib" | "platlib", inner)) => safe_relative(Path::new(inner))?.ok_or("empty path in the wheel")?,
-                _ => {
-                    skipped += 1;
-                    continue;
-                }
-            },
-            None => relative,
+        let Some(destination) = install_path(&name, data_prefix)? else {
+            skipped += 1;
+            continue;
         };
         let executable = entry.unix_mode().is_some_and(|mode| mode & 0o100 != 0);
         make_parents(staging, &destination, false)?;
         let mut hashing = HashingReader {
-            inner: entry.by_ref().take(MAX_FILE_BYTES),
+            inner: entry.by_ref(),
             hasher: Sha256::new(),
+            count: 0,
+            budget: limits.file.min(limits.total.saturating_sub(total)),
         };
         write_regular(&staging.join(&destination), executable, &mut hashing)?;
+        total = total.saturating_add(hashing.count);
         if let Some(expected) = listed {
             let actual: String = hashing.hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
             if actual != expected {
@@ -423,14 +467,23 @@ fn unpack_wheel(
     Ok(Staged { files, skipped })
 }
 
+/// Hashes what it reads and fails (never truncates) once more than `budget` bytes came out.
 struct HashingReader<R> {
     inner: R,
     hasher: Sha256,
+    count: u64,
+    budget: u64,
 }
 
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.inner.read(buffer)?;
+        let room = usize::try_from(self.budget.saturating_sub(self.count).saturating_add(1)).unwrap_or(usize::MAX);
+        let limit = buffer.len().min(room);
+        let count = self.inner.read(&mut buffer[..limit])?;
+        self.count += count as u64;
+        if self.count > self.budget {
+            return Err(std::io::Error::other("the wheel unpacks to more than the allowed size"));
+        }
         self.hasher.update(&buffer[..count]);
         Ok(count)
     }
@@ -446,6 +499,7 @@ fn earlier_install(extra: &Path, dist: &str) -> Vec<(PathBuf, HashSet<PathBuf>)>
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(base) = name.strip_suffix(".dist-info") else { continue };
         let Some((old_dist, _version)) = base.split_once('-') else { continue };
+        let old_data = format!("{base}.data/");
         if normalize(old_dist) != normalize(dist) {
             continue;
         }
@@ -453,7 +507,7 @@ fn earlier_install(extra: &Path, dist: &str) -> Vec<(PathBuf, HashSet<PathBuf>)>
         if let Ok(text) = fs::read_to_string(entry.path().join("RECORD")) {
             for line in text.lines() {
                 if let Some(path) = split_csv(line).first()
-                    && let Ok(Some(relative)) = safe_relative(Path::new(path))
+                    && let Ok(Some(relative)) = install_path(path, &old_data)
                 {
                     owned.insert(relative);
                 }
@@ -469,6 +523,27 @@ fn earlier_install(extra: &Path, dist: &str) -> Vec<(PathBuf, HashSet<PathBuf>)>
 fn place(staging: &Path, extra: &Path, files: &[PathBuf], dist: &str) -> Result<(), String> {
     let earlier = earlier_install(extra, dist);
     let owned: HashSet<&PathBuf> = earlier.iter().flat_map(|(_, files)| files.iter()).collect();
+    // Every ancestor of every target is checked before anything is removed or moved: a plain
+    // file (of another package) where a folder is needed would otherwise fail halfway.
+    for file in files {
+        let mut ancestor = PathBuf::new();
+        let parts: Vec<_> = file.components().collect();
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            ancestor.push(part);
+            match fs::symlink_metadata(extra.join(&ancestor)) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) if owned.contains(&ancestor) => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "{} is not a folder in the desk packages and belongs to something else; nothing was installed",
+                        ancestor.display()
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => return Err(format!("{}: {error}", ancestor.display())),
+            }
+        }
+    }
     for file in files {
         let target = extra.join(file);
         if fs::symlink_metadata(&target).is_ok() && !owned.contains(file) {
@@ -556,6 +631,9 @@ mod tests {
         fs::create_dir_all(desk.join("bin")).unwrap();
         fs::create_dir_all(desk.join("python/lib/python3.12/site-packages/pinned")).unwrap();
         fs::write(desk.join("python/lib/python3.12/site-packages/pinned/__init__.py"), b"pinned").unwrap();
+        fs::create_dir_all(desk.join("python/bin")).unwrap();
+        fs::write(desk.join("python/bin/python3"), b"x").unwrap();
+        fs::write(desk.join("bin/desk_tool.py"), b"x").unwrap();
         (home, desk)
     }
 
@@ -652,6 +730,150 @@ mod tests {
         assert_eq!(run_add(&env_without_network(home.path(), true), &strings(&[path.to_str().unwrap()])), 0);
         assert!(desk.join("extra/dd/__init__.py").is_file());
         assert!(!desk.join("extra/run").exists());
+    }
+
+    /// A wheel with exactly these entries, no RECORD built for it (the test writes its own).
+    fn raw_wheel(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn add_wheel(env: &Env, dir: &Path, name: &str, bytes: Vec<u8>) -> i32 {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        run_add(env, &strings(&[path.to_str().unwrap()]))
+    }
+
+    #[test]
+    fn a_wheel_cannot_carry_another_packages_metadata_or_unhashed_files() {
+        let (home, desk) = setup_home();
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), true);
+        let hostile: Vec<(&str, Vec<u8>)> = vec![
+            ("a-1.0-py3-none-any.whl", wheel_bytes("a", "1.0", &[("a/__init__.py", b"1")], None, &["victim-2.0.dist-info/RECORD"])),
+            ("b-1.0-py3-none-any.whl", wheel_bytes("b", "1.0", &[("victim-2.0.dist-info/RECORD", b"x,,\n")], None, &[])),
+            ("c-1.0-py3-none-any.whl", wheel_bytes("c", "1.0", &[("other-1.0.data/purelib/c.py", b"1")], None, &[])),
+            ("d-1.0-py3-none-any.whl", wheel_bytes("d", "1.0", &[("victim-2.0.dist-info/RECORD.jws", b"1")], None, &[])),
+            ("e-1.0-py3-none-any.whl", wheel_bytes("e", "1.0", &[("e\\evil.py", b"1")], None, &[])),
+        ];
+        for (name, bytes) in hostile {
+            assert_eq!(add_wheel(&env, dir.path(), name, bytes), 1, "{name}");
+        }
+        // A file listed with an empty digest in RECORD is not exempt from the check.
+        let info = "f-1.0.dist-info";
+        let record = format!("f/__init__.py,,\n{info}/METADATA,,\n{info}/WHEEL,,\n{info}/RECORD,,\n");
+        let bytes = raw_wheel(&[
+            ("f/__init__.py", b"1"),
+            ("f-1.0.dist-info/METADATA", b"Metadata-Version: 2.1\nName: f\nVersion: 1.0\n"),
+            ("f-1.0.dist-info/WHEEL", b"Wheel-Version: 1.0\n"),
+            ("f-1.0.dist-info/RECORD", record.as_bytes()),
+        ]);
+        assert_eq!(add_wheel(&env, dir.path(), "f-1.0-py3-none-any.whl", bytes), 1);
+        let leftovers: Vec<_> = fs::read_dir(desk.join("extra")).unwrap().flatten().collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    /// Sets every central-directory "uncompressed size" of a stored-entries zip to 1.
+    fn lie_about_sizes(mut bytes: Vec<u8>) -> Vec<u8> {
+        let mut at = 0;
+        while let Some(found) = bytes[at..].windows(4).position(|window| window == b"PK\x01\x02") {
+            let start = at + found;
+            bytes[start + 24..start + 28].copy_from_slice(&1u32.to_le_bytes());
+            at = start + 4;
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_decompressed_bytes_are_counted_not_the_sizes_the_wheel_claims() {
+        let (_home, _desk) = setup_home();
+        let dir = tempfile::tempdir().unwrap();
+        let big = vec![b'x'; 4000];
+        let honest = wheel_bytes("big", "1.0", &[("big/data.bin", &big)], None, &[]);
+        let path = dir.path().join("big-1.0-py3-none-any.whl");
+        let limits = WheelLimits { file: 1000, total: 1_000_000 };
+        for (label, bytes) in [("honest", honest.clone()), ("lied", lie_about_sizes(honest.clone()))] {
+            fs::write(&path, bytes).unwrap();
+            let extra = tempfile::tempdir().unwrap();
+            let error = install_wheel_limited(&path, extra.path(), None, limits).unwrap_err();
+            assert!(error.contains("allowed size"), "{label}: {error}");
+            let leftovers: Vec<_> = fs::read_dir(extra.path()).unwrap().flatten().collect();
+            assert!(leftovers.is_empty(), "{label}: {leftovers:?}");
+        }
+        // The whole wheel counts too, over many small files.
+        let parts: Vec<(String, Vec<u8>)> = (0..4).map(|n| (format!("many/f{n}.bin"), vec![b'y'; 600])).collect();
+        let list: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        fs::write(&path, wheel_bytes("big", "1.0", &list, None, &[])).unwrap();
+        let extra = tempfile::tempdir().unwrap();
+        let limits = WheelLimits { file: 1000, total: 1500 };
+        assert!(install_wheel_limited(&path, extra.path(), None, limits).unwrap_err().contains("allowed size"));
+        // The same wheel is fine within its limits, and an honest 4000-byte file passes a big cap.
+        let extra = tempfile::tempdir().unwrap();
+        install_wheel_limited(&path, extra.path(), None, WHEEL_LIMITS).unwrap();
+        assert!(extra.path().join("many/f3.bin").is_file());
+    }
+
+    #[test]
+    fn a_plain_http_download_address_from_an_https_index_is_refused() {
+        struct Stub(std::sync::Mutex<Vec<String>>);
+        impl fetch::Fetcher for Stub {
+            fn fetch(&self, url: &str, out: &mut (dyn Write + Send), _limit: u64) -> Result<Fetched, String> {
+                self.0.lock().unwrap().push(url.to_string());
+                let digest = "a".repeat(64);
+                let page = format!(
+                    r#"{{"urls":[{{"filename":"foo-1.0-py3-none-any.whl","url":"http://127.0.0.1:9/foo.whl","packagetype":"bdist_wheel","digests":{{"sha256":"{digest}"}}}}]}}"#
+                );
+                out.write_all(page.as_bytes()).map_err(|error| error.to_string())?;
+                Ok(Fetched::Done { sha256: digest, bytes: 0 })
+            }
+        }
+        let (home, _desk) = setup_home();
+        let mut env = env_without_network(home.path(), false);
+        env.fetcher = Box::new(Stub(Default::default()));
+        env.index_base = "https://index.example/pypi".to_string();
+        assert_eq!(run_add(&env, &strings(&["foo"])), 1);
+        let into = tempfile::tempdir().unwrap();
+        let error = fetch_from_index(&env, "foo", None, into.path()).unwrap_err();
+        assert!(error.contains("not allowed"), "{error}");
+        // From a loopback http index the same address is accepted.
+        env.index_base = "http://127.0.0.1:9/pypi".to_string();
+        fetch_from_index(&env, "foo", None, into.path()).unwrap();
+    }
+
+    #[test]
+    fn a_data_purelib_wheel_upgrades_and_reinstalls_cleanly() {
+        let (home, desk) = setup_home();
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), true);
+        let v1 = wheel_bytes("dd", "1.0", &[("dd-1.0.data/purelib/dd/__init__.py", b"1"), ("dd-1.0.data/purelib/dd/old.py", b"o")], None, &[]);
+        let v2 = wheel_bytes("dd", "2.0", &[("dd-2.0.data/purelib/dd/__init__.py", b"2")], None, &[]);
+        assert_eq!(add_wheel(&env, dir.path(), "dd-1.0-py3-none-any.whl", v1.clone()), 0);
+        assert_eq!(add_wheel(&env, dir.path(), "dd-1.0-py3-none-any.whl", v1), 0, "re-adding the same wheel");
+        assert_eq!(add_wheel(&env, dir.path(), "dd-2.0-py3-none-any.whl", v2), 0, "upgrading");
+        assert_eq!(fs::read(desk.join("extra/dd/__init__.py")).unwrap(), b"2");
+        assert!(!desk.join("extra/dd/old.py").exists());
+        assert!(!desk.join("extra/dd-1.0.dist-info").exists());
+    }
+
+    #[test]
+    fn a_file_where_a_folder_is_needed_stops_before_anything_is_removed() {
+        let (home, desk) = setup_home();
+        let dir = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), true);
+        assert_eq!(add_wheel(&env, dir.path(), "a-1.0-py3-none-any.whl", wheel_bytes("a", "1.0", &[("x.py", b"mine")], None, &[])), 0);
+        assert_eq!(add_wheel(&env, dir.path(), "b-1.0-py3-none-any.whl", wheel_bytes("b", "1.0", &[("b/mod.py", b"b1")], None, &[])), 0);
+        let upgrade = wheel_bytes("b", "2.0", &[("b/mod.py", b"b2"), ("x.py/inner.py", b"boom")], None, &[]);
+        assert_eq!(add_wheel(&env, dir.path(), "b-2.0-py3-none-any.whl", upgrade), 1);
+        assert_eq!(fs::read(desk.join("extra/x.py")).unwrap(), b"mine");
+        assert_eq!(fs::read(desk.join("extra/b/mod.py")).unwrap(), b"b1", "the old b was not touched");
+        assert!(desk.join("extra/b-1.0.dist-info/RECORD").is_file());
+        assert!(!desk.join("extra/b-2.0.dist-info").exists());
+        assert!(!desk.join("extra/.add-staging").exists());
     }
 
     #[test]
