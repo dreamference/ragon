@@ -48,6 +48,17 @@ pub fn runner_is_executable(path: &Path) -> bool {
     true
 }
 
+/// The account's home directory: `HOME`, else `USERPROFILE` (Windows has no `HOME`). Empty values
+/// count as unset.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// [`home_dir`] over given values, so it is testable without touching the environment.
+pub fn home_dir_from(home: Option<OsString>, userprofile: Option<OsString>) -> Option<PathBuf> {
+    [home, userprofile].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
+}
+
 /// This machine's name for the sidecar's `node` (§4.3): `RAGON_AUTOMATIONS_NODE`, else the node id
 /// file `~/.config/dreamference/node-id`, else `local`.
 pub fn machine_name(home: &Path) -> String {

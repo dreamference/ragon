@@ -7,8 +7,8 @@ use ragon_automations_sched::serve;
 
 #[tokio::main]
 async fn main() {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        eprintln!("ragon automations serve: HOME is not set");
+    let Some(home) = ragon_automations_sched::host::home_dir() else {
+        eprintln!("ragon automations serve: neither HOME nor USERPROFILE is set");
         std::process::exit(2);
     };
     let codex_home = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".ragon"));
