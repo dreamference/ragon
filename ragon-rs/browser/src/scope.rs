@@ -453,7 +453,7 @@ impl TargetScope {
                     if !(is_page && (related || self.opener_is_owned(info))) {
                         return Verdict::Drop;
                     }
-                    if self.targets.len() >= MAX_OWNED_TARGETS {
+                    if self.targets.len() + self.pending_creates() >= MAX_OWNED_TARGETS {
                         return Verdict::RefusePopup(target.to_owned());
                     }
                     self.targets.insert(target.to_owned());
@@ -750,6 +750,23 @@ mod tests {
         let created = json!({"method": "Target.targetCreated", "params": {
             "targetInfo": {"targetId": "P4", "type": "page"}}});
         assert_eq!(TargetScope::new(false).admit(&created), Verdict::Drop);
+    }
+
+    #[test]
+    fn a_popup_is_refused_when_in_flight_creates_fill_the_cap() {
+        let mut scope = scope_with_tab(false);
+        // Two creates are still in flight: with T1 that is the cap, so a pop-up has no room.
+        for id in 1..=2 {
+            scope.sent(id, "Target.createTarget", &json!({}));
+        }
+        let attached = json!({"method": "Target.attachedToTarget", "params": {
+            "sessionId": "SP1", "waitingForDebugger": true,
+            "targetInfo": {"targetId": "P1", "type": "page"}}});
+        assert_eq!(
+            scope.admit(&attached),
+            Verdict::RefusePopup("P1".to_owned())
+        );
+        assert!(!scope.owns_target("P1") && !scope.owns_session("SP1"));
     }
 
     #[test]

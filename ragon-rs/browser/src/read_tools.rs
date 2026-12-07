@@ -597,6 +597,8 @@ pub struct BrowserSession {
     choice_notice: Option<String>,
     /// Pop-ups of agent tabs attached and paused, waiting to be gated and resumed: `(target, session)`.
     popups: Vec<(String, String)>,
+    /// Set while [`BrowserSession::close_all`] runs: a pop-up is closed unresumed, never adopted.
+    closing: bool,
 }
 
 /// One allowed download waiting for its body to be saved.
@@ -676,6 +678,7 @@ impl BrowserSession {
             chooser: None,
             choice_notice: None,
             popups: Vec::new(),
+            closing: false,
         }
     }
 
@@ -753,6 +756,7 @@ impl BrowserSession {
             chooser: None,
             choice_notice: None,
             popups: Vec::new(),
+            closing: false,
         }
     }
 
@@ -1213,7 +1217,7 @@ impl BrowserSession {
             .as_str()
             .or_else(|| params["resourceType"].as_str())
             .unwrap_or("Document");
-        let windowed = self.window.as_deref() == Some(ev_sid);
+        let windowed = self.window.is_some();
         if resource_type != "Document" {
             // Subresources only reach here inside an action window. Safe reads continue; an
             // unsafe request is held for the mutation gate; outside a window it is refused.
@@ -1234,6 +1238,11 @@ impl BrowserSession {
             if self.hold_request(event, resource_type, false) {
                 return None;
             }
+            return fail();
+        }
+        // A mutating document request outside an action window never reaches the origin gate
+        // alone: it would send a byte the mutation gate has not approved.
+        if unsafe_request && !self.resolving {
             return fail();
         }
         let is_redirect = params
@@ -1365,7 +1374,7 @@ impl BrowserSession {
             ));
             return Some(refuse);
         }
-        let windowed = self.window.as_deref() == Some(ev_sid.as_str());
+        let windowed = self.window.is_some();
         if windowed && !self.resolving && intercept.is_none() {
             // Held with the action's other requests; the gate answers while the call settles.
             if self.hold_request(event, "Document", true) {
@@ -1481,13 +1490,17 @@ impl BrowserSession {
     /// Close the action window: every request still held is refused (fail closed) and the
     /// interception returns to documents only. Safe to call when no window is open.
     pub fn finish_request_window(&mut self) {
-        let Some(session_id) = self.window.take() else {
+        if self.window.take().is_none() {
             return;
-        };
+        }
         for held in std::mem::take(&mut self.held) {
             self.reply_paused(&held.session_id, &held.request_id, false);
         }
-        let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session_id));
+        // Every owned tab, not only the opener: a pop-up adopted inside the window widened too.
+        let sessions: Vec<String> = self.tabs.iter().map(|t| t.session_id.clone()).collect();
+        for session in sessions {
+            let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session));
+        }
     }
 
     pub fn request_window_open(&self) -> bool {
@@ -1571,6 +1584,15 @@ impl BrowserSession {
                 continue;
             }
             self.handle_event(message);
+            self.adopt_popups();
+            // A pop-up's first request can be held while it is adopted.
+            if self
+                .held
+                .iter()
+                .any(|h| h.is_mutating() && !h.mutation_approved)
+            {
+                return PumpEnd::Held;
+            }
         }
     }
 
@@ -1815,6 +1837,7 @@ impl BrowserSession {
                     continue;
                 }
                 self.handle_event(message);
+                self.adopt_popups();
             }
         }
         // A download approved while the loop ran is saved before the call goes on.
@@ -2070,9 +2093,9 @@ impl BrowserSession {
     /// Turns on a tab's domains and the request gate, and has the browser attach the pop-ups
     /// it opens paused, so each is gated like any tab of the agent (§5.2).
     fn enable_tab(&mut self, target_id: &str, session_id: &str) -> io::Result<()> {
-        // Without it a pop-up is never attached, so never driven; a browser that lacks the
-        // command leaves pop-ups unattached, which is safe.
-        let _ = self.send_command(
+        // Without it a pop-up is never attached, so never gated: a failure fails closed, and the
+        // caller closes the target.
+        self.send_command(
             "Target.autoAttachRelated",
             json!({
                 "targetId": target_id,
@@ -2080,7 +2103,8 @@ impl BrowserSession {
                 "filter": [{"type": "page", "exclude": false}, {"exclude": true}],
             }),
             None,
-        );
+        )?;
+        let window_open = self.window.is_some();
         for (domain_method, params) in [
             ("Page.enable", json!({})),
             ("Runtime.enable", json!({})),
@@ -2093,7 +2117,7 @@ impl BrowserSession {
                     "maxTotalBufferSize": 0,
                 }),
             ),
-            ("Fetch.enable", fetch_patterns(false)),
+            ("Fetch.enable", fetch_patterns(window_open)),
             // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
             (
                 "Page.setInterceptFileChooserDialog",
@@ -2109,6 +2133,9 @@ impl BrowserSession {
     /// gated (`Fetch.enable`, file chooser), and only then resumed, so its first request is
     /// paused and decided; one over the tab limit is closed unresumed.
     fn adopt_popups(&mut self) {
+        if self.closing {
+            return;
+        }
         let popups = std::mem::take(&mut self.popups);
         for (target_id, session_id) in popups {
             if self.tabs.iter().any(|t| t.session_id == session_id) {
@@ -2518,7 +2545,30 @@ impl BrowserSession {
         Ok((tab.url.clone(), tab.title.clone(), markdown, truncated))
     }
 
+    /// Closes the agent's tabs, and any pop-up still queued, unresumed.
     fn close_all(&mut self) -> io::Result<()> {
+        self.closing = true;
+        let result = self.close_all_inner();
+        self.closing = false;
+        result
+    }
+
+    /// Closes every queued pop-up target without resuming or adopting it.
+    fn close_queued_popups(&mut self) {
+        // A closeTarget reply can queue another pop-up: sweep until none is left.
+        for _ in 0..MAX_AGENT_TABS + 1 {
+            let popups = std::mem::take(&mut self.popups);
+            if popups.is_empty() {
+                return;
+            }
+            for (target_id, _) in popups {
+                let _ =
+                    self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+            }
+        }
+    }
+
+    fn close_all_inner(&mut self) -> io::Result<()> {
         let tabs: Vec<AgentTab> = self.tabs.drain(..).collect();
         self.active_tab = None;
         for tab in &tabs {
@@ -2543,6 +2593,7 @@ impl BrowserSession {
             for target in leftover.unwrap_or_default() {
                 let _ = self.send_command("Target.closeTarget", json!({"targetId": target}), None);
             }
+            self.close_queued_popups();
             return Ok(());
         }
         for tab in tabs {
@@ -2552,6 +2603,7 @@ impl BrowserSession {
                 None,
             );
         }
+        self.close_queued_popups();
         self.hardened = false;
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown()?;
@@ -6444,6 +6496,135 @@ mod tests {
             closed.iter().any(|p| p["targetId"] == "popup-1"),
             "{closed:?}"
         );
+    }
+
+    #[test]
+    fn a_popup_adopted_inside_the_action_window_is_held_and_its_interception_is_restored() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        let mut session = dispatcher.session().lock().unwrap();
+        session.arm_request_window("agent-session-1").unwrap();
+        write!(injector, "{}\0", popup_attached("popup-1", "popup-s1")).unwrap();
+        write!(
+            injector,
+            "{}\0",
+            json!({
+                "method": "Fetch.requestPaused",
+                "sessionId": "popup-s1",
+                "params": {
+                    "requestId": "popup-post",
+                    "frameId": "popup-frame",
+                    "resourceType": "Document",
+                    "request": {"url": "http://127.0.0.1:8080/transfer", "method": "POST"},
+                },
+            })
+        )
+        .unwrap();
+        let end =
+            session.pump_request_window("agent-session-1", ACTION_WINDOW, ACTION_WINDOW_QUIET);
+        assert!(matches!(end, PumpEnd::Held), "pump ended {end:?}");
+        assert!(session.held.iter().any(|h| h.request_id == "popup-post"));
+        assert_eq!(session.tabs.len(), 2);
+        let enables: Vec<Value> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .collect();
+        assert_eq!(enables, vec![fetch_patterns(true)]);
+        // Closing the window refuses what is held and restores documents-only on the pop-up.
+        session.finish_request_window();
+        let failed = recorded_methods(&recorded, "Fetch.failRequest");
+        assert!(failed.iter().any(|p| p["requestId"] == "popup-post"));
+        let last = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .unwrap();
+        assert_eq!(last, fetch_patterns(false));
+    }
+
+    #[test]
+    fn a_mutating_document_request_outside_an_action_window_fails_closed() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(true);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let event = json!({
+            "method": "Fetch.requestPaused",
+            "sessionId": "agent-session-1",
+            "params": {
+                "requestId": "late-post",
+                "frameId": "main-frame",
+                "resourceType": "Document",
+                "request": {"url": "http://127.0.0.1:8080/transfer", "method": "POST"},
+            },
+        });
+        let req = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "browser_snapshot", "arguments": {},
+                "_meta": {"threadId": "thr-1",
+                    "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-dl"}},
+            }
+        });
+        let input = format!("{req}\n");
+        let mut out = Vec::new();
+        let decided = Mutex::new(None);
+        run_with_elicitor(
+            input.as_bytes(),
+            &mut out,
+            Some(channel),
+            Duration::from_secs(2),
+            |_, _, call| {
+                let mut session = dispatcher.session().lock().unwrap();
+                assert!(!session.request_window_open());
+                // Navigation context whose origin is already permitted: only the mutation
+                // check stands between this POST and `Fetch.continueRequest`.
+                let mut intercept = NavigationIntercept {
+                    gate: &gate,
+                    call,
+                    navigating_session_id: None,
+                    current_permitted_origin: Some("http://127.0.0.1:8080".to_owned()),
+                    initial_file_url: None,
+                    main_frame_denied: None,
+                };
+                let mut opt = Some(&mut intercept);
+                *decided.lock().unwrap() = session
+                    .decide_paused_request(&event, &mut opt)
+                    .map(|d| d.1.to_owned());
+                ToolOutput::ok("done")
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            decided.lock().unwrap().as_deref(),
+            Some("Fetch.failRequest")
+        );
+        assert!(recorded_methods(&recorded, "Fetch.continueRequest").is_empty());
+    }
+
+    #[test]
+    fn close_all_closes_a_popup_that_attaches_mid_teardown_without_adopting_it() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        let mut session = dispatcher.session().lock().unwrap();
+        // Arrives while the first `Target.closeTarget` waits for its reply.
+        write!(injector, "{}\0", popup_attached("popup-9", "popup-s9")).unwrap();
+        session.close_all().unwrap();
+        assert!(session.tabs.is_empty());
+        assert!(session.popups.is_empty());
+        let seq = sequence(&recorded);
+        assert!(!seq.iter().any(|m| m.starts_with("popup-s9:")), "{seq:?}");
+        let closed = recorded_methods(&recorded, "Target.closeTarget");
+        assert!(
+            closed.iter().any(|p| p["targetId"] == "popup-9"),
+            "{closed:?}"
+        );
+        assert!(!session.closing);
     }
 
     #[test]
