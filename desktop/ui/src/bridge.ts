@@ -467,6 +467,25 @@ export async function popOut(thread: string): Promise<void> {
 /** Keeps this window above the others; resolves with whether it now is. */
 export const alwaysOnTop = (on: boolean) => send<boolean>({ type: "window/always-on-top", on });
 
+/** One snapshot of a task folder's Undo store (desktop/electron/src/desk-undo.ts, DESK_WORK §7.3). */
+export interface DeskUndoRecord {
+  id: number;
+  created_at: number;
+  task_id: string;
+  kind: "before_change" | "before_undo";
+}
+
+/**
+ * "Undo this change" and "Undo the whole task" (DESK_WORK §6.2, §6.3): the app's window runs `ragon desk undo`
+ * itself, as it runs git; there is no server route, so the web page and the editor have no Undo buttons.
+ */
+export const deskUndo = {
+  available: () => host() === "electron",
+  list: (dir: string) => send<DeskUndoRecord[]>({ type: "desk/undo-list", dir }),
+  change: (dir: string, change?: number) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "change", ...(change === undefined ? {} : { change }) }),
+  task: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "task" }),
+};
+
 /**
  * Several windows (the app only; DESKTOP_ELECTRON §13): a new one, what this one shows (the main
  * process gives a thread's composer to one window), taking the composer over, and

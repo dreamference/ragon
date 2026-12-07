@@ -46,6 +46,12 @@
   "dialog/save-text": {
    "ide": "none"
   },
+  "desk/undo": {
+   "ide": "none"
+  },
+  "desk/undo-list": {
+   "ide": "none"
+  },
   "docs/add": {
    "ide": "none"
   },
@@ -612,6 +618,13 @@
    "text": "if (host() === \"ide\") return;",
    "decision": "ide",
    "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "deskUndo",
+   "text": "available: () => host() === \"electron\",",
+   "decision": "keep",
+   "note": "Electron-only: the window runs `ragon desk undo` itself (desk-undo.ts); the web page and the editor show no Undo buttons"
   },
   {
    "file": "bridge.ts",

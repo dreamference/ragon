@@ -21,7 +21,7 @@ import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortCho
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
-import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
+import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { folderViewMode, probeDeskFolder, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
@@ -97,6 +97,7 @@ import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, stepsLabel, workedFor } from "./steps";
 import { PositionRail } from "./PositionRail";
+import { fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
 import { attachVisibilityResume } from "./resume";
@@ -2340,6 +2341,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [deskRoot, state.server, client]);
   const deskMode = folderViewMode(deskRoot, deskProbe?.root === deskRoot && deskProbe?.isDesk === true, prefs.folderViews);
   const plainWork = deskMode === "files";
+  // Undo has snapshots only in a Desk folder (a code project shown as files has none), and only the window that holds the composer may use it.
+  const deskUndoCovered = deskProbe?.root === deskRoot && deskProbe?.isDesk === true && bridge.deskUndo.available();
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
   const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);
   const showDeskWorkspace = plainWork && !showWorkspaceTabs;
@@ -3557,17 +3560,25 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           {otherRequests > 0 ? <div className="notice">{otherRequests} other chat(s) are waiting for an answer.</div> : null}
         </div>
         {/* Approvals sit above the composer, outside the scrolling stream (spec R27), where the reader is looking. */}
-        {threadRequests.map((request) => (
-          // Mirrored read-only while another window holds the thread's composer: that window answers.
-          <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
-            <Approval
-              request={request}
-              airgappedOn={airgap?.level === "on"}
-              phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
-              onAnswer={(result) => answer(request, result)}
-            />
-          </div>
-        ))}
+        {threadRequests.map((request) => {
+          // The plain view words Codex's own command and file approvals; every other request keeps the developer card.
+          const phoneRepo = HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null);
+          // A phone checkout keeps the developer card: it offers only once-only answers there.
+          const plain = plainWork && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", deskUndoCovered) : null;
+          return (
+            // Mirrored read-only while another window holds the thread's composer: that window answers.
+            <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
+              {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
+                <Approval
+                  request={request}
+                  airgappedOn={airgap?.level === "on"}
+                  phoneRepo={phoneRepo}
+                  onAnswer={(result) => answer(request, result)}
+                />
+              )}
+            </div>
+          );
+        })}
         <PositionRail container={turnsRef} count={selected ? selected.turns.reduce((sum, turn) => sum + turn.items.filter((item) => item.type === "userMessage").length, 0) : 0} chat={selected?.thread.id ?? null} />
         </OpenFileContext.Provider>
 
@@ -3728,6 +3739,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             setDeskDetails(detailsOpen ? null : selected.thread.id);
           }}
           onMention={(path) => setDraft((text) => `${text}${text && !text.endsWith(" ") ? " " : ""}@${path} `)}
+          undoAvailable={deskUndoCovered && composerHere}
           onOpenTerminal={bridge.git.available() ? () => openTerminal("Terminal", null, "panel") : null} />
       ) : null}
       {taskFolderOpen && view === "work" && !selected ? (

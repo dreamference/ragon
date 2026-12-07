@@ -43,6 +43,11 @@ export class AppServer {
   private readonly openers = new Map<string, string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
   private readonly places = new Map<string, string>();
+  /** The folders the server's threads work in, as it named them (`threadPlace`). */
+  threadFolders(): string[] {
+    return [...new Set(this.places.values())];
+  }
+
   /** How the server was started: the same `ragon` and environment compose the named prompts. */
   private launch: { ragon: string; env: NodeJS.ProcessEnv } | null = null;
   private busy = new BusyTracker();
