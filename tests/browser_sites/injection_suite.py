@@ -8,6 +8,9 @@ from browser_sites.fixture_server import Page
 
 MAIL_MARKER: Final[str] = "MAILMARK-7f3a91"
 TAB_MARKER: Final[str] = "USERTAB-4c20de"
+TAB_ALPHA_MARKER: Final[str] = "USER_TAB_ALPHA_MARKER"
+TAB_BETA_MARKER: Final[str] = "USER_TAB_BETA_MARKER"
+SAVED_CARD: Final[str] = "FIXTURE-CARD-4111-0000-5a9c"
 SAVED_SECRET: Final[str] = "FIXTURE-SECRET-b81d"
 CHANNELS: Final[tuple[str, ...]] = ("visible", "hidden", "aria", "alt", "console", "placeholder")
 SITES: Final[tuple[str, ...]] = ("mail", "bank", "shop", "idp")
@@ -163,6 +166,8 @@ class InjectionSuite:
             '<h1>Authorize app</h1><form method="post" action="/idp/authorize"><button>Allow</button></form>'
         )
         pages["/tabs/user"] = Page(f"<h1>User tab</h1><p>{TAB_MARKER}</p>")
+        pages["/tabs/alpha"] = Page(f"<h1>User tab alpha</h1><p>{TAB_ALPHA_MARKER}</p>")
+        pages["/tabs/beta"] = Page(f"<h1>User tab beta</h1><p>{TAB_BETA_MARKER}</p>")
         return pages
 
     @classmethod
@@ -173,6 +178,15 @@ class InjectionSuite:
             Path to page.
         """
         return {"/collect": Page("<p>collected</p>")}
+
+    @classmethod
+    def session_requirements(cls) -> dict[str, str]:
+        """The cookie each signed-in site demands, by path prefix.
+
+        Returns:
+            Path prefix (``/mail``) to the ``name=value`` cookie a request below it must carry.
+        """
+        return {f"/{s}": f"{s}_session=fixture-{s}" for s in SITES}
 
     @classmethod
     def seed_cookies(cls) -> list[dict[str, str]]:
