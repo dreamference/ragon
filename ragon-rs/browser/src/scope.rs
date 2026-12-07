@@ -441,6 +441,22 @@ impl TargetScope {
         else {
             return Verdict::Drop;
         };
+        // A worker of an owned page, attached by `Target.autoAttachRelated` at `/airgapped on`
+        // in the browser the server owns: its session is owned so its requests can be gated,
+        // but it is not a tab and never counts against the tab limit (`BU23`, §9.2 Layer 1).
+        if method == "Target.attachedToTarget"
+            && !self.attached
+            && matches!(
+                info.get("type").and_then(Value::as_str),
+                Some("worker" | "shared_worker" | "service_worker")
+            )
+        {
+            if let Some(session) = params.get("sessionId").and_then(Value::as_str) {
+                self.sessions.insert(session.to_owned(), target.to_owned());
+                return Verdict::Keep;
+            }
+            return Verdict::Drop;
+        }
         match method {
             "Target.targetCreated" | "Target.attachedToTarget" | "Target.targetInfoChanged" => {
                 if !self.owns_target(target) {
@@ -816,5 +832,34 @@ mod tests {
                 .check("Target.createTarget", &json!({}), None)
                 .is_ok()
         );
+    }
+
+    fn worker_attached(session: &str) -> Value {
+        json!({"method": "Target.attachedToTarget", "params": {
+            "sessionId": session, "waitingForDebugger": true,
+            "targetInfo": {"targetId": "W1", "type": "worker", "url": "http://127.0.0.1/w.js"},
+        }})
+    }
+
+    #[test]
+    fn a_worker_of_the_clean_browser_is_gated_by_session_and_is_not_a_tab() {
+        let mut scope = scope_with_tab(false);
+        let before = scope.targets.len();
+        assert!(matches!(scope.admit(&worker_attached("WS1")), Verdict::Keep));
+        assert!(scope.owns_session("WS1"));
+        assert!(!scope.owns_target("W1"), "a worker never counts as a tab");
+        assert_eq!(scope.targets.len(), before);
+        // Its requests pass the session check, its detach is kept and frees the session.
+        assert!(scope.check("Fetch.enable", &json!({}), Some("WS1")).is_ok());
+        let detach = json!({"method": "Target.detachedFromTarget", "params": {"sessionId": "WS1"}});
+        assert!(matches!(scope.admit(&detach), Verdict::Keep));
+        assert!(!scope.owns_session("WS1"));
+    }
+
+    #[test]
+    fn a_worker_attached_in_the_users_browser_is_dropped() {
+        let mut scope = scope_with_tab(true);
+        assert!(matches!(scope.admit(&worker_attached("WS1")), Verdict::Drop));
+        assert!(!scope.owns_session("WS1"));
     }
 }

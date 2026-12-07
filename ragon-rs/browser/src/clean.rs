@@ -52,8 +52,12 @@ pub const BACKGROUND_SWITCHES: &[&str] = &[
     "--metrics-recording-only",
     "--no-pings",
     "--disable-sync",
-    "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication",
-    "--dns-prefetch-disable",
+    "--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,AutofillServerCommunication,AimEnabled,NetworkTimeServiceQuerying,DnsOverHttps,AsyncDns",
+    // Blink resolves the names a page hints at (`<link rel="dns-prefetch">`) from the renderer,
+    // past every request rule; the shell's `egress.ts` sets the same (§9.1).
+    "--blink-settings=dnsPrefetchingEnabled=false",
+    // No field-trial seed is fetched.
+    "--variations-server-url=",
     "--disable-quic",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--use-mock-keychain",
@@ -63,7 +67,10 @@ pub const BACKGROUND_SWITCHES: &[&str] = &[
 /// `localhost` is ever resolved, and anything that still tries a network connection is sent to
 /// a proxy that refuses it. Loopback is kept off the proxy.
 pub const AIRGAP_SWITCHES: &[&str] = &[
-    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost",
+    // `^NOTFOUND` is the mapped resolver's own failure sentinel (`~NOTFOUND` would be looked up as
+    // a name). The mapping runs before any literal is recognised, so loopback is excluded by
+    // name, `127.*` and `::1`, or local pages would not load either.
+    "--host-resolver-rules=MAP * ^NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE 127.* , EXCLUDE ::1",
     "--proxy-server=127.0.0.1:1",
     "--proxy-bypass-list=<loopback>",
 ];
@@ -87,8 +94,7 @@ pub fn clean_browser_args(mode: Mode, airgapped: bool) -> Vec<String> {
     if airgapped {
         args.extend(AIRGAP_SWITCHES.iter().map(|arg| (*arg).to_owned()));
     }
-    // Linux Chromium can start a Crashpad helper in a separate session.
-    #[cfg(target_os = "linux")]
+    // Chromium can start a Crashpad helper, which uploads reports: off on every platform.
     args.push("--disable-breakpad".to_owned());
     if matches!(mode, Mode::Headless) {
         args.push("--headless".to_owned());
@@ -713,7 +719,7 @@ mod tests {
                     "--no-first-run",
                     "--no-default-browser-check",
                     "--disable-sync",
-                    "--dns-prefetch-disable",
+                    "--blink-settings=dnsPrefetchingEnabled=false",
                     "--disable-quic",
                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
                     "--use-mock-keychain",
@@ -757,7 +763,7 @@ mod tests {
         }
         let on = clean_browser_args(Mode::Headless, true);
         assert!(
-            on.contains(&"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost".to_owned())
+            on.contains(&"--host-resolver-rules=MAP * ^NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE 127.* , EXCLUDE ::1".to_owned())
         );
         assert!(on.contains(&"--proxy-server=127.0.0.1:1".to_owned()));
         // Loopback stays off the refusing proxy, so local pages still load.
@@ -807,7 +813,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
-        --disable-*|--safebrowsing-*|--metrics-recording-only|--no-pings|--dns-prefetch-disable|--force-webrtc-ip-handling-policy=*|--use-mock-keychain) ;;
+        --disable-*|--safebrowsing-*|--metrics-recording-only|--no-pings|--blink-settings=*|--variations-server-url=*|--force-webrtc-ip-handling-policy=*|--use-mock-keychain) ;;
         --host-resolver-rules=*|--proxy-server=*|--proxy-bypass-list=*) ;;
         --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
         *) exit 20 ;;
@@ -1174,5 +1180,59 @@ IFS= read -r -d '' request <&3
             io::ErrorKind::PermissionDenied
         );
         assert!(other_profile.join("keep").exists());
+    }
+
+    #[test]
+    fn the_air_gap_resolver_rule_uses_the_mapped_sentinel_and_keeps_loopback() {
+        let on = clean_browser_args(Mode::Headless, true);
+        let rule = on
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--host-resolver-rules="))
+            .unwrap();
+        assert!(rule.starts_with("MAP * ^NOTFOUND"), "{rule}");
+        assert!(!rule.contains("~NOTFOUND"), "{rule}");
+        for exclusion in ["localhost", "*.localhost", "127.0.0.1", "127.*", "::1"] {
+            assert!(
+                rule.split(" , ")
+                    .any(|part| part == format!("EXCLUDE {exclusion}")),
+                "{exclusion} in {rule}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_background_switches_carry_the_shell_egress_switches() {
+        for airgapped in [false, true] {
+            for mode in [Mode::Headed, Mode::Headless] {
+                let args = clean_browser_args(mode, airgapped);
+                for switch in [
+                    "--blink-settings=dnsPrefetchingEnabled=false",
+                    "--variations-server-url=",
+                    "--disable-breakpad",
+                ] {
+                    assert!(args.iter().any(|arg| arg == switch), "{switch}");
+                }
+                let features: Vec<&str> = args
+                    .iter()
+                    .filter_map(|arg| arg.strip_prefix("--disable-features="))
+                    .flat_map(|list| list.split(','))
+                    .collect();
+                assert_eq!(
+                    args.iter()
+                        .filter(|arg| arg.starts_with("--disable-features="))
+                        .count(),
+                    1,
+                    "one list, the last would win"
+                );
+                for feature in [
+                    "AimEnabled",
+                    "NetworkTimeServiceQuerying",
+                    "DnsOverHttps",
+                    "AsyncDns",
+                ] {
+                    assert!(features.contains(&feature), "{feature}");
+                }
+            }
+        }
     }
 }

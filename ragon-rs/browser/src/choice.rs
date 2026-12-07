@@ -280,8 +280,6 @@ pub struct LazyBrowserRuntime {
     switch_to_clean: bool,
     /// The clean browser now running was started with the `/airgapped on` layers.
     clean_airgapped: bool,
-    /// The clean browser must be started again with the other air-gap setting.
-    restart_clean: bool,
 }
 
 impl LazyBrowserRuntime {
@@ -297,8 +295,23 @@ impl LazyBrowserRuntime {
             notice: None,
             switch_to_clean: false,
             clean_airgapped: false,
-            restart_clean: false,
         }
+    }
+
+    /// A choice that is always the clean browser (the session was asked for it): the browser
+    /// still follows `/airgapped` and restarts when it flips.
+    pub fn clean_only(
+        situation: impl Fn(Option<&str>) -> Situation + Send + 'static,
+        seams: Seams,
+    ) -> Self {
+        let mut lazy = Self::new(situation, seams);
+        lazy.kind = Some(Kind::Clean);
+        lazy
+    }
+
+    /// Whether `/airgapped` is on for the conversation of the current call.
+    pub fn airgapped_now(&self) -> bool {
+        (self.situation)(self.thread.as_deref()).airgapped
     }
 
     /// Chooses (the first time, or after `/airgapped on` forced the switch) and starts.
@@ -310,21 +323,25 @@ impl LazyBrowserRuntime {
             Mode::Headless
         };
         let chosen = if self.switch_to_clean {
+            // The pending flags are cleared only once the launch worked: a transient failure
+            // that is retried must not lose the `"airgapped"` line (§5.1, never silent).
+            let runtime = (self.seams.clean)(codex_home, mode, situation.airgapped)?;
             self.switch_to_clean = false;
-            self.restart_clean = false;
             Chosen {
-                runtime: (self.seams.clean)(codex_home, mode, situation.airgapped)?,
+                runtime,
                 kind: Kind::Clean,
                 notice: Some(fallback_notice("airgapped")),
             }
         } else if self.kind == Some(Kind::Clean) {
             // Locked: a clean browser that was closed is started again, without a new line,
-            // unless `/airgapped on` came on since it started: then the line says why.
-            let notice =
-                (self.restart_clean && situation.airgapped).then(|| fallback_notice("airgapped"));
-            self.restart_clean = false;
+            // unless `/airgapped on` came on since it started: then the line says why. This is
+            // read from the state itself, not from a flag that only a live browser sets, so a
+            // `browser_close` between the two never hides it.
+            let notice = (situation.airgapped && !self.clean_airgapped)
+                .then(|| fallback_notice("airgapped"));
+            let runtime = (self.seams.clean)(codex_home, mode, situation.airgapped)?;
             Chosen {
-                runtime: (self.seams.clean)(codex_home, mode, situation.airgapped)?,
+                runtime,
                 kind: Kind::Clean,
                 notice,
             }
@@ -363,10 +380,7 @@ impl LazyBrowserRuntime {
                 self.switch_to_clean = true;
                 true
             }
-            Some(Kind::Clean) if airgapped != self.clean_airgapped => {
-                self.restart_clean = true;
-                true
-            }
+            Some(Kind::Clean) if airgapped != self.clean_airgapped => true,
             _ => false,
         }
     }
@@ -747,5 +761,99 @@ mod tests {
         lazy.runtime(Path::new("/home")).unwrap();
         assert_eq!(log.lock().unwrap().clean_airgapped, [false, true, false]);
         assert_eq!(lazy.take_notice(), None);
+    }
+
+    #[test]
+    fn the_airgapped_notice_survives_a_closed_browser_and_a_failed_launch() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let airgapped = Arc::new(Mutex::new(false));
+        let fail_next = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&airgapped);
+        let mut inner = seams(&log, never());
+        let (for_fail, for_log) = (Arc::clone(&fail_next), Arc::clone(&log));
+        inner.clean = Box::new(move |_, mode, airgapped| {
+            if std::mem::take(&mut *for_fail.lock().unwrap()) {
+                return Err(io::Error::other("transient launch failure"));
+            }
+            let mut log = for_log.lock().unwrap();
+            log.clean.push(mode);
+            log.clean_airgapped.push(airgapped);
+            drop(log);
+            Ok(runtime(false))
+        });
+        let mut lazy = LazyBrowserRuntime::new(
+            move |_| Situation {
+                airgapped: *live.lock().unwrap(),
+                setting: BrowserSetting::Clean,
+                ..client()
+            },
+            inner,
+        );
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.take_notice(), None);
+        // `browser_close` ended the browser while `/airgapped` was off; no live browser is asked
+        // `airgap_forces_switch`. `/airgapped on` comes, and the next start fails once.
+        *airgapped.lock().unwrap() = true;
+        *fail_next.lock().unwrap() = true;
+        assert!(lazy.runtime(Path::new("/home")).is_err());
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(log.lock().unwrap().clean_airgapped, [false, true]);
+        assert!(lazy.take_notice().unwrap().contains("airgapped"));
+    }
+
+    #[test]
+    fn a_failed_switch_from_the_user_browser_keeps_its_pending_notice() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let airgapped = Arc::new(Mutex::new(false));
+        let fail_next = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&airgapped);
+        let mut inner = seams(&log, Box::new(|_| Ok(())));
+        let (for_fail, for_log) = (Arc::clone(&fail_next), Arc::clone(&log));
+        inner.clean = Box::new(move |_, mode, airgapped| {
+            if std::mem::take(&mut *for_fail.lock().unwrap()) {
+                return Err(io::Error::other("transient launch failure"));
+            }
+            let mut log = for_log.lock().unwrap();
+            log.clean.push(mode);
+            log.clean_airgapped.push(airgapped);
+            drop(log);
+            Ok(runtime(false))
+        });
+        let mut lazy = LazyBrowserRuntime::new(
+            move |_| Situation {
+                airgapped: *live.lock().unwrap(),
+                ..client()
+            },
+            inner,
+        );
+        lazy.runtime(Path::new("/home")).unwrap();
+        *airgapped.lock().unwrap() = true;
+        assert!(lazy.airgap_forces_switch());
+        *fail_next.lock().unwrap() = true;
+        assert!(lazy.runtime(Path::new("/home")).is_err());
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert!(lazy.take_notice().unwrap().contains("airgapped"));
+    }
+
+    #[test]
+    fn a_clean_only_choice_follows_airgapped_without_ever_attaching() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let airgapped = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&airgapped);
+        let mut lazy = LazyBrowserRuntime::clean_only(
+            move |_| Situation {
+                airgapped: *live.lock().unwrap(),
+                ..client()
+            },
+            seams(&log, never()),
+        );
+        assert!(!lazy.airgapped_now());
+        lazy.runtime(Path::new("/home")).unwrap();
+        *airgapped.lock().unwrap() = true;
+        assert!(lazy.airgapped_now());
+        assert!(lazy.airgap_forces_switch());
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(log.lock().unwrap().clean_airgapped, [false, true]);
+        assert_eq!(log.lock().unwrap().attaches, 0);
     }
 }

@@ -208,6 +208,13 @@ pub trait NavigationGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         Err(ToolOutput::error(crate::downloads::DOWNLOAD_NEEDS_APPROVAL))
     }
+
+    /// `true` when `/airgapped` is on for this call (§9.2), read fail closed. The same-origin
+    /// shortcuts never skip a navigation while this is `true`. A gate with no air-gap reader
+    /// says `false`; the session's own reader covers it.
+    fn airgapped<W: Write>(&self, _call: &Call<'_, W>) -> bool {
+        false
+    }
 }
 
 /// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
@@ -271,6 +278,12 @@ impl NavigationGate for ConfigNavigationGate {
         self.origin_gate
             .evaluate_call(target, call)
             .into_tool_result()
+    }
+
+    fn airgapped<W: Write>(&self, call: &Call<'_, W>) -> bool {
+        self.origin_gate
+            .airgap_level(call.scope().thread_id.as_deref())
+            == ragon_airgapped::Level::On
     }
 
     fn check_download<W: Write>(
@@ -539,19 +552,25 @@ impl HeldRequest {
 }
 
 /// The `Fetch.enable` patterns: documents always; during an action window also the page's own
-/// XHR, `fetch()` and beacon requests (`BU17`, §7.1).
-fn fetch_patterns(widened: bool) -> Value {
-    let types: &[&str] = if widened {
-        &["Document", "XHR", "Fetch", "Ping"]
+/// XHR, `fetch()` and beacon requests (`BU17`, §7.1). At `/airgapped on` every request of every
+/// resource type is paused, sub-resources and web sockets included, so none leaves for a
+/// non-loopback address (`BU23`, §9.2 Layer 1).
+fn fetch_patterns(widened: bool, airgapped: bool) -> Value {
+    let mut patterns: Vec<Value> = if airgapped {
+        vec![json!({"urlPattern": "*", "requestStage": "Request"})]
     } else {
-        &["Document"]
+        let types: &[&str] = if widened {
+            &["Document", "XHR", "Fetch", "Ping"]
+        } else {
+            &["Document"]
+        };
+        types
+            .iter()
+            .map(|t| json!({"urlPattern": "*", "resourceType": t, "requestStage": "Request"}))
+            .collect()
     };
     // A navigation's response is paused too, so a download is decided for this tab alone,
     // before the browser saves a byte, without touching the browser's download setting (`BU18`).
-    let mut patterns: Vec<Value> = types
-        .iter()
-        .map(|t| json!({"urlPattern": "*", "resourceType": t, "requestStage": "Request"}))
-        .collect();
     patterns
         .push(json!({"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}));
     json!({ "patterns": patterns })
@@ -599,6 +618,14 @@ pub struct BrowserSession {
     popups: Vec<(String, String)>,
     /// Set while [`BrowserSession::close_all`] runs: a pop-up is closed unresumed, never adopted.
     closing: bool,
+    /// Whether `/airgapped` is on for the session's conversation right now, read fail closed
+    /// (`BU23`, §9.2). `None` (a session built around a ready runtime) means it is off.
+    airgap_probe: Option<Box<dyn Fn() -> bool + Send>>,
+    /// Sessions of workers attached to an owned page at `/airgapped on`: every request they
+    /// make is paused and decided. They are not tabs and do not count against the tab limit.
+    worker_sessions: HashSet<String>,
+    /// Workers attached paused and waiting to be gated and resumed.
+    pending_workers: Vec<String>,
 }
 
 /// One allowed download waiting for its body to be saved.
@@ -608,6 +635,10 @@ struct ApprovedDownload {
     filename: String,
     size: Option<u64>,
 }
+
+/// What a call that was running when `/airgapped on` closed its browser is told.
+pub(crate) const SWITCHED_MESSAGE: &str =
+    "browser call ended: airgapped mode came on and the browser was switched";
 
 /// The longest a single download may take in all, however slowly its server sends.
 const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(120);
@@ -647,14 +678,32 @@ pub fn denied_permissions() -> Vec<Value> {
 }
 
 impl BrowserSession {
+    /// A session on the clean browser only. It goes through the same choice as the live one, so
+    /// `/airgapped` flipping mid-session restarts it with the other layers (`BU23`, §5.1).
     pub fn new_clean() -> Self {
-        Self::with_launcher(|codex_home| {
-            let executable = resolve_clean_browser_executable(codex_home)?;
-            let mode = default_clean_mode();
-            let airgapped = crate::origins::airgapped_fail_closed(None);
-            CleanBrowser::launch(&executable, codex_home, mode, airgapped)
-                .map(BrowserRuntime::Clean)
-        })
+        let seams = crate::choice::Seams::real(
+            &ragon_airgapped::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+        );
+        let screen = matches!(default_clean_mode(), Mode::Headed);
+        Self::with_choice(LazyBrowserRuntime::clean_only(
+            move |thread_id| crate::choice::Situation {
+                attended: true,
+                screen,
+                airgapped: crate::origins::airgapped_fail_closed(thread_id),
+                setting: crate::policy::BrowserSetting::Clean,
+            },
+            seams,
+        ))
+    }
+
+    /// Whether `/airgapped` is on for this session right now (fail closed).
+    pub fn airgapped_now(&self) -> bool {
+        self.airgap_probe.as_ref().is_some_and(|probe| probe())
+    }
+
+    /// Replaces the live `/airgapped` reader of a session that has no browser choice.
+    pub fn set_airgap_probe(&mut self, probe: impl Fn() -> bool + Send + 'static) {
+        self.airgap_probe = Some(Box::new(probe));
     }
 
     pub fn with_launcher(
@@ -679,6 +728,9 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            airgap_probe: None,
+            worker_sessions: HashSet::new(),
+            pending_workers: Vec::new(),
         }
     }
 
@@ -692,6 +744,12 @@ impl BrowserSession {
                 .map_err(|_| io::Error::other("browser choice is unavailable"))?
                 .runtime(codex_home)
         });
+        let probe_chooser = Arc::clone(&chooser);
+        session.airgap_probe = Some(Box::new(move || {
+            probe_chooser
+                .lock()
+                .map_or(true, |chooser| chooser.airgapped_now())
+        }));
         session.chooser = Some(chooser);
         session
     }
@@ -757,6 +815,9 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            airgap_probe: None,
+            worker_sessions: HashSet::new(),
+            pending_workers: Vec::new(),
         }
     }
 
@@ -1202,26 +1263,67 @@ impl BrowserSession {
                 json!({"requestId": paused_id, "errorReason": "BlockedByClient"}),
             ))
         };
+        let raw_url = params["request"]["url"].as_str().unwrap_or_default();
+        let method = params["request"]["method"].as_str().unwrap_or("GET");
+        // A worker's request: only a safe read of a local address goes on (`BU23`, §9.2 Layer 1).
+        if self.worker_sessions.contains(ev_sid) {
+            return if crate::origins::airgap_allows_url(raw_url)
+                && !crate::triggers::is_mutating(method, raw_url)
+            {
+                Some((
+                    ev_sid.to_owned(),
+                    "Fetch.continueRequest",
+                    json!({"requestId": paused_id}),
+                ))
+            } else {
+                fail()
+            };
+        }
         // A request paused on a session this server does not own fails closed, never hangs.
         let Some(tab) = self.tabs.iter().find(|t| t.session_id == ev_sid) else {
             return fail();
         };
         let tab_main_frame = tab.main_frame_id.clone();
-        if params.get("responseStatusCode").is_some() || params.get("responseErrorReason").is_some()
-        {
-            return self.decide_response(event, intercept);
-        }
-        let raw_url = params["request"]["url"].as_str().unwrap_or_default();
-        let method = params["request"]["method"].as_str().unwrap_or("GET");
         let resource_type = params["type"]
             .as_str()
             .or_else(|| params["resourceType"].as_str())
             .unwrap_or("Document");
+        // `/airgapped on` (§9.2 Layer 1): no request of any kind, whatever its type, method or
+        // origin, goes to an address that is not local. This comes before every shortcut below,
+        // and whatever the origin gate's own reader says.
+        let airgapped = self.airgapped_now()
+            || intercept
+                .as_deref()
+                .is_some_and(|ctx| ctx.gate.airgapped(ctx.call));
+        if airgapped && !crate::origins::airgap_allows_url(raw_url) {
+            if resource_type == "Document"
+                && let Some(ctx) = intercept.as_deref_mut()
+                && ctx.main_frame_denied.is_none()
+                && ctx
+                    .navigating_session_id
+                    .as_deref()
+                    .is_none_or(|nav_sid| nav_sid == ev_sid)
+                && tab_main_frame
+                    .as_deref()
+                    .is_none_or(|main| params["frameId"].as_str() == Some(main))
+            {
+                ctx.main_frame_denied = Some(ToolOutput::error(format!(
+                    "airgapped mode is on: only loopback, file:, and about:blank are allowed (refused {raw_url})"
+                )));
+            }
+            return fail();
+        }
+        if params.get("responseStatusCode").is_some() || params.get("responseErrorReason").is_some()
+        {
+            return self.decide_response(event, intercept);
+        }
         let windowed = self.window.is_some();
         if resource_type != "Document" {
-            // Subresources only reach here inside an action window. Safe reads continue; an
-            // unsafe request is held for the mutation gate; outside a window it is refused.
-            if !crate::triggers::is_mutating(method, raw_url) {
+            // Subresources reach here inside an action window and, at `/airgapped on`, always.
+            // Safe reads continue; an unsafe request is held for the mutation gate inside a
+            // window; outside one it is refused, except that at `/airgapped on` an unsafe
+            // request to a local address goes as it did before the layer paused it.
+            if !crate::triggers::is_mutating(method, raw_url) || (airgapped && !windowed) {
                 return Some((
                     ev_sid.to_owned(),
                     "Fetch.continueRequest",
@@ -1284,6 +1386,7 @@ impl BrowserSession {
             Ok(validated) => {
                 let target_origin = validated.policy_origin();
                 if is_main_frame
+                    && !airgapped
                     && target_origin.is_some()
                     && target_origin == ctx.current_permitted_origin.as_deref()
                     && !ctx.call.is_cancelled()
@@ -1482,7 +1585,7 @@ impl BrowserSession {
             return Err(io::Error::other("no such browser tab"));
         }
         self.finish_request_window();
-        self.send_command("Fetch.enable", fetch_patterns(true), Some(session_id))?;
+        self.send_command("Fetch.enable", fetch_patterns(true, self.airgapped_now()), Some(session_id))?;
         self.window = Some(session_id.to_owned());
         Ok(())
     }
@@ -1499,7 +1602,12 @@ impl BrowserSession {
         // Every owned tab, not only the opener: a pop-up adopted inside the window widened too.
         let sessions: Vec<String> = self.tabs.iter().map(|t| t.session_id.clone()).collect();
         for session in sessions {
-            let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session));
+            let airgapped = self.airgapped_now();
+            let _ = self.send_command(
+                "Fetch.enable",
+                fetch_patterns(false, airgapped),
+                Some(&session),
+            );
         }
     }
 
@@ -1853,6 +1961,9 @@ impl BrowserSession {
         };
         if method == "Target.detachedFromTarget" || method == "Target.targetDestroyed" {
             let detached_session = event["params"]["sessionId"].as_str();
+            if let Some(session) = detached_session {
+                self.worker_sessions.remove(session);
+            }
             let destroyed_target = event["params"]["targetId"].as_str();
             if let Some(pos) = self.tabs.iter().position(|tab| {
                 detached_session.is_some_and(|s| tab.session_id == s)
@@ -1866,6 +1977,20 @@ impl BrowserSession {
         }
         if method == "Target.attachedToTarget" {
             let info = &event["params"]["targetInfo"];
+            if let Some(session) = event["params"]["sessionId"].as_str()
+                && matches!(
+                    info["type"].as_str(),
+                    Some("worker" | "shared_worker" | "service_worker")
+                )
+                && event["params"]["waitingForDebugger"].as_bool() == Some(true)
+                && self
+                    .runtime
+                    .as_mut()
+                    .is_some_and(|runtime| runtime.devtools().owns_session(session))
+            {
+                self.pending_workers.push(session.to_owned());
+                return;
+            }
             if let (Some(target), Some(session)) = (
                 info["targetId"].as_str(),
                 event["params"]["sessionId"].as_str(),
@@ -2095,12 +2220,26 @@ impl BrowserSession {
     fn enable_tab(&mut self, target_id: &str, session_id: &str) -> io::Result<()> {
         // Without it a pop-up is never attached, so never gated: a failure fails closed, and the
         // caller closes the target.
+        let airgapped = self.airgapped_now();
+        // At `/airgapped on` the page's workers are attached paused too, so each is gated like
+        // the page: a worker's own requests are not the page session's (`BU23`, §9.2 Layer 1).
+        let filter = if airgapped {
+            json!([
+                {"type": "page", "exclude": false},
+                {"type": "worker", "exclude": false},
+                {"type": "shared_worker", "exclude": false},
+                {"type": "service_worker", "exclude": false},
+                {"exclude": true},
+            ])
+        } else {
+            json!([{"type": "page", "exclude": false}, {"exclude": true}])
+        };
         self.send_command(
             "Target.autoAttachRelated",
             json!({
                 "targetId": target_id,
                 "waitForDebuggerOnStart": true,
-                "filter": [{"type": "page", "exclude": false}, {"exclude": true}],
+                "filter": filter,
             }),
             None,
         )?;
@@ -2117,7 +2256,7 @@ impl BrowserSession {
                     "maxTotalBufferSize": 0,
                 }),
             ),
-            ("Fetch.enable", fetch_patterns(window_open)),
+            ("Fetch.enable", fetch_patterns(window_open, airgapped)),
             // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
             (
                 "Page.setInterceptFileChooserDialog",
@@ -2129,6 +2268,23 @@ impl BrowserSession {
         Ok(())
     }
 
+    /// Gates the workers that attached paused at `/airgapped on`: every request type is
+    /// intercepted on their session before they run, so none reaches a non-local address
+    /// (`BU23`, §9.2 Layer 1). A worker that cannot be gated is never resumed.
+    fn adopt_workers(&mut self) {
+        for session_id in std::mem::take(&mut self.pending_workers) {
+            self.worker_sessions.insert(session_id.clone());
+            let ready = self
+                .send_command("Fetch.enable", fetch_patterns(true, true), Some(&session_id))
+                .and_then(|_| {
+                    self.send_command("Runtime.runIfWaitingForDebugger", json!({}), Some(&session_id))
+                });
+            if ready.is_err() {
+                self.worker_sessions.remove(&session_id);
+            }
+        }
+    }
+
     /// Takes in the pop-ups that attached since the last call. Each is registered as a tab,
     /// gated (`Fetch.enable`, file chooser), and only then resumed, so its first request is
     /// paused and decided; one over the tab limit is closed unresumed.
@@ -2136,6 +2292,7 @@ impl BrowserSession {
         if self.closing {
             return;
         }
+        self.adopt_workers();
         let popups = std::mem::take(&mut self.popups);
         for (target_id, session_id) in popups {
             if self.tabs.iter().any(|t| t.session_id == session_id) {
@@ -2719,13 +2876,20 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
     /// The start of every browser tool call, read or act: which conversation it is for, and
     /// whether `/airgapped on` now forces the clean browser (§5.1).
-    pub fn prepare_call<W: Write>(&self, call: &Call<'_, W>) {
-        if let Ok(mut session) = self.session.lock() {
-            session.observe_call(call.scope().thread_id.as_deref());
-        }
+    ///
+    /// Returns `true` when a browser that was running was closed by this call's switch, so the
+    /// caller must not carry on against the page it was using.
+    pub fn prepare_call<W: Write>(&self, call: &Call<'_, W>) -> bool {
+        let Ok(mut session) = self.session.lock() else {
+            return false;
+        };
+        let had_browser = session.runtime.is_some();
+        session.observe_call(call.scope().thread_id.as_deref());
+        had_browser && session.runtime.is_none()
     }
 
     fn check_active<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        // At the start of a read call a switch is fine: the call opens the clean browser.
         self.prepare_call(call);
         if call.is_cancelled() {
             return Err(ToolOutput::error("browser call cancelled"));
@@ -2878,6 +3042,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         session_id: &str,
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
+        // The same-origin shortcuts below never skip `/airgapped on` (`BU23`, §9.2).
+        if self.gate.airgapped(call) && !crate::origins::airgap_allows_url(final_url) {
+            self.reset_tab_to_blank(tab_index, session_id);
+            return Err(ToolOutput::error(
+                "redirect refused: airgapped mode is on, so nothing opens another site",
+            ));
+        }
         if final_url == initial_target.as_str() {
             return Ok(());
         }
@@ -3257,6 +3428,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
     }
 
     fn check_wait_live<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        // `/airgapped on` while a wait polls switches the browser at once, not at the next call
+        // (`BU23`, §5.1); the wait ends, since the page it watched is gone.
+        if self.prepare_call(call) {
+            return Err(ToolOutput::error(
+                "browser wait ended: airgapped mode came on and the browser was switched",
+            ));
+        }
         if call.is_cancelled() {
             return Err(ToolOutput::error("browser wait cancelled"));
         }
@@ -6531,7 +6709,7 @@ mod tests {
             .filter(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
             .map(|(_, _, p)| p.clone())
             .collect();
-        assert_eq!(enables, vec![fetch_patterns(true)]);
+        assert_eq!(enables, vec![fetch_patterns(true, false)]);
         // Closing the window refuses what is held and restores documents-only on the pop-up.
         session.finish_request_window();
         let failed = recorded_methods(&recorded, "Fetch.failRequest");
@@ -6543,7 +6721,7 @@ mod tests {
             .rfind(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
             .map(|(_, _, p)| p.clone())
             .unwrap();
-        assert_eq!(last, fetch_patterns(false));
+        assert_eq!(last, fetch_patterns(false, false));
     }
 
     #[test]
@@ -8164,6 +8342,383 @@ mod tests {
                 .take_choice_notice()
                 .unwrap()
                 .contains("clean browser: airgapped;")
+        );
+    }
+
+    /// Runs `body` inside one live tool call of a fresh turn, as the MCP loop would.
+    fn in_call<R: Send>(
+        channel: String,
+        body: impl Fn(&Call<'_, Vec<u8>>) -> R + Send + Sync,
+    ) -> R {
+        let req = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "browser_snapshot", "arguments": {},
+                "_meta": {"threadId": "thr-1",
+                    "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-dl"}},
+            }
+        });
+        let input = format!("{req}\n");
+        let slot = Mutex::new(None);
+        run_with_elicitor(
+            input.as_bytes(),
+            Vec::new(),
+            Some(channel),
+            Duration::from_secs(2),
+            |_, _, call| {
+                *slot.lock().unwrap() = Some(body(call));
+                ToolOutput::ok("done")
+            },
+        )
+        .unwrap();
+        let result = slot.lock().unwrap().take().unwrap();
+        result
+    }
+
+    fn paused(session: &str, id: &str, resource_type: &str, method: &str, url: &str) -> Value {
+        json!({
+            "method": "Fetch.requestPaused",
+            "sessionId": session,
+            "params": {
+                "requestId": id,
+                "frameId": "main-frame",
+                "type": resource_type,
+                "request": {"url": url, "method": method},
+            },
+        })
+    }
+
+    #[test]
+    fn airgapped_patterns_pause_every_resource_type_and_the_document_response() {
+        let on = fetch_patterns(false, true);
+        let patterns = on["patterns"].as_array().unwrap();
+        assert!(
+            patterns
+                .iter()
+                .any(|p| p["requestStage"] == "Request" && p.get("resourceType").is_none())
+        );
+        assert!(
+            patterns
+                .iter()
+                .any(|p| p["requestStage"] == "Response" && p["resourceType"] == "Document")
+        );
+        // Off: documents only, as before.
+        assert_eq!(fetch_patterns(false, false)["patterns"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn at_airgapped_on_a_non_local_request_of_any_type_is_refused() {
+        let (_dir, dispatcher, _recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_airgap_probe(|| true);
+        let cases = [
+            ("Image", "GET", "http://93.184.216.34/leak", "Fetch.failRequest"),
+            ("Document", "GET", "http://93.184.216.34/next", "Fetch.failRequest"),
+            ("Script", "GET", "https://cdn.example.com/a.js", "Fetch.failRequest"),
+            ("Stylesheet", "GET", "http://192.168.1.10/a.css", "Fetch.failRequest"),
+            ("Fetch", "GET", "http://192.168.1.10/leak", "Fetch.failRequest"),
+            ("Ping", "POST", "https://example.com/beacon", "Fetch.failRequest"),
+            ("WebSocket", "GET", "wss://example.com/socket", "Fetch.failRequest"),
+            ("Image", "GET", "http://127.0.0.1:8080/a.png", "Fetch.continueRequest"),
+            ("Image", "GET", "data:image/png;base64,AAAA", "Fetch.continueRequest"),
+            ("WebSocket", "GET", "ws://127.0.0.1:8080/s", "Fetch.continueRequest"),
+        ];
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            _dir.path().to_path_buf(),
+            _dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::On,
+        );
+        for (resource_type, method, url, expected) in cases {
+            let event = paused("agent-session-1", "r1", resource_type, method, url);
+            // With no navigation in progress, and inside one whose origin is the page's own.
+            let (alone, within) = in_call(channel.clone(), |call| {
+                let mut session = dispatcher.session().lock().unwrap();
+                let alone = session
+                    .decide_paused_request::<ConfigNavigationGate, Vec<u8>>(&event, &mut None)
+                    .map(|d| d.1);
+                let mut intercept = NavigationIntercept {
+                    gate: &gate,
+                    call,
+                    navigating_session_id: None,
+                    current_permitted_origin: Some("http://93.184.216.34".to_owned()),
+                    initial_file_url: None,
+                    main_frame_denied: None,
+                };
+                let within = session
+                    .decide_paused_request(&event, &mut Some(&mut intercept))
+                    .map(|d| d.1);
+                (alone, within)
+            });
+            assert_eq!(alone, Some(expected), "{resource_type} {url}");
+            assert_eq!(within, Some(expected), "{resource_type} {url} in a navigation");
+        }
+    }
+
+    #[test]
+    fn at_airgapped_off_a_safe_subresource_still_continues() {
+        let (_dir, dispatcher, _recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let event = paused("agent-session-1", "r1", "Image", "GET", "https://example.com/a.png");
+        let decided = in_call(channel, |_| {
+            dispatcher
+                .session()
+                .lock()
+                .unwrap()
+                .decide_paused_request::<ConfigNavigationGate, Vec<u8>>(&event, &mut None)
+                .map(|d| d.1)
+        });
+        assert_eq!(decided, Some("Fetch.continueRequest"));
+    }
+
+    #[test]
+    fn a_same_origin_document_hop_never_skips_the_air_gap_check() {
+        let (dir, dispatcher, _recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        // The session's reader is on while the origin gate's own reader says off: the document
+        // still goes nowhere, though `http://example.com` is the origin already permitted.
+        dispatcher.session().lock().unwrap().set_airgap_probe(|| true);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let event = paused("agent-session-1", "r1", "Document", "GET", "http://example.com/next");
+        let decided = in_call(channel, |call| {
+            let mut intercept = NavigationIntercept {
+                gate: &gate,
+                call,
+                navigating_session_id: None,
+                current_permitted_origin: Some("http://example.com".to_owned()),
+                initial_file_url: None,
+                main_frame_denied: None,
+            };
+            let mut session = dispatcher.session().lock().unwrap();
+            let decision = session
+                .decide_paused_request(&event, &mut Some(&mut intercept))
+                .map(|d| d.1);
+            (decision, intercept.main_frame_denied.is_some())
+        });
+        assert_eq!(decided, (Some("Fetch.failRequest"), true));
+    }
+
+    #[test]
+    fn a_workers_requests_are_decided_on_its_own_session() {
+        let (_dir, dispatcher, _recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .worker_sessions
+            .insert("worker-s1".to_owned());
+        let cases = [
+            ("GET", "http://127.0.0.1:8080/data.json", "Fetch.continueRequest"),
+            ("GET", "http://93.184.216.34/leak", "Fetch.failRequest"),
+            ("POST", "http://127.0.0.1:8080/save", "Fetch.failRequest"),
+        ];
+        for (method, url, expected) in cases {
+            let event = paused("worker-s1", "w1", "Fetch", method, url);
+            let decided = in_call(channel.clone(), |_| {
+                dispatcher
+                    .session()
+                    .lock()
+                    .unwrap()
+                    .decide_paused_request::<ConfigNavigationGate, Vec<u8>>(&event, &mut None)
+                    .map(|d| d.1)
+            });
+            assert_eq!(decided, Some(expected), "{method} {url}");
+        }
+    }
+
+    fn worker_attached_event(session: &str) -> Value {
+        json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": session,
+                "waitingForDebugger": true,
+                "targetInfo": {"targetId": "worker-1", "type": "worker",
+                    "url": "http://127.0.0.1:8080/w.js", "attached": true},
+            },
+        })
+    }
+
+    #[test]
+    fn a_worker_is_gated_before_it_is_resumed_and_is_not_a_tab() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(false);
+        let mut session = dispatcher.session().lock().unwrap();
+        session.set_airgap_probe(|| true);
+        write!(injector, "{}\0", worker_attached_event("worker-s1")).unwrap();
+        session.drain_pending_events();
+        session
+            .send_command("Page.enable", json!({}), Some("agent-session-1"))
+            .unwrap();
+        let seq = sequence(&recorded);
+        let at = |needle: &str| seq.iter().position(|m| m == needle).unwrap_or(usize::MAX);
+        assert!(at("worker-s1:Fetch.enable") < at("worker-s1:Runtime.runIfWaitingForDebugger"), "{seq:?}");
+        assert_ne!(at("worker-s1:Runtime.runIfWaitingForDebugger"), usize::MAX, "{seq:?}");
+        let enable = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(sid, m, _)| sid.as_deref() == Some("worker-s1") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .unwrap();
+        assert_eq!(enable, fetch_patterns(true, true));
+        assert_eq!(session.tabs.len(), 1, "a worker is not a tab");
+        assert!(session.worker_sessions.contains("worker-s1"));
+    }
+
+    #[test]
+    fn a_popup_at_airgapped_on_gets_the_worker_filter_and_the_all_types_patterns() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(false);
+        let mut session = dispatcher.session().lock().unwrap();
+        session.set_airgap_probe(|| true);
+        write!(injector, "{}\0", popup_attached("popup-1", "popup-s1")).unwrap();
+        session.drain_pending_events();
+        session
+            .send_command("Page.enable", json!({}), Some("agent-session-1"))
+            .unwrap();
+        let attach = recorded_methods(&recorded, "Target.autoAttachRelated");
+        let filter = attach
+            .iter()
+            .find(|p| p["targetId"] == "popup-1")
+            .map(|p| p["filter"].clone())
+            .unwrap();
+        let types: Vec<&str> = filter
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["type"].as_str())
+            .collect();
+        assert!(types.contains(&"worker") && types.contains(&"shared_worker") && types.contains(&"service_worker"));
+        let enables: Vec<Value> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .collect();
+        assert_eq!(enables, vec![fetch_patterns(false, true)]);
+    }
+
+    #[test]
+    fn a_final_url_that_is_not_local_is_refused_even_when_it_is_the_one_asked_for() {
+        let (dir, _d, _recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::On,
+        );
+        let dispatcher = BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            BrowserSession::with_launcher(|_| Err(io::Error::other("no browser"))),
+            gate,
+        );
+        let target = validate_navigation_url("https://example.com/page").unwrap();
+        let verdict = in_call(channel, |call| {
+            dispatcher
+                .verify_final_url(
+                    &target,
+                    "https://example.com/page",
+                    Some("https://example.com"),
+                    0,
+                    "agent-session-1",
+                    call,
+                )
+                .is_err()
+        });
+        assert!(verdict);
+    }
+
+    #[test]
+    fn a_call_in_flight_switches_the_clean_browser_when_airgapped_turns_on() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let spawn = || MockChromium::spawn(sample_pages(), false).0;
+        let runtimes = Arc::new(Mutex::new(vec![spawn(), spawn()]));
+        let airgapped = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&airgapped);
+        let for_clean = Arc::clone(&runtimes);
+        let seams = Seams {
+            attach: Box::new(|| panic!("the clean browser was chosen")),
+            start_browser: Box::new(|_| Ok(())),
+            start_wait: Duration::from_millis(10),
+            clean: Box::new(move |_, _, _| {
+                for_clean
+                    .lock()
+                    .unwrap()
+                    .pop()
+                    .ok_or_else(|| io::Error::other("none"))
+            }),
+        };
+        let mut session = BrowserSession::with_choice(LazyBrowserRuntime::clean_only(
+            move |_| Situation {
+                attended: true,
+                screen: false,
+                airgapped: *live.lock().unwrap(),
+                setting: crate::policy::BrowserSetting::Clean,
+            },
+            seams,
+        ));
+        session.ensure_runtime(dir.path()).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-dl");
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = BrowserDispatcher::with_session_and_gate(dir.path().to_path_buf(), session, gate);
+        let act = crate::act_tools::ActDispatcher::new();
+        // Nothing changed: the wait goes on, the act tool does not restart anything.
+        assert!(in_call(channel.clone(), |call| dispatcher.check_wait_live(call).is_ok()));
+        assert!(dispatcher.session().lock().unwrap().runtime.is_some());
+        // `/airgapped on` while a wait polls: it ends and the browser is closed.
+        *airgapped.lock().unwrap() = true;
+        assert!(in_call(channel.clone(), |call| dispatcher.check_wait_live(call).is_err()));
+        assert!(dispatcher.session().lock().unwrap().runtime.is_none());
+        // Back to a live browser, then `/airgapped off -> on` again: the act tool's entry
+        // switches it before any step is taken.
+        *airgapped.lock().unwrap() = false;
+        dispatcher.session().lock().unwrap().observe_call(None);
+        dispatcher.session().lock().unwrap().ensure_runtime(dir.path()).unwrap();
+        *airgapped.lock().unwrap() = true;
+        let out = in_call(channel, |call| {
+            act.dispatch_act_tool(&dispatcher, "browser_press", &json!({"key": "F5"}), call)
+                .unwrap()
+        });
+        assert!(out.is_error, "{}", out.text);
+        assert!(dispatcher.session().lock().unwrap().runtime.is_none());
+    }
+
+    #[test]
+    fn a_panicking_air_gap_reader_stops_a_mutation_for_another_site() {
+        use crate::mutations::{MutationGate, Phase};
+        use crate::triggers::Category;
+        let (dir, _dispatcher, _recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let gate = MutationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| panic!("the reader broke"),
+        );
+        gate.set_current_for_test(
+            crate::act_tools::PlannedAction::FillForm { fields: Vec::new() },
+            "http://127.0.0.1:8080/app",
+        );
+        let refusal = in_call(channel, |call| {
+            gate.decide(
+                call,
+                Category::Submit,
+                "POST",
+                "https://example.com/pay",
+                Phase::Action,
+            )
+            .unwrap_err()
+        });
+        assert!(
+            refusal.text.contains("airgapped mode is on"),
+            "{}",
+            refusal.text
         );
     }
 }
