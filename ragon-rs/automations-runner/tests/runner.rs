@@ -45,6 +45,8 @@ enum Turn {
     Fail,
     /// An approval request nobody answers.
     Approval,
+    /// An approval request, then the model's turn reports what the client answered.
+    ApprovalReport,
     /// A dynamic tool call, then completion.
     ToolCall,
     /// The server goes away after turn/start.
@@ -126,6 +128,20 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                         Turn::Fail => done("failed", Some("model error")),
                         Turn::Approval => {
                             let _ = to_client.send(json!({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr1"}}));
+                        }
+                        Turn::ApprovalReport => {
+                            let _ = to_client.send(json!({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr1"}}));
+                            // The scripted model sees the client's answer, as a real turn would.
+                            let mut answer = String::from("no answer");
+                            while let Ok(m) = from_client.recv_timeout(Duration::from_secs(5)) {
+                                seen.lock().unwrap().push(m.clone());
+                                if m["id"] == 900 {
+                                    answer = m["error"]["message"].as_str().unwrap_or("approved").to_owned();
+                                    break;
+                                }
+                            }
+                            said(&format!("the command was refused: {answer}"));
+                            done("completed", None);
                         }
                         Turn::ToolCall => {
                             let _ = to_client.send(json!({"id": 901, "method": "item/tool/call", "params": {"tool": "automation_update"}}));
@@ -764,4 +780,104 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
         task_memory: None,
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
+}
+
+fn sandbox_cases() -> Vec<(Value, &'static str, &'static str)> {
+    vec![
+        (json!({"type": "readOnly", "networkAccess": false}), "read-only", "read-only (network off)"),
+        (json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}), "workspace-write", "workspace-write (network off)"),
+        (json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": []}), "workspace-write", "workspace-write (network on)"),
+        (json!({"type": "dangerFullAccess"}), "danger-full-access", "danger-full-access"),
+    ]
+}
+
+#[test]
+fn every_resolved_sandbox_is_recorded_with_never_and_none_is_sent() {
+    for (policy, default_mode, want) in sandbox_cases() {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+        let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+        stub.default_mode = default_mode;
+        stub.thread_sandbox = policy;
+        let (rec, log, _) = go(&fx, &auto, stub, false, None);
+        assert_eq!(rec.state, RunState::Done, "{want}: {rec:?}");
+        assert_eq!(rec.sandbox.as_deref(), Some(want));
+        assert_eq!(rec.approval_policy.as_deref(), Some("never"));
+        let thread = sent(&log, "thread/start").unwrap();
+        assert_eq!(thread["approvalPolicy"], "never");
+        assert!(!has_key(&thread, "sandbox") && !has_key(&thread, "writableRoots"), "{thread}");
+        assert_eq!(fx.store.load_run("daily-check", "run-1").unwrap().sandbox.as_deref(), Some(want));
+    }
+}
+
+#[test]
+fn under_never_the_declined_request_reaches_the_model_and_no_approval_is_left_waiting() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::ApprovalReport), false, Some(Duration::from_secs(10)));
+    // The request got an error answer, not an approval, and the model's turn saw it.
+    let answers: Vec<Value> = log.lock().unwrap().iter().filter(|m| m["id"] == 900 && m.get("method").is_none()).cloned().collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(answers[0].get("result").is_none() && answers[0]["error"]["message"].is_string());
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    assert!(rec.final_message.as_deref().unwrap().contains("refused: no one is available to answer"), "{rec:?}");
+    assert_ne!(rec.state, RunState::NeedsApproval);
+}
+
+#[test]
+fn requirements_forbidding_never_keep_the_users_policy_and_the_request_is_never_answered() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::ApprovalReport);
+    stub.requirements = json!({"allowedApprovalPolicies": ["untrusted", "on-request"]});
+    let (rec, log, _) = go(&fx, &auto, stub, false, Some(Duration::from_millis(600)));
+    assert!(!has_key(&sent(&log, "thread/start").unwrap(), "approvalPolicy"));
+    assert_eq!(rec.approval_policy.as_deref(), Some("on-request"));
+    assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
+    assert_eq!(rec.error.as_deref(), Some("needs approval at the time limit"));
+    assert!(rec.ended_at_ms.is_some());
+    // Nothing answered request 900, neither an approval nor a refusal.
+    assert!(log.lock().unwrap().iter().all(|m| m["id"] != 900 || m.get("method").is_some()));
+}
+
+#[test]
+fn at_airgapped_on_a_requirement_constraining_modes_still_runs_a_contained_sandbox() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "NO_FINDINGS", touch: false });
+    stub.requirements = json!({"allowedSandboxModes": ["read-only", "workspace-write"]});
+    stub.default_mode = "read-only";
+    stub.thread_sandbox = json!({"type": "readOnly", "networkAccess": false});
+    let (rec, log, connected) = go(&fx, &auto, stub, true, None);
+    assert!(connected);
+    assert_eq!(LAST_AIRGAPPED.with(|a| a.get()), Some(true));
+    assert_eq!(rec.state, RunState::Done, "{rec:?}");
+    assert_eq!(rec.sandbox.as_deref(), Some("read-only (network off)"));
+    assert_eq!(sent(&log, "thread/start").unwrap()["config"]["features.plugins"], false);
+}
+
+#[test]
+fn the_default_memory_root_adds_no_writable_root_and_the_run_never_writes_memory_itself() {
+    // Q14: `memory.md` lives under the Codex home, outside the project. Under `read-only` the
+    // sandbox refuses a write to it and the runner adds no root to change that.
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "I could not write memory.md: read-only file system", touch: false });
+    stub.default_mode = "read-only";
+    stub.thread_sandbox = json!({"type": "readOnly", "networkAccess": false});
+    let memory = fx.store.memory_md_path("daily-check");
+    let (rec, log, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.sandbox.as_deref(), Some("read-only (network off)"));
+    assert!(!memory.starts_with(&fx.project) && memory.starts_with(&fx.codex_home), "{memory:?}");
+    assert!(memory.is_file());
+    assert_eq!(std::fs::read_to_string(&memory).unwrap().trim(), "", "the runner must not write the memory");
+    for message in log.lock().unwrap().iter() {
+        for key in ["writableRoots", "sandbox", "sandboxPolicy", "permissions"] {
+            assert!(!has_key(message, key), "{key} sent in {message}");
+        }
+    }
+    // The refusal the model reports is kept in the record (and the run is worth reading).
+    assert_eq!(rec.state, RunState::Done);
+    assert!(rec.final_message.as_deref().unwrap().contains("read-only file system"));
+    assert!(rec.findings);
 }
