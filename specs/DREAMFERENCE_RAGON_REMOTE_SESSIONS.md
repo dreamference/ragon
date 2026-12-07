@@ -484,7 +484,7 @@ With the router, one client connection sees every node. The primary keeps the cl
   - The relay and cloud stay inside the node set, so no vendor destination appears.
   - A9 and A8 remove the two vendor destinations that a run could reach today.
 - **The egress audit.** It sees one destination, the primary (§3.4). A Ragon run that contacts any vendor host is a failure, as today. Since every vendor constant points at the primary (Q5), this holds for data-only paths too. The plugin mirror's fetch happens on the project's build machines only (Q4) and never appears in a user's audit.
-- **Secondaries and the primary.** Placement and forwarding are in §7.2, and the primary-down behaviour is AUTH §7's. Windows and macOS nodes are secondaries only (AUTH §7). They serve the front door the same way and are placed like Linux secondaries.
+- **Secondaries and the primary.** Placement and forwarding are in §7.2, and the primary-down behaviour is AUTH §7's. Windows and macOS nodes are secondaries only (AUTH §7). They serve the front door the same way and are placed like Linux secondaries. (Superseded by owner answer Q113 of 2026-12-07, which names Windows and macOS primaries: the primary's services on those platforms are a new 0.9.11 item in RELEASE_0911_PLAN §1, sized there and specced separately.)
 - **Windows and macOS clients.**
   - An unmodified Codex trusts the user store, which AUTH's installer fills (AUTH §6).
   - The daemon's Unix-only parts (the control socket, `/tmp/codex-daemon-<uid>/`) do not exist on Windows. The same is true in Codex.
@@ -621,7 +621,7 @@ Each is checked by a test named in §14.4.
 
 - **RS-1. Cloud-task isolation.** A cloud task runs in a fresh container on Linux nodes and in the node's own sandbox on macOS and Windows nodes; two tasks never share a worktree, a home directory or a network namespace (coordinator default, owner may veto, question Q43).
 - **RS-2. No per-user quota** in 0.9.11; the primary places by load (owner answer 3 of 11-27; owner answer Q44 of 2026-12-07).
-- **RS-3. The phone page** is reachable on the LAN, on the user's overlay, and also from the internet through the user's relay box with sign-in (owner answer Q45 of 2026-12-07). The internet route is the one the public web UI uses (PUBLIC_WEB): TLS ends where PUBLIC_WEB PW-8 decides (DEFAULT there: on the node, the relay box only forwarding), the node opens no port at home, and a request without a signed-in account is refused before it reaches the node. Internet-facing, so a hard security review on the strongest model gates it (RS16).
+- **RS-3. The phone page** is reachable on the LAN, on the user's overlay, and also from the internet through the user's relay box with sign-in (owner answer Q45 of 2026-12-07). The internet route is the one the public web UI uses (PUBLIC_WEB): TLS ends on the node and the relay box only forwards (owner answer Q107 of 2026-12-07, PUBLIC_WEB PW-8), the node opens no port at home, and a request without a signed-in account is refused by the node's public listener before any session opens. Internet-facing, so a hard security review on the strongest model gates it (RS16). From the internet the page refuses nothing a signed-in person may do on the LAN, approvals, Full Access and pairing included (owner answer Q114 of 2026-12-07); with password-only sign-in (owner answer, PUBLIC_WEB W0.5) one guessed or leaked password therefore gives its holder, from anywhere, what that account can do on the node. The guards are PUBLIC_WEB's sign-in limits, lockout and logging and the review of RS16; the remote-sessions docs page states this in those words.
 - **RS-4. Feedback** on the primary is readable by the primary's admin accounts only, in the Admin UI (coordinator default, owner may veto, question Q46).
 - **RS-5. Updates** through the primary's install script run only when the admin has switched "update automatically" on; off by default (owner answer Q47 of 2026-12-07).
 - **RS-6. The plugin mirror** is refreshed with every release build; nodes never fetch a catalogue at run time (owner Q4 of 11-27; owner answer Q48 of 2026-12-07 for the cadence).
@@ -638,12 +638,12 @@ Each is checked by a test named in §14.4.
 | Hosts sessions and cloud tasks | yes | yes | yes (RS-7) | yes, once the gate box exists (RTX_NODES §10) | yes (RS-7) |
 | Cloud-task isolation | container | container | the Windows sandbox | the Windows sandbox | Seatbelt |
 | Client: attach, remote control, cloud commands | yes | yes | yes (§8, T14) | yes | yes |
-| Primary (accounts, placement, relay, vendor stand-in) | yes | yes | no in 0.9.11 | no in 0.9.11 | no in 0.9.11 |
+| Primary (accounts, placement, relay, vendor stand-in) | yes | yes | yes, a new item (Q113) | yes, a new item (Q113) | yes, a new item (Q113) |
 | Gate box in the fleet | yes | yes | yes | no | yes |
 
 A Linux RTX node (RTX_NODES, RTX-d) is a Linux node: its column is the Linux AMD column, with the gate run on the Linux RTX box once it exists.
 
-A primary on Windows or macOS is out of scope for 0.9.11: the primary's services are Python and Linux units today.
+A primary on Windows or macOS was out of scope here because the primary's services are Python and Linux units today. (Superseded by owner answer Q113 of 2026-12-07, which names Windows and macOS primaries: the primary's services on those platforms are a new 0.9.11 item in RELEASE_0911_PLAN §1, sized there and specced separately.)
 
 ### 14.4 Rows
 
@@ -666,7 +666,7 @@ Sizes are agent-days. Box classes: *none*, *Linux build host*, *two DGX Spark no
 | RS12 | Conformance T1 to T18 on every host platform in one run, with a report | RS2 to RS11, RS16 | 3 + node time | all gate boxes | mid |
 | RS13 | Egress audit and security review of the whole surface (relay, cloud, re-points, reverse channel) | RS12 | 2 | none | strongest |
 | RS14 | Hosting on the Windows RTX node (RS-7) | RS12, RTX_NODES RTX13 | 1 | Windows RTX gate box | mid |
-| RS15 | Docs: remote sessions, the phone page, cloud tasks | RS12 | 1.5 | none | cheapest |
+| RS15 | Docs: remote sessions, the phone page, cloud tasks; the phone page's internet risk of RS-3 in its own words on the page where it is turned on | RS12 | 1.5 | none | cheapest |
 | RS16 | Hard security review of the phone page's internet route (sign-in, rate limits, the relay box's proxy), shared with PUBLIC_WEB's review where the route is the same | RS7 | 1.5 | none | strongest |
 
 About 71.5 agent-days plus node time. The critical path is RS1, RS2, RS11, RS12, RS13.
@@ -690,7 +690,7 @@ About 71.5 agent-days plus node time. The critical path is RS1, RS2, RS11, RS12,
 | RS12 | One report with every T on every host platform green |
 | RS13 | The audit sees only the primary and the declared local exceptions; findings fixed or ruled out in writing |
 | RS14 | RS12's host part passes on the RTX node |
-| RS15 | The docs build; no host name, address or person in the text |
+| RS15 | The docs build; no host name, address or person in the text; the docs carry RS-3's risk sentence word for word (a test compares it with PUBLIC_WEB's) |
 | RS16 | The review's findings are fixed or ruled out in writing; an external scan of the relay route finds no open path to the node without sign-in |
 
 ### 14.5 State of the 0.9.10 part
