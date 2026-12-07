@@ -8,19 +8,19 @@
 //! A denied request is cancelled with `Fetch.failRequest`. Prompts name the category, the
 //! canonical origin, the method and target, and the form's field values with secrets masked.
 
-use crate::act_tools::{ActionGate, PlannedAction};
+use crate::act_tools::{ActionGate, PlannedAction, SECRET_SUBMIT_REFUSAL};
 use crate::config::{ApprovalLifetime, BrowserConfig};
-use crate::elicit::{ApprovalKey, ApprovalPrompt, ChoiceSet, Outcome, NEEDS_APPROVAL_MESSAGE};
+use crate::elicit::{ApprovalKey, ApprovalPrompt, ChoiceSet, NEEDS_APPROVAL_MESSAGE, Outcome};
 use crate::mcp::{Call, ToolOutput};
-use crate::origins::{resolve_airgap_level, OriginGate};
+use crate::origins::{OriginGate, resolve_airgap_level};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use crate::read_tools::{
-    validate_navigation_url, BrowserSession, HeldRequest, PumpEnd, ValidatedUrl, ACTION_WINDOW,
-    ACTION_WINDOW_QUIET,
+    ACTION_WINDOW, ACTION_WINDOW_QUIET, BrowserSession, HeldRequest, PumpEnd, ValidatedUrl,
+    validate_navigation_url,
 };
 use crate::triggers::{
-    action_endpoint, action_fields, classify_action, classify_request, grant_app, tool_name,
-    Category,
+    Category, action_endpoint, action_fields, classify_action, classify_request, grant_app,
+    tool_name,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -167,6 +167,14 @@ impl MutationGate {
         let Some((action, page_url)) = self.current.lock().unwrap().clone() else {
             return Err(Self::denied(NEEDS_APPROVAL_MESSAGE));
         };
+        // A form that carries a filled secret is never submitted by the agent, whatever the
+        // origin, the policy or an earlier grant says: nothing is asked and no grant is read.
+        if action_fields(&action)
+            .iter()
+            .any(|field| field.secret && !field.value.is_empty())
+        {
+            return Err(Self::denied(SECRET_SUBMIT_REFUSAL));
+        }
         let policy = MutationPolicy::load(&self.codex_home, &self.requirements_file);
         if policy.for_category(category) == CategoryPolicy::Deny {
             return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));

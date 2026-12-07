@@ -195,7 +195,10 @@ impl Snapshots {
         let mut existing_refs: HashMap<(usize, u32), String> = elements
             .iter()
             .map(|(reference, elem)| {
-                ((elem.document_index, elem.backend_node_id), reference.clone())
+                (
+                    (elem.document_index, elem.backend_node_id),
+                    reference.clone(),
+                )
             })
             .collect();
 
@@ -263,9 +266,12 @@ impl Snapshots {
                     child_parent = Some(entry_index);
                 }
                 if !editable && let Some(children) = node["childIds"].as_array() {
-                    stack.extend(children.iter().rev().filter_map(|child| {
-                        Some((child.as_str()?, child_depth, child_parent))
-                    }));
+                    stack.extend(
+                        children
+                            .iter()
+                            .rev()
+                            .filter_map(|child| Some((child.as_str()?, child_depth, child_parent))),
+                    );
                 }
             }
         }
@@ -569,12 +575,55 @@ pub(crate) fn ax_string<'a>(node: &'a Value, field: &str) -> Option<&'a str> {
     node[field]["value"].as_str()
 }
 
+/// Whether `node` holds a value the page typed or filled in, whose AX subtree must not be read:
+/// text boxes and `spinbutton` sub-fields (a `type=month` or number control), a control Chromium
+/// marks `protected` (a password, whatever its role), an editable text control, and a read-only
+/// `combobox` (a script can set `readOnly` after an autofill, which hides `editable`).
+/// Mark every AX node whose DOM node is a secret control (a card number, a one-time code, a
+/// password, an expiry `type=month`, whatever its role or `readonly` state) as `protected`, so
+/// the page's own value text under it is pruned like a password's: `browser_snapshot`,
+/// `browser_find` and `browser_read` all read the tree through [`has_editable_value`].
+pub(crate) fn mark_secret_nodes(
+    mut tree: Value,
+    query: SnapshotQuery<'_>,
+    secrets: &HashSet<u32>,
+) -> Value {
+    if secrets.is_empty() || !matches!(query, SnapshotQuery::Tree { .. }) {
+        return tree;
+    }
+    if let Some(nodes) = tree["nodes"].as_array_mut() {
+        for node in nodes {
+            let secret = node["backendDOMNodeId"]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .is_some_and(|id| secrets.contains(&id));
+            if !secret {
+                continue;
+            }
+            let mark = json!({"name": "protected", "value": {"type": "boolean", "value": true}});
+            match node["properties"].as_array_mut() {
+                Some(properties) => properties.push(mark),
+                None => node["properties"] = json!([mark]),
+            }
+        }
+    }
+    tree
+}
+
 pub(crate) fn has_editable_value(node: &Value) -> bool {
-    matches!(ax_string(node, "role"), Some("textbox" | "searchbox"))
+    let role = ax_string(node, "role");
+    matches!(role, Some("textbox" | "searchbox" | "spinbutton"))
         || node["properties"].as_array().is_some_and(|properties| {
             properties.iter().any(|property| {
-                property["name"] == "editable"
-                    && matches!(ax_string(property, "value"), Some("plaintext" | "richtext"))
+                let truthy = || property["value"]["value"].as_bool() == Some(true);
+                match property["name"].as_str() {
+                    Some("editable") => {
+                        matches!(ax_string(property, "value"), Some("plaintext" | "richtext"))
+                    }
+                    Some("protected") => truthy(),
+                    Some("readonly") => role == Some("combobox") && truthy(),
+                    _ => false,
+                }
             })
         })
 }
@@ -829,6 +878,45 @@ mod tests {
 
     fn document(loader: &str) -> Value {
         json!({"frameTree": {"frame": {"id": "frame", "loaderId": loader}}})
+    }
+
+    #[test]
+    fn nodes_of_secret_dom_controls_are_marked_protected() {
+        let tree = json!({"nodes": [
+            {"nodeId": "1", "backendDOMNodeId": 7, "role": {"value": "combobox"}},
+            {"nodeId": "2", "backendDOMNodeId": 8, "role": {"value": "button"}, "properties": []},
+        ]});
+        let secrets: HashSet<u32> = [7].into();
+        let marked = mark_secret_nodes(tree.clone(), SnapshotQuery::Tree { frame_id: "f" }, &secrets);
+        assert!(has_editable_value(&marked["nodes"][0]));
+        assert!(!has_editable_value(&marked["nodes"][1]));
+        // Only trees are touched.
+        let same = mark_secret_nodes(tree.clone(), SnapshotQuery::Document, &secrets);
+        assert_eq!(same, tree);
+    }
+
+    #[test]
+    fn spinbutton_protected_and_readonly_combobox_values_are_never_read() {
+        let node = |role: &str, props: Value| json!({"role": {"value": role}, "properties": props});
+        assert!(has_editable_value(&node("spinbutton", json!([]))));
+        assert!(has_editable_value(&node(
+            "combobox",
+            json!([{"name": "protected", "value": {"value": true}}])
+        )));
+        assert!(has_editable_value(&node(
+            "combobox",
+            json!([{"name": "readonly", "value": {"value": true}}])
+        )));
+        // Ordinary controls stay readable.
+        assert!(!has_editable_value(&node("button", json!([]))));
+        assert!(!has_editable_value(&node(
+            "link",
+            json!([{"name": "readonly", "value": {"value": true}}])
+        )));
+        assert!(!has_editable_value(&node(
+            "combobox",
+            json!([{"name": "protected", "value": {"value": false}}])
+        )));
     }
 
     fn node(id: u32, role: &str, name: &str, children: &[&str]) -> Value {

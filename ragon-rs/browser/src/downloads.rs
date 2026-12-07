@@ -12,7 +12,7 @@ use crate::config::{Access, BrowserConfig};
 use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use rustix::fs::AtFlags;
-use rustix::fs::{CWD, Mode, OFlags, fchmod, fstat, mkdirat, openat, unlinkat};
+use rustix::fs::{Mode, OFlags, fchmod, fstat, mkdirat, openat, unlinkat};
 use rustix::io::Errno;
 use std::fs::File;
 use std::io::{self, Write};
@@ -52,8 +52,10 @@ impl DownloadInfo {
                 .find(|(key, _)| key.eq_ignore_ascii_case(name))
                 .map(|(_, value)| value.as_str())
         };
-        let raw_name = header("content-disposition")
-            .and_then(filename_from_disposition)
+        let raw_name = headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("content-disposition"))
+            .find_map(|(_, value)| filename_from_disposition(value))
             .or_else(|| url_filename(url))
             .unwrap_or_default();
         Self {
@@ -127,15 +129,33 @@ pub fn is_download_response(status: u64, headers: &[(String, String)]) -> bool {
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.trim().to_ascii_lowercase())
     };
-    if header("content-disposition")
-        .is_some_and(|value| value.split(';').next().unwrap_or_default().trim() == "attachment")
+    // Every `Content-Disposition` header counts, not only the first: one saving header is
+    // enough. A type other than `inline` that carries a file name is saved too (RFC 6266 §4.2).
+    for (_, value) in headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("content-disposition"))
     {
-        return true;
+        let lowered = value.trim().to_ascii_lowercase();
+        let parts = split_params(&lowered);
+        let kind = parts.first().map_or("", |kind| kind.trim());
+        if kind == "attachment" {
+            return true;
+        }
+        let names_a_file = parts.iter().skip(1).any(|part| {
+            part.split_once('=')
+                .is_some_and(|(key, _)| matches!(key.trim(), "filename" | "filename*"))
+        });
+        if kind != "inline" && names_a_file {
+            return true;
+        }
     }
     let Some(content_type) = header("content-type") else {
         return false;
     };
     let mime = content_type.split(';').next().unwrap_or_default().trim();
+    if mime == "binary/octet-stream" {
+        return true;
+    }
     let Some(("application", subtype)) = mime.split_once('/') else {
         return false;
     };
@@ -223,7 +243,8 @@ fn percent_decode(raw: &str) -> String {
 const RISKY_EXTENSIONS: &[&str] = &[
     "exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "js", "jse", "wsf", "jar", "sh",
     "command", "app", "dmg", "pkg", "lnk", "desktop", "appimage", "run", "bin", "dll", "reg",
-    "hta", "cpl",
+    "hta", "cpl", "html", "htm", "xhtml", "svg", "mhtml", "py", "pl", "rb", "bash", "zsh", "deb",
+    "rpm", "webloc", "url", "workflow", "scpt",
 ];
 
 /// A file name that is safe to create inside the download directory: the last path component
@@ -273,39 +294,81 @@ fn private_dir_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
-/// Open or create `home/Downloads/Ragon`: `Downloads` is the user's own folder and may be a
-/// link they made; `Ragon` is ours, created `0700`, never a symlink, owned by this account.
+/// A directory component that must belong to this account or root and that others cannot
+/// write to (a sticky directory such as `/tmp` is fine: nobody else can swap our entries).
+fn trusted(fd: OwnedFd) -> io::Result<OwnedFd> {
+    let stat = fstat(&fd)?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    let me = unsafe { libc::geteuid() };
+    let mode = stat.st_mode as u32;
+    if (stat.st_uid != 0 && stat.st_uid != me) || (mode & 0o002 != 0 && mode & 0o1000 == 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the download path must be owned by this account and not writable by others",
+        ));
+    }
+    Ok(fd)
+}
+
+/// Open `home` from the root down, component by component, never through a symlink, each
+/// directory trusted.
+fn open_home(home: &Path) -> io::Result<OwnedFd> {
+    use std::path::Component;
+    let home = std::path::absolute(home)?;
+    let mut dir = trusted(openat(
+        rustix::fs::CWD,
+        "/",
+        private_dir_flags(),
+        Mode::empty(),
+    )?)?;
+    for component in home.components() {
+        let name = match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::Normal(name) => name,
+            _ => return Err(symlink_refused("the home directory")),
+        };
+        dir = match openat(&dir, name, private_dir_flags(), Mode::empty()) {
+            Ok(child) => trusted(child)?,
+            Err(Errno::LOOP | Errno::NOTDIR) => return Err(symlink_refused("the home directory")),
+            Err(err) => return Err(err.into()),
+        };
+    }
+    Ok(dir)
+}
+
+fn symlink_refused(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{what} must not be a symlink"),
+    )
+}
+
+/// Open `name` below `parent` without following a symlink, creating it `mode` when missing.
+fn open_component(parent: &OwnedFd, name: &str, mode: u32) -> io::Result<OwnedFd> {
+    match openat(parent, name, private_dir_flags(), Mode::empty()) {
+        Ok(fd) => Ok(fd),
+        Err(Errno::NOENT) => {
+            match mkdirat(parent, name, Mode::from_bits_truncate(mode)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(err) => return Err(err.into()),
+            }
+            openat(parent, name, private_dir_flags(), Mode::empty()).map_err(|err| match err {
+                Errno::LOOP | Errno::NOTDIR => symlink_refused(name),
+                other => other.into(),
+            })
+        }
+        Err(Errno::LOOP | Errno::NOTDIR) => Err(symlink_refused(name)),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Open or create `home/Downloads/Ragon`, component by component and never through a symlink:
+/// every directory down from the root, `home` and `Downloads` included, must be owned by this
+/// account or root and not writable by others; `Ragon` is ours, created `0700`.
 fn open_ragon_dir(home: &Path) -> io::Result<OwnedFd> {
-    let downloads_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let home_fd = openat(CWD, home, downloads_flags, Mode::empty())?;
-    let downloads = match openat(&home_fd, "Downloads", downloads_flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => {
-            match mkdirat(&home_fd, "Downloads", Mode::from_bits_truncate(0o755)) {
-                Ok(()) | Err(Errno::EXIST) => {}
-                Err(err) => return Err(err.into()),
-            }
-            openat(&home_fd, "Downloads", downloads_flags, Mode::empty())?
-        }
-        Err(err) => return Err(err.into()),
-    };
-    let ragon = match openat(&downloads, "Ragon", private_dir_flags(), Mode::empty()) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => {
-            match mkdirat(&downloads, "Ragon", Mode::from_bits_truncate(0o700)) {
-                Ok(()) | Err(Errno::EXIST) => {}
-                Err(err) => return Err(err.into()),
-            }
-            openat(&downloads, "Ragon", private_dir_flags(), Mode::empty())?
-        }
-        Err(Errno::LOOP | Errno::NOTDIR) => {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Downloads/Ragon must not be a symlink",
-            ));
-        }
-        Err(err) => return Err(err.into()),
-    };
+    let home_fd = open_home(home)?;
+    let downloads = trusted(open_component(&home_fd, "Downloads", 0o755)?)?;
+    let ragon = open_component(&downloads, "Ragon", 0o700)?;
     let stat = fstat(&ragon)?;
     // SAFETY: geteuid has no arguments or preconditions.
     if stat.st_uid != unsafe { libc::geteuid() } {
@@ -328,41 +391,92 @@ fn candidate(name: &str, attempt: u32) -> String {
     }
 }
 
+/// A new `0600` file in `home/Downloads/Ragon` that a download streams into. It never replaces
+/// a file and never follows a symlink; `discard` removes the partial file, `finish` keeps it.
+pub struct DownloadSink {
+    dir: OwnedFd,
+    name: String,
+    file: File,
+    path: PathBuf,
+    written: usize,
+}
+
+impl DownloadSink {
+    pub fn create(home: &Path, filename: &str) -> io::Result<Self> {
+        let dir = open_ragon_dir(home)?;
+        let name = sanitize_filename(filename);
+        for attempt in 0..=MAX_COLLISIONS {
+            let candidate = candidate(&name, attempt);
+            let flags =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match openat(
+                &dir,
+                candidate.as_str(),
+                flags,
+                Mode::from_bits_truncate(0o600),
+            ) {
+                Ok(fd) => {
+                    let path = std::path::absolute(home)?
+                        .join("Downloads")
+                        .join("Ragon")
+                        .join(&candidate);
+                    return Ok(Self {
+                        dir,
+                        name: candidate,
+                        file: File::from(fd),
+                        path,
+                        written: 0,
+                    });
+                }
+                Err(Errno::EXIST) => continue,
+                Err(Errno::LOOP | Errno::NOTDIR) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "refused symlink in the download path",
+                    ));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Err(io::Error::other("too many files with this name"))
+    }
+
+    /// Append `bytes`; past [`MAX_DOWNLOAD_BYTES`] it fails and the caller discards the file.
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.written.saturating_add(bytes.len()) > MAX_DOWNLOAD_BYTES {
+            return Err(io::Error::other("the download is too large"));
+        }
+        self.file.write_all(bytes)?;
+        self.written += bytes.len();
+        Ok(())
+    }
+
+    /// Flush to disk and return the absolute path.
+    pub fn finish(self) -> io::Result<PathBuf> {
+        if let Err(err) = self.file.sync_all() {
+            let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
+            return Err(err);
+        }
+        Ok(self.path)
+    }
+
+    /// Remove the partial file after an error, a cancel, a timeout or the size cap.
+    pub fn discard(self) {
+        let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
+    }
+}
+
 /// Save `bytes` as a new `0600` file in `home/Downloads/Ragon`, never replacing a file and never
 /// following a symlink. Returns the absolute path.
 pub fn save_download(home: &Path, filename: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    let dir = open_ragon_dir(home)?;
-    let name = sanitize_filename(filename);
-    for attempt in 0..=MAX_COLLISIONS {
-        let candidate = candidate(&name, attempt);
-        let flags =
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        match openat(
-            &dir,
-            candidate.as_str(),
-            flags,
-            Mode::from_bits_truncate(0o600),
-        ) {
-            Ok(fd) => {
-                let mut file = File::from(fd);
-                if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-                    let _ = unlinkat(&dir, candidate.as_str(), AtFlags::empty());
-                    return Err(err);
-                }
-                let home = std::path::absolute(home)?;
-                return Ok(home.join("Downloads").join("Ragon").join(candidate));
-            }
-            Err(Errno::EXIST) => continue,
-            Err(Errno::LOOP | Errno::NOTDIR) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "refused symlink in the download path",
-                ));
-            }
-            Err(err) => return Err(err.into()),
+    let mut sink = DownloadSink::create(home, filename)?;
+    match sink.write(bytes) {
+        Ok(()) => sink.finish(),
+        Err(err) => {
+            sink.discard();
+            Err(err)
         }
     }
-    Err(io::Error::other("too many files with this name"))
 }
 
 /// The user's home directory, where `Downloads/Ragon` lives.
@@ -387,6 +501,129 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn every_content_disposition_header_counts_and_odd_types_with_a_file_name_save() {
+        let saves = |pairs: &[(&str, &str)]| is_download_response(200, &headers(pairs));
+        // A second header, an unknown disposition type with a file name, `binary/octet-stream`.
+        assert!(saves(&[
+            ("Content-Disposition", "inline"),
+            ("content-disposition", "attachment; filename=a.bin"),
+        ]));
+        assert!(saves(&[(
+            "Content-Disposition",
+            "form-data; filename=\"a.txt\""
+        )]));
+        assert!(saves(&[(
+            "Content-Disposition",
+            "download; filename*=UTF-8''a.txt"
+        )]));
+        assert!(saves(&[("Content-Type", "binary/octet-stream")]));
+        assert!(!saves(&[(
+            "Content-Disposition",
+            "inline; filename=a.html"
+        )]));
+        assert!(!saves(&[("Content-Disposition", "form-data")]));
+        assert!(!saves(&[("Content-Type", "text/html")]));
+        // The file name comes from the first header that has one.
+        let info = DownloadInfo::from_response(
+            "https://a.example/x",
+            &headers(&[
+                ("Content-Disposition", "attachment"),
+                ("Content-Disposition", "attachment; filename=second.txt"),
+            ]),
+        );
+        assert_eq!(info.filename, "second.txt");
+    }
+
+    #[test]
+    fn page_like_and_script_types_get_a_download_suffix() {
+        for name in [
+            "a.html",
+            "a.HTM",
+            "a.xhtml",
+            "a.svg",
+            "a.mhtml",
+            "a.py",
+            "a.pl",
+            "a.rb",
+            "a.bash",
+            "a.zsh",
+            "a.deb",
+            "a.rpm",
+            "a.webloc",
+            "a.url",
+            "a.workflow",
+            "a.scpt",
+        ] {
+            assert!(sanitize_filename(name).ends_with(".download"), "{name}");
+        }
+        assert_eq!(sanitize_filename("a.txt"), "a.txt");
+    }
+
+    #[test]
+    fn the_path_is_walked_without_following_or_trusting_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // `Downloads` a symlink into somewhere else: refused, nothing created there.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        symlink(&elsewhere, home.join("Downloads")).unwrap();
+        let err = save_download(&home, "a.txt", b"x").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(!elsewhere.join("Ragon").exists());
+        // A dangling `Downloads` symlink is refused too, not created through.
+        std::fs::remove_file(home.join("Downloads")).unwrap();
+        symlink(dir.path().join("missing"), home.join("Downloads")).unwrap();
+        let err = save_download(&home, "a.txt", b"x").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+        assert!(!dir.path().join("missing").exists());
+        // A world-writable `Downloads` is not trusted.
+        std::fs::remove_file(home.join("Downloads")).unwrap();
+        std::fs::create_dir(home.join("Downloads")).unwrap();
+        std::fs::set_permissions(
+            home.join("Downloads"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        assert!(save_download(&home, "a.txt", b"x").is_err());
+        // A symlinked `home` is refused.
+        let link_home = dir.path().join("linked");
+        symlink(&home, &link_home).unwrap();
+        assert!(save_download(&link_home, "a.txt", b"x").is_err());
+        // A trusted tree works.
+        std::fs::set_permissions(
+            home.join("Downloads"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let saved = save_download(&home, "a.txt", b"x").unwrap();
+        assert_eq!(std::fs::read(saved).unwrap(), b"x");
+    }
+
+    #[test]
+    fn a_sink_streams_chunks_and_discard_removes_the_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut sink = DownloadSink::create(&home, "big.dat").unwrap();
+        sink.write(b"abc").unwrap();
+        sink.write(b"def").unwrap();
+        let path = sink.finish().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let mut sink = DownloadSink::create(&home, "big.dat").unwrap();
+        sink.write(b"partial").unwrap();
+        sink.discard();
+        assert!(!home.join("Downloads/Ragon/big (1).dat").exists());
+        assert!(home.join("Downloads/Ragon/big.dat").exists());
     }
 
     #[test]
