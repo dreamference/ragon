@@ -256,6 +256,10 @@ pub struct Sidecar {
     pub catch_up_hours: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyPolicy>,
+    /// Send one counts-and-title line per finished run to the paired phone bridges (AU-2).
+    /// Off unless set to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +305,10 @@ impl Sidecar {
 
     pub fn effective_notify(&self) -> NotifyPolicy {
         self.notify.unwrap_or_default()
+    }
+
+    pub fn effective_bridge(&self) -> bool {
+        self.bridge.unwrap_or(false)
     }
 
     pub fn effective_max_minutes(&self) -> u32 {
