@@ -105,13 +105,13 @@ pub fn adapter_of(chat: &str) -> &str {
 /// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord, WeChat): it
 /// is paused at `/airgapped on`, and typed text there is refused while a repository is current.
 pub fn off_node(adapter: &str) -> bool {
-    matches!(adapter, "telegram" | "discord" | "kakao" | "wechat")
+    matches!(adapter, "telegram" | "discord" | "kakao" | "wechat" | "wecom")
 }
 
 /// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
-/// may go to this messenger. WeChat's iLink only replies to a message (spec §6.2): no push.
+/// may go to this messenger. WeChat's iLink and WeCom's bot only reply to a message (spec §6.2, §7): no push.
 pub fn pushable(adapter: &str) -> bool {
-    adapter != "wechat"
+    !matches!(adapter, "wechat" | "wecom")
 }
 
 /// An off-node messenger's name, as its user knows it.
@@ -120,6 +120,7 @@ fn messenger_name(adapter: &str) -> &'static str {
         "discord" => "Discord",
         "kakao" => "KakaoTalk",
         "wechat" => "WeChat",
+        "wecom" => "WeCom",
         _ => "Telegram",
     }
 }
@@ -1454,8 +1455,8 @@ impl Hub {
     /// when the user says so (MOONSHOT §3.7). Never at `/airgapped on`; never the user's own
     /// uploads; one too large for the messenger is named and kept.
     async fn offer_files(&mut self, chat: &str, thread: &str, since_ms: u64, answer: &str) {
-        // Files out of WeChat are KW5: none is offered until then.
-        if self.airgapped || adapter_of(chat) == "wechat" {
+        // Files out of WeChat and WeCom are KW5: none is offered until then.
+        if self.airgapped || matches!(adapter_of(chat), "wechat" | "wecom") {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
@@ -2494,8 +2495,8 @@ mod tests {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
-        assert!(off_node("telegram") && off_node("discord") && off_node("kakao") && off_node("wechat"));
-        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("kakao") && off_node("wechat") && off_node("wecom"));
+        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("wecom"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));
