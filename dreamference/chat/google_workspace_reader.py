@@ -14,6 +14,7 @@ there is no method that writes, and none is to be added.
 """
 
 import datetime
+import hashlib
 import json
 import urllib.error
 import urllib.parse
@@ -25,6 +26,7 @@ DRIVE_SCOPE: Final[str] = "https://www.googleapis.com/auth/drive"
 CALENDAR_SCOPE: Final[str] = "https://www.googleapis.com/auth/calendar"
 
 DRIVE_API: Final[str] = "https://www.googleapis.com/drive/v3"
+DRIVE_UPLOAD_API: Final[str] = "https://www.googleapis.com/upload/drive/v3"
 CALENDAR_API: Final[str] = "https://www.googleapis.com/calendar/v3"
 
 # The same caps as Gmail's: enough for the model to choose from, and a body it can read whole.
@@ -293,6 +295,58 @@ class GoogleWorkspaceReader:
             name = f"{name}.{extension}"
         query = urllib.parse.urlencode({"mimeType": out_mime})
         return {"name": name, "type": out_mime, "url": f"{DRIVE_API}/files/{quoted}/export?{query}"}
+
+    @classmethod
+    def drive_upload(
+        cls, accounts: list[Account], name: str, mime: str, data: bytes
+    ) -> dict[str, Any]:
+        """Uploads one new file to the root of My Drive of the first account holding Drive access.
+
+        A new file only: nothing is replaced or deleted. The caller (the launcher's MCP server)
+        has already had the user's approval for this one upload.
+
+        Args:
+            accounts (List[Account]): Connected accounts with fresh access tokens.
+            name (str): The file name in Drive.
+            mime (str): The content type.
+            data (bytes): The file's bytes.
+
+        Returns:
+            Dict[str, Any]: `id`, `name` and `account`, or `error`.
+        """
+        holders = cls.holding(accounts, DRIVE_SCOPE)
+        if not holders:
+            return {"error": "No connected account has Drive access."}
+        account = holders[0]
+        boundary = "ragon" + hashlib.sha256(data[:4096] + name.encode()).hexdigest()[:24]
+        meta = json.dumps({"name": name}).encode()
+        body = (
+            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
+            + meta
+            + f"\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n".encode()
+            + data
+            + f"\r\n--{boundary}--".encode()
+        )
+        request = urllib.request.Request(
+            f"{DRIVE_UPLOAD_API}/files?uploadType=multipart&supportsAllDrives=true&fields=id,name",
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {account['access_token']}",
+                "Content-Type": f"multipart/related; boundary={boundary}",
+            },
+        )
+        try:
+            with cls.opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+                answer = json.loads(response.read(1_000_000))
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            code = getattr(error, "code", None)
+            return {
+                "error": f"Drive refused the upload (HTTP {code})."
+                if code
+                else "Drive could not be reached."
+            }
+        return {"id": answer.get("id", ""), "name": answer.get("name", name), "account": account["email"]}
 
     @classmethod
     def drive_save(
