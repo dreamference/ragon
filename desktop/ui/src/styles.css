@@ -1615,6 +1615,15 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .desk-head, .desk-subhead { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
 .desk-head strong, .desk-subhead strong { font-size: 13px; }
 .desk-preview-body, .desk-steps-body { min-height: 0; overflow: auto; }
+.desk-undo { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border, #8884); }
+.desk-undo button { font-size: 12px; }
+.desk-undo-said { flex-basis: 100%; margin: 0; font-size: 12px; }
+.desk-undo-said.warn { color: var(--danger, #c0392b); }
+.desk-approval-sentence { margin: 4px 0; }
+.desk-approval-undo { margin: 2px 0 6px; font-size: 12px; opacity: 0.8; }
+.desk-approval-details pre { white-space: pre-wrap; margin: 0 0 6px; font-size: 12px; }
+.desk-approval-details dt { font-size: 12px; opacity: 0.7; }
+.desk-approval-details dd { margin: 0; }
 .desk-preview-body > .artifact-view, .desk-preview-body > .file-view { min-height: min(60vh, 500px); }
 .desk-empty, .desk-turn-diff, .desk-terminal-action { padding: 8px; }
 .desk-step-list { padding: 6px 8px; }

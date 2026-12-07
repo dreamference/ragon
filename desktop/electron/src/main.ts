@@ -46,6 +46,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
+import { listSnapshots, undo as deskUndo } from "./desk-undo";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -915,6 +916,16 @@ export async function main(options: MainOptions): Promise<void> {
         const { command, args } = openCommand(editor, dir, null);
         git.launch(command, args, dir);
         return null;
+      }
+      case "desk/undo-list":
+      case "desk/undo": {
+        // "Undo this change" / "Undo the whole task" (DESK_WORK §6.3): `ragon desk undo` in the folder, vetted in desk-undo.ts.
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) throw new Error("ragon is not installed");
+        const home = codexHome();
+        const env = home ? { ...process.env, CODEX_HOME: home } : process.env;
+        if (message.type === "desk/undo-list") return listSnapshots(ragon, message.dir, app.getPath("home"), env);
+        return deskUndo(ragon, message.target === "task" ? { dir: message.dir, action: "task" } : { dir: message.dir, action: "change", change: message.change }, app.getPath("home"), env);
       }
       case "docs/open": {
         // A citation of the user's documents: the id goes to `ragon docs locate`, the file it names to the system.

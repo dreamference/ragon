@@ -193,6 +193,12 @@
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
+/desktop/ui/src/desk-approvals.ts               @dreamference/desktop
+/desktop/ui/src/desk-approvals.test.ts          @dreamference/desktop
+/desktop/ui/src/desk-undo.ts                    @dreamference/desktop
+/desktop/ui/src/desk-undo.test.ts               @dreamference/desktop
+/desktop/electron/src/desk-undo.ts              @dreamference/desktop
+/desktop/electron/src/desk-undo.test.ts         @dreamference/desktop
 /dreamference/chat/desktop_installer.py         @dreamference/desktop
 /dreamference/chat/desktop_protocol_types.py    @dreamference/desktop
 /dreamference/chat/desktop_runner.py            @dreamference/desktop
