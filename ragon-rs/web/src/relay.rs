@@ -97,6 +97,9 @@ pub struct Shared {
     /// checkout, by request id: answered, the checkout's `app_threads` list is updated in
     /// `$CODEX_HOME/chat-repos/index.json`.
     pub repo_openers: Mutex<HashMap<String, PathBuf>>,
+    /// Thread openers of desk threads from a phone (desk_phone.rs), by request id: answered, the
+    /// thread is recorded with the chosen folder the policy wrote as its `cwd`.
+    pub desk_openers: Mutex<HashMap<String, PathBuf>>,
     /// The folder each thread works in, as the server named it (`thread_place`).
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
@@ -117,6 +120,7 @@ impl Shared {
             internal_ids: Mutex::new(HashSet::new()),
             openers: Mutex::new(HashMap::new()),
             repo_openers: Mutex::new(HashMap::new()),
+            desk_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
         }
@@ -329,7 +333,7 @@ impl Tab {
             .and_then(Value::as_str)
             .filter(|method| policy.prompt_openers.contains(*method))
             .and_then(|_| message.get("params")?.get(&policy.prompt_field)?.as_str())
-            .filter(|name| *name != "default" && policy.named_prompts.contains(*name))
+            .filter(|name| *name != "default" && (policy.named_prompts.contains(*name) || policy.desk_prompts.contains(*name)))
             .map(str::to_string);
         let ask_root = self.server.ask_root();
         let compose_cwd = message
@@ -339,9 +343,12 @@ impl Tab {
             .filter(|cwd| crate::chat_repos::repo_checkout(&self.server.config.codex_home, cwd).is_some())
             .unwrap_or_else(|| ask_root.clone());
         let is_repo_prompt = named.as_ref().is_some_and(|name| policy.repo_prompts.contains(name));
+        let is_desk_prompt = named.as_ref().is_some_and(|name| policy.desk_prompts.contains(name));
         let composed = match named {
             Some(name) => {
-                let text = crate::prompts::composed(&self.server.config.launch, &name, &compose_cwd).await?;
+                // A desk thread reads the text of the prompt for Work from a phone.
+                let source = if is_desk_prompt { crate::desk_phone::PROMPT_TEXT } else { name.as_str() };
+                let text = crate::prompts::composed(&self.server.config.launch, source, &compose_cwd).await?;
                 Some((name, text))
             }
             None => None,
@@ -385,7 +392,9 @@ impl Tab {
         if opener
             && let (Some(id), Some(cwd)) = (vetted.get("id"), vetted.get("params").and_then(|p| p.get("cwd")).and_then(Value::as_str))
         {
-            if ask::is_folder(&ask_root, std::path::Path::new(cwd)) {
+            if is_desk_prompt {
+                self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
+            } else if ask::is_folder(&ask_root, std::path::Path::new(cwd)) {
                 self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             } else if is_repo_prompt || is_repo_fork {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
@@ -822,6 +831,12 @@ pub fn deliver(
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
             {
                 let _ = ask::link_thread(&server.ask_root(), thread, &folder);
+            }
+            let desk_folder = shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+            if let Some(folder) = desk_folder
+                && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
+            {
+                let _ = crate::desk_phone::record_thread(&server.config.codex_home, thread, &folder);
             }
             let repo_folder = shared
                 .repo_openers

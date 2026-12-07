@@ -206,6 +206,21 @@ pub struct TabPrompts<'a> {
 }
 
 impl<'a> TabPrompts<'a> {
+    /// The user's chosen desk folder, checked now (desk_phone.rs), or why there is none.
+    fn chosen_desk_folder(&self) -> Result<PathBuf, String> {
+        let server = self.server.ok_or_else(|| crate::desk_phone::NO_FOLDER.to_string())?;
+        let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+        crate::desk_phone::chosen_folder(settings.desk_folder.as_deref(), &server.config.codex_home, server.config.user_config.as_deref())
+    }
+
+    /// The folder of a desk thread from a phone, while it is still the chosen one.
+    fn desk_thread_folder(&self, thread_id: &str) -> Option<String> {
+        let server = self.server?;
+        let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+        crate::desk_phone::folder_of(&server.config.codex_home, thread_id, settings.desk_folder.as_deref(), server.config.user_config.as_deref())
+            .map(|folder| folder.to_string_lossy().into_owned())
+    }
+
     /// Attaches the running [`crate::server::Server`] so repository Full Access grants are checked
     /// directly against its [`crate::chat_repos::ChatRepos`] and configuration.
     pub fn with_server(mut self, server: &'a crate::server::Server) -> Self {
@@ -288,8 +303,14 @@ impl PromptSource for TabPrompts<'_> {
         self.inner.repo_checkout(cwd)
     }
 
+    /// A desk thread is pinned like a repository thread: its chosen folder, the pinned sandbox and
+    /// approvals on every resume, fork and turn.
     fn repo_thread_cwd(&self, thread_id: &str) -> Option<String> {
-        self.inner.repo_thread_cwd(thread_id)
+        self.inner.repo_thread_cwd(thread_id).or_else(|| self.desk_thread_folder(thread_id))
+    }
+
+    fn desk_folder(&self) -> Result<String, String> {
+        self.chosen_desk_folder().map(|folder| folder.to_string_lossy().into_owned())
     }
 
     /// Only a tab that carries the running server can say a thread has Full Access; without one
@@ -308,7 +329,14 @@ impl PromptSource for TabPrompts<'_> {
     }
 
     fn workspace_sandbox(&self, thread_id: &str) -> crate::policy::WorkspaceSandbox {
-        self.inner.workspace_sandbox(thread_id)
+        let mut sandbox = self.inner.workspace_sandbox(thread_id);
+        // A desk thread's folder has its own air-gap level: the strictest of the two holds.
+        if let Some(folder) = self.desk_thread_folder(thread_id)
+            && crate::server::thread_airgapped_on(Some(thread_id), Some(Path::new(&folder)))
+        {
+            sandbox.network_access = false;
+        }
+        sandbox
     }
 }
 

@@ -1260,11 +1260,24 @@ async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
 /// bridge to offer back (ask_files.rs).
 async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let since = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        // A desk thread's files leave the machine only with the air gap off for it as well.
+        if thread_airgapped_on(Some(thread), Some(&folder)) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        return json_response(StatusCode::OK, json!({ "files": crate::desk_phone::changed_since(&folder, since) }));
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
+}
+
+/// The folder of a desk thread from a phone, while it is still the folder the user chose (desk_phone.rs).
+fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    crate::desk_phone::folder_of(&server.config.codex_home, thread, settings.desk_folder.as_deref(), server.config.user_config.as_deref())
 }
 
 /// One file of an Ask thread's folder (`?thread=<id>&name=<relative name>`), never at a user-level
@@ -1274,10 +1287,22 @@ async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
     }
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let name = query.get("name").map(String::as_str).unwrap_or_default();
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        if thread_airgapped_on(Some(thread), Some(&folder)) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        // DW2's send check, run on the blocking pool: it opens and reads the file once.
+        let name = name.to_string();
+        return match tokio::task::spawn_blocking(move || crate::desk_phone::file_of(&folder, &name)).await {
+            Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+            Ok(Err(error)) => json_response(StatusCode::NOT_FOUND, json!({ "error": error })),
+            Err(_) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "the file could not be read" })),
+        };
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let name = query.get("name").map(String::as_str).unwrap_or_default();
     let Some(path) = crate::ask_files::file_in(&folder, name) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "no such file in the thread's folder" }));
     };

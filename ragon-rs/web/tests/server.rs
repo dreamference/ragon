@@ -707,6 +707,62 @@ async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+/// Desk work from a phone (DW6): a recorded desk thread's folder is the chosen one and its files go
+/// back through DW2's check only; the thread stops being served when the choice changes or goes, and
+/// at an air gap.
+#[tokio::test]
+async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check() {
+    let scratch = scratch("desk");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let desk = scratch.dir.join("desk");
+    let other = scratch.dir.join("other");
+    let outside = scratch.dir.join("outside.txt");
+    for folder in [&desk, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (desk, other) = (desk.canonicalize().unwrap(), other.canonicalize().unwrap());
+    std::fs::write(desk.join("report.docx"), "DOCX").unwrap();
+    std::fs::write(desk.join(".hidden"), "h").unwrap();
+    std::fs::write(&outside, "secret").unwrap();
+    std::os::unix::fs::symlink(&outside, desk.join("link.txt")).unwrap();
+    let config_file = server.config.user_config.clone().unwrap();
+    std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    let choose = |folder: Option<&Path>| {
+        let text = folder.map(|f| format!("[chat]\ndesk_folder = \"{}\"\n", f.display())).unwrap_or_default();
+        std::fs::write(&config_file, text).unwrap();
+    };
+    choose(Some(&desk));
+    ragon_web_server::desk_phone::record_thread(&server.config.codex_home, "dsk-1", &desk).unwrap();
+    // SAFETY: the other tests here accept either level.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
+    let get = |uri: &str| request("GET", uri).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, body) = call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["report.docx"], "no hidden file, no link");
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "DOCX"));
+    for name in [".hidden", "link.txt", "../outside.txt", "sub%2Fx", "%2Fetc%2Fpasswd", "missing.docx"] {
+        assert_eq!(call(&server, get(&format!("/api/ask/file?thread=dsk-1&name={name}"))).await.0, StatusCode::NOT_FOUND, "{name}");
+    }
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-2&name=report.docx")).await.0, StatusCode::NOT_FOUND, "another thread");
+    assert_eq!(call(&server, get("/api/ask/files?thread=dsk-2&since=0")).await.0, StatusCode::NOT_FOUND);
+    // Another folder chosen since, or none: the thread is served no more.
+    choose(Some(&other));
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0, StatusCode::NOT_FOUND);
+    choose(None);
+    assert_eq!(call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await.0, StatusCode::NOT_FOUND);
+    choose(Some(&desk));
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0, StatusCode::OK);
+    // SAFETY: as above.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "on") };
+    let listed = call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await.0;
+    let given = call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0;
+    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
+    assert_eq!((listed, given), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+}
+
 /// Night Shift from a phone: the repositories a task may go to (a checkout already queued in),
 /// queueing through `ragon night add` there and nowhere else, the queue, and the reports after a name.
 #[tokio::test]
