@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>ai.dreamference.ragon-forge</string>
+    <key>UserName</key><string>_ragon</string>
+    <key>GroupName</key><string>_ragon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@BIN@</string>
+        <string>web</string>
+        <string>--config</string>
+        <string>@DATA@/custom/conf/app.ini</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>FORGEJO_WORK_DIR</key><string>@DATA@</string>
+        <key>FORGEJO_CUSTOM</key><string>@DATA@/custom</string>
+        <key>HOME</key><string>@DATA@</string>
+    </dict>
+    <key>WorkingDirectory</key><string>@DATA@</string>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>ProcessType</key><string>Background</string>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>ResidentSetSize</key><integer>1073741824</integer>
+    </dict>
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>ResidentSetSize</key><integer>1073741824</integer>
+    </dict>
+    <key>StandardOutPath</key><string>@LOG@/forge.log</string>
+    <key>StandardErrorPath</key><string>@LOG@/forge.log</string>
+</dict>
+</plist>
