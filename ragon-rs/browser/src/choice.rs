@@ -136,7 +136,13 @@ impl Seams {
             start_wait: DEFAULT_START_WAIT,
             clean: Box::new(|codex_home, mode| {
                 let executable = crate::read_tools::resolve_clean_browser_executable(codex_home)?;
-                CleanBrowser::launch(&executable, codex_home, mode).map(BrowserRuntime::Clean)
+                CleanBrowser::launch_capped(
+                    &executable,
+                    codex_home,
+                    mode,
+                    crate::guard::MemoryCap::system_default().as_ref(),
+                )
+                .map(BrowserRuntime::Clean)
             }),
         }
     }

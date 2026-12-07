@@ -221,25 +221,40 @@ fn serve_stdio() -> io::Result<()> {
                 dispatcher.shared_origin_gate(),
             ),
         );
-        return run_with_feature_and_elicitor(
-            io::BufReader::new(io::stdin()),
-            io::stdout(),
-            std::env::var(turn::CHANNEL_ENV).ok(),
-            DEFAULT_TIMEOUT,
-            enabled,
-            |name, arguments, call| {
-                dispatcher.prepare_call(call);
-                let output = dispatcher
-                    .dispatch_read_tool(name, arguments, call)
-                    .or_else(|| {
-                        act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
-                    })
-                    .unwrap_or_else(|| {
-                        ToolOutput::error(format!("{name} is not implemented yet."))
-                    });
-                with_session_lines(&dispatcher, output)
-            },
-        );
+        // The idle close (§5.2) runs on its own thread: the server blocks on stdin between calls.
+        return std::thread::scope(|scope| {
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let reaper = &dispatcher;
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(crate::guard::IDLE_CHECK_EVERY)
+                {
+                    reaper.close_if_idle();
+                }
+            });
+            let result = run_with_feature_and_elicitor(
+                io::BufReader::new(io::stdin()),
+                io::stdout(),
+                std::env::var(turn::CHANNEL_ENV).ok(),
+                DEFAULT_TIMEOUT,
+                enabled,
+                |name, arguments, call| {
+                    let _running = dispatcher.begin_call();
+                    dispatcher.prepare_call(call);
+                    let output = dispatcher
+                        .dispatch_read_tool(name, arguments, call)
+                        .or_else(|| {
+                            act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
+                        })
+                        .unwrap_or_else(|| {
+                            ToolOutput::error(format!("{name} is not implemented yet."))
+                        });
+                    with_session_lines(&dispatcher, output)
+                },
+            );
+            drop(stop);
+            result
+        });
     }
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     return run_with_feature_and_elicitor(

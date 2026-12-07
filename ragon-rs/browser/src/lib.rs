@@ -14,6 +14,8 @@ pub mod devtools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod downloads;
 pub mod elicit;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod guard;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mutations;

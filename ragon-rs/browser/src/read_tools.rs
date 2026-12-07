@@ -4,6 +4,7 @@ use crate::choice::{LazyBrowserRuntime, Seams, Situation};
 use crate::clean::{CleanBrowser, Mode, open_browser_home, owned_dir};
 use crate::devtools::DevToolsPipe;
 use crate::elicit::NEEDS_APPROVAL_MESSAGE;
+use crate::guard::{HostProbe, MemoryCap, Need};
 use crate::mcp::{Call, ToolOutput};
 use crate::origins::{OriginGate, SavedOriginsStore};
 pub use crate::origins::{ValidatedUrl, validate_navigation_url};
@@ -597,6 +598,9 @@ pub struct BrowserSession {
     choice_notice: Option<String>,
     /// Pop-ups of agent tabs attached and paused, waiting to be gated and resumed: `(target, session)`.
     popups: Vec<(String, String)>,
+    /// The host-safety probe, asked before the browser starts and before every new agent tab
+    /// (`BU29`). `None`: no check (tests that are not about it).
+    host_probe: Option<Box<dyn HostProbe>>,
 }
 
 /// One allowed download waiting for its body to be saved.
@@ -649,7 +653,13 @@ impl BrowserSession {
         Self::with_launcher(|codex_home| {
             let executable = resolve_clean_browser_executable(codex_home)?;
             let mode = default_clean_mode();
-            CleanBrowser::launch(&executable, codex_home, mode).map(BrowserRuntime::Clean)
+            CleanBrowser::launch_capped(
+                &executable,
+                codex_home,
+                mode,
+                MemoryCap::system_default().as_ref(),
+            )
+            .map(BrowserRuntime::Clean)
         })
     }
 
@@ -674,6 +684,7 @@ impl BrowserSession {
             chooser: None,
             choice_notice: None,
             popups: Vec::new(),
+            host_probe: None,
         }
     }
 
@@ -751,7 +762,47 @@ impl BrowserSession {
             chooser: None,
             choice_notice: None,
             popups: Vec::new(),
+            host_probe: None,
         }
+    }
+
+    /// Turns the host-safety check on, with this probe (`BU29`, §5.4).
+    pub fn set_host_probe(&mut self, probe: Box<dyn HostProbe>) {
+        self.host_probe = Some(probe);
+    }
+
+    /// Refuses, with the numbers, when the host cannot spare what `need` asks for.
+    fn host_check(&self, need: Need) -> io::Result<()> {
+        let Some(probe) = &self.host_probe else {
+            return Ok(());
+        };
+        crate::guard::assess(&probe.read(), need, probe.required())
+            .map_err(|message| io::Error::new(io::ErrorKind::OutOfMemory, message))
+    }
+
+    /// Whether a browser (or an attach) is open at the moment.
+    pub fn has_runtime(&self) -> bool {
+        self.runtime.is_some()
+    }
+
+    /// The idle close (`BU29`, §5.2): the agent's window and tabs go and the session
+    /// disconnects. In the user's browser only the agent's own targets are closed (never
+    /// `Browser.close`); the clean browser is shut down. The next tool call starts again.
+    /// Returns whether anything was open.
+    pub fn close_idle(&mut self) -> io::Result<bool> {
+        if self.runtime.is_none() {
+            return Ok(false);
+        }
+        let closed = self.close_all();
+        // Attached mode keeps its runtime after `close_all`: drop the connection too.
+        self.runtime = None;
+        self.hardened = false;
+        self.popups.clear();
+        self.held.clear();
+        self.approved_downloads.clear();
+        self.window = None;
+        self.resolving = false;
+        closed.map(|()| true)
     }
 
     /// Where `Downloads/Ragon` lives, instead of `$HOME` (tests).
@@ -1014,6 +1065,15 @@ impl BrowserSession {
                 .and_then(|mut chooser| chooser.take_notice())
             {
                 self.choice_notice = Some(notice);
+            }
+            // A cap that could not be made is said to the person, in Ragon's own words (§5.4).
+            if let Some(BrowserRuntime::Clean(browser)) = &self.runtime
+                && let Some(line) = browser.cap_status().notice()
+            {
+                self.choice_notice = Some(match self.choice_notice.take() {
+                    Some(earlier) => format!("{earlier}\n{line}"),
+                    None => line,
+                });
             }
         }
         Ok(())
@@ -2116,7 +2176,7 @@ impl BrowserSession {
                 let _ =
                     this.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
             };
-            if self.tabs.len() >= MAX_AGENT_TABS {
+            if self.tabs.len() >= MAX_AGENT_TABS || self.host_check(Need::Tab).is_err() {
                 close(self);
                 continue;
             }
@@ -2146,6 +2206,13 @@ impl BrowserSession {
                 format!("tab limit reached: at most {MAX_AGENT_TABS} agent tabs may be open"),
             ));
         }
+        // The host decides first: no browser starts, and no tab opens, when the machine cannot
+        // spare the memory (`BU29`). A browser that is not running yet counts its start.
+        self.host_check(if self.runtime.is_none() {
+            Need::Launch
+        } else {
+            Need::Tab
+        })?;
         self.ensure_runtime(codex_home)?;
         self.harden_runtime();
         // In the user's own browser every agent tab opens in a window of its own, so it never
@@ -2592,6 +2659,48 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     gate: G,
     shot_counters: Mutex<HashMap<String, u64>>,
     poll_interval: Duration,
+    idle: IdleTimer,
+}
+
+/// The session's idle clock (`BU29`, §5.2): browser tool calls in flight, when the last one
+/// ended, and the time source (a fake one in tests).
+struct IdleTimer {
+    after: Duration,
+    clock: Box<dyn Fn() -> Instant + Send + Sync>,
+    state: Mutex<IdleState>,
+}
+
+struct IdleState {
+    in_flight: usize,
+    last_activity: Instant,
+}
+
+impl IdleTimer {
+    fn new() -> Self {
+        Self {
+            after: crate::guard::IDLE_CLOSE,
+            clock: Box::new(Instant::now),
+            state: Mutex::new(IdleState {
+                in_flight: 0,
+                last_activity: Instant::now(),
+            }),
+        }
+    }
+}
+
+/// One browser tool call in flight. The session is not idle while one exists; when the last one
+/// ends, the idle time starts from then.
+pub struct CallActivity<'a> {
+    timer: &'a IdleTimer,
+}
+
+impl Drop for CallActivity<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.timer.state.lock() {
+            state.in_flight = state.in_flight.saturating_sub(1);
+            state.last_activity = (self.timer.clock)();
+        }
+    }
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
@@ -2604,12 +2713,15 @@ impl BrowserDispatcher<ConfigNavigationGate> {
         let requirements = requirements_file.clone();
         let choice = real_choice(&codex_home, &requirements);
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
+        let mut session = BrowserSession::with_choice(choice);
+        session.set_host_probe(Box::new(crate::guard::ProcProbe));
         Self {
             codex_home,
-            session: Mutex::new(BrowserSession::with_choice(choice)),
+            session: Mutex::new(session),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
             poll_interval: DEFAULT_POLL_INTERVAL,
+            idle: IdleTimer::new(),
         }
     }
 }
@@ -2622,11 +2734,53 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             gate,
             shot_counters: Mutex::new(HashMap::new()),
             poll_interval: DEFAULT_POLL_INTERVAL,
+            idle: IdleTimer::new(),
         }
     }
 
     pub fn set_poll_interval(&mut self, poll_interval: Duration) {
         self.poll_interval = poll_interval;
+    }
+
+    /// Replaces the idle limit and the clock that measures it (tests).
+    pub fn set_idle(
+        &mut self,
+        after: Duration,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) {
+        let now = clock();
+        self.idle.after = after;
+        self.idle.clock = Box::new(clock);
+        if let Ok(mut state) = self.idle.state.lock() {
+            state.last_activity = now;
+        }
+    }
+
+    /// Marks one browser tool call as running, until the returned guard is dropped. Holding the
+    /// guard keeps the idle close away, so a long wait or an open handoff is never cut off.
+    pub fn begin_call(&self) -> CallActivity<'_> {
+        if let Ok(mut state) = self.idle.state.lock() {
+            state.in_flight += 1;
+            state.last_activity = (self.idle.clock)();
+        }
+        CallActivity { timer: &self.idle }
+    }
+
+    /// Closes the agent's browser when no call has run for the idle limit (§5.2). Returns
+    /// whether it did. Calls that start while it runs wait for it, then start the browser anew.
+    pub fn close_if_idle(&self) -> bool {
+        let Ok(state) = self.idle.state.lock() else {
+            return false;
+        };
+        let idle_for = (self.idle.clock)().saturating_duration_since(state.last_activity);
+        if state.in_flight > 0 || idle_for < self.idle.after {
+            return false;
+        }
+        // The activity lock stays held, so a call cannot begin between the check and the close.
+        let Ok(mut session) = self.session.lock() else {
+            return false;
+        };
+        session.close_idle().unwrap_or(true)
     }
 
     /// Access the underlying session mutex for `BU9` acting tools.
@@ -5152,6 +5306,7 @@ mod tests {
             Some(channel.to_owned()),
             Duration::from_secs(2),
             |name, args, call| {
+                let _running = dispatcher.begin_call();
                 dispatcher
                     .dispatch_read_tool(name, args, call)
                     .unwrap_or_else(|| ToolOutput::error("unimplemented"))
@@ -7930,5 +8085,299 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    // ---- BU29: host safety, the 3-tab cap and the idle close in both browsers ----
+
+    struct FakeProbe(Arc<Mutex<crate::guard::MemoryReading>>);
+
+    impl HostProbe for FakeProbe {
+        fn read(&self) -> crate::guard::MemoryReading {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    fn reading(available_mib: u64, avg10: f64, avg60: f64) -> crate::guard::MemoryReading {
+        crate::guard::MemoryReading {
+            available_mib: Some(available_mib),
+            psi_some_avg10: Some(avg10),
+            psi_some_avg60: Some(avg60),
+        }
+    }
+
+    /// What each browser the launcher started left to look at.
+    struct Started {
+        recorded: Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
+        closed_targets: Arc<Mutex<Vec<String>>>,
+        browser_closed: Arc<AtomicBool>,
+        injector: PipeWriter,
+    }
+
+    struct Bu29 {
+        _dir: tempfile::TempDir,
+        dispatcher: Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        channel: String,
+        _turn: FakeTurnOwner,
+        started: Arc<Mutex<Vec<Started>>>,
+        memory: Arc<Mutex<crate::guard::MemoryReading>>,
+        seconds: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl Bu29 {
+        /// A session that launches a stand-in browser lazily: a user's own (`attached`) or a clean
+        /// one, a host probe the test controls, and an idle clock the test advances.
+        fn new(attached: bool) -> Self {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let channel = channel_in(dir.path());
+            let turn = FakeTurnOwner::start(&channel, "turn-bu29");
+            let started: Arc<Mutex<Vec<Started>>> = Arc::new(Mutex::new(Vec::new()));
+            let launched = Arc::clone(&started);
+            let mut session = BrowserSession::with_launcher(move |_| {
+                let (runtime, recorded, closed_targets, browser_closed, _, injector) =
+                    MockChromium::spawn(sample_pages(), attached);
+                launched.lock().unwrap().push(Started {
+                    recorded,
+                    closed_targets,
+                    browser_closed,
+                    injector,
+                });
+                Ok(runtime)
+            });
+            let memory = Arc::new(Mutex::new(reading(60_000, 0.0, 0.0)));
+            session.set_host_probe(Box::new(FakeProbe(Arc::clone(&memory))));
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                home.clone(),
+                home.join("requirements.toml"),
+                |_| ragon_airgapped::Level::Off,
+            );
+            let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+            let seconds = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let base = Instant::now();
+            let ticks = Arc::clone(&seconds);
+            dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+                base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+            });
+            Self {
+                _dir: dir,
+                dispatcher: Arc::new(dispatcher),
+                channel,
+                _turn: turn,
+                started,
+                memory,
+                seconds,
+            }
+        }
+
+        fn call(&self, tool: &str, arguments: Value) -> Value {
+            call_mcp_sync(
+                Arc::clone(&self.dispatcher),
+                &self.channel,
+                "turn-bu29",
+                "thr-1",
+                tool,
+                arguments,
+            )
+        }
+
+        fn open(&self, new_tab: bool) -> Value {
+            self.call(
+                "browser_open",
+                json!({"url": "http://127.0.0.1:8080/shop", "new_tab": new_tab}),
+            )
+        }
+
+        fn launches(&self) -> usize {
+            self.started.lock().unwrap().len()
+        }
+
+        fn advance(&self, seconds: u64) {
+            self.seconds.fetch_add(seconds, Ordering::SeqCst);
+        }
+
+        fn text(result: &Value) -> String {
+            result["content"][0]["text"].as_str().unwrap().to_owned()
+        }
+    }
+
+    #[test]
+    fn host_safety_refuses_the_launch_then_each_new_tab_and_each_popup() {
+        let rig = Bu29::new(false);
+        // Not enough memory for a browser: nothing starts.
+        *rig.memory.lock().unwrap() = reading(1000, 0.0, 0.0);
+        let refused = rig.open(false);
+        assert_eq!(refused["isError"], true);
+        let text = Bu29::text(&refused);
+        assert!(text.contains("host-safety"), "{text}");
+        assert!(text.contains("1000 MiB"), "{text}");
+        assert_eq!(rig.launches(), 0);
+
+        // Memory is back: the browser starts and the first tab opens.
+        *rig.memory.lock().unwrap() = reading(60_000, 0.0, 0.0);
+        assert_eq!(rig.open(false)["isError"], false);
+        assert_eq!(rig.launches(), 1);
+
+        // Enough for a running browser's tab is not enough for another one.
+        *rig.memory.lock().unwrap() = reading(4000, 0.0, 0.0);
+        let second = rig.call("browser_tabs", json!({"action": "new"}));
+        assert_eq!(second["isError"], true);
+        assert!(Bu29::text(&second).contains("host-safety"));
+        let second = rig.open(true);
+        assert_eq!(second["isError"], true);
+        assert!(Bu29::text(&second).contains("host-safety"));
+
+        // Pressure refuses with all the memory in the world.
+        *rig.memory.lock().unwrap() = reading(60_000, 0.0, 12.0);
+        let pressed = rig.call("browser_tabs", json!({"action": "new"}));
+        assert_eq!(pressed["isError"], true);
+        assert!(Bu29::text(&pressed).contains("memory pressure"));
+        assert!(
+            Bu29::text(&rig.call("browser_tabs", json!({"action": "list"})))
+                .contains("[0]* http://127.0.0.1:8080/shop")
+        );
+        assert!(!Bu29::text(&rig.call("browser_tabs", json!({"action": "list"}))).contains("[1]"));
+
+        // A pop-up a page opens meets the same check: closed unresumed, never an agent tab.
+        write!(
+            rig.started.lock().unwrap()[0].injector,
+            "{}\0",
+            popup_attached("popup-1", "popup-s1")
+        )
+        .unwrap();
+        {
+            let mut session = rig.dispatcher.session().lock().unwrap();
+            session.drain_pending_events();
+            session
+                .send_command("Page.enable", json!({}), Some("agent-session-1"))
+                .unwrap();
+            assert_eq!(session.tabs.len(), 1);
+        }
+        let recorded = Arc::clone(&rig.started.lock().unwrap()[0].recorded);
+        assert!(
+            !sequence(&recorded)
+                .iter()
+                .any(|m| m.starts_with("popup-s1:")),
+            "{:?}",
+            sequence(&recorded)
+        );
+        assert!(
+            recorded_methods(&recorded, "Target.closeTarget")
+                .iter()
+                .any(|p| p["targetId"] == "popup-1")
+        );
+
+        // Calm again: the second tab opens.
+        *rig.memory.lock().unwrap() = reading(60_000, 0.0, 0.0);
+        assert_eq!(
+            rig.call("browser_tabs", json!({"action": "new"}))["isError"],
+            false
+        );
+    }
+
+    #[test]
+    fn the_three_tab_cap_holds_in_the_clean_browser_and_in_the_users() {
+        for attached in [false, true] {
+            let rig = Bu29::new(attached);
+            for index in 0..MAX_AGENT_TABS {
+                assert_eq!(rig.open(index > 0)["isError"], false, "tab {index}");
+            }
+            for refused in [
+                rig.open(true),
+                rig.call("browser_tabs", json!({"action": "new"})),
+            ] {
+                assert_eq!(refused["isError"], true);
+                assert!(Bu29::text(&refused).contains("tab limit reached"));
+            }
+            let started = rig.started.lock().unwrap();
+            assert_eq!(started.len(), 1);
+            let created = recorded_methods(&started[0].recorded, "Target.createTarget");
+            assert_eq!(created.len(), MAX_AGENT_TABS, "attached = {attached}");
+            // Only the agent's own window gets `newWindow`, and only in the user's browser.
+            assert_eq!(
+                created
+                    .iter()
+                    .filter(|params| params.get("newWindow").is_some())
+                    .count(),
+                usize::from(attached)
+            );
+        }
+    }
+
+    fn wait_for(flag: &AtomicBool) -> bool {
+        for _ in 0..100 {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        flag.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn ten_idle_minutes_close_the_agents_browser_and_a_later_call_starts_fresh() {
+        for attached in [false, true] {
+            let rig = Bu29::new(attached);
+            assert!(!rig.dispatcher.close_if_idle(), "nothing is open yet");
+            assert_eq!(rig.open(false)["isError"], false);
+            assert_eq!(rig.open(true)["isError"], false);
+
+            // Just under ten minutes: still open.
+            rig.advance(599);
+            assert!(!rig.dispatcher.close_if_idle());
+            assert!(rig.dispatcher.session().lock().unwrap().has_runtime());
+            // A tool call restarts the clock.
+            assert!(
+                !Bu29::text(&rig.call("browser_tabs", json!({"action": "list"})))
+                    .contains("no agent tabs")
+            );
+            rig.advance(599);
+            assert!(!rig.dispatcher.close_if_idle());
+
+            // Ten minutes without a call: closed.
+            rig.advance(2);
+            assert!(rig.dispatcher.close_if_idle(), "attached = {attached}");
+            assert!(!rig.dispatcher.session().lock().unwrap().has_runtime());
+            assert!(!rig.dispatcher.close_if_idle(), "closed once");
+            {
+                let started = rig.started.lock().unwrap();
+                let closed = started[0].closed_targets.lock().unwrap().clone();
+                assert!(
+                    !closed.contains(&"foreign-user-tab".to_owned()),
+                    "{closed:?}"
+                );
+                if attached {
+                    // The user's browser stays: only the agent's two tabs went.
+                    assert_eq!(closed.len(), 2, "{closed:?}");
+                    assert!(!started[0].browser_closed.load(Ordering::SeqCst));
+                } else {
+                    assert!(wait_for(&started[0].browser_closed));
+                }
+            }
+
+            // The next call opens a new browser, with none of the old tabs.
+            assert_eq!(rig.launches(), 1);
+            assert_eq!(rig.open(false)["isError"], false);
+            assert_eq!(rig.launches(), 2);
+            let listing = Bu29::text(&rig.call("browser_tabs", json!({"action": "list"})));
+            assert!(listing.contains("[0]*"), "{listing}");
+            assert!(!listing.contains("[1]"), "{listing}");
+        }
+    }
+
+    #[test]
+    fn a_call_in_flight_keeps_the_session_open_and_its_end_restarts_the_clock() {
+        let rig = Bu29::new(false);
+        assert_eq!(rig.open(false)["isError"], false);
+        let running = rig.dispatcher.begin_call();
+        // A long wait or an open handoff: hours pass, nothing closes under it.
+        rig.advance(36_000);
+        assert!(!rig.dispatcher.close_if_idle());
+        drop(running);
+        rig.advance(599);
+        assert!(!rig.dispatcher.close_if_idle());
+        rig.advance(2);
+        assert!(rig.dispatcher.close_if_idle());
     }
 }

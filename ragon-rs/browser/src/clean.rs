@@ -1,6 +1,7 @@
 //! Owns a clean Chromium process and serializes access to its persistent profile.
 
 use crate::devtools::DevToolsPipe;
+use crate::guard::{CapStatus, MemoryCap};
 use rustix::fs::{
     AtFlags, Dir, Mode as FileMode, OFlags, mkdirat, open, openat, renameat, unlinkat,
 };
@@ -36,11 +37,23 @@ pub struct CleanBrowser {
     pipe: Option<DevToolsPipe>,
     profile: Profile,
     mode: Mode,
+    cap: CapStatus,
 }
 
 impl CleanBrowser {
     /// Starts a trusted Chromium executable and waits for a DevTools response.
     pub fn launch(executable: &Path, codex_home: &Path, mode: Mode) -> io::Result<Self> {
+        Self::launch_capped(executable, codex_home, mode, None)
+    }
+
+    /// Like [`Self::launch`], inside a memory scope when `cap` is given and the host can make
+    /// one (`BU29`, §5.4); otherwise uncapped, and [`Self::cap_status`] says why.
+    pub fn launch_capped(
+        executable: &Path,
+        codex_home: &Path,
+        mode: Mode,
+        cap: Option<&MemoryCap>,
+    ) -> io::Result<Self> {
         if !executable.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -49,7 +62,7 @@ impl CleanBrowser {
         }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
         let directory = profile.prepare()?;
-        Self::launch_prepared(executable, profile, &directory, mode)
+        Self::launch_prepared(executable, profile, &directory, mode, cap)
     }
 
     fn launch_prepared(
@@ -57,10 +70,14 @@ impl CleanBrowser {
         profile: Profile,
         directory: &File,
         mode: Mode,
+        cap: Option<&MemoryCap>,
     ) -> io::Result<Self> {
         // Chromium resolves "." to an absolute path for subsequent profile access.
         require_trusted_ancestry(directory)?;
-        let mut command = Command::new(executable);
+        let (mut command, cap_status) = match cap {
+            Some(cap) => cap.command(executable),
+            None => (Command::new(executable), CapStatus::NotApplicable),
+        };
         command
             .arg("--user-data-dir=.")
             .args([
@@ -115,6 +132,7 @@ impl CleanBrowser {
             pipe: Some(pipe),
             profile,
             mode,
+            cap: cap_status,
         };
         browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
             io::Error::new(error.kind(), format!(
@@ -122,6 +140,11 @@ impl CleanBrowser {
             ))
         })?;
         Ok(browser)
+    }
+
+    /// Whether the browser runs inside a memory scope, and if not, why (`BU29`).
+    pub const fn cap_status(&self) -> &CapStatus {
+        &self.cap
     }
 
     /// Returns whether this clean browser was started headed or headless.
@@ -639,6 +662,8 @@ fn remove_entry(parent: &File, name: &CStr) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::guard::CLEAN_MEMORY_CAP_MIB;
     use std::fs::{self, DirBuilder};
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
     use std::path::PathBuf;
@@ -934,7 +959,7 @@ IFS= read -r -d '' request <&3
 "#,
         ));
         let mut browser =
-            CleanBrowser::launch_prepared(&executable, original, &directory, Mode::Headless)
+            CleanBrowser::launch_prepared(&executable, original, &directory, Mode::Headless, None)
                 .unwrap();
         assert!(moved.join("home/browser/profile/launch-marker").is_file());
         assert!(!home.join("browser/profile/launch-marker").exists());
@@ -1043,5 +1068,155 @@ IFS= read -r -d '' request <&3
             io::ErrorKind::PermissionDenied
         );
         assert!(other_profile.join("keep").exists());
+    }
+
+    /// A browser that answers the start-up handshake and then waits for `Browser.close`.
+    const HANDSHAKE_BROWSER: &str = r#"
+IFS= read -r -d '' request <&3
+[[ "$request" = *'"method":"Browser.getVersion"'* ]]
+printf '%s\0' '{"id":1,"result":{"protocolVersion":"1.3"}}' >&4
+IFS= read -r -d '' request <&3
+"#;
+
+    fn prepare_browser_root(scratch: &Scratch) {
+        let root = scratch.0.join("browser");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A stand-in for `systemd-run` that logs what it was given and, like the real one in scope
+    /// mode, replaces itself with the command after `--`.
+    fn fake_systemd_run(scratch: &Scratch) -> PathBuf {
+        let path = scratch.0.join("systemd-run");
+        let log = scratch.0.join("systemd-run.log");
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_capped_launch_runs_the_browser_inside_the_scope_wrapper() {
+        let scratch = Scratch::new();
+        prepare_browser_root(&scratch);
+        let executable = scratch.executable(&format!("{BROWSER}{HANDSHAKE_BROWSER}"));
+        let cap = MemoryCap {
+            systemd_run: fake_systemd_run(&scratch),
+            memory_max_mib: 2560,
+        };
+        let browser =
+            CleanBrowser::launch_capped(&executable, &scratch.0, Mode::Headless, Some(&cap))
+                .unwrap();
+        assert_eq!(browser.cap_status(), &CapStatus::Capped(2560));
+        // The wrapper's process is the browser's own: the group the server kills is the browser's.
+        assert!(browser.is_running().unwrap());
+        browser.close().unwrap();
+        let log = fs::read_to_string(scratch.0.join("systemd-run.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(
+            lines[0],
+            "--user --scope --quiet -p MemoryMax=2560M -p MemorySwapMax=0 -- true"
+        );
+        assert!(
+            lines[1]
+                .starts_with("--user --scope --quiet -p MemoryMax=2560M -p MemorySwapMax=0 -- ")
+                && lines[1].contains("chromium --user-data-dir=. --remote-debugging-pipe"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_launch_without_systemd_runs_uncapped_and_says_why() {
+        let scratch = Scratch::new();
+        prepare_browser_root(&scratch);
+        let executable = scratch.executable(&format!("{BROWSER}{HANDSHAKE_BROWSER}"));
+        let cap = MemoryCap {
+            systemd_run: scratch.0.join("no-such-systemd-run"),
+            memory_max_mib: 2560,
+        };
+        let browser =
+            CleanBrowser::launch_capped(&executable, &scratch.0, Mode::Headless, Some(&cap))
+                .unwrap();
+        assert_eq!(
+            browser.cap_status(),
+            &CapStatus::Failed("systemd-run is not installed".into())
+        );
+        assert!(browser.cap_status().notice().is_some());
+        assert!(browser.is_running().unwrap());
+        browser.close().unwrap();
+    }
+
+    #[test]
+    fn an_uncapped_launch_is_not_a_failed_cap() {
+        let scratch = Scratch::new();
+        prepare_browser_root(&scratch);
+        let executable = scratch.executable(&format!("{BROWSER}{HANDSHAKE_BROWSER}"));
+        let browser = CleanBrowser::launch(&executable, &scratch.0, Mode::Headless).unwrap();
+        assert_eq!(browser.cap_status(), &CapStatus::NotApplicable);
+        browser.close().unwrap();
+    }
+
+    /// The real thing, where the user's systemd can make a scope: the browser lands in its own
+    /// `.scope` unit whose `memory.max` is the cap and whose swap is off. Skipped elsewhere.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_real_scope_caps_the_browsers_memory_and_swap() {
+        let Some(cap) = MemoryCap::system_default() else {
+            return;
+        };
+        if Command::new(&cap.systemd_run)
+            .args(["--user", "--scope", "--quiet", "--", "true"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| !status.success())
+            .unwrap_or(true)
+        {
+            eprintln!("skipped: this host has no user systemd scope");
+            return;
+        }
+        let scratch = Scratch::new();
+        prepare_browser_root(&scratch);
+        let executable = scratch.executable(&format!(
+            "{BROWSER}{}{HANDSHAKE_BROWSER}",
+            r#"
+path=$(cut -d: -f3 /proc/self/cgroup)
+cat "/sys/fs/cgroup$path/memory.max" > ./memory-max
+cat "/sys/fs/cgroup$path/memory.swap.max" > ./swap-max
+echo "$path" > ./cgroup-path
+"#
+        ));
+        let browser =
+            CleanBrowser::launch_capped(&executable, &scratch.0, Mode::Headless, Some(&cap))
+                .unwrap();
+        assert_eq!(
+            browser.cap_status(),
+            &CapStatus::Capped(CLEAN_MEMORY_CAP_MIB)
+        );
+        let profile = scratch.0.join("browser/profile");
+        assert_eq!(
+            fs::read_to_string(profile.join("memory-max"))
+                .unwrap()
+                .trim(),
+            (CLEAN_MEMORY_CAP_MIB * 1024 * 1024).to_string()
+        );
+        assert_eq!(
+            fs::read_to_string(profile.join("swap-max")).unwrap().trim(),
+            "0"
+        );
+        assert!(
+            fs::read_to_string(profile.join("cgroup-path"))
+                .unwrap()
+                .trim()
+                .ends_with(".scope")
+        );
+        browser.close().unwrap();
     }
 }
