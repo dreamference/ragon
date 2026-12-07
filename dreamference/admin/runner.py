@@ -27,7 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
@@ -2437,10 +2437,34 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
-        return {
-            "summary": "Server events",
-            "fields": {"events": tail[-min(inputs["lines"], 100) :]},
-        }
+        fields: dict[str, Any] = {"events": tail[-min(inputs["lines"], 100) :]}
+        failure = cls._last_start_failure(tail)
+        if failure:
+            fields["failure"] = failure
+        return {"summary": "Server events", "fields": fields}
+
+    @classmethod
+    def _last_start_failure(cls, events: Sequence[str]) -> str | None:
+        """The cause (`port`, `gpu`, `memory`) of the newest `server.start` job if it failed.
+
+        An `oom` event with no job text to read is memory. Only the cause name leaves here.
+        """
+        from dreamference.admin import start_failure
+        from dreamference.admin.jobs import LOG_FILE, STATE_FAILED, AdminJobs
+
+        for record in AdminJobs.records():
+            if record.get("action") != "server.start":
+                continue
+            if record.get("state") != STATE_FAILED:
+                return None
+            try:
+                text = (AdminJobs.job_dir(record["id"]) / LOG_FILE).read_text(errors="replace")
+            except (OSError, KeyError, ValueError):
+                text = ""
+            return start_failure.classify(text) or (
+                start_failure.MEMORY if "oom" in events else None
+            )
+        return None
 
     @classmethod
     def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

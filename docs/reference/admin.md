@@ -134,6 +134,8 @@ Launch the local model server optimized for GB10 unified memory.
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model since 0.9.0; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
+| `--max-context` | Context length in tokens for this start, below the recipe's (the retry after a memory-short start) |
+| `--no-draft` | Start without the speculative drafter (the retry after a memory-short start) |
 | `--quantization` | Quantization method (int8, fp8, awq) |
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |

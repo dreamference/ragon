@@ -1,0 +1,105 @@
+"""The cause of a failed `server start`, as the Admin server page reads it (rival-study R3)."""
+
+from __future__ import annotations
+
+import subprocess
+
+import pytest
+
+from dreamference.admin import start_failure
+from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.runner import AdminRunner
+
+
+@pytest.mark.parametrize(
+    ("text", "cause"),
+    [
+        ("docker: Bind for 0.0.0.0:8000 failed: port is already allocated", "port"),
+        ("OSError: [Errno 98] Address already in use", "port"),
+        ("Not enough memory to start ragon-serve.\n   Missing: 3.20 GB", "memory"),
+        ("torch.OutOfMemoryError: CUDA out of memory.", "memory"),
+        ("CUDA error: all CUDA-capable devices are busy or unavailable", "gpu"),
+        ("the GPU lock is held by a benchmark", "gpu"),
+        ("model loaded", None),
+        ("", None),
+    ],
+)
+def test_the_cause_comes_from_the_start_output(text, cause):
+    assert start_failure.classify(text) == cause
+
+
+def test_only_the_tail_of_a_long_log_counts():
+    old = "port is already allocated\n" + "x" * (start_failure.TAIL_BYTES + 10)
+    assert start_failure.classify(old) is None
+
+
+@pytest.fixture
+def failed_start(monkeypatch, tmp_path):
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr(
+        "dreamference.admin.runner.subprocess.run",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout=""),
+    )
+
+    def make(text, state="failed"):
+        record = AdminJobs.create("11111111-1111-4111-8111-111111111111", "server.start", {},
+                                  {"id": "a", "username": "a"})
+        (AdminJobs.job_dir(record["id"]) / "log.txt").write_text(text)
+        record.update(state=state)
+        AdminJobs.write(record)
+        return record
+
+    return make
+
+
+def _logs():
+    return AdminRunner.run({"action": "server.logs", "inputs": {"lines": 10}}, platform="linux",
+                           airgapped=False)["fields"]
+
+
+def test_server_logs_name_the_cause_of_the_newest_failed_start(failed_start):
+    failed_start("bind: address already in use\nsecret-looking-line")
+    fields = _logs()
+    assert fields["failure"] == "port"
+    assert "secret-looking-line" not in repr(fields)
+
+
+def test_a_start_that_did_not_fail_names_no_cause(failed_start):
+    failed_start("port is already allocated", state="done")
+    assert "failure" not in _logs()
+
+
+def test_an_unreadable_cause_stays_unnamed(failed_start):
+    failed_start("exit 1")
+    assert "failure" not in _logs()
+
+
+def _server_args(**more):
+    from tests.test_ragon_serve_engine import split_at_image
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    command = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine="ragon", **more
+    )
+    return split_at_image(command, QWEN38_RAGON_IMAGE)[1]
+
+
+def test_the_retry_without_a_drafter_leaves_the_drafter_out():
+    assert "--draft" in _server_args()
+    assert "--draft" not in _server_args(no_draft=True)
+
+
+def test_the_retry_with_a_smaller_context_passes_it_to_the_engine():
+    args = _server_args(max_model_len=8192)
+    assert args[args.index("--max-context") + 1] == "8192"
+
+
+def test_the_start_command_takes_both_retry_flags():
+    from dreamference.admin.runner import AdminRunner
+
+    text = AdminRunner.show_command("server.start", {"maxContext": 8192, "noDraft": True, "port": 9124})
+    assert "--max-context 8192" in text and "--no-draft" in text and "--port 9124" in text

@@ -137,7 +137,7 @@ const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
   { id: "server.start", area: "server", label: en.startServer, risk: "risky", cuts: true, inputs: {},
-    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
+    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}${inputs.maxContext ? ` --max-context ${Number(inputs.maxContext)}` : ""}${inputs.noDraft === true ? " --no-draft" : ""}` },
   { id: "server.stop", area: "server", label: en.stop, risk: "risky", cuts: true,
     inputs: { port: { label: en.port, kind: "port?" } },
     effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),

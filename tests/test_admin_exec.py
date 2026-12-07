@@ -2090,6 +2090,7 @@ def test_server_logs_are_bounded_and_contain_only_selected_container_events(monk
     from dreamference.node.node_advertiser import NodeAdvertiser
 
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr("dreamference.admin.jobs.AdminJobs.records", classmethod(lambda cls: []))
 
     def docker(argv, **kwargs):
         assert argv[:2] == ["docker", "events"]
