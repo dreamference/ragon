@@ -15,7 +15,7 @@ use crate::mcp::{Call, ToolOutput};
 use crate::origins::resolve_airgap_level;
 use crate::policy::{CategoryPolicy, MutationPolicy};
 use crate::read_tools::{
-    ACTION_WINDOW, ACTION_WINDOW_QUIET, BrowserSession, HeldRequest, ValidatedUrl,
+    ACTION_WINDOW, ACTION_WINDOW_QUIET, BrowserSession, HeldRequest, PumpEnd, ValidatedUrl,
     validate_navigation_url,
 };
 use crate::triggers::{
@@ -25,6 +25,7 @@ use crate::triggers::{
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Refusal when the policy forbids a category without asking (§7.4).
 pub const BLOCKED_BY_POLICY_MESSAGE: &str = "not sent: blocked by browser policy";
@@ -49,6 +50,8 @@ pub struct MutationGate {
     requirements_file: PathBuf,
     airgap_reader: Box<dyn Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync>,
     window: Mutex<WindowState>,
+    /// The action being gated and its page address, for prompts about its requests.
+    current: Mutex<Option<(PlannedAction, String)>>,
 }
 
 impl MutationGate {
@@ -66,6 +69,7 @@ impl MutationGate {
             requirements_file,
             airgap_reader: Box::new(reader),
             window: Mutex::new(WindowState::default()),
+            current: Mutex::new(None),
         }
     }
 
@@ -80,8 +84,10 @@ impl MutationGate {
         category: Category,
         method: &str,
         target_url: &str,
-        action: &PlannedAction,
     ) -> Result<(), ToolOutput> {
+        let Some((action, page_url)) = self.current.lock().unwrap().clone() else {
+            return Err(Self::denied(NEEDS_APPROVAL_MESSAGE));
+        };
         let policy = MutationPolicy::load(&self.codex_home, &self.requirements_file);
         if policy.for_category(category) == CategoryPolicy::Deny {
             return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));
@@ -129,16 +135,16 @@ impl MutationGate {
             ApprovalKey::mutation(&origin, category.submission_kind().approval_category())
         });
         let app = (category == Category::Grant)
-            .then(|| grant_app(target_url))
+            .then(|| grant_app(target_url).or_else(|| grant_app(&page_url)))
             .flatten();
         let Some(prompt) = ApprovalPrompt::scoped_submission(
             category.submission_kind(),
             &origin,
             method,
             target_url,
-            tool_name(action),
+            tool_name(&action),
             app.as_deref(),
-            &action_fields(action),
+            &action_fields(&action),
             choices,
             key,
         ) else {
@@ -159,22 +165,15 @@ impl MutationGate {
         }
     }
 
-    fn decide_held<W: Write>(
-        &self,
-        call: &Call<'_, W>,
-        held: &HeldRequest,
-        action: &PlannedAction,
-    ) -> Result<(), ToolOutput> {
-        let category = classify_request(&held.method, &held.url).unwrap_or(Category::Submit);
-        self.decide(call, category, &held.method, &held.url, action)
-    }
-
     fn close_window(&self, session: &Mutex<BrowserSession>) {
         if let Ok(mut guard) = session.lock() {
             guard.finish_request_window();
         }
         if let Ok(mut state) = self.window.lock() {
             state.approved.clear();
+        }
+        if let Ok(mut current) = self.current.lock() {
+            *current = None;
         }
     }
 }
@@ -189,9 +188,10 @@ impl ActionGate for MutationGate {
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
         self.window.lock().unwrap().approved.clear();
-        if let Some(category) = classify_action(action) {
+        *self.current.lock().unwrap() = Some((action.clone(), page_url.to_owned()));
+        if let Some(category) = classify_action(action, page_url) {
             let (method, target) = action_endpoint(action, page_url);
-            self.decide(call, category, &method, &target, action)?;
+            self.decide(call, category, &method, &target)?;
         }
         // Even an unclassified click can make the page POST; pause its requests.
         session
@@ -205,38 +205,56 @@ impl ActionGate for MutationGate {
         &self,
         session: &Mutex<BrowserSession>,
         session_id: &str,
-        page_url: &str,
-        action: &PlannedAction,
+        _page_url: &str,
+        _action: &PlannedAction,
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
-        let _ = page_url;
-        session
-            .lock()
-            .unwrap()
-            .pump_request_window(session_id, ACTION_WINDOW, ACTION_WINDOW_QUIET);
-        let held = session.lock().unwrap().take_mutating_held();
-        let mut refusal: Option<ToolOutput> = None;
-        for request in held {
-            let verdict = if refusal.is_some() || call.is_cancelled() || !call.is_turn_live() {
-                Err(ToolOutput::error(NEEDS_APPROVAL_MESSAGE))
-            } else {
-                self.decide_held(call, &request, action)
-            };
-            let allow = verdict.is_ok();
-            session.lock().unwrap().answer_held(request, allow);
-            if let Err(output) = verdict
-                && refusal.is_none()
-            {
-                refusal = Some(output);
+        // The window is measured in time spent reading the page, not in time the user took to
+        // answer. Each round: read until something needs the gate, answer it, read again, so a
+        // redirect or callback hop of an approved request is asked about in its turn.
+        let mut spent = Duration::ZERO;
+        while spent < ACTION_WINDOW {
+            let started = Instant::now();
+            let end = session.lock().unwrap().pump_request_window(
+                session_id,
+                ACTION_WINDOW - spent,
+                ACTION_WINDOW_QUIET,
+            );
+            spent += started.elapsed();
+            let held = session.lock().unwrap().take_mutating_held();
+            let mut refusal: Option<ToolOutput> = None;
+            for request in held {
+                let verdict = if refusal.is_some() || call.is_cancelled() || !call.is_turn_live() {
+                    Err(ToolOutput::error(NEEDS_APPROVAL_MESSAGE))
+                } else {
+                    self.decide_request(call, &request)
+                };
+                let allow = verdict.is_ok();
+                session.lock().unwrap().answer_held(request, allow);
+                if let Err(output) = verdict
+                    && refusal.is_none()
+                {
+                    refusal = Some(output);
+                }
             }
-        }
-        match refusal {
-            Some(output) => {
+            if let Some(output) = refusal {
                 self.close_window(session);
-                Err(output)
+                return Err(output);
             }
-            None => Ok(()),
+            if end != PumpEnd::Held {
+                break;
+            }
         }
+        Ok(())
+    }
+
+    fn decide_request<W: Write>(
+        &self,
+        call: &Call<'_, W>,
+        request: &HeldRequest,
+    ) -> Result<(), ToolOutput> {
+        let category = classify_request(&request.method, &request.url).unwrap_or(Category::Submit);
+        self.decide(call, category, &request.method, &request.url)
     }
 
     fn action_finished(&self, session: &Mutex<BrowserSession>, _session_id: &str) {
