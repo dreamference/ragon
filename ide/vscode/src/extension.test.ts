@@ -76,3 +76,30 @@ test("the manifest's titles are the strings module's", () => {
   expect(manifest.contributes.commands[0].title).toBe(STRINGS.openInTabTitle);
   expect(manifest.displayName).toBe(STRINGS.panelTitle);
 });
+
+test("in a dev container without ragon, activation offers the install command and copies it on request", async () => {
+  const { env, messages, answerWith } = await import("../test/mocks/vscode");
+  env.remoteName = "dev-container";
+  const saved = process.env.PATH;
+  const savedHome = process.env.HOME;
+  process.env.PATH = "/nonexistent-dir";
+  process.env.HOME = "/nonexistent-home";
+  try {
+    answerWith(STRINGS.copyInstallCommand);
+    activate(context);
+    await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    process.env.PATH = saved;
+    process.env.HOME = savedHome;
+  }
+  expect(messages).toEqual([{ message: STRINGS.containerNoRagon, items: [STRINGS.copyInstallCommand] }]);
+  expect(env.clipboard.text).toContain("install.sh");
+  expect(registered.views).toHaveLength(1);
+});
+
+test("a local window without ragon shows no container offer", () => {
+  return import("../test/mocks/vscode").then(({ messages }) => {
+    activate(context);
+    expect(messages).toEqual([]);
+  });
+});

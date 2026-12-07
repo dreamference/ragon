@@ -46,8 +46,25 @@ export const commands = {
   },
 };
 
+export const env = { remoteName: undefined as string | undefined, clipboard: { text: "", async writeText(t: string) { this.text = t; } } };
+export const messages: { message: string; items: string[] }[] = [];
+export let nextChoice: string | undefined;
+export function answerWith(choice: string | undefined): void {
+  nextChoice = choice;
+}
+Object.assign(window, {
+  async showInformationMessage(message: string, ...items: string[]) {
+    messages.push({ message, items });
+    return nextChoice;
+  },
+});
+
 export function reset(): void {
   registered.views.length = 0;
   registered.commands.clear();
   registered.panels.length = 0;
+  messages.length = 0;
+  env.remoteName = undefined;
+  env.clipboard.text = "";
+  nextChoice = undefined;
 }

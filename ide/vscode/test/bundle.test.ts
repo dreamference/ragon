@@ -19,11 +19,13 @@ const ROOT = join(__dirname, "..");
 
 /**
  * The only URLs the package may hold: the release page the panel links to when Ragon is not
- * installed (§3.2), and the schema URLs of the formats the package is made of.
+ * installed (§3.2), the release's install script a dev container offers when it has no `ragon`
+ * (IE-3), and the schema URLs of the formats the package is made of.
  */
 const URL_ALLOWLIST: ReadonlySet<string> = new Set([
   "https://github.com/dreamference/ragon/releases",
   "https://github.com/dreamference/ragon/releases/latest",
+  "https://github.com/dreamference/ragon/releases/latest/download/install.sh",
   "http://www.w3.org/2000/svg",
   "http://schemas.openxmlformats.org/package/2006/content-types",
   "http://schemas.microsoft.com/developer/vsx-schema/2011",

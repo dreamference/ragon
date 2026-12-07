@@ -1,6 +1,8 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view and the editor tab. */
 
 import * as vscode from "vscode";
+import { accessSync, constants } from "node:fs";
+import { offerInstall, startup } from "./container";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
@@ -17,8 +19,33 @@ function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
   webview.html = webviewHtml(webview.cspSource, script, style);
 }
 
+/** In a container without `ragon`, offers the install command and starts nothing (IE-3). */
+function checkContainer(): void {
+  const result = startup(vscode.env.remoteName, {
+    env: process.env,
+    isExecutable: (path) => {
+      try {
+        accessSync(path, constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  if (result?.kind !== "install-offer") return;
+  void offerInstall(
+    {
+      offer: (message, action) => vscode.window.showInformationMessage(message, action),
+      copy: (text) => vscode.env.clipboard.writeText(text),
+    },
+    STRINGS.containerNoRagon,
+    STRINGS.copyInstallCommand,
+  );
+}
+
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
 export function activate(context: vscode.ExtensionContext): void {
+  checkContainer();
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
       fill(view.webview, context.extensionUri);
