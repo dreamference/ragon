@@ -7,6 +7,8 @@ pub mod clean;
 pub mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod devtools;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod downloads;
 pub mod elicit;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -18,6 +18,8 @@ use std::sync::Mutex;
 pub const SECRET_FIELD_REFUSAL: &str = "the user must enter this; call browser_handoff";
 
 /// Tool refusal when an agent action attempts to submit a form carrying a filled secret field (§6.1).
+/// Refusal for any file upload: a file input is never clicked, typed into or filled (§7.1, U12).
+pub const FILE_UPLOAD_REFUSAL: &str = "file uploads are disabled";
 pub const SECRET_SUBMIT_REFUSAL: &str = "the user must submit this; call browser_handoff";
 
 /// Tool refusal when `browser_press` sends an autofill suggestion key on a secret/autofill form (§6.1).
@@ -293,6 +295,9 @@ impl<A: ActionGate> ActDispatcher<A> {
             let Some(ctrl) = inspection.controls.get(&backend_id) else {
                 return ToolOutput::error("target element is no longer in the document");
             };
+            if ctrl.is_file_input() {
+                return ToolOutput::error(FILE_UPLOAD_REFUSAL);
+            }
             if ctrl.is_submit_control(&inspection)
                 && inspection.scope_has_filled_secret(ctrl.form_scope)
             {
@@ -390,6 +395,9 @@ impl<A: ActionGate> ActDispatcher<A> {
             let Some(ctrl) = inspection.controls.get(&backend_id) else {
                 return ToolOutput::error("target element is no longer in the document");
             };
+            if ctrl.is_file_input() {
+                return ToolOutput::error(FILE_UPLOAD_REFUSAL);
+            }
             if ctrl.secret_kind().is_some() {
                 return ToolOutput::error(SECRET_FIELD_REFUSAL);
             }
@@ -522,6 +530,9 @@ impl<A: ActionGate> ActDispatcher<A> {
                         "field `{reference}` is no longer in the document"
                     ));
                 };
+                if ctrl.is_file_input() {
+                    return ToolOutput::error(FILE_UPLOAD_REFUSAL);
+                }
                 if ctrl.secret_kind().is_some() {
                     return ToolOutput::error(SECRET_FIELD_REFUSAL);
                 }
@@ -1040,6 +1051,11 @@ impl ControlInfo {
         } else {
             String::new()
         }
+    }
+
+    /// `<input type="file">`: choosing a file is an upload, which is refused (§7.1).
+    fn is_file_input(&self) -> bool {
+        self.input_type_lower() == "file"
     }
 
     fn is_disabled(&self) -> bool {
@@ -3299,10 +3315,17 @@ mod tests {
                 }
                 (
                     Some(sid),
-                    "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable"
-                    | "Fetch.enable",
+                    "Page.enable"
+                    | "Runtime.enable"
+                    | "Log.enable"
+                    | "Network.enable"
+                    | "Fetch.enable"
+                    | "Page.setInterceptFileChooserDialog",
                 ) => {
                     json!({"id": id, "sessionId": sid, "result": {}})
+                }
+                (None, "Browser.setDownloadBehavior" | "Browser.setPermission") => {
+                    json!({"id": id, "result": {}})
                 }
                 (Some(sid), "Fetch.continueRequest") => {
                     let request_id = params["requestId"].as_str().unwrap_or_default();
@@ -3959,6 +3982,96 @@ mod tests {
         assert_eq!(old_ref["result"]["content"][0]["text"], STALE_REF);
 
         assert_no_forbidden_cdp_methods(&recorded);
+    }
+
+    #[test]
+    fn file_inputs_are_refused_by_click_type_and_fill_form_before_any_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut root = ax_root("Upload");
+        root["childIds"] = json!(["10", "11"]);
+        let file_ax = ax_labeled(10, "button", "Choose file", false, &[]);
+        let note_ax = ax_labeled(11, "textbox", "Note", true, &[]);
+        let form = dom_el(
+            5,
+            "form",
+            &[("id", "up")],
+            vec![
+                dom_el(10, "input", &[("type", "file"), ("name", "doc")], vec![]),
+                dom_el(11, "input", &[("type", "text"), ("name", "note")], vec![]),
+            ],
+        );
+        let page = MockPage {
+            url: "http://127.0.0.1:8080/upload".to_owned(),
+            title: "Upload".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, file_ax, note_ax],
+            dom_root: dom_doc(vec![form]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        let mut pages = HashMap::new();
+        pages.insert(page.url.clone(), page);
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::new());
+        let opened = run_single_tool(
+            Arc::clone(&read_disp),
+            Arc::clone(&act_disp),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/upload"}),
+        );
+        assert!(
+            opened["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("[ref=e1]")
+        );
+        for (tool, arguments) in [
+            (
+                "browser_click",
+                json!({"ref": "e1", "element": "Choose file"}),
+            ),
+            ("browser_type", json!({"ref": "e1", "text": "/etc/passwd"})),
+            (
+                "browser_fill_form",
+                json!({"fields": [{"ref": "e2", "value": "ok"}, {"ref": "e1", "value": "/etc/passwd"}]}),
+            ),
+        ] {
+            let refused = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                tool,
+                arguments,
+            );
+            assert_eq!(refused["result"]["isError"], true, "{tool}");
+            assert_eq!(
+                refused["result"]["content"][0]["text"], FILE_UPLOAD_REFUSAL,
+                "{tool}"
+            );
+        }
+        assert!(calls(&recorded, "Input.dispatchMouseEvent").is_empty());
+        assert!(calls(&recorded, "Input.insertText").is_empty());
     }
 
     #[test]
@@ -5461,13 +5574,17 @@ mod tests {
         assert_eq!(calls(&recorded, "Input.dispatchMouseEvent").len(), 3);
         // The window closed: interception is back to documents only.
         let enables = calls(&recorded, "Fetch.enable");
-        assert_eq!(
-            enables.last().unwrap()["patterns"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
+        let patterns = enables.last().unwrap()["patterns"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            patterns
+                .iter()
+                .all(|pattern| pattern["resourceType"] == "Document"),
+            "{patterns:?}"
         );
+        assert_eq!(patterns.len(), 2, "{patterns:?}");
     }
 
     #[test]

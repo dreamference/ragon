@@ -191,12 +191,23 @@ fn serve_stdio() -> io::Result<()> {
             DEFAULT_TIMEOUT,
             enabled,
             |name, arguments, call| {
-                dispatcher
+                let mut output = dispatcher
                     .dispatch_read_tool(name, arguments, call)
                     .or_else(|| {
                         act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
                     })
-                    .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")))
+                    .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
+                // What happened to downloads and uploads goes to the agent with the result.
+                let notes = dispatcher
+                    .session()
+                    .lock()
+                    .map(|mut session| session.take_notes())
+                    .unwrap_or_default();
+                if !notes.is_empty() {
+                    output.text.push_str("\n\n");
+                    output.text.push_str(&notes.join("\n"));
+                }
+                output
             },
         );
     }
