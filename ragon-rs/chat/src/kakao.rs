@@ -72,9 +72,9 @@ pub fn chat_key(user: &str) -> String {
 }
 
 /// A `botUserKey` is up to 70 characters; here it must also be plain (letters, digits, `-`, `_`, `.`,
-/// `=`), since it is part of a chat key and a file name.
+/// `=`, none first: never `.` or `..`), since it is part of a chat key.
 pub fn valid_user_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 70 && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'='))
+    !key.is_empty() && key.len() <= 70 && !key.starts_with('.') && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'='))
 }
 
 fn valid_nonce(text: &str) -> bool {
@@ -170,6 +170,12 @@ pub fn callback_policy(hosts: &[String]) -> CallbackPolicy {
     })
 }
 
+/// The client that posts callbacks: no redirect is followed and every call has a deadline. Tests add
+/// to this builder (a proxy exception); nothing else builds the client.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(8))
+}
+
 /// Everything about the adapter that a test or `[chat]` setting may change.
 pub struct Options {
     /// Chats pair to Ragon accounts: no Kakao key can pair yet (the `kakao` binding kind is not
@@ -188,7 +194,8 @@ pub struct Options {
     /// Wrong pairing codes tolerated before `/pair` stops answering.
     pub pairing_attempts: u32,
     pub callback_ok: CallbackPolicy,
-    /// The client that posts callbacks; none builds the default (no redirects, a deadline).
+    /// The client that posts callbacks; none builds [`client_builder`]'s. If that fails there is no
+    /// client and no callback url is ever accepted: answers wait for Answer.
     pub client: Option<reqwest::Client>,
 }
 
@@ -247,7 +254,7 @@ struct Shared {
     bot_id: String,
     options: Options,
     hub: mpsc::UnboundedSender<Inbound>,
-    client: reqwest::Client,
+    client: Option<reqwest::Client>,
     state: Mutex<State>,
 }
 
@@ -274,9 +281,7 @@ struct Page {
 
 impl Kakao {
     pub fn new(dir: PathBuf, config: &KakaoConfig, hub: mpsc::UnboundedSender<Inbound>, mut options: Options) -> Kakao {
-        let client = options.client.take().unwrap_or_else(|| {
-            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10)).build().unwrap_or_default()
-        });
+        let client = options.client.take().or_else(|| client_builder().build().ok());
         Kakao { shared: Arc::new(Shared { dir, bot_id: config.bot_id.clone(), options, hub, client, state: Mutex::new(State::default()) }) }
     }
 
@@ -305,27 +310,49 @@ impl Kakao {
     }
 
     /// One look at the clock: callbacks past their window are dropped; a turn still running when its
-    /// callback is about to expire says so, with the Answer reply.
+    /// callback is about to expire spends it: on what is stored if something is, else on "Still
+    /// working" with the Answer reply.
     pub async fn tick(&self) {
-        let mut due: Vec<(reqwest::Url, Lang)> = Vec::new();
+        let mut due: Vec<(String, reqwest::Url, Value, Vec<Item>)> = Vec::new();
         {
             let mut state = self.shared.lock();
             let options = &self.shared.options;
-            for chat in state.chats.values_mut() {
+            for (user, chat) in state.chats.iter_mut() {
                 let Some(age) = chat.callback.as_ref().map(|c| c.at.elapsed()) else { continue };
                 if age >= options.callback_window {
                     chat.callback = None;
-                } else if age >= options.still_working_after && chat.working && chat.outbox.is_empty() {
-                    if let Some(callback) = chat.callback.take() {
-                        due.push((callback.url, chat.lang.unwrap_or(Lang::En)));
+                } else if age >= options.still_working_after && chat.working {
+                    let Some(callback) = chat.callback.take() else { continue };
+                    let lang = chat.lang.unwrap_or(Lang::En);
+                    if chat.outbox.is_empty() {
+                        let body = reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
+                        due.push((user.clone(), callback.url, body, Vec::new()));
+                    } else {
+                        let page = take_page(chat, lang);
+                        due.push((user.clone(), callback.url, reply(&page.texts, &page.quick), page.taken));
                     }
                 }
             }
         }
-        for (url, lang) in due {
-            let body = reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
-            let _ = self.shared.post(url, &body).await;
+        for (user, url, body, taken) in due {
+            self.spawn_post(user, url, body, taken);
         }
+    }
+
+    /// Posts off the renderer's loop, so one slow callback holds up no other chat; a post Kakao did
+    /// not take puts the page back for the Answer reply.
+    fn spawn_post(&self, user: String, url: reqwest::Url, body: Value, taken: Vec<Item>) {
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            if !shared.post(url, &body).await && !taken.is_empty() {
+                let mut state = shared.lock();
+                if let Some(chat) = state.chats.get_mut(&user) {
+                    for item in taken.into_iter().rev() {
+                        chat.outbox.push_front(item);
+                    }
+                }
+            }
+        });
     }
 
     async fn render(&self, out: Outbound) {
@@ -378,21 +405,11 @@ impl Kakao {
                 chat.callback = None;
             }
             let Some(callback) = chat.callback.take() else { return };
-            {
-                let lang = chat.lang.unwrap_or(Lang::En);
-                (callback.url, take_page(chat, lang))
-            }
+            let lang = chat.lang.unwrap_or(Lang::En);
+            (callback.url, take_page(chat, lang))
         };
         let body = reply(&page.texts, &page.quick);
-        if !self.shared.post(url, &body).await {
-            // The callback is spent either way; the page waits for Answer.
-            let mut state = self.shared.lock();
-            if let Some(chat) = state.chats.get_mut(user) {
-                for item in page.taken.into_iter().rev() {
-                    chat.outbox.push_front(item);
-                }
-            }
-        }
+        self.spawn_post(user.to_string(), url, body, page.taken);
     }
 }
 
@@ -407,7 +424,8 @@ impl Shared {
 
     /// Posts a callback reply; true when Kakao took it.
     async fn post(&self, url: reqwest::Url, body: &Value) -> bool {
-        matches!(self.client.post(url).json(body).send().await, Ok(response) if response.status().is_success())
+        let Some(client) = &self.client else { return false };
+        matches!(client.post(url).json(body).send().await, Ok(response) if response.status().is_success())
     }
 
     /// The listener's entry. Everything here is synchronous: it cannot wait on anything slow.
@@ -429,6 +447,11 @@ impl Shared {
         }
         let request = Request::parse(body)?;
         let mut state = self.lock();
+        self.stranger_line(&mut state, &request)
+    }
+
+    /// The once-a-day line, under the caller's lock.
+    fn stranger_line(&self, state: &mut State, request: &Request) -> Option<Vec<u8>> {
         let now = Instant::now();
         let every = self.options.unpaired_every;
         if state.strangers.len() >= MAX_STRANGERS && !state.strangers.contains_key(&request.user) {
@@ -449,10 +472,11 @@ impl Shared {
         let lang = lines::pick(&request.utterance, None);
         let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
         let code = request.utterance.trim_start().strip_prefix("/pair")?;
-        if !(code.is_empty() || code.starts_with(char::is_whitespace)) || self.options.accounts {
-            return say(Line::NotPaired);
-        }
         let mut state = self.lock();
+        if !(code.is_empty() || code.starts_with(char::is_whitespace)) || self.options.accounts {
+            // Not a pairing attempt (or none is possible): a stranger like any other, once a day.
+            return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        }
         if state.wrong_codes >= self.options.pairing_attempts {
             return None;
         }
@@ -494,7 +518,7 @@ impl Shared {
     }
 
     fn accept_callback(&self, text: &str) -> Option<reqwest::Url> {
-        if text.len() > 2048 {
+        if text.len() > 2048 || self.client.is_none() {
             return None;
         }
         let url = reqwest::Url::parse(text).ok()?;
@@ -541,7 +565,8 @@ impl Shared {
                 }
                 // Something is stored that its user has not read (an answer, or an approval whose
                 // callback was spent): this message fetches it and is not forwarded.
-                if !chat.outbox.is_empty() {
+                // A slash word is a command for the hub (`/stop`, `/new`): it cannot answer an approval.
+                if !chat.outbox.is_empty() && !text.starts_with('/') {
                     return fetch(chat, lang);
                 }
                 let text: String = text.chars().take(MAX_UTTERANCE).collect();
@@ -757,7 +782,7 @@ mod tests {
         assert!(valid_user_key("c3df6abc_09-x.="));
         assert!(valid_user_key(&"a".repeat(70)));
         assert!(!valid_user_key(&"a".repeat(71)));
-        for bad in ["", "a:b", "a/b", "a b", "a\nb", "../x", "kakao:x", "é"] {
+        for bad in ["", "a:b", "a/b", "a b", "a\nb", "../x", "kakao:x", "é", ".", "..", ".hidden"] {
             assert!(!valid_user_key(bad), "{bad:?}");
         }
     }

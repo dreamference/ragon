@@ -210,7 +210,7 @@ fn quick_options(config: &KakaoConfig, callback_port: u16) -> Options {
     options.pairing_attempts = 3;
     // The stand-in's own address only: never a real host, and nothing else on loopback.
     options.callback_ok = Arc::new(move |url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(callback_port) && (url.path().starts_with("/cb/") || url.path().starts_with("/redir/")));
-    options.client = Some(reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(5)).build().unwrap());
+    options.client = Some(kakao::client_builder().no_proxy().build().unwrap());
     options
 }
 
@@ -659,6 +659,7 @@ async fn a_node_on_accounts_has_no_kakao_pairing_yet_so_every_key_is_a_stranger(
     let mut w = world_with(|options, _| options.accounts = true).await;
     let answer = w.say("alice", "hi", None).await;
     assert_eq!(answer.texts(), ["This chat is not paired with a Ragon user."]);
+    assert_eq!(w.say("alice", "/pair 12345678", None).await.status, 404, "a /pair is no way round the once-a-day line");
     assert_eq!(w.forwarded(), None);
 }
 
@@ -679,6 +680,7 @@ async fn pairing_takes_a_code_once_and_gives_up_after_a_few_wrong_ones() {
     assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:carol".into(), text: "now I can write".into() }));
     // "/pairing" is not "/pair".
     assert_eq!(w.say("eve", "/pairing", None).await.texts(), ["This chat is not paired with a Ragon user."]);
+    assert_eq!(w.say("eve", "/pairing", None).await.status, 404, "the once-a-day table covers it");
 
     // Three wrong codes (the test's limit): the fourth try gets nothing, even with a right code.
     let fresh = kakao::issue_pairing_code(&w.dir).unwrap();
@@ -760,4 +762,26 @@ async fn messages_for_chats_that_never_wrote_or_with_odd_keys_are_dropped() {
     w.hub_says(Outbound::File { chat: "kakao:alice".into(), name: "a.txt".into(), bytes: b"x".to_vec() });
     w.settle().await;
     assert_eq!(w.say("alice", "/answer", None).await.texts(), ["Still working. Tap Answer in a while."]);
+}
+
+#[tokio::test]
+async fn a_turn_running_when_the_window_closes_spends_its_callback_on_what_is_stored() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    // A tap promises a callback while text is already stored (an answer nobody has fetched).
+    w.say("alice", "first", None).await;
+    let _ = w.forwarded();
+    w.hub_says(message("stored one"));
+    w.settle().await;
+    w.say("alice", "/slash-command", Some(&url)).await;
+    assert!(w.forwarded().is_some(), "a slash word is a command for the hub even while something is stored");
+    until("the callback is spent", || w.callbacks.count(&path) == 1).await;
+    let body = w.callbacks.body(&path).unwrap();
+    assert_eq!(body["template"]["outputs"][0]["simpleText"]["text"], "stored one", "no promised callback is left unspent");
+}
+
+#[test]
+fn the_production_client_builds_from_the_one_function() {
+    // The production client is built by one function: no redirects and a deadline.
+    assert!(kakao::client_builder().build().is_ok());
 }

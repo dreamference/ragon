@@ -54,6 +54,7 @@ struct Rig {
     telegram: mpsc::UnboundedReceiver<Outbound>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     discord: mpsc::UnboundedReceiver<Outbound>,
+    kakao: mpsc::UnboundedReceiver<Outbound>,
     dir: std::path::PathBuf,
 }
 
@@ -211,10 +212,12 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     hub.add_adapter("matrix", mx_tx);
     let (dc_tx, discord) = mpsc::unbounded_channel();
     hub.add_adapter("discord", dc_tx);
+    let (kk_tx, kakao) = mpsc::unbounded_channel();
+    hub.add_adapter("kakao", kk_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { log, inbound, events, telegram, matrix, discord, dir }
+    Rig { log, inbound, events, telegram, matrix, discord, kakao, dir }
 }
 
 const CHAT: &str = "telegram:7";
@@ -686,6 +689,35 @@ async fn an_answer_past_its_time_is_steered_then_interrupted_then_given_a_final_
     assert!(outs.contains(&Outbound::Message { chat: CHAT.into(), markdown: "The first one is quieter".into() }), "{outs:?}");
     assert!(outs.contains(&Outbound::Notice { chat: CHAT.into(), text: ragon_chat::limits::GAVE_UP.into() }), "{outs:?}");
     assert!(!outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == "Stopped.")));
+}
+
+/// KakaoTalk's answer bound is its own and tighter (spec §5.4: the answer, the grace and the final
+/// turn must end inside the five-minute callback): a Kakao chat is steered at 200 ms while the
+/// shared bound is a minute, and a Telegram chat on the same hub is not.
+#[tokio::test]
+async fn an_adapters_own_answer_bound_steers_its_chats_only() {
+    let mut rig = rig("kakao-bound", default_script(), false, |config| {
+        config.settings.answer_budget = Some(Duration::from_secs(60));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_millis(200));
+        config.grace = Duration::from_millis(5_000);
+    });
+    rig.inbound.send(text("kakao:alice", "compare these two purifiers")).unwrap();
+    rig.inbound.send(text(CHAT, "and these two kettles")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let steer = rig.log.params("turn/steer");
+    assert_eq!(steer.len(), 1, "{:?}", rig.log.methods());
+    assert!(steer[0]["input"][0]["text"].as_str().unwrap().contains("Stop now: run no more tools"));
+}
+
+/// KakaoTalk carries the conversation off the machine: `/airgapped on` pauses it by name.
+#[tokio::test]
+async fn kakao_is_paused_at_the_air_gap_by_name() {
+    let mut rig = rig("kakao-airgap", default_script(), true, |_| {});
+    rig.inbound.send(text("kakao:alice", "hello")).unwrap();
+    let Outbound::Notice { text: line, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    assert!(line.contains("so KakaoTalk is paused"), "{line}");
+    assert!(rig.log.params("turn/start").is_empty());
 }
 
 /// A `ragon web` from before the phone prompt refuses `chat`: the thread is an Ask thread anyway.

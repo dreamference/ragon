@@ -430,7 +430,7 @@ async fn serve(environment: &Environment) -> i32 {
             tokio::spawn(adapter.run(out_rx));
             hub.add_adapter(crate::kakao::ADAPTER, out_tx);
             adapters += 1;
-            eprintln!("ragon chat: KakaoTalk: answering bot {}", config.bot_id);
+            eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
         }
     }
     if adapters == 0 {
