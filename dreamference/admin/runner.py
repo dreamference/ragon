@@ -2447,7 +2447,10 @@ class AdminRunner:
     def _last_start_failure(cls, events: Sequence[str]) -> str | None:
         """The cause (`port`, `gpu`, `memory`) of the newest `server.start` job if it failed.
 
-        An `oom` event with no job text to read is memory. Only the cause name leaves here.
+        An `oom` event with no job text naming a cause reads as memory. The events carry no times,
+        so an old `oom` in the 15-minute tail can label a newer failed start whose log names no
+        cause; the page then offers a memory retry, which is harmless. Only the cause name leaves
+        here.
         """
         from dreamference.admin import start_failure
         from dreamference.admin.jobs import LOG_FILE, STATE_FAILED, AdminJobs

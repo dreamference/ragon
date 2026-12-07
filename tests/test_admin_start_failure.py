@@ -103,3 +103,66 @@ def test_the_start_command_takes_both_retry_flags():
 
     text = AdminRunner.show_command("server.start", {"maxContext": 8192, "noDraft": True, "port": 9124})
     assert "--max-context 8192" in text and "--no-draft" in text and "--port 9124" in text
+
+
+def test_a_bare_busy_device_message_is_not_a_gpu_cause():
+    assert start_failure.classify("open /dev/sda: device or resource busy") is None
+    assert start_failure.classify("cuda: open /dev/nvidia0: device or resource busy") == "gpu"
+
+
+def test_an_oom_event_names_memory_when_the_log_names_no_cause(failed_start, monkeypatch):
+    failed_start("exit 1")
+    monkeypatch.setattr(
+        "dreamference.admin.runner.subprocess.run",
+        lambda argv, **kw: subprocess.CompletedProcess(
+            argv, 0, stdout="dreamference-vllm-9123 oom\n"),
+    )
+    assert _logs()["failure"] == "memory"
+
+
+@pytest.mark.parametrize(("text", "cause"), [
+    ("CUDA error: all CUDA-capable devices are busy or unavailable", "gpu"),
+    ("Not enough memory to start ragon-serve.", "memory"),
+])
+def test_server_logs_name_gpu_and_memory_end_to_end(failed_start, text, cause):
+    failed_start(text)
+    assert _logs()["failure"] == cause
+
+
+def _stubbed_start(monkeypatch, **start):
+    from pathlib import Path
+
+    from tests.test_ragon_serve_engine import _stub_start
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    mgr = VLLMServerManager()
+    _stub_start(monkeypatch, mgr, {})
+    seen: dict = {}
+
+    def plan(image, model, recipe):
+        seen["plan_recipe"] = recipe
+        return {"sessions": 3, "batch": 3, "max_context": 262144, "planned_bytes": 82_400_000_000}
+
+    def launch(**kwargs):
+        seen["launch"] = kwargs
+
+    monkeypatch.setattr(mgr, "ragon_serve_plan", plan)
+    monkeypatch.setattr(mgr, "build_launch_command", launch)
+    with pytest.raises(TypeError):  # the launch is stubbed to give no command
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine="ragon", **start)
+    return seen
+
+
+def test_start_server_sizes_and_launches_the_smaller_context_without_the_drafter(monkeypatch):
+    seen = _stubbed_start(monkeypatch, max_context=8192, no_draft=True)
+    assert seen["plan_recipe"]["max_model_len"] == 8192
+    assert "speculative_config" not in seen["plan_recipe"]
+    assert seen["launch"]["max_model_len"] == 8192 and seen["launch"]["no_draft"] is True
+
+
+def test_start_server_without_the_retry_inputs_changes_nothing(monkeypatch):
+    seen = _stubbed_start(monkeypatch)
+    assert seen["plan_recipe"]["max_model_len"] != 8192
+    assert "speculative_config" in seen["plan_recipe"]
+    assert seen["launch"]["max_model_len"] is None and seen["launch"]["no_draft"] is False

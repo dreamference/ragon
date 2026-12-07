@@ -27,7 +27,7 @@ _PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
         GPU,
         re.compile(
             r"all CUDA-capable devices are busy|gpu (?:is )?(?:busy|taken|in use|locked)"
-            r"|no free gpu|device or resource busy|gpu lock",
+            r"|no free gpu|(?:gpu|cuda|nvidia)[^\n]{0,40}device or resource busy|gpu lock",
             re.I,
         ),
     ),
