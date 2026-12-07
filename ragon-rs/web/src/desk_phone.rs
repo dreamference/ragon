@@ -60,8 +60,24 @@ pub fn chosen_folder(configured: Option<&str>, codex_home: &Path, user_config: O
         return Err(BAD_FOLDER.to_string());
     }
     let folder = path.canonicalize().map_err(|_| BAD_FOLDER.to_string())?;
-    if !folder.is_dir() || folder.parent().is_none() || homes(user_config).iter().any(|home| *home == folder) {
+    if !folder.is_dir() || folder.parent().is_none() {
         return Err(BAD_FOLDER.to_string());
+    }
+    // Not the home folder, nor a folder that holds it (`/home`), nor the folder the user's
+    // configuration lives in or any folder holding or inside it: the choices (this one, the air-gap
+    // level) must stay out of the agent's reach, as `~/.config/dreamference` is.
+    let mut guarded: Vec<PathBuf> = user_config.and_then(Path::parent).map(Path::to_path_buf).into_iter().collect();
+    for home in homes(user_config) {
+        if home.starts_with(&folder) {
+            return Err(BAD_FOLDER.to_string());
+        }
+        guarded.push(home.join(".config").join("dreamference"));
+    }
+    for place in guarded {
+        let place = place.canonicalize().unwrap_or(place);
+        if folder.starts_with(&place) || place.starts_with(&folder) {
+            return Err(BAD_FOLDER.to_string());
+        }
     }
     // Neither Ragon's own state (inside it, or holding it) nor the Ask folders: a desk thread must
     // never be pointed at the place the node keeps its keys, records and other threads' folders.
@@ -147,8 +163,20 @@ mod tests {
         let state = root.join("codex");
         std::fs::create_dir_all(state.join("ask")).unwrap();
         let config = root.join(".config").join("dreamference").join("config.toml");
-        // The home the configuration file sits under.
+        // The home the configuration file sits under, a folder holding it, the configuration's own
+        // folder and a folder inside it.
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
         assert!(chosen_folder(root.to_str(), &state, Some(&config)).is_err());
+        let above = root.parent().unwrap();
+        assert!(chosen_folder(above.to_str(), &state, Some(&config)).is_err(), "a folder that holds the home");
+        assert!(chosen_folder(config.parent().unwrap().to_str(), &state, Some(&config)).is_err());
+        let inside = config.parent().unwrap().join("sub");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(chosen_folder(inside.to_str(), &state, Some(&config)).is_err());
+        // An ordinary folder in the home is fine.
+        let docs = root.join("Documents");
+        std::fs::create_dir_all(&docs).unwrap();
+        assert_eq!(chosen_folder(docs.to_str(), &state, Some(&config)), Ok(docs.canonicalize().unwrap()));
         // The node's state, a folder inside it, and a folder that holds it.
         assert!(chosen_folder(state.to_str(), &state, None).is_err());
         assert!(chosen_folder(state.join("ask").to_str(), &state, None).is_err());

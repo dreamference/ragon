@@ -679,10 +679,15 @@ async fn the_automations_routes_answer_503_then_reach_the_installed_handler() {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["after"], "12+3", "{body}");
 }
 
+/// Tests that set the air-gap level in the environment take this first: the level is the process's,
+/// and two of them setting it at once would read each other's.
+static AIRGAP_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Files back to a phone: the thread's changed files are listed and one is given, only from its
 /// folder, and never at a user-level `/airgapped on`.
 #[tokio::test]
 async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
+    let _env = AIRGAP_ENV.lock().await;
     let scratch = scratch("files");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     let cookie = sign_in(&server).await;
@@ -709,9 +714,11 @@ async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
 
 /// Desk work from a phone (DW6): a recorded desk thread's folder is the chosen one and its files go
 /// back through DW2's check only; the thread stops being served when the choice changes or goes, and
-/// at an air gap.
+/// at an air gap. A phone's upload never lands in it.
 #[tokio::test]
+#[cfg_attr(not(unix), ignore = "its link is a Unix symbolic link")]
 async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check() {
+    let _env = AIRGAP_ENV.lock().await;
     let scratch = scratch("desk");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     let cookie = sign_in(&server).await;
@@ -725,11 +732,13 @@ async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check
     std::fs::write(desk.join("report.docx"), "DOCX").unwrap();
     std::fs::write(desk.join(".hidden"), "h").unwrap();
     std::fs::write(&outside, "secret").unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, desk.join("link.txt")).unwrap();
     let config_file = server.config.user_config.clone().unwrap();
     std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
     let choose = |folder: Option<&Path>| {
-        let text = folder.map(|f| format!("[chat]\ndesk_folder = \"{}\"\n", f.display())).unwrap_or_default();
+        // A TOML literal string: no escapes to get wrong in a path.
+        let text = folder.map(|f| format!("[chat]\ndesk_folder = '{}'\n", f.display())).unwrap_or_default();
         std::fs::write(&config_file, text).unwrap();
     };
     choose(Some(&desk));
@@ -747,6 +756,10 @@ async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check
         assert_eq!(call(&server, get(&format!("/api/ask/file?thread=dsk-1&name={name}"))).await.0, StatusCode::NOT_FOUND, "{name}");
     }
     assert_eq!(call(&server, get("/api/ask/file?thread=dsk-2&name=report.docx")).await.0, StatusCode::NOT_FOUND, "another thread");
+    // A phone's attachment is never written into the user's folder.
+    let upload = request("POST", "/api/upload?thread=dsk-1&name=a.txt&kind=file").header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookie).body(Body::from("x")).unwrap();
+    assert_eq!(call(&server, upload).await.0, StatusCode::NOT_FOUND);
+    assert!(!desk.join("a.txt").exists());
     assert_eq!(call(&server, get("/api/ask/files?thread=dsk-2&since=0")).await.0, StatusCode::NOT_FOUND);
     // Another folder chosen since, or none: the thread is served no more.
     choose(Some(&other));
@@ -761,6 +774,90 @@ async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check
     let given = call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0;
     unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
     assert_eq!((listed, given), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+}
+
+/// Desk work from a phone, across the relay (DW6): a paired bridge's `thread/start` with the desk
+/// prompt reaches the app-server in the folder the user chose and nowhere else, whatever it sent;
+/// the thread's files are served only once the server has named the thread; a resume stays in the
+/// folder; with nothing chosen, or from the owner's own page, the start never leaves.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_named() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("desk-relay");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let desk = scratch.dir.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    let desk = desk.canonicalize().unwrap();
+    std::fs::write(desk.join("report.docx"), "DOCX").unwrap();
+    let config_file = server.config.user_config.clone().unwrap();
+    std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    // SAFETY: the other tests here accept either level.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
+
+    let connect = |cookie: String| async move {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+        upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+        let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+        let (sink, stream) = websocket.split();
+        let mut browser = Browser { sink, stream, next: 0 };
+        let started = browser.call(json!({ "type": "work/start" })).await;
+        assert!(started.get("error").is_none(), "{started}");
+        browser
+    };
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let mut bridge = connect(format!("{}={token}", auth::DEVICE_COOKIE)).await;
+    let owner_cookie = sign_in(&server).await;
+    let mut page = connect(owner_cookie.clone()).await;
+    let start = |id: u64| {
+        json!({ "type": "work/send", "message": { "id": id, "method": "thread/start", "params": {
+            "prompt": "desk-work", "cwd": "/etc", "sandbox": "danger-full-access", "approvalPolicy": "never", "baseInstructions": "its own" } } })
+    };
+
+    // Nothing chosen: refused with the sentence, and nothing reaches the app-server.
+    let none = bridge.call(start(1)).await;
+    assert!(none["error"].as_str().is_some_and(|e| e.contains("No desk folder is chosen")), "{none}");
+    // Chosen, but asked by the owner's own page: refused too.
+    std::fs::write(&config_file, format!("[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    let from_page = page.call(start(2)).await;
+    assert!(from_page["error"].as_str().is_some_and(|e| e.contains("phone bridge")), "{from_page}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), app_server.recv()).await.is_err(), "neither start reached the app-server");
+
+    // From the bridge: the chosen folder, the pinned sandbox and approvals, the Work prompt's text.
+    let sent = bridge.call(start(3)).await;
+    assert_eq!(sent["result"], Value::Null, "{sent}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    let params = &frame["params"];
+    assert_eq!(params["cwd"], json!(desk.to_string_lossy()));
+    assert_eq!((params["sandbox"].as_str(), params["approvalPolicy"].as_str()), (Some("workspace-write"), Some("on-request")));
+    assert!(params["baseInstructions"].as_str().unwrap().starts_with("COMPOSED:chat-work:"), "{params}");
+    assert!(params.get("prompt").is_none());
+    // Not served before the server names the thread; served after.
+    let get = |uri: &str| Request::builder().uri(uri).header(header::HOST, format!("127.0.0.1:{port}")).header(header::COOKIE, &owner_cookie).body(Body::empty()).unwrap();
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-live&name=report.docx")).await.0, StatusCode::NOT_FOUND);
+    reply.send(json!({ "id": 3, "result": { "thread": { "id": "dsk-live" } } })).unwrap();
+    assert_eq!(bridge.message().await["result"]["thread"]["id"], "dsk-live");
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=dsk-live&name=report.docx")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "DOCX"));
+    // A resume stays in the folder, whatever the bridge asks.
+    bridge.call(json!({ "type": "work/send", "message": { "id": 4, "method": "thread/resume", "params": { "threadId": "dsk-live", "cwd": "/etc" } } })).await;
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["params"]["cwd"], json!(desk.to_string_lossy()));
+    // A thread nobody recorded is not a bridge's to resume.
+    let other = bridge.call(json!({ "type": "work/send", "message": { "id": 5, "method": "thread/resume", "params": { "threadId": "dsk-other", "cwd": "/etc" } } })).await;
+    assert!(other.get("error").is_some(), "{other}");
+    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
 }
 
 /// Night Shift from a phone: the repositories a task may go to (a checkout already queued in),
