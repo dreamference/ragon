@@ -970,3 +970,15 @@ fn a_large_screenshot_does_not_fail_the_run_or_lose_its_denials() {
     assert_eq!((rec.state, rec.error), (RunState::Done, None));
     assert!(rec.final_message.unwrap().contains("- browser_click (click) denied"));
 }
+
+#[test]
+fn at_airgapped_on_a_sandbox_with_network_is_refused() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.thread_sandbox = json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": []});
+    let (rec, log, _) = go(&fx, &auto, stub, true, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("full access is off at /airgapped on"));
+    assert!(sent(&log, "turn/start").is_none());
+}

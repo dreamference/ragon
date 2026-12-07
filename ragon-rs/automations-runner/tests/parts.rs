@@ -174,3 +174,34 @@ fn the_browser_declaration_names_the_server_the_mode_and_the_home_before_app_ser
     // No flags: exactly the plain command, so an airgapped run has no browser.
     assert_eq!(app_server_command_with(program, &[], &limits, None), app_server_command(program, &limits, None));
 }
+
+#[test]
+fn air_gap_level_fails_closed_for_a_run() {
+    use ragon_airgapped::{FileRead, resolve_read};
+    use ragon_automations_runner::run::level_counts_as_on;
+    use std::path::PathBuf;
+    let cfg = |text: FileRead| vec![(PathBuf::from("config.toml"), text)];
+    // Nothing set: off.
+    assert!(!level_counts_as_on(&resolve_read(None, None, &[])));
+    assert!(!level_counts_as_on(&resolve_read(None, Some("off"), &[])));
+    assert!(!level_counts_as_on(&resolve_read(None, None, &cfg(Ok("ragon_airgapped = \"off\"\n".into())))));
+    // On.
+    assert!(level_counts_as_on(&resolve_read(None, Some("on"), &[])));
+    assert!(level_counts_as_on(&resolve_read(None, None, &cfg(Ok("ragon_airgapped = \"on\"\n".into())))));
+    // Unreadable or invalid: on.
+    assert!(level_counts_as_on(&resolve_read(None, None, &cfg(Err("permission denied".into())))));
+    assert!(level_counts_as_on(&resolve_read(None, Some("maybe"), &[])));
+    assert!(level_counts_as_on(&resolve_read(Some(&Err("io".into())), Some("off"), &[])));
+}
+
+#[test]
+fn contained_sandbox_needs_the_network_off() {
+    use ragon_automations_runner::permissions::policy_is_contained;
+    use serde_json::json;
+    assert!(policy_is_contained(&json!({"type": "workspaceWrite", "networkAccess": false})));
+    assert!(policy_is_contained(&json!({"type": "readOnly"})));
+    assert!(!policy_is_contained(&json!({"type": "workspaceWrite", "networkAccess": true})));
+    assert!(!policy_is_contained(&json!({"type": "workspaceWrite"})));
+    assert!(!policy_is_contained(&json!({"type": "readOnly", "networkAccess": true})));
+    assert!(!policy_is_contained(&json!({"type": "dangerFullAccess"})));
+}
