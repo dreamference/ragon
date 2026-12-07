@@ -123,6 +123,8 @@ export function AutomationForm(props: AutomationFormProps) {
   const [catchUp, setCatchUp] = useState<CatchUpPolicy>(editing?.sidecar.catch_up ?? "once");
   const [catchUpHours, setCatchUpHours] = useState(String(editing?.sidecar.catch_up_hours ?? 12));
   const [maxMinutes, setMaxMinutes] = useState(String(editing?.sidecar.max_minutes ?? 30));
+  // AU-1: the question has no default; a new automation cannot be saved until it is answered.
+  const [placement, setPlacement] = useState<"" | "node" | "computer">(editing?.sidecar.placement ?? "");
   const [ownerNode, setOwnerNode] = useState(editing?.owner ?? props.machine ?? "");
   const [saving, setSaving] = useState(false);
 
@@ -174,7 +176,9 @@ export function AutomationForm(props: AutomationFormProps) {
     setRruleDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]));
   };
 
-  const canSave = Boolean(name.trim() && prompt.trim() && schedulePreview.ok && !saving);
+  const canSave = Boolean(
+    name.trim() && prompt.trim() && schedulePreview.ok && !saving && (Boolean(editing) || placement !== ""),
+  );
 
   const submit = () => {
     if (!canSave) return;
@@ -187,6 +191,7 @@ export function AutomationForm(props: AutomationFormProps) {
       catch_up: catchUp,
       catch_up_hours: parsedCatchHours,
       max_minutes: parsedMaxMin,
+      ...(placement ? { placement } : {}),
       ...(targetOwner ? { node: targetOwner } : {}),
     };
 
@@ -252,6 +257,22 @@ export function AutomationForm(props: AutomationFormProps) {
           <select value={status} aria-label="Automation status" onChange={(e) => setStatus(e.target.value as "ACTIVE" | "PAUSED")}>
             <option value="ACTIVE">Active</option>
             <option value="PAUSED">Paused</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="schedule-group">
+        <label className="schedule-row">
+          <span>Runs on</span>
+          <select
+            value={placement}
+            disabled={Boolean(editing)}
+            aria-label="Where it runs"
+            onChange={(e) => setPlacement(e.target.value as "" | "node" | "computer")}
+          >
+            <option value="" disabled>Choose where it runs</option>
+            <option value="node">A node (placed by the primary; runs while you are away)</option>
+            <option value="computer">This computer (only while it is awake)</option>
           </select>
         </label>
       </div>

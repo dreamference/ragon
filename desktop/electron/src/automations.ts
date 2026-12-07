@@ -415,6 +415,8 @@ interface SidecarModel {
   best_of?: number;
   anchor?: string;
   last_queued?: string;
+  placement?: "node" | "computer";
+  placed_from?: string;
 }
 
 interface LoadedLocalAutomation {
@@ -463,6 +465,9 @@ function makeRunId(nowMs: number): string {
 }
 
 function validateSidecar(sidecar: SidecarModel): void {
+  if (sidecar.placement !== undefined && sidecar.placement !== "node" && sidecar.placement !== "computer") {
+    throw new ApiError(400, "sidecar: placement must be node or computer");
+  }
   if (sidecar.run_in !== undefined && sidecar.run_in !== "worktree" && sidecar.run_in !== "local") {
     throw new ApiError(400, "sidecar: run_in must be worktree or local");
   }
@@ -1501,7 +1506,7 @@ async function handleLocalRequest(options: {
     }
     validateRruleSyntax(rrule);
     const id = typeof payload.id === "string" && payload.id ? payload.id : makeSlugId(name);
-    if (id === "runs" || id === "reports") throw new ApiError(400, "that id is a route name");
+    if (id === "runs" || id === "reports" || id === "placed") throw new ApiError(400, "that id is a route name");
     validateId(id);
     if (loadAutomation(codexHome, id)) throw new ApiError(400, `automation \`${id}\` already exists`);
     if (kind === "heartbeat") {
@@ -1514,6 +1519,14 @@ async function handleLocalRequest(options: {
     const sidecar: SidecarModel = { ...sidecarIn, node: sidecarIn.node || machine };
     if (sidecar.node !== machine) throw new ApiError(409, "foreign create requires a reachable primary ragon web");
     validateSidecar(sidecar);
+    // AU-1: the creation question has no default. Without a primary this computer cannot place a node run.
+    if (sidecar.placed_from !== undefined) throw new ApiError(400, "placed_from is set by the node that takes a placed run");
+    if (sidecar.kind !== "night") {
+      if (sidecar.placement === undefined) {
+        throw new ApiError(400, "placement is required: choose node (placed by the primary) or computer (this computer, while awake)");
+      }
+      if (sidecar.placement === "node") throw new ApiError(409, "node placement needs a reachable primary ragon web");
+    }
 
     if (status === "ACTIVE") {
       const existingActive = listLocalAutomations(codexHome).filter(
@@ -1582,6 +1595,9 @@ async function handleLocalRequest(options: {
     let nextSidecar = current.sidecar;
     if (patch.sidecar && typeof patch.sidecar === "object") {
       nextSidecar = { ...current.sidecar, ...(patch.sidecar as SidecarModel) };
+      if (nextSidecar.placement !== current.sidecar.placement || nextSidecar.placed_from !== current.sidecar.placed_from) {
+        throw new ApiError(400, "placement cannot be changed after creation; create a new automation");
+      }
       if (nextSidecar.node && nextSidecar.node !== machine) throw new ApiError(409, `owned by ${nextSidecar.node}`);
       validateSidecar(nextSidecar);
     }

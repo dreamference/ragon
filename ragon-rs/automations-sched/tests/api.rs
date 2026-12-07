@@ -45,7 +45,8 @@ fn standalone(id: &str) -> Value {
     json!({
         "id": id, "kind": "cron", "name": id, "prompt": "Check.", "status": "ACTIVE",
         "rrule": "RRULE:FREQ=HOURLY;INTERVAL=1", "cwds": [], "model": null,
-        "reasoning_effort": null, "target_thread_id": null, "destination": null
+        "reasoning_effort": null, "target_thread_id": null, "destination": null,
+        "sidecar": { "placement": "computer" }
     })
 }
 
@@ -116,7 +117,7 @@ fn the_active_limit_is_enforced_per_kind() {
 fn a_foreign_automation_is_shown_and_not_edited() {
     let rig = rig();
     let mut body = standalone("theirs");
-    body["sidecar"] = json!({"node": "box-b"});
+    body["sidecar"] = json!({"node": "box-b", "placement": "computer"});
     assert_eq!(call(&rig, "POST", "/api/automations", &[], body).status, 201);
     let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
     assert_eq!(listed.body["automations"][0]["foreign"], true);
@@ -204,7 +205,7 @@ fn report_text_carries_name_project_summary_and_link_within_the_char_cap() {
     rig.store.save_run(&finished("run-night", "night-shift", NOW + 500, true)).unwrap();
 
     let mut foreign_auto = standalone("foreign-check");
-    foreign_auto["sidecar"] = json!({ "node": "box-b" });
+    foreign_auto["sidecar"] = json!({ "node": "box-b", "placement": "computer" });
     assert_eq!(call(&rig, "POST", "/api/automations", &[], foreign_auto).status, 201);
     let mut foreign_node_run = finished("run-foreign-node", "foreign-check", NOW + 600, true);
     foreign_node_run.ended_at_ms = Some(NOW + 15_000);

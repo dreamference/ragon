@@ -103,6 +103,8 @@ SIDECAR_KEYS: Final[tuple[str, ...]] = (
     "best_of",
     "anchor",
     "last_queued",
+    "placement",
+    "placed_from",
 )
 
 

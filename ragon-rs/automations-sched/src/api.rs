@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ragon_automations::{
-    AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, LoadedAutomation, MAX_PROJECTS_PER_AUTOMATION,
+    AutomationCreate, AutomationError, AutomationFile, AutomationKind, AutomationPatch, AutomationStatus, AutomationStore, LoadedAutomation, Placement, MAX_PROJECTS_PER_AUTOMATION,
     MAX_STANDALONE_PROMPT_CHARS, NO_FINDINGS_SENTINEL, NotifyPolicy, RunRecord, RunState, Sidecar, make_run_id, validate_automation_id, validate_heartbeat_prompt,
 };
 use serde::Deserialize;
@@ -61,6 +61,15 @@ struct CreateBody {
     #[serde(flatten)]
     create: AutomationCreate,
     sidecar: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct PlacedBody {
+    #[serde(flatten)]
+    create: AutomationCreate,
+    sidecar: Sidecar,
+    run_id: String,
+    from: String,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +138,7 @@ pub struct Api {
     machine: String,
     control: Arc<Control>,
     dispatch_available: AtomicBool,
+    accept_placed: AtomicBool,
     wake: Arc<dyn Fn() + Send + Sync>,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -148,6 +158,7 @@ impl Api {
             machine: machine.into(),
             control,
             dispatch_available: AtomicBool::new(true),
+            accept_placed: AtomicBool::new(false),
             wake,
             airgapped,
         }
@@ -169,6 +180,12 @@ impl Api {
         )
     }
 
+    /// Whether this node takes runs the primary places on it (AU-1). Off until the node's link to
+    /// the primary is set up: the route refuses every call while it is off.
+    pub fn allow_placed_runs(&self, allowed: bool) {
+        self.accept_placed.store(allowed, Ordering::Relaxed);
+    }
+
     pub(crate) fn set_dispatch_available(&self, available: bool) {
         self.dispatch_available.store(available, Ordering::Relaxed);
     }
@@ -188,6 +205,7 @@ impl Api {
         Some(match (method, segments.as_slice()) {
             ("GET", []) => self.list(),
             ("POST", []) => self.create(body, now_ms),
+            ("POST", ["placed"]) => self.placed_run(body, now_ms),
             ("GET", ["runs"]) => self.runs(query),
             ("GET", ["runs", run, "diff"]) => self.run_diff(run),
             ("GET", ["reports"]) => self.reports(query),
@@ -424,7 +442,7 @@ impl Api {
             Err(err) => return error(400, format!("send an automation as JSON: {err}")),
         };
         let CreateBody { create, sidecar } = parsed;
-        if matches!(create.id.as_deref(), Some("runs" | "reports")) {
+        if matches!(create.id.as_deref(), Some("runs" | "reports" | "placed")) {
             return error(400, "that id is a route name");
         }
         if let Some(refused) = Self::check_sizes(create.kind, &create.prompt, &create.cwds) {
@@ -434,7 +452,7 @@ impl Api {
             Ok(file) => file,
             Err(err) => return from_store(&err),
         };
-        if matches!(file.id.as_str(), "runs" | "reports") {
+        if matches!(file.id.as_str(), "runs" | "reports" | "placed") {
             return error(400, "that id is a route name");
         }
         if file.kind == AutomationKind::Heartbeat
@@ -450,6 +468,14 @@ impl Api {
             None => Sidecar::default(),
         };
         sidecar.node.get_or_insert_with(|| self.machine.clone());
+        if sidecar.placed_from.is_some() {
+            return error(400, "placed_from is set by the node that takes a placed run, not by a client");
+        }
+        if !sidecar.is_night()
+            && let Err(refused) = sidecar.require_placement()
+        {
+            return error(400, refused);
+        }
         if let Err(err) = sidecar.validate() {
             return from_store(&err);
         }
@@ -502,6 +528,9 @@ impl Api {
                         if let Some(owner) = merged.node.as_deref().filter(|node| *node != self.machine) {
                             return error(409, format!("owned by {owner}"));
                         }
+                        if merged.placement != current.sidecar.placement || merged.placed_from != current.sidecar.placed_from {
+                            return error(400, "placement cannot be changed after creation; create a new automation");
+                        }
                         if let Err(err) = merged.validate() {
                             return from_store(&err);
                         }
@@ -542,6 +571,83 @@ impl Api {
             }
             Err(err) => from_store(&err),
         }
+    }
+
+    /// A run the primary placed here (AU-1). The gate checked the ticket before this call; this
+    /// checks the definition itself and keeps it as a paused copy, so only the owner's schedule
+    /// ever fires it, then queues the one run under the id the owner chose.
+    fn placed_run(&self, body: &[u8], now_ms: i64) -> ApiResponse {
+        if !self.accept_placed.load(Ordering::Relaxed) {
+            return error(403, "this node does not take placed runs");
+        }
+        if !self.dispatch_available.load(Ordering::Relaxed) {
+            return error(503, "automation dispatch is paused while the runner is unavailable");
+        }
+        let parsed: PlacedBody = match serde_json::from_slice(body) {
+            Ok(parsed) => parsed,
+            Err(err) => return error(400, format!("send a placed run as JSON: {err}")),
+        };
+        let PlacedBody { create, sidecar, run_id, from } = parsed;
+        if sidecar.placement != Some(Placement::Node) || sidecar.placed_from.is_some() || sidecar.is_night() {
+            return error(400, "only a node-placed automation can be placed");
+        }
+        let safe = |text: &str| !text.is_empty() && text.len() <= 96 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !safe(&from) || from == self.machine || !safe(&run_id) {
+            return error(400, "the origin and the run id must be short plain names, and the origin another node");
+        }
+        let Some(origin_id) = create.id.clone().filter(|id| safe(id)) else { return error(400, "the automation needs a plain id") };
+        if let Some(refused) = Self::check_sizes(create.kind, &create.prompt, &create.cwds) {
+            return refused;
+        }
+        let mut create = create;
+        let id = format!("placed-{from}-{origin_id}");
+        create.id = Some(id.clone());
+        create.status = AutomationStatus::Paused;
+        let file = match AutomationFile::new(create, now_ms) {
+            Ok(file) => file,
+            Err(err) => return from_store(&err),
+        };
+        let mut copy = sidecar;
+        copy.node = Some(self.machine.clone());
+        copy.placed_from = Some(from);
+        if let Err(err) = copy.validate() {
+            return from_store(&err);
+        }
+        if matches!(self.store.load_run(&id, &run_id), Ok(_)) {
+            return error(409, "that run was already handed to this node");
+        }
+        match self.store.load(&id) {
+            Ok(existing) if existing.sidecar.placed_from.is_none() => return error(409, "a different automation has that id here"),
+            Ok(_) => {
+                let patch = AutomationPatch {
+                    name: Some(file.name.clone()),
+                    prompt: Some(file.prompt.clone()),
+                    rrule: Some(file.rrule.clone()),
+                    cwds: Some(file.cwds.clone()),
+                    model: Some(file.model.clone()),
+                    reasoning_effort: Some(file.reasoning_effort.clone()),
+                    ..AutomationPatch::default()
+                };
+                if let Err(err) = self.store.update(&id, &patch, Some(&copy), now_ms) {
+                    return from_store(&err);
+                }
+            }
+            Err(_) => {
+                if let Err(err) = self.store.create(&file, Some(&copy)) {
+                    return from_store(&err);
+                }
+            }
+        }
+        // Durable before the answer: a restart before the run starts leaves a visible failure, not a lost run.
+        let record = RunRecord::starting(run_id.clone(), id.clone(), now_ms, now_ms, Some(self.machine.clone()));
+        if let Err(err) = self.store.save_run(&record) {
+            return from_store(&err);
+        }
+        if !self.control.request_run(&id, &run_id) {
+            return error(409, "a run of this automation is already waiting to start");
+        }
+        (self.wake)();
+        reply(202, json!({ "accepted": true, "automation": id, "run_id": run_id }))
     }
 
     fn run_now(&self, id: &str, now_ms: i64) -> ApiResponse {

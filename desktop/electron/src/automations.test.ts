@@ -92,7 +92,7 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
           status: "ACTIVE",
           rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
           cwds: ["/work/app"],
-          sidecar: { run_in: "worktree", notify: "findings" },
+          sidecar: { run_in: "worktree", notify: "findings", placement: "computer" },
         },
       },
     })) as { automation: { id: string; owner: string } };
@@ -168,6 +168,7 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
           status: "ACTIVE",
           rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
           cwds: [repo],
+          sidecar: { placement: "computer" },
         },
       },
     });
@@ -297,7 +298,7 @@ describe("run records may only name what Ragon created (apply, discard, diff sha
     const call = (method: "GET" | "POST", p: string, body?: unknown) =>
       handleAutomationsRequest({ codexHome, home: root, env, request: { method, path: p, body } });
     await call("POST", "/api/automations", {
-      id: "fix-v", name: "Fix v", prompt: "Bump v.", status: "ACTIVE", rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [repo],
+      id: "fix-v", name: "Fix v", prompt: "Bump v.", status: "ACTIVE", rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [repo], sidecar: { placement: "computer" },
     });
     const save = (over: Partial<LocalRunRecord>) => {
       const runDir = path.join(codexHome, "ragon-automations", "fix-v", "runs");
@@ -504,6 +505,7 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
           status: "ACTIVE",
           rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
           cwds: ["/work/api"],
+          sidecar: { placement: "computer" },
         },
       },
     });
@@ -708,5 +710,49 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
       request: { method: "GET", path: "/api/automations/reports?after=0" },
     })) as { reports: unknown[] };
     expect(reports.reports).toEqual([]);
+  });
+});
+
+describe("the creation question: node or own computer (AU-1)", () => {
+  const base = {
+    name: "Ask",
+    prompt: "Check.",
+    status: "ACTIVE",
+    rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+    cwds: [] as string[],
+  };
+
+  async function call(codexHome: string, root: string, method: string, apiPath: string, body: unknown) {
+    return handleAutomationsRequest({
+      codexHome,
+      home: root,
+      env: { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" },
+      request: { method, path: apiPath, body },
+    });
+  }
+
+  it("refuses a create without an answer, stores the computer answer, and cannot place a node run without a primary", async () => {
+    const root = makeTempDir("ask");
+    const codexHome = path.join(root, ".ragon");
+    await expect(call(codexHome, root, "POST", "/api/automations", { ...base, id: "one" })).rejects.toThrow(/placement is required/);
+    await expect(call(codexHome, root, "POST", "/api/automations", { ...base, id: "one", sidecar: { placement: "cloud" } })).rejects.toThrow(
+      /node or computer/,
+    );
+    await expect(call(codexHome, root, "POST", "/api/automations", { ...base, id: "one", sidecar: { placement: "node" } })).rejects.toThrow(
+      /reachable primary/,
+    );
+    await expect(
+      call(codexHome, root, "POST", "/api/automations", { ...base, id: "one", sidecar: { placement: "computer", placed_from: "box-z" } }),
+    ).rejects.toThrow(/placed_from/);
+    const made = (await call(codexHome, root, "POST", "/api/automations", { ...base, id: "one", sidecar: { placement: "computer" } })) as {
+      automation: { sidecar: { placement: string } };
+    };
+    expect(made.automation.sidecar.placement).toBe("computer");
+    const toml = fs.readFileSync(path.join(codexHome, "ragon-automations", "one", "ragon.toml"), "utf8");
+    expect(toml).toMatch(/placement = "computer"/);
+    await expect(call(codexHome, root, "PATCH", "/api/automations/one", { sidecar: { placement: "node" } })).rejects.toThrow(/cannot be changed/);
+    await expect(call(codexHome, root, "POST", "/api/automations", { ...base, id: "placed", sidecar: { placement: "computer" } })).rejects.toThrow(
+      /route name/,
+    );
   });
 });
