@@ -823,9 +823,18 @@ impl Daemon {
                 };
                 self.send_text(&Styled::plain(&text)).await;
             }
+            Action::AutoWrite { method, path, body, done } => {
+                let text = match agent::web_request_confirmed(self.config.port, &self.cookie, method, &path, body.as_ref(), true).await {
+                    Ok(_) => done,
+                    Err(err) => format!("Not changed: {err}"),
+                };
+                self.send_text(&Styled::plain(&text)).await;
+            }
             Action::Auto(op) => {
                 use crate::bridge::AutoOp;
                 let text = match op {
+                    // Writes are asked first and arrive as `Action::AutoWrite`.
+                    AutoOp::Add { .. } | AutoOp::Edit { .. } | AutoOp::Delete(_) => return,
                     AutoOp::List => match agent::web_json(self.config.port, &self.cookie, "/api/automations", None).await {
                         Ok(value) => crate::bridge::auto_list_text(&value),
                         Err(err) => format!("Scheduled automations could not be read: {err}"),

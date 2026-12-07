@@ -65,7 +65,9 @@ pub fn night_status_text(value: &Value) -> String {
 }
 
 /// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
-pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>.";
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
+/// Longest prompt a phone may write: the whole text is shown in the question the owner answers.
+pub const AUTO_PHONE_PROMPT_CHARS: usize = 1_500;
 /// Cap on an automation report's text (AUTOMATIONS §4.7).
 pub const AUTO_REPORT_CHARS: usize = 3_500;
 
@@ -77,6 +79,10 @@ pub enum AutoOp {
     Pause(String),
     Resume(String),
     Run(String),
+    /// Create, edit and delete (AUTOMATIONS §3.3): the bridge asks YES/NO before it sends any.
+    Add { name: String, rrule: String, prompt: String, dir: Option<String> },
+    Edit { id: String, field: String, value: String },
+    Delete(String),
 }
 
 /// An automation id is `[A-Za-z0-9_-]`, at most 128 characters, and never a route name (§3.1).
@@ -96,9 +102,65 @@ pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
         ["pause", id] => valid_auto_id(id).then(|| AutoOp::Pause((*id).to_string())).ok_or("Invalid automation id."),
         ["resume", id] => valid_auto_id(id).then(|| AutoOp::Resume((*id).to_string())).ok_or("Invalid automation id."),
         ["run", id] => valid_auto_id(id).then(|| AutoOp::Run((*id).to_string())).ok_or("Invalid automation id."),
+        ["delete", id] => valid_auto_id(id).then(|| AutoOp::Delete((*id).to_string())).ok_or("Invalid automation id."),
+        ["add", ..] => parse_auto_add(rest.trim_start()["add".len()..].trim()),
+        ["edit", id, field, ..] => {
+            if !valid_auto_id(id) {
+                return Err("Invalid automation id.");
+            }
+            let field = match *field {
+                "name" => "name",
+                "schedule" | "rrule" => "rrule",
+                "prompt" => "prompt",
+                "dir" | "project" => "cwds",
+                _ => return Err(AUTO_USAGE),
+            };
+            let value = rest.trim_start()["edit".len()..].trim_start()[id.len()..].trim_start()[words[2].len()..].trim();
+            if value.is_empty() {
+                return Err(AUTO_USAGE);
+            }
+            if field == "prompt" && value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+                return Err("That prompt is too long for the phone; edit it in Work.");
+            }
+            Ok(AutoOp::Edit { id: (*id).to_string(), field: field.to_string(), value: value.to_string() })
+        }
         _ => Err(AUTO_USAGE),
     }
 }
+
+/// `<name> | <RRULE> | <prompt> [| <dir>]`.
+fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
+    let parts: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    let [name, rrule, prompt, ..] = parts.as_slice() else { return Err(AUTO_USAGE) };
+    if name.is_empty() || name.chars().count() > 80 || prompt.is_empty() || !rrule.to_ascii_uppercase().contains("FREQ=") {
+        return Err(AUTO_USAGE);
+    }
+    if prompt.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+        return Err("That prompt is too long for the phone; create it in Work.");
+    }
+    let dir = parts.get(3).copied().filter(|d| !d.is_empty()).map(str::to_string);
+    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), dir })
+}
+
+/// The JSON a confirmed phone write sends, and the question's text: the whole name, schedule and
+/// prompt, never a cut preview (AUTOMATIONS §5). `None` for the ops that need no question.
+pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<Value>, String)> {
+    match op {
+        AutoOp::Add { name, rrule, prompt, dir } => {
+            let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds })), text))
+        }
+        AutoOp::Edit { id, field, value } => {
+            let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
+            let label = if field == "rrule" { "schedule" } else if field == "cwds" { "project" } else { field.as_str() };
+            Some(("PATCH", format!("/api/automations/{id}"), Some(body), format!("Change the {label} of {id} to:\n\n{value}")))
+        }
+        AutoOp::Delete(id) => Some(("DELETE", format!("/api/automations/{id}"), None, format!("Delete the scheduled automation {id}?"))),
+        _ => None,
+    }
+}
+
 
 fn short_projects(file: Option<&Value>) -> String {
     file.and_then(|f| f.get("cwds"))
@@ -485,6 +547,8 @@ pub enum Action {
     NightStatus,
     /// `/auto` from the phone (AUTOMATIONS §3.3).
     Auto(AutoOp),
+    /// The owner said YES to an automation create, edit or delete: send it with the YES on it.
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String },
     /// Look for the files the agent changed in `thread` since `since_ms`; report them as
     /// [`AgentEvent::Made`] (§19.6).
     FindFiles { thread: String, since_ms: u64, answer: String },
@@ -548,6 +612,8 @@ enum Local {
     File { thread: String, name: String },
     /// The task, and the repositories it may go to (path, name); one is chosen by YES or a number.
     Night { task: String, repos: Vec<(String, String)> },
+    /// An automation create, edit or delete the owner answers YES to before it is sent.
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String },
 }
 
 #[derive(Clone, Debug)]
@@ -760,6 +826,10 @@ impl Bridge {
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
+                        Some(Local::AutoWrite { method, path, body, done }) if input == Input::Yes => {
+                            actions.push(Action::AutoWrite { method, path, body, done });
+                        }
+                        Some(Local::AutoWrite { .. }) => actions.push(Action::Notice("Not changed.".to_string())),
                         None => {
                             let decision = if input == Input::Yes { "accept" } else { "decline" };
                             actions.push(Action::AnswerApproval { id: approval.id, result: json!({ "decision": decision }) });
@@ -794,7 +864,20 @@ impl Bridge {
                 }
             }
             Input::Auto(rest) => match parse_auto_op(&rest) {
-                Ok(op) => actions.push(Action::Auto(op)),
+                Ok(op) => match auto_write_request(&op) {
+                    Some((method, path, body, text)) => {
+                        let done = match &op {
+                            AutoOp::Add { name, .. } => format!("Created {name}."),
+                            AutoOp::Edit { id, .. } => format!("Updated {id}."),
+                            AutoOp::Delete(id) => format!("Deleted {id}."),
+                            _ => String::new(),
+                        };
+                        let text = format!("{text}\n\nReply YES or NO.");
+                        self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done }) });
+                        self.show_next_approval(&mut actions);
+                    }
+                    None => actions.push(Action::Auto(op)),
+                },
                 Err(help) => actions.push(Action::Notice(help.to_string())),
             },
             Input::Choice(n) => {
@@ -1471,6 +1554,7 @@ impl Bridge {
                 let line = match local {
                     Local::File { .. } => "No reply in 10 minutes; the file stays in the thread's folder.",
                     Local::Night { .. } => "No reply in 10 minutes; not queued.",
+                    Local::AutoWrite { .. } => "No reply in 10 minutes; the automation is unchanged.",
                 };
                 actions.push(Action::Notice(line.to_string()));
             } else {
@@ -2404,6 +2488,9 @@ mod tests {
         assert!(b.on_message(msg("/auto resume daily-1", 4), 13).contains(&Action::Auto(AutoOp::Resume("daily-1".to_string()))));
         assert!(b.on_message(msg("/auto run daily-1", 5), 14).contains(&Action::Auto(AutoOp::Run("daily-1".to_string()))));
         assert_eq!(notices(&b.on_message(msg("/auto", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto add only a name", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto add n | daily | do it", 6), 15)), vec![AUTO_USAGE]);
+        assert_eq!(notices(&b.on_message(msg("/auto edit daily-1 model gpt", 6), 15)), vec![AUTO_USAGE]);
         assert_eq!(notices(&b.on_message(msg("/auto run ../bad", 7), 16)), vec!["Invalid automation id."]);
         assert_eq!(notices(&b.on_message(msg("/auto show reports", 8), 17)), vec!["Invalid automation id."]);
 
@@ -2458,5 +2545,33 @@ mod tests {
         let capped_inline = auto_report_text(&inline_link_only).unwrap();
         assert_eq!(capped_inline.chars().count(), AUTO_REPORT_CHARS);
         assert!(capped_inline.ends_with("…\nragon://automations/run-9"), "{capped_inline}");
+    }
+
+    #[test]
+    fn a_phone_write_is_asked_first_and_sent_only_on_yes() {
+        let mut b = connected();
+        let asked = b.on_message(msg("/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app", 1), 10);
+        assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::Auto(_))), "{asked:?}");
+        let text = notices(&asked).join("\n");
+        assert!(text.contains("Morning") && text.contains("FREQ=DAILY;BYHOUR=9") && text.contains("check the build") && text.contains("YES"), "{text}");
+        let yes = b.on_message(msg("YES", 2), 11);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { method: "POST", path, body: Some(body), .. }
+            if path == "/api/automations" && body["cwds"] == json!(["/w/app"]) && body["kind"] == "cron" && body.get("model").is_none())), "{yes:?}");
+
+        b.on_message(msg("/auto delete daily-1", 3), 12);
+        let no = b.on_message(msg("NO", 4), 13);
+        assert!(!no.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{no:?}");
+        assert_eq!(notices(&no), vec!["Not changed."]);
+
+        b.on_message(msg("/auto edit daily-1 schedule FREQ=WEEKLY", 5), 14);
+        let yes = b.on_message(msg("yes", 6), 15);
+        assert!(yes.iter().any(|a| matches!(a, Action::AutoWrite { method: "PATCH", path, body: Some(body), .. }
+            if path == "/api/automations/daily-1" && body == &json!({ "rrule": "FREQ=WEEKLY" }))), "{yes:?}");
+
+        // No answer in ten minutes: nothing is sent.
+        b.on_message(msg("/auto delete daily-1", 7), 20);
+        let late = b.on_tick(20 + 11 * 60_000);
+        assert!(!late.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{late:?}");
+        assert!(notices(&late).iter().any(|n| n.contains("unchanged")), "{late:?}");
     }
 }

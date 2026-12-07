@@ -152,9 +152,16 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                     };
                     let _ = reply.send(Ok(answer));
                 }
-                AgentCommand::WebRequest { method, path, body, reply } => {
-                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), json!({ "method": method, "path": path, "body": body })));
-                    let answer = if method == "PATCH" && path == "/api/automations/daily" {
+                AgentCommand::WebRequest { method, path, body, reply, confirmed } => {
+                    let mut logged = json!({ "method": method, "path": path, "body": body });
+                    if confirmed {
+                        logged["confirmed"] = json!(true);
+                    }
+                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), logged));
+                    let answer = if (method == "PATCH" && path == "/api/automations/daily")
+                        || (method == "POST" && path == "/api/automations")
+                        || (method == "DELETE" && path == "/api/automations/daily")
+                    {
                         Ok(json!({ "automation": { "id": "daily" } }))
                     } else {
                         Err("not found".to_string())
@@ -1537,6 +1544,43 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
     assert_eq!(patches[1], json!({ "method": "PATCH", "path": "/api/automations/daily", "body": { "status": "ACTIVE" } }));
     let runs: Vec<Value> = rig.log.params("web").into_iter().filter(|w| w["path"] == "/api/automations/daily/run").collect();
     assert_eq!(runs.len(), 1);
+}
+
+#[tokio::test]
+async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_after_it() {
+    let mut rig = rig("auto-writes", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app")).unwrap();
+    let (id, options, question) = loop {
+        if let Outbound::Approval { id, options, text, .. } = next(&mut rig.telegram).await {
+            break (id, options, text);
+        }
+    };
+    assert_eq!(options, vec!["Yes", "No"]);
+    assert!(question.contains("Morning") && question.contains("FREQ=DAILY;BYHOUR=9") && question.contains("check the build") && question.contains("/w/app"), "{question}");
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty(), "nothing is sent before the answer");
+    // Another chat cannot answer it.
+    rig.inbound.send(Inbound::Answer { chat: "telegram:8".into(), approval: id.clone(), choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Created Morning.").await, "Created Morning.");
+    let sent = rig.log.params("web_request");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["method"], "POST");
+    assert_eq!(sent[0]["path"], "/api/automations");
+    assert_eq!(sent[0]["confirmed"], true);
+    assert_eq!(sent[0]["body"], json!({ "kind": "cron", "name": "Morning", "prompt": "check the build", "status": "ACTIVE", "rrule": "FREQ=DAILY;BYHOUR=9", "cwds": ["/w/app"] }));
+
+    rig.inbound.send(text(CHAT, "/auto delete daily")).unwrap();
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.inbound.send(text(CHAT, "no")).unwrap();
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Not changed.".into() });
+    assert_eq!(rig.log.params("web_request").len(), 1, "a NO sends nothing");
 }
 
 #[tokio::test]

@@ -141,7 +141,7 @@ pub const HELP: &str = "Ragon, from your phone. Each conversation is an Ask thre
 /use <n> — continue thread n from /threads\n\
 /status — what Ragon is doing\n\
 /night add <task> — queue a task for Night Shift tonight, with this thread's last exchange; /night status — the queue\n\
-/auto list — scheduled automations; /auto show|pause|resume|run <id>\n\
+/auto list — scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>], /auto edit <id> name|schedule|prompt|dir <text>, /auto delete <id> (each asks YES/NO first)\n\
 /push — push this chat's repository branch to the forge, after you confirm\n\
 /merge — merge its branch into the default branch, after you confirm\n\
 /whoami — the account this chat is paired to; /sessions — chats paired to it\n\
@@ -327,7 +327,9 @@ pub fn night_status_text(value: &Value) -> String {
 }
 
 /// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
-pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>.";
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
+/// Longest prompt a phone may write: the whole text is shown in the question the owner answers.
+pub const AUTO_PHONE_PROMPT_CHARS: usize = 1_500;
 /// Cap on an automation report's text (AUTOMATIONS §4.7).
 pub const AUTO_REPORT_CHARS: usize = 3_500;
 
@@ -339,6 +341,10 @@ pub enum AutoOp {
     Pause(String),
     Resume(String),
     Run(String),
+    /// Create, edit and delete (AUTOMATIONS §3.3): the bridge asks YES/NO before it sends any.
+    Add { name: String, rrule: String, prompt: String, dir: Option<String> },
+    Edit { id: String, field: String, value: String },
+    Delete(String),
 }
 
 /// An automation id is `[A-Za-z0-9_-]`, at most 128 characters, and never a route name (§3.1).
@@ -358,7 +364,62 @@ pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
         ["pause", id] => valid_auto_id(id).then(|| AutoOp::Pause((*id).to_string())).ok_or("Invalid automation id."),
         ["resume", id] => valid_auto_id(id).then(|| AutoOp::Resume((*id).to_string())).ok_or("Invalid automation id."),
         ["run", id] => valid_auto_id(id).then(|| AutoOp::Run((*id).to_string())).ok_or("Invalid automation id."),
+        ["delete", id] => valid_auto_id(id).then(|| AutoOp::Delete((*id).to_string())).ok_or("Invalid automation id."),
+        ["add", ..] => parse_auto_add(rest.trim_start()["add".len()..].trim()),
+        ["edit", id, field, ..] => {
+            if !valid_auto_id(id) {
+                return Err("Invalid automation id.");
+            }
+            let field = match *field {
+                "name" => "name",
+                "schedule" | "rrule" => "rrule",
+                "prompt" => "prompt",
+                "dir" | "project" => "cwds",
+                _ => return Err(AUTO_USAGE),
+            };
+            let value = rest.trim_start()["edit".len()..].trim_start()[id.len()..].trim_start()[words[2].len()..].trim();
+            if value.is_empty() {
+                return Err(AUTO_USAGE);
+            }
+            if field == "prompt" && value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+                return Err("That prompt is too long for the phone; edit it in Work.");
+            }
+            Ok(AutoOp::Edit { id: (*id).to_string(), field: field.to_string(), value: value.to_string() })
+        }
         _ => Err(AUTO_USAGE),
+    }
+}
+
+/// `<name> | <RRULE> | <prompt> [| <dir>]`.
+fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
+    let parts: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    let [name, rrule, prompt, ..] = parts.as_slice() else { return Err(AUTO_USAGE) };
+    if name.is_empty() || name.chars().count() > 80 || prompt.is_empty() || !rrule.to_ascii_uppercase().contains("FREQ=") {
+        return Err(AUTO_USAGE);
+    }
+    if prompt.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+        return Err("That prompt is too long for the phone; create it in Work.");
+    }
+    let dir = parts.get(3).copied().filter(|d| !d.is_empty()).map(str::to_string);
+    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), dir })
+}
+
+/// The JSON a confirmed phone write sends, and the question's text: the whole name, schedule and
+/// prompt, never a cut preview (AUTOMATIONS §5). `None` for the ops that need no question.
+pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<Value>, String)> {
+    match op {
+        AutoOp::Add { name, rrule, prompt, dir } => {
+            let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds })), text))
+        }
+        AutoOp::Edit { id, field, value } => {
+            let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
+            let label = if field == "rrule" { "schedule" } else if field == "cwds" { "project" } else { field.as_str() };
+            Some(("PATCH", format!("/api/automations/{id}"), Some(body), format!("Change the {label} of {id} to:\n\n{value}")))
+        }
+        AutoOp::Delete(id) => Some(("DELETE", format!("/api/automations/{id}"), None, format!("Delete the scheduled automation {id}?"))),
+        _ => None,
     }
 }
 
@@ -566,6 +627,9 @@ enum Local {
     SendFile { thread: String, name: String },
     /// A Night Shift task to queue in the repository the user picks (MOONSHOT §3.5).
     NightAdd { task: String },
+    /// An automation create, edit or delete the owner must answer YES to before it is sent
+    /// (AUTOMATIONS §3.3, §5).
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
@@ -1498,8 +1562,13 @@ impl Hub {
             self.other_account(chat);
             return;
         }
+        if let Some((method, path, body, text)) = auto_write_request(&op) {
+            self.auto_ask(chat, method, path, body, text, &op);
+            return;
+        }
         let agent = self.agent_for(chat);
         let answer = match op {
+            AutoOp::Add { .. } | AutoOp::Edit { .. } | AutoOp::Delete(_) => return,
             AutoOp::List => match agent.web("/api/automations", None).await {
                 Ok(value) => auto_list_text(&value),
                 Err(err) => format!("Scheduled automations could not be read: {err}"),
@@ -1529,6 +1598,49 @@ impl Hub {
             },
         };
         self.notice(chat, answer);
+    }
+
+    /// Asks the owner YES/NO before an automation is created, edited or deleted from the phone.
+    /// The write is sent only on the answer, with the owner's YES on it; a chat that is not the
+    /// owner's never gets here (`chat_refused`).
+    fn auto_ask(&mut self, chat: &str, method: &'static str, path: String, body: Option<Value>, text: String, op: &AutoOp) {
+        let done = match op {
+            AutoOp::Add { name, .. } => format!("Created {name}."),
+            AutoOp::Edit { id, .. } => format!("Updated {id}."),
+            AutoOp::Delete(id) => format!("Deleted {id}."),
+            _ => return,
+        };
+        self.next_approval += 1;
+        let id = ragon_web_server::auth::random_hex(8);
+        let thread = self.current(chat).unwrap_or_default();
+        self.approvals.insert(
+            id.clone(),
+            Pending {
+                local: Some(Local::AutoWrite { method, path, body, done }),
+                chat: chat.to_string(),
+                thread,
+                request: Value::Null,
+                method: "local/autoWrite".to_string(),
+                params: Value::Null,
+                replies: vec![Reply::Approve, Reply::Decline],
+                free_text: false,
+                deadline: Instant::now() + self.config.approval_timeout,
+                seq: self.next_approval,
+            },
+        );
+        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec!["Yes".to_string(), "No".to_string()] });
+    }
+
+    fn auto_write(&self, chat: &str, method: &'static str, path: &str, body: Option<Value>, done: &str) {
+        let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
+        let (agent, chat, path, done) = (self.agent_for(chat).clone(), chat.to_string(), path.to_string(), done.to_string());
+        tokio::spawn(async move {
+            let text = match agent.web_request_confirmed(method, &path, body, true).await {
+                Ok(_) => done,
+                Err(err) => format!("Not changed: {err}"),
+            };
+            let _ = adapter.send(Outbound::Notice { chat, text });
+        });
     }
 
     /// Asks which repository and confirms before anything is queued: the bridge's own question,
@@ -2280,6 +2392,11 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
+                (Local::AutoWrite { method, path, body, done }, Reply::Approve) => {
+                    self.auto_write(&pending.chat, method, path, body.clone(), done);
+                    "Sending it."
+                }
+                (Local::AutoWrite { .. }, _) => "Not changed.",
                 (Local::LaunchPair { id }, Reply::Approve) => {
                     self.launch_pair_decide(id, true);
                     "Approved."
@@ -2392,6 +2509,7 @@ impl Hub {
                     let outcome = match local {
                         Local::SendFile { .. } => "No answer in time; the file stays in the thread's folder.",
                         Local::NightAdd { .. } => "No answer in time; not queued.",
+                        Local::AutoWrite { .. } => "No answer in time; the automation is unchanged.",
                         Local::LaunchPair { id } => {
                             self.launch_pair_decide(id, false);
                             "Declined: no answer in time."
@@ -2645,7 +2763,29 @@ mod tests {
         assert_eq!(parse_auto_op("resume daily-1"), Ok(AutoOp::Resume("daily-1".to_string())));
         assert_eq!(parse_auto_op("run daily-1"), Ok(AutoOp::Run("daily-1".to_string())));
         assert_eq!(parse_auto_op(""), Err(AUTO_USAGE));
-        assert_eq!(parse_auto_op("delete daily-1"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("delete daily-1"), Ok(AutoOp::Delete("daily-1".to_string())));
+        assert_eq!(parse_auto_op("delete"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("remove daily-1"), Err(AUTO_USAGE));
+        assert_eq!(
+            parse_auto_op("add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app"),
+            Ok(AutoOp::Add { name: "Morning".into(), rrule: "FREQ=DAILY;BYHOUR=9".into(), prompt: "check the build".into(), dir: Some("/w/app".into()) })
+        );
+        assert_eq!(parse_auto_op("add Morning | daily | x"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("add Morning | FREQ=DAILY"), Err(AUTO_USAGE));
+        assert_eq!(
+            parse_auto_op("edit daily-1 prompt look at the logs"),
+            Ok(AutoOp::Edit { id: "daily-1".into(), field: "prompt".into(), value: "look at the logs".into() })
+        );
+        assert_eq!(parse_auto_op("edit daily-1 model gpt"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("edit daily-1 prompt"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("edit ../x name y"), Err("Invalid automation id."));
+        let (method, path, body, text) = auto_write_request(&parse_auto_op("add Morning | FREQ=DAILY | check | /w/app").unwrap()).unwrap();
+        assert_eq!((method, path.as_str()), ("POST", "/api/automations"));
+        let body = body.unwrap();
+        assert_eq!(body["kind"], "cron");
+        assert!(body.get("model").is_none() && body.get("sidecar").is_none());
+        assert!(text.contains("Morning") && text.contains("FREQ=DAILY") && text.contains("check") && text.contains("/w/app"));
+        assert!(auto_write_request(&AutoOp::List).is_none());
         assert_eq!(parse_auto_op("run ../bad"), Err("Invalid automation id."));
         assert_eq!(parse_auto_op("show reports"), Err("Invalid automation id."));
         assert_eq!(parse_auto_op("pause runs"), Err("Invalid automation id."));
