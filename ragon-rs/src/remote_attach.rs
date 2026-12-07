@@ -11,8 +11,10 @@
 //!   unknown. It never pins (no trust on first use here) and never falls back to the system roots.
 //! * **An unmodified Codex** trusts the user's own store. [`ensure_user_store_trust`] puts the pinned
 //!   CA in the current user's store (Windows `Root` with `-user`, the macOS login keychain; never the
-//!   machine's) and then *reads the store back* for the CA's SHA-256: a command that exits 0 but
-//!   left no certificate is an error. `pin::import_into_trust_store` stays the best-effort one for
+//!   machine's) and then lists the store for the CA's SHA-256: a command that exits 0 but left no
+//!   certificate in the listing is an error. A listing shows the certificate is *present*, not that
+//!   the system *trusts* it for TLS, and the real tools' output formats are unproven until the
+//!   Windows and macOS box rows run (the spec's section 14.4, RS8). `pin::import_into_trust_store` stays the best-effort one for
 //!   browsers; attach never depends on it.
 //!
 //! Every operating-system branch takes the system's name as a parameter and builds commands as data,
@@ -349,6 +351,7 @@ pub fn accept_for(key: &str) -> String {
 
 /// SHA-1 for the WebSocket accept value only (the handshake's own use, no security role).
 mod websocket_accept_sha1 {
+    #[allow(clippy::needless_range_loop, clippy::many_single_char_names)]
     pub fn sha1(data: &[u8]) -> [u8; 20] {
         let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
         let mut msg = data.to_vec();
@@ -399,7 +402,7 @@ mod websocket_accept_sha1 {
 pub async fn probe(plan: &Plan, bearer: &str) -> Result<(), Refusal> {
     use reqwest::header::{AUTHORIZATION, CONNECTION, UPGRADE};
     let certificate = reqwest::Certificate::from_pem(plan.pin.pem.as_bytes()).map_err(|_| Refusal::PinNotOneCertificate)?;
-    let client = reqwest::Client::builder()
+    let client = crate::destination::apply(reqwest::Client::builder())
         .no_proxy()
         .tls_built_in_root_certs(false)
         .add_root_certificate(certificate)
