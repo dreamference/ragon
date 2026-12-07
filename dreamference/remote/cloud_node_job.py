@@ -95,6 +95,10 @@ class NodeJob:
             Outcome: What was reported (a failure outcome when the job was refused or a step failed).
         """
         reason = self.valid(job)
+        if reason is None and not self.sandbox.linux:
+            # Fail closed: only the Linux container isolates a task until the macOS and Windows
+            # sandboxes land (RS9); nothing runs unwrapped on the node's own folders.
+            reason = "This node cannot isolate a task yet."
         outcome = Outcome(FAILED, error=reason) if reason else None
         space = None if reason else self.isolation.create(job["task_id"])
         if not reason and space is None:

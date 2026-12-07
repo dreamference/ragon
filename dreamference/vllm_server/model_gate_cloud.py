@@ -485,25 +485,41 @@ class CloudTasks:
             return False
         environment = state["environments"].get(task["environment_id"])
         node = await place(user) if environment else None
+        # No await between a load and its save below: a create or report saved while `place` or
+        # `launch` ran is never overwritten, because each step reloads and changes this task only.
+        state = self.load()
+        task = self.owned(user, state, identifier)
+        if task is None or task["status"] != PENDING or not environment:
+            return False
         secret = task.get("secret")
-        job = None
-        if node and secret and isinstance(node, str) and ID_RE.match(node):
-            job = {
-                "task_id": identifier,
-                "repo_url": environment["repo_url"],
-                "branch": task["branch"],
-                "setup_script": environment["setup_script"],
-                "prompt": task["prompt"],
-                "report_secret": secret,
-            }
-        accepted = bool(job) and await launch(str(node), job)
-        now = self.clock()
-        if accepted:
-            task.update(status=RUNNING, node_id=node, updated_at=now, secret=None)
-        else:
-            task.update(status=FAILED, error="No node took the job.", updated_at=now, secret=None)
+        if not (node and secret and isinstance(node, str) and ID_RE.match(node)):
+            self.settle(user, identifier, FAILED)
+            return False
+        job = {
+            "task_id": identifier,
+            "repo_url": environment["repo_url"],
+            "branch": task["branch"],
+            "setup_script": environment["setup_script"],
+            "prompt": task["prompt"],
+            "report_secret": secret,
+        }
+        # Running before the hand-over, so a fast node's report is not refused as "not running".
+        task.update(status=RUNNING, node_id=node, updated_at=self.clock())
         self.save(state)
+        accepted = await launch(node, job)
+        self.settle(user, identifier, RUNNING if accepted else FAILED)
         return accepted
+
+    def settle(self, user: str, identifier: str, status: str) -> None:
+        """After the hand-over: drop the secret, and fail the task when the node refused it."""
+        state = self.load()
+        task = self.owned(user, state, identifier)
+        if task is None:
+            return
+        task["secret"] = None
+        if status == FAILED and task["status"] in (PENDING, RUNNING):
+            task.update(status=FAILED, error="No node took the job.", updated_at=self.clock())
+        self.save(state)
 
     def report(
         self, node_id: str, identifier: str, secret: str, document: object
@@ -519,6 +535,7 @@ class CloudTasks:
             return 503, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
+        self.expire(state)
         task = state["tasks"].get(identifier)
         if (
             not isinstance(task, dict)
