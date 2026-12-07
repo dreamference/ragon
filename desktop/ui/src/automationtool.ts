@@ -120,6 +120,16 @@ export function isPhoneBridgeThreadCwd(cwd: unknown): boolean {
   return typeof cwd === "string" && /(^|[\\/])ask[\\/]chat-[0-9a-f]{16}[\\/]?$/.test(cwd);
 }
 
+/**
+ * Whether a thread's latest turn opened with a `<heartbeat>` user envelope: an unattended run whose
+ * `automation_update` the run's own connection answers under its self-only rule. A window must
+ * neither apply nor card it (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+ */
+export function threadHasHeartbeatTurn(turns: readonly { items: readonly unknown[] }[] | undefined): boolean {
+  const last = turns?.[turns.length - 1];
+  return !!last && last.items.some((item) => isObject(item) && item.type === "userMessage" && JSON.stringify(item).includes("<heartbeat>"));
+}
+
 /** Validates an automation identifier (`[A-Za-z0-9_-]{1,128}`, not a route segment). */
 export function validateAutomationId(id: string): string | null {
   if (!id || id.length > MAX_ID_LEN) return "automation id must be 1 to 128 characters";

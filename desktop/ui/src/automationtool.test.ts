@@ -10,6 +10,7 @@ import {
   isAutomationThreadSource,
   isAutomationTool,
   isPhoneBridgeThreadCwd,
+  threadHasHeartbeatTurn,
   mutationRequest,
   parseAutomationCall,
   resolvedAutomationPermissions,
@@ -276,5 +277,16 @@ describe("automation_update tool client logic", () => {
         "/repo",
       ).ok,
     ).toBe(false);
+  });
+});
+
+describe("heartbeat turns (F4)", () => {
+  const user = (text: string) => ({ type: "userMessage", content: [{ type: "text", text }] });
+  it("sees a heartbeat envelope in the latest turn only", () => {
+    expect(threadHasHeartbeatTurn(undefined)).toBe(false);
+    expect(threadHasHeartbeatTurn([])).toBe(false);
+    expect(threadHasHeartbeatTurn([{ items: [user("hello")] }])).toBe(false);
+    expect(threadHasHeartbeatTurn([{ items: [user("<heartbeat>\n<automation_id>hb</automation_id>\n</heartbeat>")] }])).toBe(true);
+    expect(threadHasHeartbeatTurn([{ items: [user("<heartbeat>x</heartbeat>")] }, { items: [user("a person typed this")] }])).toBe(false);
   });
 });
