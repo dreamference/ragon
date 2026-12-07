@@ -19,6 +19,7 @@ class Sandbox:
         ragon: str = "ragon",
         profile: str = plat.DEFAULT_PROFILE,
         exists: Callable[[str], bool] = os.path.exists,
+        windows_verified: bool = False,
     ) -> None:
         """Set up.
 
@@ -29,6 +30,7 @@ class Sandbox:
                 of the node's own.
             ragon: The `ragon` binary the Windows sandbox is started with (and the task runs).
             profile: The Windows sandbox's permission profile.
+            windows_verified: True once the Windows sandbox's network denial was proven on a box.
             exists: Whether a file is there (the macOS sandbox tool is checked with it).
         """
         self.platform = platform
@@ -37,6 +39,7 @@ class Sandbox:
         self.windows = platform == WINDOWS
         self.ragon = ragon
         self.exists = exists
+        self.windows_verified = windows_verified
         self.profile = profile
         self.model_env = {k: v for k, v in (model_env or {}).items() if k.startswith("RAGON_")}
 
@@ -48,6 +51,7 @@ class Sandbox:
         env["USERPROFILE"] = str(space.home)
         if not self.linux:
             env.update(plat.own_tmp(space))
+            env["PATH"] = plat.fixed_path(self.platform, dict(os.environ))
         if self.windows:
             env.update(plat.kept_windows(dict(os.environ)))
         return env
@@ -63,7 +67,13 @@ class Sandbox:
                 exists=self.exists,
             )
         if self.windows:
-            return plat.windows_argv(space, command, ragon=self.ragon, profile=self.profile)
+            return plat.windows_argv(
+                space,
+                command,
+                ragon=self.ragon,
+                profile=self.profile,
+                verified=self.windows_verified,
+            )
         if not self.linux:
             raise plat.SandboxUnavailableError("This platform has no task sandbox.")
         env_flags = [flag for name in sorted(self.model_env) for flag in ("--env", name)]

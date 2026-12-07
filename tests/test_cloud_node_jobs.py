@@ -78,6 +78,7 @@ def node(tmp_path, platform="linux", runner=None, namespaces=None):
         platform,
         {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
         exists=lambda path: True,
+        windows_verified=True,
     )
     return (
         NodeJob(Isolation(str(tmp_path / "jobs"), spaces.create, spaces.remove), sandbox, runner),

@@ -10,7 +10,7 @@ from dreamference.remote.cloud_task_sandbox import Sandbox
 from tests.test_cloud_node_jobs import DIFF, REPO, Runner
 
 YES = lambda path: True  # noqa: E731
-MODEL = {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"}
+MODEL = {"RAGON_API_BASE": "http://127.0.0.1:8000", "AWS_TOKEN": "x"}
 
 
 def job(task_id="task_a"):
@@ -19,7 +19,7 @@ def job(task_id="task_a"):
 
 def rig(tmp_path, platform, *, exists=lambda p: True, model=MODEL, ragon="ragon"):
     runner = Runner()
-    sandbox = Sandbox(platform, model, ragon=ragon, exists=exists)
+    sandbox = Sandbox(platform, model, ragon=ragon, exists=exists, windows_verified=True)
     jobs = NodeJob(
         Isolation(str(tmp_path / "jobs"), plat.own_sandbox_namespace, plat.keep_namespace),
         sandbox,
@@ -63,7 +63,7 @@ def test_seatbelt_denies_by_default_and_writes_only_the_tasks_folders(tmp_path):
 def test_seatbelt_network_is_the_model_port_or_nothing(tmp_path):
     sp = space(tmp_path)
     with_port = plat.seatbelt_argv(sp, ["x"], port=8000, tools="/usr", exists=YES)
-    assert '(remote tcp "*:8000")' in with_port[with_port.index("-p") + 1]
+    assert '(remote ip "localhost:8000")' in with_port[with_port.index("-p") + 1]
     none = plat.seatbelt_argv(sp, ["x"], port=None, tools="/usr", exists=YES)
     text = none[none.index("-p") + 1]
     assert "network-outbound" not in text and "(deny network*)" in text
@@ -101,13 +101,17 @@ def test_a_mac_without_sandbox_exec_fails_every_task_step_and_runs_nothing(tmp_p
 
 
 def test_port_comes_from_the_model_endpoint_only():
-    assert plat.model_port("https://primary:8000") == 8000
-    for url in (None, "", "https://primary", "https://primary:99999", "https://p:x", "junk"):
+    assert plat.model_port("http://127.0.0.1:8000") == 8000
+    assert plat.model_port("http://localhost:9") == 9
+    for url in (
+        None, "", "https://primary:8000", "http://10.0.0.5:8000", "http://127.0.0.1",
+        "http://127.0.0.1:99999", "http://127.0.0.1:x", "junk",
+    ):  # fmt: skip
         assert plat.model_port(url) is None
 
 
 def test_mac_without_a_model_port_gets_no_network(tmp_path):
-    sandbox = Sandbox("darwin", {"RAGON_API_BASE": "https://primary"}, exists=lambda p: True)
+    sandbox = Sandbox("darwin", {"RAGON_API_BASE": "https://primary:8000"}, exists=lambda p: True)
     argv = sandbox.wrap(space(tmp_path), ["x"])
     assert "network-outbound" not in argv[argv.index("-p") + 1]
 
@@ -132,11 +136,19 @@ def test_windows_task_commands_run_under_the_unelevated_sandbox_in_the_work_fold
 
 def test_windows_refuses_an_odd_profile_or_ragon_path(tmp_path):
     sp = space(tmp_path)
-    for profile in ("", ":a b", "x; y", "../p", ":workspace\n"):
+    for profile in (
+        "",
+        ":a b",
+        "x; y",
+        "../p",
+        ":workspace\n",
+        ":danger-full-access",
+        ":read-only",
+    ):
         with pytest.raises(plat.SandboxUnavailableError):
-            Sandbox("win32", MODEL, profile=profile).wrap(sp, ["x"])
+            Sandbox("win32", MODEL, profile=profile, windows_verified=True).wrap(sp, ["x"])
     with pytest.raises(plat.SandboxUnavailableError):
-        Sandbox("win32", MODEL, ragon="r\nagon").wrap(sp, ["x"])
+        Sandbox("win32", MODEL, ragon="r\nagon", windows_verified=True).wrap(sp, ["x"])
 
 
 # -- every other platform fails closed --------------------------------------------------------
@@ -205,3 +217,40 @@ def test_own_sandbox_namespace_accepts_only_a_task_name():
     ):
         assert not plat.own_sandbox_namespace(name)
     assert plat.keep_namespace("ragon-task-a") is None
+
+
+def test_seatbelt_network_names_loopback_only_never_every_host(tmp_path):
+    argv = plat.seatbelt_argv(space(tmp_path), ["x"], port=8000, tools="/usr", exists=YES)
+    profile = argv[argv.index("-p") + 1]
+    assert '(remote ip "localhost:8000")' in profile
+    assert "*:" not in profile and "mDNSResponder" not in profile  # no any-host, no DNS socket
+
+
+def test_seatbelt_has_no_bare_mach_lookup_or_process_exec(tmp_path):
+    argv = plat.seatbelt_argv(space(tmp_path), ["x"], port=None, tools="/usr", exists=YES)
+    profile = argv[argv.index("-p") + 1]
+    assert "(allow mach-lookup)" not in profile and "(allow process-exec)" not in profile
+    assert profile.count("global-name") >= 1
+    assert "(allow mach-lookup\n  (global-name" in profile
+    assert '(subpath "/Library")' not in profile and '(subpath "/private/var/db")' not in profile
+    exec_rule = profile.split("(allow process-exec")[1].split("(allow signal")[0]
+    assert 'param "WORK"' in exec_rule and 'param "HOME"' not in exec_rule
+
+
+def test_windows_is_refused_until_its_network_denial_is_proven(tmp_path):
+    with pytest.raises(plat.SandboxUnavailableError):
+        Sandbox("win32", MODEL).wrap(space(tmp_path), ["x"])
+    jobs = NodeJob(
+        Isolation(str(tmp_path / "j"), plat.own_sandbox_namespace, plat.keep_namespace),
+        Sandbox("win32", MODEL),
+        Runner(),
+    )
+    assert jobs.run(job(), lambda d: True).status == "failed"
+    assert [c["argv"][0] for c in jobs.runner.calls] == ["git"]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_the_tasks_path_is_fixed_not_the_nodes(tmp_path, platform, monkeypatch):
+    monkeypatch.setenv("PATH", "/home/user/bin:/evil")
+    env = Sandbox(platform, MODEL).environment(space(tmp_path))
+    assert "evil" not in env["PATH"] and "/home/user" not in env["PATH"]

@@ -18,35 +18,47 @@ from dreamference.remote.cloud_task_space import Space
 
 SANDBOX_EXEC: Final[str] = "/usr/bin/sandbox-exec"
 DEFAULT_PROFILE: Final[str] = ":workspace"
-PROFILE_RE: Final[re.Pattern[str]] = re.compile(r"^:?[A-Za-z0-9._-]{1,64}$")
+PROFILES: Final[frozenset[str]] = frozenset({DEFAULT_PROFILE})  # never a permissive built-in
 SYSTEM_READ: Final[tuple[str, ...]] = (
-    "/usr", "/bin", "/sbin", "/System", "/Library", "/private/etc", "/private/var/db",
-    "/dev", "/opt/homebrew", "/Applications/Xcode.app", "/Library/Developer",
+    "/usr", "/bin", "/sbin", "/System", "/Library/Developer", "/private/etc",
+    "/private/var/db/timezone", "/dev", "/opt/homebrew", "/Applications/Xcode.app",
 )  # fmt: skip
-DNS_SOCKET: Final[str] = "/private/var/run/mDNSResponder"
+LOOPBACK: Final[frozenset[str]] = frozenset({"localhost", "127.0.0.1", "::1"})
+MAC_PATH: Final[str] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
+MACH_SERVICES: Final[tuple[str, ...]] = (
+    "com.apple.system.opendirectoryd.libinfo", "com.apple.system.notification_center",
+    "com.apple.logd", "com.apple.trustd", "com.apple.SecurityServer",
+    "com.apple.system.logger", "com.apple.bsd.dirhelper",
+)  # fmt: skip
 MAX_PORT: Final[int] = 65535
 DEL: Final[str] = "\x7f"
 DARWIN: Final[str] = "darwin"
 WINDOWS_ENV: Final[tuple[str, ...]] = ("SystemRoot", "ComSpec", "PATHEXT")
-SEATBELT: Final[str] = """(version 1)
+SEATBELT: Final[str] = (
+    """(version 1)
 (deny default)
 (allow process-fork)
-(allow process-exec)
+(allow process-exec (subpath (param "WORK")) (subpath (param "TOOLS")) (subpath "/usr")
+  (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/opt/homebrew")
+  (subpath "/Library/Developer") (subpath "/Applications/Xcode.app"))
 (allow signal (target self))
 (allow sysctl-read)
-(allow mach-lookup)
+(allow mach-lookup
+"""
+    + "".join(f'  (global-name "{name}")\n' for name in MACH_SERVICES)
+    + """)
 (allow file-read-metadata)
-(allow file-read* (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System")
-  (subpath "/Library") (subpath "/private/etc") (subpath "/private/var/db") (subpath "/dev")
-  (subpath "/opt/homebrew") (subpath "/Applications/Xcode.app")
-  (subpath (param "WORK")) (subpath (param "HOME")) (subpath (param "TOOLS")))
+(allow file-read*
+"""
+    + "".join(f'  (subpath "{path}")\n' for path in SYSTEM_READ)
+    + """  (subpath (param "WORK")) (subpath (param "HOME")) (subpath (param "TOOLS")))
 (allow file-write* (subpath (param "WORK")) (subpath (param "HOME"))
   (literal "/dev/null") (literal "/dev/dtracehelper"))
 (deny network*)
 """
-NETWORK_RULE: Final[str] = (
-    '(allow network-outbound (remote tcp "*:{port}") (literal "' + DNS_SOCKET + '"))\n'
-)  # {port} is an int this module checked, never text from a job
+)
+NETWORK_RULE: Final[str] = '(allow network-outbound (remote ip "localhost:{port}"))\n'
+# {port} is an int this module checked; the host is loopback only (Seatbelt takes no other host)
 
 
 class SandboxUnavailableError(RuntimeError):
@@ -61,12 +73,17 @@ def _clean(value: str) -> str:
 
 
 def model_port(endpoint: str | None) -> int | None:
-    """The one TCP port the model endpoint (the primary) is on; None when it has none."""
+    """The TCP port of a model endpoint on this node's loopback; None for any other host.
+
+    Seatbelt can name only `localhost` or every host, so an endpoint elsewhere (the primary on
+    another machine) gets no network at all until a loopback forwarder is in front of it.
+    """
     try:
-        port = urlsplit(endpoint or "").port
+        parts = urlsplit(endpoint or "")
+        port, host = parts.port, (parts.hostname or "").lower()
     except ValueError:
         return None
-    return port if port and 0 < port <= MAX_PORT else None
+    return port if port and 0 < port <= MAX_PORT and host in LOOPBACK else None
 
 
 def seatbelt_argv(
@@ -96,9 +113,18 @@ def seatbelt_argv(
     return [SANDBOX_EXEC, *flags, "-p", profile, *command]
 
 
-def windows_argv(space: Space, command: list[str], *, ragon: str, profile: str) -> list[str]:
-    """Ragon's unelevated Windows sandbox around `command`, rooted at the task's own work folder."""
-    if not PROFILE_RE.fullmatch(profile or ""):
+def windows_argv(
+    space: Space, command: list[str], *, ragon: str, profile: str, verified: bool = False
+) -> list[str]:
+    """Ragon's unelevated Windows sandbox around `command`, rooted at the task's own work folder.
+
+    Only the allow-listed profile is accepted. The caller must pass `verified=True`, which says the
+    profile's network denial was proven on a Windows box (a later box row); until then the task is
+    refused, because nothing here limits a Windows task to the model endpoint.
+    """
+    if not verified:
+        raise SandboxUnavailableError("The Windows sandbox's network denial is not proven yet.")
+    if profile not in PROFILES:
         raise SandboxUnavailableError("The permission profile is not usable.")
     return [
         _clean(ragon), "-c", 'windows.sandbox="unelevated"', "sandbox", "-P", profile,
@@ -110,6 +136,14 @@ def own_tmp(space: Space) -> dict[str, str]:
     """Temporary files go to the task's home, never to a folder the node's tasks share."""
     path = str(space.home)
     return {"TMPDIR": path, "TEMP": path, "TMP": path}
+
+
+def fixed_path(platform: str, environ: dict[str, str]) -> str:
+    """A fixed PATH for a task: the system folders, never the node's own search path."""
+    if platform == DARWIN:
+        return MAC_PATH
+    root = environ.get("SystemRoot", "C:\\Windows")
+    return f"{root}\\System32;{root}"
 
 
 def kept_windows(environ: dict[str, str]) -> dict[str, str]:
