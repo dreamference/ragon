@@ -3,6 +3,7 @@ package ai.dreamference.ragon.ide
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -19,6 +20,36 @@ class PolicyVectorsTest {
         assertTrue("thread/start" in policy.allowedRequests)
         assertTrue("thread/shellCommand" in policy.airgappedRefusedRequests)
         assertEquals(setOf("ask", "chat"), policy.scratchPrompts)
+    }
+
+    @Test fun theSharedPolicyHoldsTheNumbersTheSpecNames() {
+        val policy = Policy.DEFAULT
+        assertEquals(74, policy.allowedRequests.size)
+        assertTrue("fs/writeFile" !in policy.allowedRequests)
+        assertTrue("account/login/start" !in policy.allowedRequests)
+        assertEquals(setOf("plugin/install", "marketplace/add", "marketplace/upgrade", "thread/shellCommand"), policy.airgappedRefusedRequests)
+    }
+
+    @Test fun everyCaseOfTheAccountVectorsHoldsAndNoRefusalRepeatsAValue() {
+        val file = File(repoRoot(), "ragon-rs/web/vectors/account.json")
+        @Suppress("UNCHECKED_CAST")
+        val accountCases = Json.asObject(Json.parse(file.readText()))!!["cases"] as List<Map<String, Any?>>
+        assertTrue(accountCases.size >= 20)
+        val filter = PolicyFilter()
+        for (case in accountCases) {
+            val name = case["name"] as String
+            val answer = filter.account(case["message"])
+            if (case["accept"] == true) {
+                assertEquals(AccountAnswer.Accept(Json.asObject(case["message"])!!), answer, name)
+                continue
+            }
+            val refused = answer as? AccountAnswer.Refuse ?: fail("$name: accepted")
+            val carried = Json.asObject(case["message"]) ?: emptyMap()
+            for (key in listOf("username", "password", "confirm")) {
+                val value = carried[key]
+                if (value is String && value.isNotEmpty()) assertFalse((refused.refusal[FAILED] as String).contains(value), "$name: the refusal names $key")
+            }
+        }
     }
 
     @Test fun thePackagedPolicyIsTheFileRagonWebEnforces() {

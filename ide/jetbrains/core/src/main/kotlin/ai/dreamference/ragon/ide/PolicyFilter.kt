@@ -86,6 +86,12 @@ sealed interface FromPanel {
     data class Refuse(val refusal: Map<String, Any?>) : FromPanel
 }
 
+/** What the filter made of an account message. */
+sealed interface AccountAnswer {
+    data class Accept(val message: Map<String, Any?>) : AccountAnswer
+    data class Refuse(val refusal: Map<String, Any?>) : AccountAnswer
+}
+
 /**
  * The filter of one `ragon app-server` child: the server's requests still waiting on an answer and
  * the folder of each thread the server named. A new child starts with a new filter (`reset`).
@@ -115,6 +121,14 @@ class PolicyFilter(private val policy: Policy = Policy.DEFAULT) {
         }
         return FromServer.Deliver(obj)
     }
+
+    /** One account message from the panel to the host, held to the fields `desktopAccount` names. */
+    fun account(message: Any?): AccountAnswer =
+        try {
+            AccountAnswer.Accept(Vetting.vetDesktopAccount(message, policy))
+        } catch (e: Refused) {
+            AccountAnswer.Refuse(refusal(e.message ?: "refused"))
+        }
 
     /** One protocol message from the panel, vetted by the policy against this child's pending requests. */
     @Synchronized

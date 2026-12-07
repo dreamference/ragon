@@ -14,7 +14,7 @@ dependencies {
     // The IDE's own Kotlin standard library is used at run time (gradle.properties turns the default off), so it is compile-only here.
     compileOnly(kotlin("stdlib"))
     testImplementation(kotlin("stdlib"))
-    testImplementation(kotlin("test"))
+    testImplementation(kotlin("test-testng"))
 }
 
 val repoRoot = layout.projectDirectory.dir("../../..")
@@ -28,7 +28,7 @@ val policyResource = tasks.register<Copy>("policyResource") {
 sourceSets.main { resources.srcDir(policyResource.map { it.destinationDir }) }
 
 tasks.test {
-    useJUnitPlatform()
+    useTestNG()
     systemProperty("ragon.repo", repoRoot.asFile.canonicalPath)
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

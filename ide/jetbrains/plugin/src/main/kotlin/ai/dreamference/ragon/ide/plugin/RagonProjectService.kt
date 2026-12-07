@@ -45,6 +45,7 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
         private set
     @Volatile private var session: AppServerSession? = null
     private val lock = Any()
+    @Volatile private var stopping = false
 
     fun addObserver(observer: Observer) { observers.add(observer) }
     fun removeObserver(observer: Observer) { observers.remove(observer) }
@@ -70,7 +71,9 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
 
     /** Stops the child and starts a fresh one (the window's Restart button). */
     fun restart() {
+        stopping = true
         session?.stop()
+        stopping = false
         session = null
         ApplicationManager.getApplication().executeOnPooledThread { startNow() }
     }
@@ -116,9 +119,22 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     override fun diagnostic(text: String) = log(text)
     override fun exited(code: Int?) {
         log("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))
+        val found = (state as? RagonState.Ready)?.found ?: (state as? RagonState.Starting)?.found
+        // Stopped by the window (restart or close) leaves the state to the caller; an exit of its own is shown.
+        if (found != null && session?.running != true && !stopping) set(RagonState.Failed(found, "ragon app-server exited; waiting for it to restart"))
+    }
+
+    override fun reconnected(answer: Map<String, Any?>) {
+        val found = (state as? RagonState.Failed)?.found ?: return
+        if (isRefusal(answer) || answer["error"] != null) {
+            set(RagonState.Failed(found, "ragon app-server refused initialize after a restart"))
+        } else {
+            set(RagonState.Ready(found, (answer["result"] as? Map<*, *>)?.get("userAgent") as? String ?: "ragon app-server"))
+        }
     }
 
     override fun dispose() {
+        stopping = true
         session?.stop()
         session = null
     }

@@ -14,6 +14,5 @@
     <applicationConfigurable parentId="tools" instance="ai.dreamference.ragon.ide.plugin.RagonConfigurable"
                              id="ai.dreamference.ragon.settings" displayName="Ragon"/>
     <applicationService serviceImplementation="ai.dreamference.ragon.ide.plugin.RagonSettings"/>
-    <projectService serviceImplementation="ai.dreamference.ragon.ide.plugin.RagonProjectService"/>
   </extensions>
 </idea-plugin>

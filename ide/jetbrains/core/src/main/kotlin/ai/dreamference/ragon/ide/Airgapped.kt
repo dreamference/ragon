@@ -1,7 +1,6 @@
 package ai.dreamference.ragon.ide
 
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /** The level `ragon airgapped --json` answered, and its source. */
 data class AirgapLevel(val level: String, val source: String) {
@@ -31,18 +30,7 @@ object AirgapReader {
     private fun args(thread: String?): List<String> =
         listOf("airgapped", "--json") + if (thread != null && Regex("^[A-Za-z0-9-]+$").matches(thread)) listOf("--thread", thread) else emptyList()
 
-    val processRun: AirgapRun = { ragon, args, cwd ->
-        try {
-            val builder = ProcessBuilder(listOf(ragon) + args).redirectErrorStream(false)
-            cwd?.let { builder.directory(it) }
-            val process = builder.start()
-            process.outputStream.close()
-            val output = process.inputStream.bufferedReader().readText()
-            if (process.waitFor(10, TimeUnit.SECONDS)) output to process.exitValue() else { process.destroyForcibly(); null }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    val processRun: AirgapRun = { ragon, args, cwd -> runBounded(listOf(ragon) + args, cwd, 10) }
 
     /** The level a refusal reads, asked here and in `cwd` when it exists (a project's `on` is seen): the stricter answer wins. */
     fun level(ragon: String, thread: String?, cwd: File?, run: AirgapRun = processRun): AirgapLevel {

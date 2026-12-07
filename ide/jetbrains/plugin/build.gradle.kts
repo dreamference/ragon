@@ -1,5 +1,3 @@
-import org.jetbrains.intellij.platform.gradle.TestFrameworkType
-
 plugins {
     kotlin("jvm")
     id("org.jetbrains.intellij.platform")
@@ -22,9 +20,7 @@ dependencies {
     intellijPlatform {
         // IntelliJ IDEA 2025.3 is the last build of the separate Community edition; the plugin runs in every IDE of the family that is 2025.3 or newer.
         intellijIdea("2025.3")
-        testFramework(TestFrameworkType.Platform)
     }
-    testImplementation(kotlin("test"))
 }
 
 intellijPlatform {
@@ -46,6 +42,3 @@ intellijPlatform {
     buildSearchableOptions = false
 }
 
-tasks.test {
-    useJUnitPlatform()
-}

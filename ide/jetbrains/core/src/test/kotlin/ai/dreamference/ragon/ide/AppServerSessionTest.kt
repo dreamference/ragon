@@ -5,6 +5,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -22,7 +23,9 @@ class AppServerSessionTest {
         override fun message(message: Map<String, Any?>) { messages.add(message) }
         override fun diagnostic(text: String) { diagnostics.add(text) }
         override fun exited(code: Int?) { exits.add(code) }
+        override fun reconnected(answer: Map<String, Any?>) { reconnects.add(answer) }
     }
+    private val reconnects = CopyOnWriteArrayList<Map<String, Any?>>()
 
     private fun java() = File(System.getProperty("java.home"), "bin/java").path
 
@@ -41,6 +44,9 @@ class AppServerSessionTest {
             Thread.sleep(20)
         }
     }
+
+    // TestNG keeps one instance for all the tests of a class, so each starts from nothing.
+    @BeforeTest fun reset() { messages.clear(); diagnostics.clear(); exits.clear(); reconnects.clear(); session = null }
 
     @AfterTest fun tearDown() { session?.stop() }
 
@@ -106,7 +112,9 @@ class AppServerSessionTest {
             s.start()
             awaitUntil("the first exit") { exits.contains(3) }
             awaitUntil("the restarted child") { s.running }
-            assertFalse(isRefusal(s.handshake()))
+            // The restarted child is told who the client is again, without anyone asking.
+            awaitUntil("the second initialize") { reconnects.isNotEmpty() }
+            assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
             restarted.countDown()
         } finally {
             marker.delete()

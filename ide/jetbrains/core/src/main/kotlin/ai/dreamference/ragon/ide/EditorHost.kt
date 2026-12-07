@@ -7,19 +7,32 @@ import java.util.concurrent.TimeUnit
 fun ragonHome(env: Map<String, String> = System.getenv(), home: String = System.getProperty("user.home")): String =
     env["CODEX_HOME"]?.takeIf { it.isNotEmpty() } ?: File(home, ".ragon").path
 
-/** `ragon prompt show <name> --composed`, run beside the project; null when it did not give a prompt. */
-fun composePrompt(ragon: String, name: String, cwd: File?, timeoutSeconds: Long = 60): String? =
-    try {
-        val builder = ProcessBuilder(ragon, "prompt", "show", name, "--composed")
+/**
+ * Runs a command with stdin closed, stderr discarded and stdout in a temporary file, so the wait is
+ * what is bounded (a pipe read would block past the timeout, and an unread stderr pipe could stall
+ * the child). Returns its stdout and exit status, or null when it did not run or did not finish.
+ */
+fun runBounded(command: List<String>, cwd: File?, timeoutSeconds: Long): Pair<String, Int>? {
+    val out = File.createTempFile("ragon-run", ".out")
+    return try {
+        val builder = ProcessBuilder(command)
+            .redirectInput(ProcessBuilder.Redirect.from(File(if (System.getProperty("os.name").lowercase().contains("win")) "NUL" else "/dev/null")))
+            .redirectOutput(out)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
         cwd?.let { builder.directory(it) }
         val process = builder.start()
-        process.outputStream.close()
-        val output = process.inputStream.bufferedReader().readText()
-        if (process.waitFor(timeoutSeconds, TimeUnit.SECONDS) && process.exitValue() == 0 && output.isNotBlank()) output
-        else { process.destroyForcibly(); null }
+        if (process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) out.readText() to process.exitValue() else { process.destroyForcibly(); null }
     } catch (_: Exception) {
         null
+    } finally {
+        out.delete()
     }
+}
+
+/** `ragon prompt show <name> --composed`, run beside the project; null when it did not give a prompt. */
+fun composePrompt(ragon: String, name: String, cwd: File?, timeoutSeconds: Long = 60): String? =
+    runBounded(listOf(ragon, "prompt", "show", name, "--composed"), cwd, timeoutSeconds)
+        ?.takeIf { it.second == 0 && it.first.isNotBlank() }?.first
 
 /**
  * What the editor does around one message from its panel before the policy sees it: resolve the
@@ -39,7 +52,10 @@ class EditorHost(
     /** The refusal the panel gets, or null when the message was accepted and written. */
     fun send(message: Any?): Map<String, Any?>? {
         val airgapped = if (Vetting.levelMatters(message)) {
-            AirgapReader.on(ragon, Vetting.airgapThread(message), project, airgapRun)
+            // A thread's own folder when the server named one (its repository's configuration counts), else the project's.
+            val thread = Vetting.airgapThread(message)
+            val place = thread?.let { session.placeOf(it) }?.let(::File)
+            AirgapReader.on(ragon, thread, place ?: project, airgapRun)
         } else {
             false
         }

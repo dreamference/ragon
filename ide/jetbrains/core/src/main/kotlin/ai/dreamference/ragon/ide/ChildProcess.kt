@@ -26,6 +26,8 @@ interface ChildEvents {
     /** The child is gone, by itself or by `stop`; `code` is null when it never started or was killed. */
     fun exit(code: Int?)
     fun restarting(attempt: Int, delayMs: Long) {}
+    /** A child was started (the first, or a restart). Called after it is running and writable. */
+    fun started() {}
 }
 
 /** The child's environment: log settings as the desktop app sets them. */
@@ -83,6 +85,7 @@ class ChildProcess(
         process = child
         writer = OutputStreamWriter(child.outputStream, Charsets.UTF_8)
         startedAt = now()
+        events.started()
         pump(child.inputStream, gen) { events.line(it) }
         pump(child.errorStream, gen) { events.stderr(it) }
         Thread({
