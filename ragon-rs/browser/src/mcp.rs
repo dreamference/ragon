@@ -180,8 +180,7 @@ pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
         .lock()
         .map(|mut session| {
             if let Some(notice) = session.take_choice_notice() {
-                output.text.push_str("\n\n");
-                output.text.push_str(&notice);
+                output.text = format!("{notice}\n\n{}", output.text);
             }
             let origin = session
                 .active_url()
@@ -202,6 +201,27 @@ pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
             ));
     }
     output
+}
+
+/// Puts the one-line summary of the call at the top of its result (`BU25`, §10.3).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn with_terminal_lines<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+    tool: &str,
+    arguments: &Value,
+    output: ToolOutput,
+) -> ToolOutput {
+    let (browser, url) = dispatcher
+        .session()
+        .lock()
+        .map(|session| {
+            (
+                session.browser_label(),
+                session.active_url().ok().map(str::to_owned),
+            )
+        })
+        .unwrap_or_default();
+    crate::summary::with_summary_lines(output, browser, tool, arguments, url.as_deref())
 }
 
 fn serve_stdio() -> io::Result<()> {
@@ -237,7 +257,8 @@ fn serve_stdio() -> io::Result<()> {
                     .unwrap_or_else(|| {
                         ToolOutput::error(format!("{name} is not implemented yet."))
                     });
-                with_session_lines(&dispatcher, output)
+                let output = with_session_lines(&dispatcher, output);
+                with_terminal_lines(&dispatcher, name, arguments, output)
             },
         );
     }

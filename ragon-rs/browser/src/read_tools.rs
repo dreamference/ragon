@@ -42,6 +42,8 @@ const DRAIN_SLICE: Duration = Duration::from_millis(2);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_CONSOLE_ENTRIES: usize = 512;
 const MAX_PENDING_REQUESTS: usize = 256;
+/// The most screenshot files kept for one thread; a longer thread stops saving, not working.
+const MAX_SHOTS_PER_THREAD: u64 = 2_000;
 const MAX_SCREENSHOT_BYTES: usize = 24 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
@@ -971,6 +973,27 @@ impl BrowserSession {
         self.runtime
             .as_ref()
             .is_some_and(BrowserRuntime::is_attached)
+    }
+
+    /// Which browser the calls use, for the terminal line (`BU25`): `your browser` or
+    /// `clean browser`; `None` before the first choice.
+    pub fn browser_label(&self) -> Option<&'static str> {
+        let attached = match &self.runtime {
+            Some(runtime) => runtime.is_attached(),
+            None => {
+                let kind = self
+                    .chooser
+                    .as_ref()
+                    .and_then(|chooser| chooser.lock().ok())
+                    .and_then(|chooser| chooser.kind())?;
+                kind == crate::choice::Kind::Attached
+            }
+        };
+        Some(if attached {
+            "your browser"
+        } else {
+            "clean browser"
+        })
     }
 
     /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
@@ -3554,6 +3577,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
         let counter = counters.entry(bucket.to_owned()).or_insert(0);
         loop {
+            if *counter >= MAX_SHOTS_PER_THREAD {
+                return Err(io::Error::other(
+                    "too many screenshots saved for this thread",
+                ));
+            }
             *counter = counter
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("screenshot counter exhausted"))?;
@@ -8106,10 +8134,54 @@ mod tests {
         let output = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         let notice =
             "the agent uses its own clean browser: session on a node; you are not signed in there";
+        assert!(output.text.starts_with(notice), "{}", output.text);
         let (before_frame, framed) = output.text.split_once("download refused").unwrap();
         assert!(before_frame.contains(notice), "{}", output.text);
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    #[test]
+    fn hostile_thread_ids_never_name_a_directory_of_their_own() {
+        for hostile in [
+            "../../etc",
+            "a/b",
+            "a\\b",
+            "",
+            "a\0b",
+            "..",
+            ".",
+            "a b",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                sanitized_shot_bucket(Some(hostile)),
+                "session",
+                "{hostile:?}"
+            );
+        }
+        assert_eq!(sanitized_shot_bucket(None), "session");
+        assert_eq!(sanitized_shot_bucket(Some("thr_42-A")), "thr_42-A");
+    }
+
+    #[test]
+    fn a_thread_saves_a_bounded_number_of_screenshots() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dispatcher = BrowserDispatcher::new(home.clone(), home.join("requirements.toml"));
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let err = dispatcher
+            .write_screenshot_file("thr", VALID_PNG)
+            .unwrap_err();
+        assert!(err.to_string().contains("too many screenshots"));
+        assert!(dispatcher.write_screenshot_file("other", VALID_PNG).is_ok());
     }
 }
