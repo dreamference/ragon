@@ -1855,6 +1855,9 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // offered a choice that cannot work and resolved that model at every thread start ("Unknown
     // model gpt-5.6-luna", 1.7 tests). Only when absent, so a user can turn it back on.
     set_if_absent(features, "guardian_approval", false);
+    // A server without image input (Metal, Windows or Linux AMD HIP) refuses every request that
+    // carries an image: the image-viewing tool is not offered, so a run never pulls one in.
+    vision::apply_view_image(features, vision::current_image_input());
     // Plugins are allowed; the vendor's remote catalogue and plugin sharing are not (plugins.rs).
     plugins::close_vendor_features(features);
     // Codex's `non_prefixed_mcp_tool_names` names an MCP server's namespace after the server alone,
