@@ -50,6 +50,8 @@ pub fn device_name(instance: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
     OpenThread,
+    /// A thread opened for a Signal group (`group_turns`), never the owner's conversation.
+    OpenGroupThread { group: String },
     StartTurn { thread: String },
     /// The owner's follow-up steered into a turn: refused, it is asked next (§19.4).
     Steer { thread: String, text: String },
@@ -60,6 +62,8 @@ pub enum Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Translated {
     Event(AgentEvent),
+    /// The answer to a group's `thread/start`: the thread, or why there is none.
+    GroupThread { group: String, result: Result<String, String> },
     /// A response to send at once: a server request the bridge never serves.
     Respond(Value),
 }
@@ -96,6 +100,15 @@ impl Translator {
                         None => vec![Translated::Event(AgentEvent::ThreadFailed { error: "the server named no thread".to_string() })],
                     },
                     (Pending::OpenThread, Some(error)) => vec![Translated::Event(AgentEvent::ThreadFailed { error })],
+                    (Pending::OpenGroupThread { group }, error) => {
+                        let thread = message.pointer("/result/thread/id").and_then(Value::as_str).map(str::to_string);
+                        let result = match (error, thread) {
+                            (None, Some(thread)) => Ok(thread),
+                            (Some(error), _) => Err(error),
+                            (None, None) => Err("the server named no thread".to_string()),
+                        };
+                        vec![Translated::GroupThread { group, result }]
+                    }
                     (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
                     _ => Vec::new(),
