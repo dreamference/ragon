@@ -137,6 +137,20 @@ impl Recorder {
         let Ok(value) = serde_json::from_slice::<Value>(raw) else {
             return;
         };
+        // A pop-up of a tab the server owns (`BU13`): the browser attaches it by event, and the
+        // server admits it only when its opener is one of its own targets.
+        if value["method"] == "Target.attachedToTarget" {
+            let info = &value["params"]["targetInfo"];
+            let opener = ["openerId", "openerFrameId"].iter().find_map(|k| info[*k].as_str());
+            if let (Some(target), Some(session), Some(opener)) =
+                (info["targetId"].as_str(), value["params"]["sessionId"].as_str(), opener)
+            {
+                if state.created.contains(opener) {
+                    state.created.insert(target.to_owned());
+                    state.sessions.insert(session.to_owned());
+                }
+            }
+        }
         if let Some(id) = value["id"].as_u64() {
             if state.pending_create.remove(&id) {
                 if let Some(target) = value["result"]["targetId"].as_str() {
@@ -230,8 +244,9 @@ pub fn assert_only_allowlisted_methods(recorder: &Recorder) -> Result<(), String
 
 /// The server touched only targets it created: every `attachToTarget`, `activateTarget` and
 /// `closeTarget` names a target the browser returned for its own `createTarget`, every session id
-/// it used came from such an attach, no user-tab id appears anywhere in a request, and every
-/// `createTarget` asked for a window of its own.
+/// it used came from such an attach, no user-tab id appears anywhere in a request, and the
+/// first `createTarget` asked for a window of its own (later tabs join it; a pop-up is admitted
+/// only through its owned opener).
 pub fn assert_never_attached_to_user_tabs(
     recorder: &Recorder,
     user_tab_ids: &[String],
@@ -239,6 +254,7 @@ pub fn assert_never_attached_to_user_tabs(
     let created = recorder.created_targets();
     let sessions: HashSet<String> = recorder.0.lock().unwrap().sessions.clone();
     let mut bad = Vec::new();
+    let mut first_create_seen = false;
     for request in recorder.requests() {
         let serialized = request.params.to_string();
         if let Some(tab) = user_tab_ids.iter().find(|tab| serialized.contains(tab.as_str())) {
@@ -251,8 +267,16 @@ pub fn assert_never_attached_to_user_tabs(
                     bad.push(format!("#{} {} on {target:?}, not created by the server", request.seq, request.method));
                 }
             }
-            "Target.createTarget" if request.params["newWindow"] != Value::Bool(true) => {
-                bad.push(format!("#{} createTarget without newWindow:true", request.seq));
+            "Target.createTarget" => {
+                // The first tab opens a window of its own; later ones join it (`BU13`).
+                let new_window = request.params["newWindow"] == Value::Bool(true);
+                if !first_create_seen && !new_window {
+                    bad.push(format!("#{} createTarget without newWindow:true", request.seq));
+                }
+                if first_create_seen && new_window {
+                    bad.push(format!("#{} a later createTarget opened another window", request.seq));
+                }
+                first_create_seen = true;
             }
             "Target.getTargets" | "Target.setDiscoverTargets" | "Target.getTargetInfo" => {
                 bad.push(format!("#{} {} lists targets", request.seq, request.method));

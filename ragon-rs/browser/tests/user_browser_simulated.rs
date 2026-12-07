@@ -159,6 +159,28 @@ fn each_recorder_assertion_fails_on_a_log_that_breaks_its_rule() {
     request(&untrusted, 2, "Page.enable", json!({}), Some("s2"));
     assert!(assert_never_attached_to_user_tabs(&untrusted, &[]).unwrap_err().contains("s2"));
 
+    // `BU13`: the first tab opens a window of its own, later tabs join it, and a pop-up of an
+    // owned tab is admitted by its attach event (the server's own sessions, not the user's).
+    let tabs = Recorder::new();
+    request(&tabs, 1, "Target.createTarget", json!({"url": "about:blank", "newWindow": true}), None);
+    tabs.record_reply(br#"{"id":1,"result":{"targetId":"agent-1"}}"#);
+    request(&tabs, 2, "Target.createTarget", json!({"url": "about:blank"}), None);
+    tabs.record_reply(br#"{"id":2,"result":{"targetId":"agent-2"}}"#);
+    tabs.record_reply(br#"{"method":"Target.attachedToTarget","params":{"sessionId":"pop-s","targetInfo":{"targetId":"popup-1","openerId":"agent-1"},"waitingForDebugger":false}}"#);
+    request(&tabs, 3, "Page.enable", json!({}), Some("pop-s"));
+    request(&tabs, 4, "Target.closeTarget", json!({"targetId": "popup-1"}), None);
+    assert_eq!(assert_never_attached_to_user_tabs(&tabs, &user), Ok(()));
+    assert_eq!(assert_only_allowlisted_methods(&tabs), Ok(()));
+    let second_window = Recorder::new();
+    request(&second_window, 1, "Target.createTarget", json!({"newWindow": true}), None);
+    request(&second_window, 2, "Target.createTarget", json!({"newWindow": true}), None);
+    assert!(assert_never_attached_to_user_tabs(&second_window, &[]).unwrap_err().contains("another window"));
+    // A pop-up whose opener is a user tab is not admitted.
+    let foreign_popup = Recorder::new();
+    foreign_popup.record_reply(br#"{"method":"Target.attachedToTarget","params":{"sessionId":"pop-s","targetInfo":{"targetId":"popup-1","openerId":"user-1"}}}"#);
+    request(&foreign_popup, 1, "Page.enable", json!({}), Some("pop-s"));
+    assert!(assert_never_attached_to_user_tabs(&foreign_popup, &user).unwrap_err().contains("pop-s"));
+
     // Markers in outputs and in replies.
     let outputs = vec!["fine".to_owned(), "has USER_TAB_ALPHA_MARKER inside".to_owned()];
     assert!(assert_markers_absent_from_outputs(&outputs, &["USER_TAB_ALPHA_MARKER"]).unwrap_err().contains("#1"));

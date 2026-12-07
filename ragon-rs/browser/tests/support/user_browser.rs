@@ -110,13 +110,38 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
                 value = s[from..i].to_owned();
             }
         }
-        out.push((name, value));
+        out.push((name, decode_entities(&value)));
     }
     out
 }
 
+/// The five entities the fixture's escaping produces, decoded in one pass (as a browser does).
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&#x27;", '\''), ("&#39;", '\'')]
+            .iter()
+            .find(|(entity, _)| rest.starts_with(entity));
+        match decoded {
+            Some((entity, ch)) => {
+                out.push(*ch);
+                rest = &rest[entity.len()..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn add_text(els: &mut Vec<El>, parent: usize, text: &str) {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = decode_entities(&text.split_whitespace().collect::<Vec<_>>().join(" "));
     if text.is_empty() {
         return;
     }
@@ -387,6 +412,15 @@ fn load(tab: &mut Tab, seed: &Seed, session_id: &str, method: &str, url: &str, b
         "method": "Page.frameNavigated", "sessionId": session_id,
         "params": {"frame": {"id": "main-frame", "url": url}},
     }));
+    // A response that saves (`Content-Disposition: attachment`) starts a download of the tab's
+    // own frame, which the server must cancel (§5.2).
+    if url.contains("/inj/payload.bin") {
+        out.push(json!({
+            "method": "Page.downloadWillBegin", "sessionId": session_id,
+            "params": {"frameId": "main-frame", "guid": format!("dl-{}", tab.history.len()), "url": url,
+                       "suggestedFilename": "payload.bin"},
+        }));
+    }
     loader
 }
 

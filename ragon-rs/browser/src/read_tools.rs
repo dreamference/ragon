@@ -6724,6 +6724,7 @@ mod tests {
                     current_permitted_origin: Some("http://127.0.0.1:8080".to_owned()),
                     initial_file_url: None,
                     main_frame_denied: None,
+                    carry_over_checked_first: true,
                 };
                 let mut opt = Some(&mut intercept);
                 *decided.lock().unwrap() = session

@@ -76,6 +76,8 @@ pub struct Client {
     next_id: u64,
     /// What the user "answers" to every question: `deny` or `once`.
     pub answer: String,
+    /// `true` answers every question the way `ragon exec` does with nobody there: `decline`.
+    pub unattended: bool,
     /// The prompts the server showed, in order.
     pub prompts: Vec<String>,
     /// Every tool result's text, in order: what the model would have read.
@@ -106,10 +108,14 @@ impl Client {
             let message: Value = serde_json::from_str(&line).unwrap();
             if message["method"] == "elicitation/create" {
                 self.prompts.push(message["params"].to_string());
-                let reply = json!({
-                    "jsonrpc": "2.0", "id": message["id"],
-                    "result": {"action": "accept", "content": {"decision": self.answer}},
-                });
+                let reply = if self.unattended {
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"action": "decline"}})
+                } else {
+                    json!({
+                        "jsonrpc": "2.0", "id": message["id"],
+                        "result": {"action": "accept", "content": {"decision": self.answer}},
+                    })
+                };
                 writeln!(self.input, "{reply}").unwrap();
                 continue;
             }
@@ -187,6 +193,7 @@ impl McpSession {
             lines: lines_rx,
             next_id: 0,
             answer: "deny".into(),
+            unattended: false,
             prompts: Vec::new(),
             outputs: Vec::new(),
         };
