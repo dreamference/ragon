@@ -107,12 +107,6 @@ function validateId(id: string): void {
   if (err) throw new ApiError(400, err);
 }
 
-/** Throws a 400 for the first RRULE problem; `validateRrule` below holds the rules. */
-export function validateRruleSyntax(raw: string): void {
-  const err = validateRrule(raw);
-  if (err) throw new ApiError(400, err);
-}
-
 class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
