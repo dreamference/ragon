@@ -385,3 +385,361 @@ fn host_machine_reads_the_feature_requirement_from_requirements_toml() {
     std::fs::write(home.join("requirements.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
     assert!(machine().automations_disabled(), "the user's CODEX_HOME file");
 }
+
+#[cfg(unix)]
+#[test]
+fn host_machine_heartbeat_admission_checks_mid_turn_owner_remote_session_and_thread_slot() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore,
+        RunRecord, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+    use serde_json::{Value, json};
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(codex_home.join("web")).unwrap();
+    std::fs::write(
+        codex_home.join("web/served-account.json"),
+        r#"{"user_id": "acct-owner"}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+
+    // Seed an archived rollout and a foreign sync-hub rollout.
+    std::fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+    std::fs::write(
+        codex_home.join("archived_sessions/rollout-2026-12-06T10-00-00-thr-archived.jsonl"),
+        "{}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(codex_home.join("sync/hub/rollouts")).unwrap();
+    std::fs::write(
+        codex_home.join("sync/hub/rollouts/r1.json"),
+        r#"{"thread": "thr-foreign-sync", "device": "laptop-b", "length": 10}"#,
+    )
+    .unwrap();
+
+    // Stand-in WebSocket app-server on a Unix socket.
+    let sock_path = dir.path().join("app-server.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(Mutex::new(false));
+    let stop_bg = stop.clone();
+    let codex_home_bg = codex_home.clone();
+    let ws_thread = std::thread::spawn(move || {
+        while !*stop_bg.lock().unwrap() {
+            let Ok((stream, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let _ = writer.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            );
+            let _ = writer.flush();
+
+            loop {
+                let mut h = [0u8; 2];
+                if reader.read_exact(&mut h).is_err() {
+                    break;
+                }
+                let opcode = h[0] & 0x0f;
+                let masked = (h[1] & 0x80) != 0;
+                let mut len = (h[1] & 0x7f) as usize;
+                if len == 126 {
+                    let mut ext = [0u8; 2];
+                    if reader.read_exact(&mut ext).is_err() {
+                        break;
+                    }
+                    len = u16::from_be_bytes(ext) as usize;
+                }
+                let mut mask = [0u8; 4];
+                if masked && reader.read_exact(&mut mask).is_err() {
+                    break;
+                }
+                let mut payload = vec![0u8; len];
+                if reader.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if masked {
+                    for (i, b) in payload.iter_mut().enumerate() {
+                        *b ^= mask[i & 3];
+                    }
+                }
+                if opcode == 0x8 {
+                    break;
+                }
+                let Ok(msg) = serde_json::from_slice::<Value>(&payload) else { continue };
+                let Some(id) = msg.get("id").cloned() else { continue };
+                let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                let resp = match method {
+                    "initialize" => json!({"id": id, "result": {"userAgent": "ws-stub"}}),
+                    "thread/read" => {
+                        let tid = msg.pointer("/params/threadId").and_then(Value::as_str).unwrap_or("");
+                        match tid {
+                            "thr-active" => json!({
+                                "id": id,
+                                "result": {"thread": {"id": tid, "status": {"type": "active", "activeFlags": []}}}
+                            }),
+                            "thr-remote" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "environments": [{"environmentId": "remote-box", "cwd": "/repo", "runtimeWorkspaceRoots": []}]
+                                }}
+                            }),
+                            "thr-other-user" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "owner": "acct-intruder"
+                                }}
+                            }),
+                            "thr-outside-path" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "path": "/tmp/other-user/.ragon/sessions/rollout-thr.jsonl"
+                                }}
+                            }),
+                            "thr-ok" => json!({
+                                "id": id,
+                                "result": {"thread": {
+                                    "id": tid,
+                                    "status": {"type": "idle"},
+                                    "owner": "acct-owner",
+                                    "environments": [{"environmentId": "local", "cwd": "/repo", "runtimeWorkspaceRoots": []}],
+                                    "path": codex_home_bg.join("sessions/2026/12/06/rollout-thr-ok.jsonl")
+                                }}
+                            }),
+                            _ => json!({"id": id, "error": {"code": -32000, "message": "thread not found"}}),
+                        }
+                    }
+                    _ => json!({"id": id, "result": {}}),
+                };
+                let bytes = resp.to_string().into_bytes();
+                let mut frame = vec![0x81u8];
+                if bytes.len() < 126 {
+                    frame.push(bytes.len() as u8);
+                } else {
+                    frame.push(126);
+                    frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                }
+                frame.extend_from_slice(&bytes);
+                let _ = writer.write_all(&frame);
+                let _ = writer.flush();
+            }
+        }
+    });
+
+    let runner_stub = dir.path().join("hb-runner");
+    std::fs::write(&runner_stub, "#!/bin/sh\nsleep 0.25\n").unwrap();
+    std::fs::set_permissions(&runner_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut machine = host::HostMachine::new(&home, &codex_home)
+        .with_app_server_socket(Some(sock_path))
+        .with_runner(vec![runner_stub.into_os_string()]);
+
+    let hb_for = |id: &str, tid: &str| {
+        AutomationFile::new(
+            AutomationCreate {
+                id: Some(id.to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: id.to_string(),
+                prompt: "Check thread.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(tid.to_string()),
+                destination: Some("thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap()
+    };
+
+    assert!(machine.thread_mid_turn("thr-active"));
+    assert!(!machine.thread_mid_turn("thr-ok"));
+    assert_eq!(
+        machine.launch_blocker(&hb_for("hb1", "thr-archived"), &Sidecar::default()).as_deref(),
+        Some("target thread is archived")
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb2", "thr-foreign-sync"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("owned by another device"))
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb3", "thr-remote"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("remote-session"))
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb4", "thr-other-user"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("owner mismatch"))
+    );
+    assert!(
+        machine
+            .launch_blocker(&hb_for("hb5", "thr-outside-path"), &Sidecar::default())
+            .as_deref()
+            .is_some_and(|m| m.contains("outside this user's home"))
+    );
+    assert!(
+        machine
+            .launch_blocker(
+                &hb_for("hb6", "thr-ok"),
+                &Sidecar { node: Some("node-b".to_string()), ..Sidecar::default() }
+            )
+            .as_deref()
+            .is_some_and(|m| m.contains("owned by node-b"))
+    );
+    assert!(machine.launch_blocker(&hb_for("hb-ok", "thr-ok"), &Sidecar::default()).is_none());
+
+    // Starting a heartbeat tracks `thread_running("thr-ok")` until the child exits.
+    let store = AutomationStore::new(&codex_home);
+    let ok_file = hb_for("hb-ok", "thr-ok");
+    store.create(&ok_file, None).unwrap();
+    let rec = RunRecord::starting("run-hb-1", "hb-ok", 100, 100, Some("node-a".to_string()));
+    store.save_run(&rec).unwrap();
+    machine.start(&ok_file, &Sidecar::default(), &rec).unwrap();
+    assert!(machine.thread_running("thr-ok"));
+    assert!(!machine.thread_running("thr-other"));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while machine.thread_running("thr-ok") && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        machine.refresh();
+    }
+    assert!(!machine.thread_running("thr-ok"));
+
+    *stop.lock().unwrap() = true;
+    let _ = ws_thread.join();
+}
+
+#[test]
+fn host_machine_heartbeat_skips_with_no_live_app_server_when_the_socket_is_absent_or_stale() {
+    use std::os::unix::net::UnixListener;
+
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-nosock".to_string()),
+            kind: AutomationKind::Heartbeat,
+            name: "hb".to_string(),
+            prompt: "Check thread.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-ok".to_string()),
+            destination: Some("thread".to_string()),
+            extra: Default::default(),
+        },
+        1_796_000_000_000,
+    )
+    .unwrap();
+
+    // Absent socket.
+    let absent = dir.path().join("absent.sock");
+    let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(absent));
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("no live app-server")
+    );
+    assert!(!machine.thread_mid_turn("thr-ok"));
+
+    // Stale socket: the file exists, nobody listens.
+    let stale = dir.path().join("stale.sock");
+    drop(UnixListener::bind(&stale).unwrap());
+    assert!(stale.exists());
+    let machine = host::HostMachine::new(&home, &codex_home).with_app_server_socket(Some(stale));
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("no live app-server")
+    );
+}
+
+#[test]
+fn heartbeat_blocker_pauses_a_heartbeat_whose_thread_was_archived_outside_the_web_server() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+    std::fs::write(
+        codex_home.join("archived_sessions/rollout-2026-12-06T10-00-00-thr-gone.jsonl"),
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thr-gone\"}}\n",
+    )
+    .unwrap();
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-gone".to_string()),
+            kind: AutomationKind::Heartbeat,
+            name: "hb-gone".to_string(),
+            prompt: "Check thread.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-gone".to_string()),
+            destination: Some("thread".to_string()),
+            extra: Default::default(),
+        },
+        1_796_000_000_000,
+    )
+    .unwrap();
+    let store = AutomationStore::new(&codex_home);
+    store.create(&file, None).unwrap();
+
+    let machine = host::HostMachine::new(&home, &codex_home);
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("target thread is archived")
+    );
+    let saved = store.load("hb-gone").unwrap().file.unwrap();
+    assert_eq!(saved.status, AutomationStatus::Paused);
+}

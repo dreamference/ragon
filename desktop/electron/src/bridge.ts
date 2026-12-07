@@ -41,6 +41,32 @@ export function classify(line: string): [Incoming, unknown] {
   return [{ kind: "notProtocol" }, value];
 }
 
+/**
+ * The threads whose turn in progress opened with a `<heartbeat>` envelope, from the server's own
+ * notifications. An unattended heartbeat turn's `codex_app.automation_update` is answered only by
+ * the run that owns it, under its self-only rule: no window may see, apply or card it
+ * (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
+ */
+export class HeartbeatTurns {
+  private readonly threads = new Set<string>();
+
+  /** Notes a notification. */
+  observe(method: string, params: unknown): void {
+    if (!isObject(params) || typeof params.threadId !== "string") return;
+    if ((method === "item/started" || method === "item/completed") && isObject(params.item) && params.item.type === "userMessage"
+      && JSON.stringify(params.item).includes("<heartbeat>")) this.threads.add(params.threadId);
+    else if (method === "turn/completed") this.threads.delete(params.threadId);
+  }
+
+  /** Whether a server request is an `automation_update` call on a thread with a heartbeat turn in flight. */
+  withholds(message: unknown): boolean {
+    if (!isObject(message) || message.method !== "item/tool/call" || !isObject(message.params)) return false;
+    const { threadId, namespace, tool } = message.params;
+    return tool === "automation_update" && (namespace === undefined || namespace === null || namespace === "codex_app")
+      && typeof threadId === "string" && this.threads.has(threadId);
+  }
+}
+
 /** The threads with a turn running, from the server's own notifications, and the marker that tells Night Shift about them (§8.3). */
 export class BusyTracker {
   private readonly threads = new Set<string>();

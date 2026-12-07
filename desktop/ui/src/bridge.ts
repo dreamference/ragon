@@ -670,6 +670,7 @@ export const docs = {
   remove: (name: string) => docsCall<unknown>({ type: "docs/remove", name }, "POST", "/api/docs/remove", { name }),
   reindex: (name: string) => docsCall<unknown>({ type: "docs/reindex", name }, "POST", "/api/docs/reindex", { name }),
 };
+
 /** Settings › Pets: a picture for the pet; null when the dialog was cancelled. */
 export const chooseImage = () => send<string | null>({ type: "dialog/open-image" });
 
@@ -1072,6 +1073,8 @@ async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", p
  */
 export const automations = {
   available: () => host() !== "ide",
+  /** The raw route, for the `automation_update` tool (`automationtool.ts`): same path the typed methods below use. */
+  request: <T = unknown>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) => automationsCall<T>(method, path, body),
   list: () => automationsCall<AutomationListResponse>("GET", "/api/automations"),
   create: (body: Record<string, unknown>, options?: { machine?: string | null; owner?: string | null }) =>
     automationsCall<{ automation: AutomationView }>("POST", mutationPathForOwner(options?.machine, options?.owner, ""), body),

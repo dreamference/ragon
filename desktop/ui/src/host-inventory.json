@@ -423,7 +423,7 @@
   {
    "file": "App.tsx",
    "in": "App",
-   "text": "const windowToolFields = (): Record<string, unknown> => (prefsRef.current.agentReadsWindow ? { windo",
+   "text": "const tools = threadWindowTools(bridge.host() === \"electron\", prefsRef.current.agentReadsWindow, HOS",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },

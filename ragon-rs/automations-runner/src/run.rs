@@ -1,25 +1,28 @@
-//! One run of a standalone automation (§4.4).
+//! One run of a standalone (`cron`) or same-machine chat (`heartbeat`) automation (§4.4).
 //!
 //! The order: admission has already happened (§4.5, the scheduler's), so this starts at the run
 //! record. Checks that need no app-server (project, prompt) come first, then the app-server is
 //! started; requirements and the resolved default are read before a working copy is made, so a
 //! run skipped for its permissions leaves nothing behind.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ragon_automations::{
-    ADDITIONAL_CONTEXT_KEY, AutomationInfo, AutomationKind, AutomationStore, LoadedAutomation,
+    ADDITIONAL_CONTEXT_KEY, AutomationFile, AutomationInfo, AutomationKind, AutomationPatch,
+    AutomationStatus, AutomationStore, LoadedAutomation, MAX_ID_LEN, MAX_PROJECTS_PER_AUTOMATION,
     MAX_STANDALONE_PROMPT_CHARS, RunMode, RunRecord, RunState, THREAD_SOURCE_AUTOMATION,
-    TURN_TRIGGER_CRON, format_automation_info, has_findings, validate_automation_id,
+    TURN_TRIGGER_CRON, TURN_TRIGGER_HEARTBEAT, format_automation_info, format_heartbeat_envelope,
+    has_findings, parse_rrule, validate_automation_id, validate_heartbeat_prompt,
 };
 use serde_json::{Value, json};
 
 use crate::appserver::{Client, Incoming, RpcError, Transport};
 use crate::limits::Limits;
 use crate::permissions::{
-    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, approval_policy_param,
+    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
     describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
 };
 use crate::worktree;
@@ -237,8 +240,8 @@ where
     if input.automation.sidecar.is_night() {
         return ctx.fail("a night-kind automation runs through Night Shift, not this runner");
     }
-    if file.kind != AutomationKind::Cron {
-        return ctx.fail("heartbeat runs are not started by the standalone runner");
+    if file.kind == AutomationKind::Heartbeat {
+        return execute_heartbeat(ctx, started_at, connect);
     }
     if file.prompt.chars().count() > MAX_STANDALONE_PROMPT_CHARS {
         return ctx.fail(format!(
@@ -406,15 +409,16 @@ where
 
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let deadline = started_at + limit;
-    let end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some());
+    let end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some(), false);
 
     // Steps 7 and 8: the record, the diff stat, the findings.
     // A run changed something when the working copy or `HEAD` differs from the start.
     // A snapshot git could not take counts as a change: unknown is worth a look.
-    let changed = before.as_ref().is_some_and(|b| match (b, worktree::snapshot(&thread_cwd)) {
-        (Some(b), Some(a)) => *b != a,
-        _ => true,
-    });
+    let changed = end.file_changed
+        || before.as_ref().is_some_and(|b| match (b, worktree::snapshot(&thread_cwd)) {
+            (Some(b), Some(a)) => *b != a,
+            _ => true,
+        });
     if changed {
         ctx.rec.diff_stat = Some(worktree::diff_stat(&thread_cwd));
     }
@@ -426,6 +430,612 @@ where
     };
     ctx.rec.archived = !ctx.rec.findings;
     ctx.end(end.state, end.error)
+}
+
+#[derive(PartialEq, Eq)]
+enum NonGitSnapshot {
+    Complete(BTreeMap<PathBuf, (u64, u128)>),
+    Overflow,
+}
+
+enum BeforeSnapshot {
+    Git(Option<String>),
+    NonGit(NonGitSnapshot),
+    None,
+}
+
+fn non_git_snapshot(root: &Path) -> NonGitSnapshot {
+    const MAX_ENTRIES: usize = 2_000;
+    const MAX_DEPTH: usize = 4;
+
+    fn walk(
+        base: &Path,
+        dir: &Path,
+        depth: usize,
+        out: &mut BTreeMap<PathBuf, (u64, u128)>,
+    ) -> bool {
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= MAX_ENTRIES {
+                return false;
+            }
+            let path = entry.path();
+            if path.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                return false;
+            };
+            let rel = path.strip_prefix(base).unwrap_or(&path).to_path_buf();
+            if meta.is_dir() {
+                if !walk(base, &path, depth + 1, out) {
+                    return false;
+                }
+            } else {
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                out.insert(rel, (meta.len(), mtime_ns));
+            }
+        }
+        true
+    }
+
+    let mut map = BTreeMap::new();
+    if walk(root, root, 0, &mut map) {
+        NonGitSnapshot::Complete(map)
+    } else {
+        NonGitSnapshot::Overflow
+    }
+}
+
+fn execute_heartbeat<T, F>(mut ctx: Ctx<'_>, started_at: Instant, connect: F) -> RunRecord
+where
+    T: Transport,
+    F: FnOnce(&Path, bool) -> Result<Client<T>, String>,
+{
+    let input = ctx.input;
+    let Some(file) = input.automation.file.as_ref().filter(|_| input.automation.is_valid()) else {
+        return ctx.skip("invalid automation file");
+    };
+    if let (Some(owner_node), Some(local_machine)) = (
+        input.automation.sidecar.node.as_deref().filter(|s| !s.is_empty()),
+        input.machine.as_deref().filter(|s| !s.is_empty()),
+    ) && owner_node != local_machine
+    {
+        return ctx.skip(&format!("automation owner mismatch: owned by {owner_node}"));
+    }
+    let Some(tid) = file.target_thread_id.as_deref() else {
+        return ctx.skip("invalid automation file");
+    };
+    if tid.is_empty()
+        || tid != tid.trim()
+        || tid.len() > MAX_ID_LEN
+        || tid.contains(['/', '\\'])
+        || matches!(tid, "." | "..")
+        || tid.contains("://")
+        || tid.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return ctx.skip("invalid automation file");
+    }
+    if file.destination.as_deref().is_some_and(|d| d != "thread") {
+        return ctx.skip("invalid automation file");
+    }
+    let now_iso = iso(ctx.host.now_ms());
+    let envelope = match format_heartbeat_envelope(&input.automation.id, &now_iso, &file.prompt) {
+        Ok(env) => env,
+        Err(e) => return ctx.fail(e.to_string()),
+    };
+
+    if file.cwds.iter().any(|cwd| !Path::new(cwd).is_dir()) {
+        return ctx.skip("project not found");
+    }
+
+    let codex_home = input.store.codex_home();
+    if has_rollout_for_thread(&codex_home.join("archived_sessions"), tid, 0)
+        && !has_rollout_for_thread(&codex_home.join("sessions"), tid, 0)
+    {
+        // Q9: archiving the chat pauses the heartbeat and keeps it.
+        let pause = AutomationPatch {
+            status: Some(AutomationStatus::Paused),
+            ..AutomationPatch::default()
+        };
+        let _ = input.store.update(&input.automation.id, &pause, None, ctx.host.now_ms());
+        return ctx.skip("target thread is archived");
+    }
+    if let Some(foreign_dev) =
+        foreign_sync_thread_owner(codex_home, tid, input.machine.as_deref())
+        && !has_rollout_for_thread(&codex_home.join("sessions"), tid, 0)
+    {
+        return ctx.skip(&format!(
+            "thread owner mismatch: target thread is owned by another device ({foreign_dev})"
+        ));
+    }
+
+    let initial_cwd = if let Some(first) = file.cwds.first() {
+        PathBuf::from(first)
+    } else if input.project.is_dir() {
+        input.project.clone()
+    } else {
+        let _ = std::fs::create_dir_all(codex_home);
+        codex_home.to_path_buf()
+    };
+    let initial_airgapped = ctx.host.airgapped_on(&initial_cwd);
+    let mut client = match connect(&initial_cwd, initial_airgapped) {
+        Ok(c) => c,
+        Err(e) if e == SKIP_NO_LIVE_APP_SERVER => return ctx.skip(SKIP_NO_LIVE_APP_SERVER),
+        Err(e) => return ctx.fail(format!("could not start the app-server: {e}")),
+    };
+    let init = json!({
+        "clientInfo": {"name": "ragon-automations", "title": null, "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true}
+    });
+    if let Err(e) = client
+        .request("initialize", init, SETUP_WAIT)
+        .and_then(|_| client.notify("initialized", None))
+    {
+        return ctx.fail(e.to_string());
+    }
+
+    let requirements = match client.request("configRequirements/read", Value::Null, SETUP_WAIT) {
+        Ok(v) => Requirements::from_response(&v),
+        Err(e) => return ctx.fail(format!("could not read requirements: {e}")),
+    };
+    if requirements.automations_disabled() {
+        return ctx.skip(SKIP_FEATURE_OFF);
+    }
+
+    let store_owner = store_owner_account(codex_home).or_else(|| {
+        file.extra
+            .get("owner")
+            .or_else(|| file.extra.get("account_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    });
+    if let Some(ref expected_acct) = store_owner
+        && let Ok(acct_resp) = client.request("account/read", json!({}), SETUP_WAIT)
+        && let Some(active_acct) = acct_resp
+            .pointer("/account/accountId")
+            .or_else(|| acct_resp.pointer("/account/id"))
+            .or_else(|| acct_resp.get("accountId"))
+            .or_else(|| acct_resp.get("userId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        && active_acct != expected_acct
+    {
+        return ctx.skip("thread owner mismatch: app-server account does not match automation owner");
+    }
+
+    let described = match client.request("thread/read", json!({"threadId": tid}), SETUP_WAIT) {
+        Ok(v) => v.get("thread").cloned().unwrap_or(Value::Null),
+        Err(RpcError::Server(msg)) => {
+            return ctx.skip(&format!("target thread not found: {msg}"));
+        }
+        Err(e) => return ctx.fail(format!("thread/read: {e}")),
+    };
+    if described.is_object() {
+        if described
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|got| got != tid)
+        {
+            return ctx.skip("target thread mismatch");
+        }
+        if let Some(reason) = check_thread_owner_and_locality(
+            &described,
+            codex_home,
+            input.machine.as_deref(),
+            store_owner.as_deref(),
+        ) {
+            return ctx.skip(&reason);
+        }
+        if described.pointer("/status/type").and_then(Value::as_str) == Some("active") {
+            return ctx.skip("the target thread is mid-turn");
+        }
+    }
+
+    if !input.store.automation_toml_path(&input.automation.id).is_file() {
+        return ctx.skip("automation was removed");
+    }
+
+    let mut resume_params = json!({
+        "threadId": tid,
+        "excludeTurns": true,
+    });
+    if initial_airgapped
+        && described.pointer("/status/type").and_then(Value::as_str) == Some("notLoaded")
+    {
+        resume_params["config"] = json!({"features.plugins": false});
+    }
+    let resumed = match client.request("thread/resume", resume_params, SETUP_WAIT) {
+        Ok(v) => v,
+        Err(RpcError::Server(msg)) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("not found")
+                || lower.contains("no such thread")
+                || lower.contains("unknown thread")
+            {
+                return ctx.skip(&format!("target thread not found: {msg}"));
+            }
+            return ctx.fail(format!("thread/resume: {msg}"));
+        }
+        Err(e) => return ctx.fail(format!("thread/resume: {e}")),
+    };
+    if let Some(resumed_thread) = resumed.get("thread")
+        && resumed_thread.is_object()
+    {
+        if resumed_thread
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|got| got != tid)
+        {
+            return ctx.skip("target thread mismatch");
+        }
+        if let Some(reason) = check_thread_owner_and_locality(
+            resumed_thread,
+            codex_home,
+            input.machine.as_deref(),
+            store_owner.as_deref(),
+        ) {
+            return ctx.skip(&reason);
+        }
+        if resumed_thread.pointer("/status/type").and_then(Value::as_str) == Some("active") {
+            return ctx.skip("the target thread is mid-turn");
+        }
+    }
+
+    let named_cwd = resumed
+        .get("cwd")
+        .and_then(Value::as_str)
+        .or_else(|| resumed.pointer("/thread/cwd").and_then(Value::as_str))
+        .or_else(|| described.get("cwd").and_then(Value::as_str))
+        .filter(|s| !s.is_empty());
+    let thread_cwd = match named_cwd {
+        Some(path) => {
+            let p = PathBuf::from(path);
+            if !p.is_dir() {
+                return ctx.skip("project not found");
+            }
+            p
+        }
+        None => initial_cwd,
+    };
+
+    let airgapped = initial_airgapped || ctx.host.airgapped_on(&thread_cwd);
+    let config = match client.request(
+        "config/read",
+        json!({"cwd": thread_cwd.to_string_lossy()}),
+        SETUP_WAIT,
+    ) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
+    };
+    let default_mode = config
+        .pointer("/config/sandbox_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if airgapped && mode_is_full_access(default_mode) {
+        return ctx.skip(SKIP_FULL_ACCESS_AIRGAPPED);
+    }
+
+    let sandbox = resumed.get("sandbox").cloned().unwrap_or(Value::Null);
+    if !sandbox.is_null() {
+        ctx.rec.sandbox = Some(describe_sandbox(&sandbox));
+    } else if !default_mode.is_empty() {
+        ctx.rec.sandbox = Some(default_mode.to_owned());
+    }
+    if let Some(policy) = resumed.get("approvalPolicy") {
+        ctx.rec.approval_policy = Some(describe_approval(policy));
+    } else {
+        ctx.rec.approval_policy =
+            Some(approval_policy_param(&requirements).unwrap_or("on-request").to_owned());
+    }
+    ctx.rec.thread_id = Some(tid.to_owned());
+
+    if airgapped && !policy_is_contained(&sandbox) {
+        return ctx.skip(SKIP_FULL_ACCESS_AIRGAPPED);
+    }
+    if !input.store.automation_toml_path(&input.automation.id).is_file() {
+        return ctx.skip("automation was removed");
+    }
+
+    let git = worktree::is_git_repo(&thread_cwd);
+    let before = if git {
+        BeforeSnapshot::Git(worktree::snapshot(&thread_cwd))
+    } else if thread_cwd != codex_home {
+        BeforeSnapshot::NonGit(non_git_snapshot(&thread_cwd))
+    } else {
+        BeforeSnapshot::None
+    };
+
+    let memory_path = match input.store.ensure_memory_file(&input.automation.id) {
+        Ok(p) => p,
+        Err(e) => return ctx.fail(format!("memory.md: {e}")),
+    };
+    let memory_bytes = std::fs::metadata(&memory_path).map(|m| m.len()).unwrap_or(0);
+    let scheduled_iso = iso(input.scheduled_at_ms);
+    let info = format_automation_info(&AutomationInfo {
+        automation_id: &input.automation.id,
+        name: &file.name,
+        run_id: &input.run_id,
+        scheduled_time_iso: &scheduled_iso,
+        memory_path: &memory_path,
+        memory_bytes,
+    });
+
+    let mut turn = json!({
+        "threadId": tid,
+        "input": [{"type": "text", "text": envelope, "text_elements": []}],
+        "turnTrigger": TURN_TRIGGER_HEARTBEAT,
+        "additionalContext": {ADDITIONAL_CONTEXT_KEY: {"value": info, "kind": "application"}},
+    });
+    if let Some(model) = &file.model {
+        turn["model"] = json!(model);
+    }
+    if let Some(effort) = &file.reasoning_effort {
+        turn["effort"] = json!(effort);
+    }
+    let turn_id = match client.request("turn/start", turn, SETUP_WAIT) {
+        Ok(v) => v.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned),
+        Err(e) => return ctx.fail(format!("turn/start: {e}")),
+    };
+    ctx.rec.state = RunState::Running;
+    ctx.save();
+
+    let effective_never = resumed
+        .get("approvalPolicy")
+        .and_then(Value::as_str)
+        .map_or_else(|| requirements.allows_never(), |p| p == "never");
+    let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
+    let deadline = started_at + limit;
+    let end = wait_for_turn(
+        &mut ctx,
+        &mut client,
+        tid,
+        turn_id.as_deref(),
+        deadline,
+        effective_never,
+        true,
+    );
+
+    let snapshot_changed = match &before {
+        BeforeSnapshot::Git(b) => match (b, worktree::snapshot(&thread_cwd)) {
+            (Some(b), Some(a)) => *b != a,
+            _ => true,
+        },
+        BeforeSnapshot::NonGit(NonGitSnapshot::Complete(before_map)) => {
+            match non_git_snapshot(&thread_cwd) {
+                NonGitSnapshot::Complete(after_map) => *before_map != after_map,
+                NonGitSnapshot::Overflow => true,
+            }
+        }
+        BeforeSnapshot::NonGit(NonGitSnapshot::Overflow) => true,
+        BeforeSnapshot::None => false,
+    };
+    let changed = end.file_changed || snapshot_changed;
+    if changed && git {
+        ctx.rec.diff_stat = Some(worktree::diff_stat(&thread_cwd));
+    }
+    let final_text = end.final_message.trim().to_owned();
+    ctx.rec.final_message = (!final_text.is_empty()).then(|| final_text.clone());
+    ctx.rec.findings = match end.state {
+        RunState::Done => has_findings(changed, &final_text),
+        _ => true,
+    };
+    ctx.rec.archived = !ctx.rec.findings;
+    ctx.end(end.state, end.error)
+}
+
+fn has_rollout_for_thread(dir: &Path, thread_id: &str, depth: usize) -> bool {
+    if depth > 4 || !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let suffix_jsonl = format!("-{thread_id}.jsonl");
+    let suffix_zst = format!("-{thread_id}.jsonl.zst");
+    let prefix_revert = format!("-{thread_id}_");
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else { continue };
+        let path = entry.path();
+        if ft.is_dir() {
+            if has_rollout_for_thread(&path, thread_id, depth + 1) {
+                return true;
+            }
+        } else if ft.is_file()
+            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with("rollout-")
+            && (name.ends_with(&suffix_jsonl)
+                || name.ends_with(&suffix_zst)
+                || name.contains(&prefix_revert))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn local_sync_device_id(codex_home: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(codex_home.join("sync/device.toml")).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = trimmed.split_once('=') else { continue };
+        if matches!(k.trim(), "device" | "id" | "device_id") {
+            let unquoted = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn foreign_sync_thread_owner(
+    codex_home: &Path,
+    thread_id: &str,
+    local_machine: Option<&str>,
+) -> Option<String> {
+    let entries = std::fs::read_dir(codex_home.join("sync/hub/rollouts")).ok()?;
+    let local_sync = local_sync_device_id(codex_home);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else { continue };
+        if val.get("thread").and_then(Value::as_str) != Some(thread_id) {
+            continue;
+        }
+        let owner = val
+            .get("device")
+            .or_else(|| val.get("owner"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if local_machine != Some(owner) && local_sync.as_deref() != Some(owner) {
+            return Some(owner.to_owned());
+        }
+    }
+    None
+}
+
+fn store_owner_account(codex_home: &Path) -> Option<String> {
+    let read_json = |p: PathBuf| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    };
+    if let Some(v) = read_json(codex_home.join("web/served-account.json"))
+        && let Some(uid) = v.get("user_id").and_then(Value::as_str).filter(|s| !s.is_empty())
+    {
+        return Some(uid.to_owned());
+    }
+    let auth = read_json(codex_home.join("auth.json"))?;
+    let active = auth.get("active").and_then(Value::as_str)?;
+    auth.pointer(&format!("/entries/{active}/tokens/account_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn check_thread_owner_and_locality(
+    thread: &Value,
+    codex_home: &Path,
+    local_machine: Option<&str>,
+    expected_owner: Option<&str>,
+) -> Option<String> {
+    if let Some(envs) = thread.get("environments").and_then(Value::as_array)
+        && envs.iter().any(|env| {
+            env.get("environmentId")
+                .or_else(|| env.get("environment_id"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != "local")
+        })
+    {
+        return Some(
+            "remote-session threads are not supported on same-machine heartbeats".to_owned(),
+        );
+    }
+    if thread.get("remote") == Some(&Value::Bool(true))
+        || thread.pointer("/extra/remoteSession") == Some(&Value::Bool(true))
+        || thread.pointer("/extra/remote") == Some(&Value::Bool(true))
+        || thread.get("source").and_then(Value::as_str) == Some("remote")
+        || thread.pointer("/source/custom").and_then(Value::as_str) == Some("remote-session")
+        || thread
+            .get("cwd")
+            .and_then(Value::as_str)
+            .is_some_and(|cwd| cwd.contains("://"))
+    {
+        return Some(
+            "remote-session threads are not supported on same-machine heartbeats".to_owned(),
+        );
+    }
+    if thread.get("ephemeral") == Some(&Value::Bool(true))
+        || thread
+            .get("parentThreadId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    {
+        return Some("target thread cannot be ephemeral or a subagent thread".to_owned());
+    }
+    if let Some(tm) = thread
+        .get("ownerNode")
+        .or_else(|| thread.get("node"))
+        .or_else(|| thread.get("machine"))
+        .or_else(|| thread.pointer("/extra/ownerNode"))
+        .or_else(|| thread.pointer("/extra/node"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        && local_machine.is_some_and(|local| local != tm)
+    {
+        return Some(format!("thread owner mismatch: target thread is hosted on {tm}"));
+    }
+    if let Some(to) = thread
+        .get("owner")
+        .or_else(|| thread.get("accountId"))
+        .or_else(|| thread.get("userId"))
+        .or_else(|| thread.pointer("/extra/owner"))
+        .or_else(|| thread.pointer("/extra/accountId"))
+        .or_else(|| thread.pointer("/extra/userId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        match expected_owner {
+            Some(exp) if exp != to => {
+                return Some(format!(
+                    "thread owner mismatch: thread belongs to {to}, expected {exp}"
+                ));
+            }
+            None if local_machine != Some(to) => {
+                return Some(format!("thread owner mismatch: thread belongs to {to}"));
+            }
+            _ => {}
+        }
+    }
+    if let Some(rollout_str) = thread.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let rollout_path = Path::new(rollout_str);
+        let canon_home = codex_home
+            .canonicalize()
+            .unwrap_or_else(|_| codex_home.to_path_buf());
+        let resolved = rollout_path
+            .canonicalize()
+            .unwrap_or_else(|_| normalize_lexical(rollout_path));
+        if resolved.starts_with(canon_home.join("archived_sessions")) {
+            return Some("target thread is archived".to_owned());
+        }
+        if !resolved.starts_with(&canon_home) {
+            return Some(
+                "thread owner mismatch: target thread rollout is outside this user's home"
+                    .to_owned(),
+            );
+        }
+    }
+    None
 }
 
 fn cleanup(ctx: &mut Ctx<'_>, project: &Path, managed: Option<&(PathBuf, String)>) {
@@ -440,6 +1050,172 @@ struct TurnEnd {
     state: RunState,
     error: Option<String>,
     final_message: String,
+    file_changed: bool,
+}
+
+const FORBIDDEN_TOOL_PERMISSION_KEYS: &[&str] = &[
+    "sandbox",
+    "sandboxMode",
+    "sandbox_mode",
+    "sandboxPolicy",
+    "sandbox_policy",
+    "approvalPolicy",
+    "approval_policy",
+    "permissions",
+    "approvalsReviewer",
+    "approvals_reviewer",
+];
+
+fn has_forbidden_permission_key(val: &Value) -> Option<&str> {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if FORBIDDEN_TOOL_PERMISSION_KEYS.contains(&k.as_str()) {
+                    return Some(k.as_str());
+                }
+                if let Some(nested) = has_forbidden_permission_key(v) {
+                    return Some(nested);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items.iter().find_map(has_forbidden_permission_key),
+        _ => None,
+    }
+}
+
+fn handle_in_run_tool_call(ctx: &Ctx<'_>, params: &Value) -> Value {
+    let reply = |success: bool, text: String| {
+        json!({
+            "success": success,
+            "contentItems": [{"type": "inputText", "text": text}]
+        })
+    };
+    let tool = params.get("tool").and_then(Value::as_str).unwrap_or("");
+    let ns = params.get("namespace").and_then(Value::as_str);
+    if tool != TOOL_NAME || !matches!(ns, None | Some(TOOL_NAMESPACE)) {
+        return reply(false, format!("tool `{tool}` is not available in this run"));
+    }
+    let Some(args) = params.get("arguments").and_then(Value::as_object) else {
+        return reply(false, "automation_update is not available in this run".to_owned());
+    };
+    if let Some(bad) = has_forbidden_permission_key(&Value::Object(args.clone())) {
+        return reply(
+            false,
+            format!("automation_update cannot change sandbox or approval permissions (`{bad}`)"),
+        );
+    }
+    let own_id = ctx.input.automation.id.as_str();
+    match args.get("mode").and_then(Value::as_str) {
+        Some("view") => {
+            let target = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(own_id);
+            if target != own_id {
+                return reply(
+                    false,
+                    format!("an automation run can inspect only its own automation (`{own_id}`)"),
+                );
+            }
+            match ctx.input.store.load(own_id) {
+                Ok(loaded) => reply(
+                    true,
+                    serde_json::to_string_pretty(&loaded.file).unwrap_or_else(|_| "{}".to_owned()),
+                ),
+                Err(e) => reply(false, e.to_string()),
+            }
+        }
+        Some("update") => {
+            let Some(req_id) = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return reply(false, "update requires `id`".to_owned());
+            };
+            if req_id != own_id {
+                return reply(
+                    false,
+                    format!(
+                        "an automation run can update only its own automation (`{own_id}`), not `{req_id}`"
+                    ),
+                );
+            }
+            let current: AutomationFile = match ctx.input.store.load(own_id).ok().and_then(|l| l.file) {
+                Some(f) => f,
+                None => return reply(false, "automation file is invalid".to_owned()),
+            };
+            let mut patch = AutomationPatch::default();
+            if let Some(name) = args.get("name").and_then(Value::as_str) {
+                if name.trim().is_empty() {
+                    return reply(false, "name must be non-empty".to_owned());
+                }
+                patch.name = Some(name.trim().to_owned());
+            }
+            if let Some(prompt) = args.get("prompt").and_then(Value::as_str) {
+                if prompt.trim().is_empty() {
+                    return reply(false, "prompt must be non-empty".to_owned());
+                }
+                if current.kind == AutomationKind::Heartbeat {
+                    if let Err(e) = validate_heartbeat_prompt(own_id, prompt) {
+                        return reply(false, e.to_string());
+                    }
+                } else if prompt.chars().count() > MAX_STANDALONE_PROMPT_CHARS {
+                    return reply(false, "prompt exceeds character limit".to_owned());
+                }
+                patch.prompt = Some(prompt.to_owned());
+            }
+            if let Some(status) = args.get("status").and_then(Value::as_str) {
+                patch.status = match status.trim().to_ascii_uppercase().as_str() {
+                    "ACTIVE" => Some(AutomationStatus::Active),
+                    "PAUSED" => Some(AutomationStatus::Paused),
+                    _ => return reply(false, "status must be ACTIVE or PAUSED".to_owned()),
+                };
+            }
+            if let Some(rrule) = args.get("rrule").and_then(Value::as_str) {
+                if let Err(e) = parse_rrule(rrule.trim()) {
+                    return reply(false, e.to_string());
+                }
+                patch.rrule = Some(rrule.trim().to_owned());
+            }
+            if current.kind == AutomationKind::Heartbeat && args.contains_key("cwds") {
+                return reply(false, "a heartbeat automation cannot change cwds".to_owned());
+            }
+            if let Some(cwds) = args.get("cwds").and_then(Value::as_array) {
+                let mut parsed_cwds = Vec::with_capacity(cwds.len());
+                for item in cwds {
+                    let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                        return reply(false, "cwds must contain non-empty strings".to_owned());
+                    };
+                    parsed_cwds.push(s.to_owned());
+                }
+                if parsed_cwds.len() > MAX_PROJECTS_PER_AUTOMATION {
+                    return reply(false, "too many projects in cwds".to_owned());
+                }
+                patch.cwds = Some(parsed_cwds);
+            }
+            match ctx.input.store.update(own_id, &patch, None, ctx.host.now_ms()) {
+                Ok(updated) => reply(
+                    true,
+                    serde_json::to_string_pretty(&updated.file).unwrap_or_else(|_| "{}".to_owned()),
+                ),
+                Err(e) => reply(false, e.to_string()),
+            }
+        }
+        Some("create") => reply(
+            false,
+            "an automation run can update only its own automation, never create another".to_owned(),
+        ),
+        Some("delete") => reply(
+            false,
+            "an automation run cannot delete an automation".to_owned(),
+        ),
+        _ => reply(false, "automation_update is not available in this run".to_owned()),
+    }
 }
 
 fn needs_user(method: &str) -> bool {
@@ -456,52 +1232,73 @@ fn wait_for_turn<T: Transport>(
     turn_id: Option<&str>,
     deadline: Instant,
     sent_never: bool,
+    scoped_to_thread: bool,
 ) -> TurnEnd {
     let mut final_message = String::new();
+    let mut file_changed = false;
     let mut waiting_for_approval = false;
-    let end = |state, error: Option<String>, final_message: String| TurnEnd { state, error, final_message };
+    let end = |state, error: Option<String>, final_message: String, file_changed: bool| TurnEnd {
+        state,
+        error,
+        final_message,
+        file_changed,
+    };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             interrupt(client, thread_id, turn_id);
             let note = if waiting_for_approval { "needs approval at the time limit" } else { "time limit reached" };
-            return end(RunState::TimedOut, Some(note.to_owned()), final_message);
+            return end(RunState::TimedOut, Some(note.to_owned()), final_message, file_changed);
         }
         match client.next(left) {
             Err(RpcError::Timeout) => continue,
             Err(RpcError::Closed) => {
                 let late = Instant::now() + Duration::from_secs(1) >= deadline;
                 return if late {
-                    end(RunState::TimedOut, Some("time limit reached".to_owned()), final_message)
+                    end(RunState::TimedOut, Some("time limit reached".to_owned()), final_message, file_changed)
                 } else {
-                    end(RunState::Failed, Some("app-server exited".to_owned()), final_message)
+                    end(RunState::Failed, Some("app-server exited".to_owned()), final_message, file_changed)
                 };
             }
-            Err(e) => return end(RunState::Failed, Some(e.to_string()), final_message),
+            Err(e) => return end(RunState::Failed, Some(e.to_string()), final_message, file_changed),
             Ok(Incoming::Notification { method, params }) => match method.as_str() {
                 "item/completed" if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) => {
-                    if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
-                        if let Some(t) = params.pointer("/item/text").and_then(Value::as_str) {
-                            final_message = t.to_owned();
+                    match params.pointer("/item/type").and_then(Value::as_str) {
+                        Some("agentMessage") => {
+                            if let Some(t) = params.pointer("/item/text").and_then(Value::as_str) {
+                                final_message = t.to_owned();
+                            }
                         }
+                        Some("fileChange") => {
+                            let status = params.pointer("/item/status").and_then(Value::as_str);
+                            if !matches!(status, Some("failed" | "declined")) {
+                                file_changed = true;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 "turn/completed" if params.get("threadId").and_then(Value::as_str) == Some(thread_id) => {
                     let message = params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_owned);
                     return match params.pointer("/turn/status").and_then(Value::as_str) {
-                        Some("completed") => end(RunState::Done, None, final_message),
-                        Some("interrupted") => end(RunState::Failed, Some(message.unwrap_or_else(|| "interrupted".to_owned())), final_message),
-                        _ => end(RunState::Failed, Some(message.unwrap_or_else(|| "turn failed".to_owned())), final_message),
+                        Some("completed") => end(RunState::Done, None, final_message, file_changed),
+                        Some("interrupted") => end(RunState::Failed, Some(message.unwrap_or_else(|| "interrupted".to_owned())), final_message, file_changed),
+                        _ => end(RunState::Failed, Some(message.unwrap_or_else(|| "turn failed".to_owned())), final_message, file_changed),
                     };
                 }
                 _ => {}
             },
-            Ok(Incoming::Request { id, method, .. }) => {
+            Ok(Incoming::Request { id, method, params }) => {
+                // On a shared app-server another thread's requests are not ours to answer or deny.
+                // A heartbeat shares the server with every client, so a request that names no thread
+                // (a token refresh, a v1 approval) is a broadcast for someone else: ignore it too.
+                let named = params.get("threadId").and_then(Value::as_str);
+                if named.is_some_and(|t| t != thread_id) || (scoped_to_thread && named != Some(thread_id)) {
+                    continue;
+                }
                 if method == "item/tool/call" {
-                    let _ = client.respond(&id, json!({
-                        "success": false,
-                        "contentItems": [{"type": "inputText", "text": "automation_update is not available in this run"}]
-                    }));
+                    let result = handle_in_run_tool_call(ctx, &params);
+                    let _ = client.respond(&id, result);
                 } else if needs_user(&method) {
                     if sent_never {
                         // Under `never` nobody is asked; if one arrives anyway it is refused.

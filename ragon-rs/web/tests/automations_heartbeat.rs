@@ -1,0 +1,508 @@
+//! Same-machine chat heartbeat integration tests across `ragon web`, `ragon_automations_sched`,
+//! and the shared `app-server` WebSocket (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§4.4, 4.5, 4.9, 5, Q9).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use futures::{SinkExt, StreamExt};
+use ragon_automations_sched::engine::{Control, Scheduler, Settings};
+use ragon_automations_sched::host::HostMachine;
+use ragon_automations_sched::ragon_automations::{AutomationStatus, AutomationStore, RunState};
+use ragon_automations_sched::Api;
+use ragon_web_server::app_server::TestListener;
+use ragon_web_server::automations::install as install_automations;
+use ragon_web_server::relay::{Shared, deliver};
+use ragon_web_server::server::{self, Config, Server};
+use ragon_web_server::auth;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tower::ServiceExt;
+
+const HOST_HEADER: &str = "127.0.0.1:3100";
+const ORIGIN_HEADER: &str = "http://127.0.0.1:3100";
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(tag: &str) -> Scratch {
+    let dir = PathBuf::from("/tmp").join(format!("lw-autop9-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Scratch(dir)
+}
+
+fn authed_req(method: &str, uri: &str, cookie: &str, body: Option<Value>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, HOST_HEADER)
+        .header(header::COOKIE, cookie);
+    if !matches!(method, "GET" | "HEAD") {
+        builder = builder.header(header::ORIGIN, ORIGIN_HEADER);
+    }
+    match body {
+        Some(val) => builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(val.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+async fn call_json(server: &Arc<Server>, req: Request<Body>) -> (StatusCode, Value) {
+    let resp = server::router(server.clone()).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let parsed = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, parsed)
+}
+
+fn write_node_id(home: &Path, node_id: &str) {
+    let cfg = home.join(".config/dreamference");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("node-id"), format!("{node_id}\n")).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_shared_app_server_heartbeat_admission_dispatch_and_archive_pause() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch("web-hb");
+    let home = scratch.0.join("home");
+    let codex_home = home.join(".ragon");
+    let project = scratch.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    write_node_id(&home, "node-local");
+
+    let server = Server::new(Config::for_test(&scratch.0, codex_home.clone(), 3100)).unwrap();
+    std::fs::write(
+        server.config.state_dir.join("served-account.json"),
+        r#"{"user_id": "acct-owner"}"#,
+    )
+    .unwrap();
+    let (_dev_id, token) = auth::add_device(&server.config.state_dir, "desk").unwrap();
+    let cookie = format!("ragon_device={token}");
+
+    let control = Arc::new(Control::default());
+    let api = Arc::new(Api::open(
+        &codex_home,
+        "node-local",
+        control.clone(),
+        Arc::new(|| {}),
+        Arc::new(|| false),
+    ));
+    assert!(install_automations(&server, &home, api));
+
+    // Bind stand-in WebSocket `ragon app-server` on `server.app_server.socket()` using `tokio_tungstenite`.
+    let ws_listener = TestListener::bind(server.app_server.socket()).unwrap();
+    let thread_mode = Arc::new(Mutex::new("active".to_string()));
+    let mode_bg = thread_mode.clone();
+    let project_bg = project.clone();
+    let turn_log: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let turn_log_bg = turn_log.clone();
+    let next_reply_text = Arc::new(Mutex::new("Checked logs.\nNO_FINDINGS".to_string()));
+    let reply_bg = next_reply_text.clone();
+
+    let ws_task = tokio::spawn(async move {
+        while let Ok(stream) = ws_listener.accept().await {
+            let mode_conn = mode_bg.clone();
+            let proj_conn = project_bg.clone();
+            let turns_conn = turn_log_bg.clone();
+            let reply_conn = reply_bg.clone();
+            tokio::spawn(async move {
+                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else { return };
+                let (mut sink, mut source) = ws.split();
+                while let Some(Ok(frame)) = source.next().await {
+                    let WsMessage::Text(text) = frame else {
+                        if matches!(frame, WsMessage::Close(_)) {
+                            break;
+                        }
+                        continue;
+                    };
+                    let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
+                    let Some(method) = msg.get("method").and_then(Value::as_str) else { continue };
+                    let Some(id) = msg.get("id").cloned() else { continue };
+                    match method {
+                        "initialize" => {
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"id": id, "result": {"userAgent": "tungstenite-stub"}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                        }
+                        "configRequirements/read" => {
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"id": id, "result": {"requirements": null}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                        }
+                        "config/read" => {
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"id": id, "result": {"config": {"sandbox_mode": "workspace-write"}}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                        }
+                        "thread/read" => {
+                            let mode = mode_conn.lock().unwrap().clone();
+                            let thread_json = match mode.as_str() {
+                                "active" => json!({
+                                    "id": "thr-chat-1",
+                                    "cwd": proj_conn,
+                                    "owner": "acct-owner",
+                                    "status": {"type": "active", "activeFlags": []}
+                                }),
+                                "wrong_owner" => json!({
+                                    "id": "thr-chat-1",
+                                    "cwd": proj_conn,
+                                    "owner": "acct-other",
+                                    "status": {"type": "idle"}
+                                }),
+                                "remote" => json!({
+                                    "id": "thr-chat-1",
+                                    "cwd": proj_conn,
+                                    "owner": "acct-owner",
+                                    "status": {"type": "idle"},
+                                    "environments": [{"environmentId": "remote-node", "cwd": "/repo", "runtimeWorkspaceRoots": []}]
+                                }),
+                                _ => json!({
+                                    "id": "thr-chat-1",
+                                    "cwd": proj_conn,
+                                    "owner": "acct-owner",
+                                    "status": {"type": "idle"},
+                                    "environments": [{"environmentId": "local", "cwd": proj_conn, "runtimeWorkspaceRoots": []}]
+                                }),
+                            };
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"id": id, "result": {"thread": thread_json}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                        }
+                        "thread/resume" => {
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({
+                                        "id": id,
+                                        "result": {
+                                            "thread": {"id": "thr-chat-1", "cwd": proj_conn, "owner": "acct-owner", "status": {"type": "idle"}},
+                                            "cwd": proj_conn,
+                                            "sandbox": {"type": "workspaceWrite", "networkAccess": false},
+                                            "approvalPolicy": "never"
+                                        }
+                                    })
+                                    .to_string()
+                                    .into(),
+                                ))
+                                .await;
+                        }
+                        "turn/start" => {
+                            turns_conn.lock().unwrap().push(msg["params"].clone());
+                            let text_out = reply_conn.lock().unwrap().clone();
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"id": id, "result": {"turn": {"id": "turn-hb", "status": "inProgress"}}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"method": "item/completed", "params": {"threadId": "thr-chat-1", "item": {"type": "agentMessage", "text": text_out}}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                            let _ = sink
+                                .send(WsMessage::Text(
+                                    json!({"method": "turn/completed", "params": {"threadId": "thr-chat-1", "turn": {"id": "turn-hb", "status": "completed"}}})
+                                        .to_string()
+                                        .into(),
+                                ))
+                                .await;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+
+    // Python runner stand-in that speaks the exact heartbeat WebSocket protocol against `RAGON_APP_SERVER_SOCKET`
+    // and updates the run record, so `ragon-web-server` tests need no cross-crate binary.
+    let runner_script = scratch.0.join("runner-hb.py");
+    std::fs::write(
+        &runner_script,
+        r#"#!/usr/bin/env python3
+import json, os, socket, struct, sys
+from pathlib import Path
+
+run_id = sys.argv[1]
+codex_home = Path(os.environ["CODEX_HOME"])
+auto_id = os.environ["RAGON_AUTOMATION_ID"]
+sock_path = os.environ["RAGON_APP_SERVER_SOCKET"]
+run_file = codex_home / "ragon-automations" / auto_id / "runs" / f"{run_id}.json"
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sock_path)
+s.sendall(
+    b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+)
+buf = b""
+while b"\r\n\r\n" not in buf:
+    buf += s.recv(4096)
+
+def send_ws(obj):
+    data = json.dumps(obj).encode()
+    mask = b"\x11\x22\x33\x44"
+    head = bytearray([0x81])
+    if len(data) < 126:
+        head.append(0x80 | len(data))
+    else:
+        head.append(0x80 | 126)
+        head.extend(struct.pack("!H", len(data)))
+    head.extend(mask)
+    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(data))
+    s.sendall(bytes(head) + masked)
+
+rest = buf.split(b"\r\n\r\n", 1)[1]
+def recv_exact(n):
+    global rest
+    while len(rest) < n:
+        chunk = s.recv(4096)
+        if not chunk:
+            raise EOFError
+        rest += chunk
+    out, rest = rest[:n], rest[n:]
+    return out
+
+def recv_ws():
+    h = recv_exact(2)
+    ln = h[1] & 0x7F
+    if ln == 126:
+        ln = struct.unpack("!H", recv_exact(2))[0]
+    payload = recv_exact(ln)
+    return json.loads(payload.decode())
+
+send_ws({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ragon-automations"}}})
+recv_ws()
+send_ws({"method": "initialized"})
+send_ws({"id": 2, "method": "thread/resume", "params": {"threadId": "thr-chat-1", "excludeTurns": True}})
+recv_ws()
+envelope = f"<heartbeat>\n  <automation_id>{auto_id}</automation_id>\n  <current_time_iso>2026-12-06T22:30:00Z</current_time_iso>\n  <instructions>\nCheck logs.\n  </instructions>\n</heartbeat>\n"
+send_ws({
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+        "threadId": "thr-chat-1",
+        "input": [{"type": "text", "text": envelope, "text_elements": []}],
+        "turnTrigger": "automation_heartbeat_scheduled",
+        "additionalContext": {"automation_info": {"value": "NO_FINDINGS", "kind": "application"}}
+    }
+})
+final_msg = ""
+while True:
+    m = recv_ws()
+    if m.get("method") == "item/completed":
+        final_msg = m["params"]["item"]["text"]
+    elif m.get("method") == "turn/completed":
+        break
+s.close()
+
+rec = json.loads(run_file.read_text())
+rec["state"] = "done"
+rec["ended_at_ms"] = rec["scheduled_at_ms"] + 1000
+rec["thread_id"] = "thr-chat-1"
+rec["final_message"] = final_msg
+findings = bool(final_msg.strip()) and final_msg.strip().splitlines()[-1].strip() != "NO_FINDINGS"
+rec["findings"] = findings
+rec["archived"] = not findings
+run_file.write_text(json.dumps(rec))
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&runner_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Stand-in model `/health` listener.
+    let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model_port = model_listener.local_addr().unwrap().port();
+    let model_task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = model_listener.accept().await {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut b = [0u8; 256];
+            let _ = s.read(&mut b).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await;
+        }
+    });
+
+    // Create heartbeat via `ragon web` HTTP API with 1-minute RRULE (5-min floor applies).
+    let (status, created) = call_json(
+        &server,
+        authed_req(
+            "POST",
+            "/api/automations",
+            &cookie,
+            Some(json!({
+                "id": "hb-chat-1",
+                "kind": "heartbeat",
+                "name": "Chat watcher",
+                "prompt": "Check logs.",
+                "status": "ACTIVE",
+                "rrule": "RRULE:FREQ=MINUTELY;INTERVAL=1",
+                "cwds": [],
+                "target_thread_id": "thr-chat-1",
+                "destination": "thread"
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let store = AutomationStore::new(&codex_home);
+    let t0 = store.load("hb-chat-1").unwrap().file.unwrap().created_at;
+    let min = 60_000_i64;
+    let mut sched = Scheduler::new(store.clone(), Settings::new("node-local", "UTC"));
+    let mut machine = HostMachine::new(&home, &codex_home)
+        .with_model_host(Some(format!("http://127.0.0.1:{model_port}")))
+        .with_app_server_socket(Some(server.app_server.socket().to_path_buf()))
+        .with_runner(vec![runner_script.into_os_string()]);
+
+    let tick_blocking = |sched: &mut Scheduler, machine: &mut HostMachine, control: &Control, at: i64| {
+        tokio::task::block_in_place(|| sched.tick(machine, control, at).unwrap())
+    };
+
+    // Arm at t0 + 1m (1-minute RRULE does not fire before +5m floor).
+    let r_init = tick_blocking(&mut sched, &mut machine, &control, t0 + min);
+    assert!(r_init.started.is_empty() && r_init.skipped.is_empty());
+
+    // 1) +5m while thread is mid-turn (`active`) -> skipped with "the target thread is mid-turn".
+    let r_mid = tick_blocking(&mut sched, &mut machine, &control, t0 + 5 * min + 2_000);
+    assert_eq!(
+        r_mid.skipped,
+        vec![("hb-chat-1".to_string(), "the target thread is mid-turn".to_string())]
+    );
+
+    // 2) +10m with owner mismatch -> skipped.
+    *thread_mode.lock().unwrap() = "wrong_owner".to_string();
+    let r_owner = tick_blocking(&mut sched, &mut machine, &control, t0 + 10 * min + 2_000);
+    assert_eq!(r_owner.skipped.len(), 1);
+    assert!(r_owner.skipped[0].1.contains("owner mismatch"), "{r_owner:?}");
+
+    // 3) +15m with remote-session thread -> skipped.
+    *thread_mode.lock().unwrap() = "remote".to_string();
+    let r_remote = tick_blocking(&mut sched, &mut machine, &control, t0 + 15 * min + 2_000);
+    assert_eq!(r_remote.skipped.len(), 1);
+    assert!(r_remote.skipped[0].1.contains("remote-session"), "{r_remote:?}");
+
+    // 4) +20m idle same-owner local thread -> executes quiet NO_FINDINGS turn!
+    *thread_mode.lock().unwrap() = "idle".to_string();
+    let r_quiet = tick_blocking(&mut sched, &mut machine, &control, t0 + 20 * min + 2_000);
+    assert_eq!(r_quiet.started.len(), 1);
+    let quiet_run_id = r_quiet.started[0].clone();
+
+    async fn wait_done(
+        store: &AutomationStore,
+        machine: &mut HostMachine,
+        run_id: &str,
+    ) -> ragon_automations_sched::ragon_automations::RunRecord {
+        use ragon_automations_sched::engine::Machine;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            machine.refresh();
+            let rec = store.load_run("hb-chat-1", run_id).unwrap();
+            if rec.state == RunState::Done && !machine.thread_running("thr-chat-1") {
+                return rec;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "run {run_id} did not finish: {rec:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+    let quiet_rec = wait_done(&store, &mut machine, &quiet_run_id).await;
+    assert!(!quiet_rec.findings && quiet_rec.archived);
+    assert_eq!(quiet_rec.thread_id.as_deref(), Some("thr-chat-1"));
+
+    // 5) +25m with real findings -> surfaces in `/api/automations/runs?archived=false` and `/api/automations/reports`.
+    *next_reply_text.lock().unwrap() = "Alert: CI check failed on main.".to_string();
+    let r_loud = tick_blocking(&mut sched, &mut machine, &control, t0 + 25 * min + 2_000);
+    assert_eq!(r_loud.started.len(), 1, "{r_loud:?}");
+    let loud_run_id = r_loud.started[0].clone();
+    let loud_rec = wait_done(&store, &mut machine, &loud_run_id).await;
+    assert!(loud_rec.findings && !loud_rec.archived);
+
+    let (_, inbox) = call_json(
+        &server,
+        authed_req("GET", "/api/automations/runs?archived=false", &cookie, None),
+    )
+    .await;
+    let inbox_ids: Vec<&str> = inbox["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["run_id"].as_str())
+        .collect();
+    // Note: the 3rd consecutive skip at +15m also raised one streak inbox item per §4.5, plus the loud run;
+    // the quiet NO_FINDINGS run is never in the inbox.
+    assert!(inbox_ids.contains(&loud_run_id.as_str()));
+    assert!(!inbox_ids.contains(&quiet_run_id.as_str()));
+
+    let (_, reports) = call_json(
+        &server,
+        authed_req(
+            "GET",
+            &format!("/api/automations/reports?after={}", t0 + 18 * min),
+            &cookie,
+            None,
+        ),
+    )
+    .await;
+    let report_ids: Vec<&str> = reports["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["run_id"].as_str())
+        .collect();
+    assert_eq!(report_ids, vec![loud_run_id.as_str()]);
+
+    assert_eq!(turn_log.lock().unwrap().len(), 2);
+
+    // 6) Q9: Archiving `thr-chat-1` on the relay pauses `hb-chat-1` while keeping its file intact.
+    let shared = Shared::for_tab(42);
+    let (out_tx, _out_rx) = mpsc::unbounded_channel();
+    let (up_tx, _up_rx) = mpsc::unbounded_channel();
+    deliver(
+        &server,
+        &shared,
+        &out_tx,
+        42,
+        &json!({"method": "thread/archived", "params": {"threadId": "thr-chat-1"}}).to_string(),
+        &up_tx,
+    );
+    let after_archive = store.load("hb-chat-1").unwrap();
+    assert_eq!(after_archive.file.unwrap().status, AutomationStatus::Paused);
+
+    ws_task.abort();
+    model_task.abort();
+}

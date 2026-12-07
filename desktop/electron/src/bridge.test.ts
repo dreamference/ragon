@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, busyMarker, classify, findRagon, servedModel } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, findRagon, servedModel } from "./bridge";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
 /** No prompt is named in these cases, and no thread is an Ask thread. */
@@ -127,5 +127,25 @@ describe("the bridge", () => {
     expect(findRagon(null, { RAGON_INSTALL_DIR: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
     expect(findRagon(null, { PATH: "/nowhere" }, "win32")).toBeNull();
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("heartbeat turns", () => {
+  const call = (threadId: string, args: unknown) => ({ id: 5, method: "item/tool/call", params: { threadId, namespace: "codex_app", tool: "automation_update", arguments: args } });
+  it("withholds a heartbeat turn's automation_update (update, delete, create, cwds) until the turn ends", () => {
+    const turns = new HeartbeatTurns();
+    const modes = [{ mode: "update", id: "other", prompt: "x" }, { mode: "delete", id: "other" }, { mode: "create", name: "n" }, { mode: "update", id: "hb", cwds: ["/tmp"] }];
+    for (const args of modes) expect(turns.withholds(call("t1", args))).toBe(false);
+    turns.observe("item/started", { threadId: "t1", item: { type: "userMessage", content: [{ type: "text", text: "<heartbeat>\n</heartbeat>" }] } });
+    for (const args of modes) expect(turns.withholds(call("t1", args))).toBe(true);
+    expect(turns.withholds(call("t2", modes[0]))).toBe(false);
+    expect(turns.withholds({ id: 6, method: "item/tool/call", params: { threadId: "t1", tool: "other" } })).toBe(false);
+    turns.observe("turn/completed", { threadId: "t1" });
+    expect(turns.withholds(call("t1", modes[0]))).toBe(false);
+  });
+  it("ignores an ordinary user message", () => {
+    const turns = new HeartbeatTurns();
+    turns.observe("item/started", { threadId: "t1", item: { type: "userMessage", content: [{ type: "text", text: "hello" }] } });
+    expect(turns.withholds(call("t1", { mode: "delete", id: "x" }))).toBe(false);
   });
 });

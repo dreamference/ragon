@@ -56,7 +56,7 @@ pub enum AgentCommand {
     MadeFile { thread: String, name: String, reply: oneshot::Sender<Result<Vec<u8>, String>> },
     /// A JSON call to one of `ragon web`'s own routes (Night Shift's): GET, or POST with a body.
     Web { path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
-    /// A JSON call to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`).
+    /// An HTTP JSON call with an explicit method (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web`.
     WebRequest { method: String, path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
 }
 
@@ -105,7 +105,7 @@ impl AgentHandle {
         answer.await.map_err(|_| "the connection to ragon web was lost".to_string())?
     }
 
-    /// A JSON call to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`).
+    /// An HTTP JSON call (`GET`, `POST`, `PATCH`, `DELETE`) to `ragon web` (`/api/automations`).
     pub async fn web_request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         let (reply, answer) = oneshot::channel();
         self.tx

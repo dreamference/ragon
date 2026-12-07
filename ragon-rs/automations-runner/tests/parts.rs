@@ -147,3 +147,24 @@ fn ragon_program_prefers_sibling_beside_runner_before_home_link() {
     std::fs::remove_file(&sibling).unwrap();
     assert_eq!(ragon_program_with(None, Some(runner_exe), Some(home)), home_link);
 }
+
+#[cfg(unix)]
+#[test]
+fn candidate_sockets_never_share_the_owner_socket_with_a_second_home() {
+    use ragon_automations_runner::appserver::candidate_sockets;
+
+    let home = Path::new("/tmp/test-home");
+    let owner_codex = home.join(".ragon");
+    let other_codex = home.join(".local/share/dreamference/users/7");
+
+    let other_sockets = candidate_sockets(&other_codex, Some(home), None);
+    assert_eq!(
+        other_sockets,
+        vec![
+            other_codex.join("web/run/app-server.sock"),
+            other_codex.join("app-server-control/app-server-control.sock"),
+        ]
+    );
+    let explicit = candidate_sockets(&owner_codex, Some(home), Some(Path::new("/tmp/custom.sock")));
+    assert_eq!(explicit, vec![PathBuf::from("/tmp/custom.sock")]);
+}

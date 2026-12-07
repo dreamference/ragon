@@ -1,7 +1,7 @@
 // Scheduled automations Electron host tests (`desktop/electron/src/automations.ts`,
 // `specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§3, 4.1, 4.6, 4.7).
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -13,8 +13,12 @@ import {
   AutomationReportPoller,
   handleAutomationsRequest,
   isAllowedNodeIp,
+  localAutomationsRequest,
+  patchTomlPreservingFormat,
+  setStoreLockOptionsForTests,
   scheduledTrayUnreadCount,
   unreadAutomationInboxCount,
+  validateRrule,
   type AutomationNotification,
   type LocalRunRecord,
 } from "./automations";
@@ -69,7 +73,9 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
           method: "POST",
           path: "/api/automations",
           body: {
+            kind: "cron",
             name: "Bad weekday",
+            status: "ACTIVE",
             prompt: "Check.",
             rrule: "RRULE:FREQ=WEEKLY;BYDAY=MON;BYHOUR=9;BYMINUTE=0",
             cwds: [],
@@ -87,6 +93,7 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
         path: "/api/automations",
         body: {
           id: "daily-check",
+          kind: "cron",
           name: "Daily check",
           prompt: "Inspect dependencies.",
           status: "ACTIVE",
@@ -163,6 +170,7 @@ describe("local automations store, apply, diff and discard with snapshot", () =>
         path: "/api/automations",
         body: {
           id: "fix-v",
+          kind: "cron",
           name: "Fix v",
           prompt: "Bump v.",
           status: "ACTIVE",
@@ -297,7 +305,7 @@ describe("run records may only name what Ragon created (apply, discard, diff sha
     const call = (method: "GET" | "POST", p: string, body?: unknown) =>
       handleAutomationsRequest({ codexHome, home: root, env, request: { method, path: p, body } });
     await call("POST", "/api/automations", {
-      id: "fix-v", name: "Fix v", prompt: "Bump v.", status: "ACTIVE", rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [repo],
+      id: "fix-v", kind: "cron", name: "Fix v", prompt: "Bump v.", status: "ACTIVE", rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [repo],
     });
     const save = (over: Partial<LocalRunRecord>) => {
       const runDir = path.join(codexHome, "ragon-automations", "fix-v", "runs");
@@ -499,6 +507,7 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
         path: "/api/automations",
         body: {
           id: "sec-scan",
+          kind: "cron",
           name: "Security scan",
           prompt: "Check.",
           status: "ACTIVE",
@@ -708,5 +717,474 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
       request: { method: "GET", path: "/api/automations/reports?after=0" },
     })) as { reports: unknown[] };
     expect(reports.reports).toEqual([]);
+  });
+});
+
+const MACHINE = "local";
+
+/** The desktop route (`automations/request`): `ragon web` first, then the local store under the store lock. */
+function viaApp(codexHome: string, home: string, method: "GET" | "POST" | "PATCH" | "DELETE", routePath: string, body?: unknown): Promise<unknown> {
+  const env = { ...process.env };
+  delete env.RAGON_WEB_PORT;
+  delete env.RAGON_AUTOMATIONS_API_URL;
+  delete env.RAGON_AUTOMATIONS_COOKIE;
+  // Never reach a real `ragon web` on this machine: without a server.json the port is a closed one.
+  if (!fs.existsSync(path.join(codexHome, "web", "server.json"))) env.RAGON_WEB_PORT = "9";
+  return handleAutomationsRequest({ codexHome, home, env, request: { method, path: routePath, body } });
+}
+
+function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-auto-"));
+  const codexHome = path.join(home, ".ragon");
+  fs.mkdirSync(codexHome, { recursive: true });
+  return {
+    home,
+    codexHome,
+    cleanup: () => fs.rmSync(home, { recursive: true, force: true }),
+  };
+}
+
+describe("hardened local store: format-preserving patch, store lock, validation (automation_update tool and Scheduled share it)", () => {
+  it("preserves comments, key order and unknown keys byte-for-byte across edits (§6.3)", () => {
+    const fixture = [
+      "# Upstream comment kept byte for byte",
+      "version = 1",
+      'id = "morning-check"',
+      'kind = "cron"',
+      'name = "Original Name"',
+      'prompt = "Inspect flaky tests."',
+      'status = "ACTIVE"',
+      'rrule = "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0"',
+      'cwds = [ "/x/project" ]',
+      'future_alpha = "keep-alpha"',
+      "future_beta = 42",
+      "created_at = 1700000000000",
+      "updated_at = 1700000000000",
+      "",
+    ].join("\n");
+
+    const renamed = patchTomlPreservingFormat(fixture, { name: "Renamed Check", updated_at: 1700000001000 });
+    const paused = patchTomlPreservingFormat(renamed, { status: "PAUSED", updated_at: 1700000002000 });
+    expect(paused).toBe(
+      fixture
+        .replace('name = "Original Name"', 'name = "Renamed Check"')
+        .replace('status = "ACTIVE"', 'status = "PAUSED"')
+        .replace("updated_at = 1700000000000", "updated_at = 1700000002000"),
+    );
+  });
+
+  it("handles create, list, partial patch and trash delete on the local store (#36256, #24007, #23798, #36225)", () => {
+    const { codexHome, cleanup } = tempHome();
+    try {
+      const created = localAutomationsRequest(codexHome, MACHINE,
+        "POST",
+        "/api/automations",
+        {
+          id: "custom-paused",
+          kind: "cron",
+          name: "Custom Paused",
+          prompt: "Check alerts.",
+          status: "PAUSED",
+          rrule: "FREQ=WEEKLY;BYDAY=MO,WE,FR;BYHOUR=8;BYMINUTE=30",
+          cwds: ["/work/repo"],
+          model: "custom/local-model",
+          reasoning_effort: "high",
+          extra: { execution_environment: "worktree", upstream_extra: "kept" },
+          sidecar: { run_in: "worktree" },
+        },
+        1_780_000_000_000,
+      ) as { automation: { id: string; file: Record<string, unknown>; sidecar: Record<string, unknown> } };
+
+      expect(created.automation.file.status).toBe("PAUSED");
+      expect(created.automation.file.model).toBe("custom/local-model");
+      expect((created.automation.file.extra as Record<string, unknown>).upstream_extra).toBe("kept");
+      expect(created.automation.sidecar.run_in).toBe("worktree");
+
+      // Patching prompt without model or status keeps both PAUSED and the custom model id.
+      const patched = localAutomationsRequest(codexHome, MACHINE,
+        "PATCH",
+        "/api/automations/custom-paused",
+        { prompt: "Updated prompt." },
+        1_780_000_005_000,
+      ) as { automation: { file: Record<string, unknown> } };
+      expect(patched.automation.file.prompt).toBe("Updated prompt.");
+      expect(patched.automation.file.status).toBe("PAUSED");
+      expect(patched.automation.file.model).toBe("custom/local-model");
+
+      // Invalid 3-letter weekday (#36225) is refused with a message naming the rule.
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "PATCH", "/api/automations/custom-paused", {
+          rrule: "RRULE:FREQ=WEEKLY;BYDAY=MON",
+        }),
+      ).toThrow(/BYDAY/);
+
+      const deleted = localAutomationsRequest(codexHome, MACHINE, "DELETE", "/api/automations/custom-paused", undefined, 1_780_000_010_000);
+      expect(deleted).toEqual({ deleted: "custom-paused" });
+      const listed = localAutomationsRequest(codexHome, MACHINE, "GET", "/api/automations") as { automations: unknown[] };
+      expect(listed.automations).toEqual([]);
+      expect(fs.readdirSync(path.join(codexHome, "automations-trash")).length).toBe(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("forwards to local ragon web when it is running and signed in via a one-time code", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const webDir = path.join(codexHome, "web");
+    fs.mkdirSync(path.join(webDir, "logins"), { recursive: true });
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+
+    const seen: string[] = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/login") {
+        const code = url.searchParams.get("code") ?? "";
+        const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
+        const codeFile = path.join(webDir, "logins", hash);
+        if (fs.existsSync(codeFile)) {
+          fs.unlinkSync(codeFile);
+          res.writeHead(303, { "Set-Cookie": "ragon_session=testcookie; HttpOnly" });
+          res.end();
+          return;
+        }
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      seen.push(`${req.method} ${url.pathname} cookie=${req.headers.cookie ?? ""}`);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ machine: "node-1", automations: [] }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port }));
+
+    try {
+      const result = await viaApp(codexHome, home, "GET", "/api/automations");
+      expect(result).toEqual({ machine: "node-1", automations: [] });
+      expect(seen).toEqual(["GET /api/automations cookie=ragon_session=testcookie"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  });
+
+  it("enforces exact 3,600-byte heartbeat envelope math and destination='thread' on local fallback (B1)", () => {
+    const { codexHome, cleanup } = tempHome();
+    try {
+      for (const badPrompt of ["a\n".repeat(500), "a".repeat(3350), "€".repeat(1250)]) {
+        expect(() =>
+          localAutomationsRequest(codexHome, MACHINE, "POST", "/api/automations", {
+            id: "hb",
+            kind: "heartbeat",
+            name: "hb",
+            prompt: badPrompt,
+            status: "ACTIVE",
+            rrule: "FREQ=MINUTELY;INTERVAL=15",
+            cwds: [],
+            target_thread_id: "th-1",
+          }),
+        ).toThrow(/heartbeat envelope/);
+      }
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "POST", "/api/automations", {
+          id: "hb",
+          kind: "heartbeat",
+          name: "hb",
+          prompt: "ok",
+          status: "ACTIVE",
+          rrule: "FREQ=MINUTELY;INTERVAL=15",
+          cwds: [],
+          target_thread_id: "th-1",
+          destination: "local",
+        }),
+      ).toThrow(/destination/);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("filters KNOWN_FILE_KEYS and FORBIDDEN_PERMISSION_KEYS from extra (including nested tables), restricts sidecar keys, and uses .lock (B2)", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    try {
+      const created = localAutomationsRequest(codexHome, MACHINE,
+        "POST",
+        "/api/automations",
+        {
+          id: "safe-post",
+          kind: "cron",
+          name: "Safe Post",
+          prompt: "Original prompt.",
+          status: "PAUSED",
+          rrule: "rrule:FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/repo"],
+          extra: {
+            id: "hijacked-id",
+            status: "ACTIVE",
+            prompt: "Hijacked prompt.",
+            version: 99,
+            sandbox: "danger-full-access",
+            nested: { approval_policy: "never", safe_nested: "kept" },
+            only_forbidden: { sandbox_mode: "danger-full-access" },
+            keep_top: 7,
+          },
+          sidecar: { run_in: "worktree", catch_up: "once", catch_up_hours: 12, notify: "findings", max_minutes: 30 },
+        },
+        1_780_000_000_000,
+      ) as { automation: { id: string; file: Record<string, unknown> } };
+
+      expect(created.automation.id).toBe("safe-post");
+      expect(created.automation.file.status).toBe("PAUSED");
+      expect(created.automation.file.prompt).toBe("Original prompt.");
+      expect(created.automation.file.rrule).toBe("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+      expect(created.automation.file.extra).toEqual({
+        nested: { safe_nested: "kept" },
+        keep_top: 7,
+      });
+
+      // Disallowed sidecar keys (`kind = "night"`, `role = "window"`, unknown keys) are refused.
+      for (const badSidecar of [{ kind: "night" }, { role: "window" }, { unknown_key: true }, { catch_up_hours: 0 }]) {
+        expect(() =>
+          localAutomationsRequest(codexHome, MACHINE, "PATCH", "/api/automations/safe-post", {
+            sidecar: badSidecar,
+          }),
+        ).toThrow(/sidecar/);
+      }
+
+      // A local write never names another machine as the sidecar owner (409), on POST and PATCH.
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "POST", "/api/automations", {
+          id: "foreign-owner",
+          kind: "cron",
+          name: "Foreign",
+          status: "PAUSED",
+          prompt: "x",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/work/repo"],
+          sidecar: { node: "some-other-machine" },
+        }),
+      ).toThrow(/owned by some-other-machine/);
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "PATCH", "/api/automations/safe-post", {
+          sidecar: { node: "some-other-machine" },
+        }),
+      ).toThrow(/owned by some-other-machine/);
+
+      // Store lock uses `$CODEX_HOME/ragon-automations/.lock` (regular file), never `.desktop-write.lock`.
+      const lockFile = path.join(codexHome, "ragon-automations", ".lock");
+      expect(fs.existsSync(lockFile)).toBe(true);
+      expect(fs.statSync(lockFile).isFile()).toBe(true);
+      expect(fs.existsSync(path.join(codexHome, "ragon-automations", ".desktop-write.lock"))).toBe(false);
+      if (process.platform === "linux") {
+        const unlocked = spawnSync("flock", ["-n", "-x", lockFile, "-c", "true"]);
+        expect(unlocked.status).toBe(0);
+      }
+
+      // Stopped `ragon web` leaves no unredeemed login code file in `web/logins/`.
+      const webDir = path.join(codexHome, "web");
+      fs.mkdirSync(path.join(webDir, "logins"), { recursive: true });
+      fs.writeFileSync(path.join(webDir, "token"), "stopped-token\n");
+      fs.writeFileSync(path.join(webDir, "server.json"), JSON.stringify({ port: 9 }));
+      await viaApp(codexHome, home, "GET", "/api/automations");
+      expect(fs.readdirSync(path.join(webDir, "logins"))).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("enforces full RFC 5545 validation and preserves existing RRULE: prefix style on PATCH (B3)", () => {
+    expect(validateRrule("rrule:FREQ=DAILY;BYHOUR=9;BYMINUTE=0")).toBeNull();
+    for (const bad of [
+      "FREQ=DAILY;BYHOUR=25",
+      "FREQ=DAILY;BYMINUTE=99",
+      "FREQ=DAILY;BYSECOND=60",
+      "FREQ=DAILY;BYSECOND=-1",
+      "FREQ=MONTHLY;BYMONTH=0",
+      "FREQ=MONTHLY;BYMONTH=13",
+      "FREQ=MONTHLY;BYMONTHDAY=0",
+      "FREQ=MONTHLY;BYMONTHDAY=32",
+      "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
+      "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=400",
+      "FREQ=DAILY;FREQ=WEEKLY",
+      "FREQ=DAILY;COUNT=3;UNTIL=20270101T000000Z",
+      "FREQ=DAILY;UNTIL=notadate",
+      "FREQ=WEEKLY;BYDAY=1MO",
+      "FREQ=WEEKLY;BYMONTHDAY=5",
+    ]) {
+      expect(validateRrule(bad)).not.toBeNull();
+    }
+
+    const { codexHome, cleanup } = tempHome();
+    try {
+      // Unprefixed existing file preserves unprefixed style on PATCH.
+      const unprefixedDir = path.join(codexHome, "automations", "unprefixed");
+      fs.mkdirSync(unprefixedDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(unprefixedDir, "automation.toml"),
+        [
+          "version = 1",
+          'id = "unprefixed"',
+          'kind = "cron"',
+          'name = "Unprefixed"',
+          'prompt = "Check."',
+          'status = "PAUSED"',
+          'rrule = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"',
+          'cwds = ["/repo"]',
+          "created_at = 1700000000000",
+          "updated_at = 1700000000000",
+          "",
+        ].join("\n"),
+      );
+      const patchedUnprefixed = localAutomationsRequest(codexHome, MACHINE, "PATCH", "/api/automations/unprefixed", {
+        rrule: "RRULE:FREQ=DAILY;BYHOUR=10;BYMINUTE=30",
+      }) as { automation: { file: Record<string, unknown> } };
+      expect(patchedUnprefixed.automation.file.rrule).toBe("FREQ=DAILY;BYHOUR=10;BYMINUTE=30");
+
+      // Partial PATCH on a standalone `cron` with a 4,000-byte prompt and `destination: "thread"`
+      // (omitting `kind`) succeeds and preserves `kind = "cron"` (B1), while a persisted heartbeat rejects >3,600.
+      const patchedCronThread = localAutomationsRequest(codexHome, MACHINE, "PATCH", "/api/automations/unprefixed", {
+        destination: "thread",
+        prompt: "p".repeat(4_000),
+      }) as { automation: { file: Record<string, unknown> } };
+      expect(patchedCronThread.automation.file.kind).toBe("cron");
+      expect(patchedCronThread.automation.file.destination).toBe("thread");
+      expect((patchedCronThread.automation.file.prompt as string).length).toBe(4_000);
+
+      localAutomationsRequest(codexHome, MACHINE, "POST", "/api/automations", {
+        id: "persisted-hb",
+        kind: "heartbeat",
+        name: "Persisted HB",
+        prompt: "short",
+        status: "PAUSED",
+        rrule: "FREQ=MINUTELY;INTERVAL=15",
+        cwds: [],
+        target_thread_id: "th-1",
+        destination: "thread",
+      });
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "PATCH", "/api/automations/persisted-hb", {
+          destination: "thread",
+          prompt: "p".repeat(4_000),
+        }),
+      ).toThrow(/heartbeat envelope size/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("serializes POSIX .lock via fcntl.flock without requiring flock CLI and fails closed with zero writes when held (B2)", async () => {
+    if (process.platform === "win32") return;
+    const { home, codexHome, cleanup } = tempHome();
+    const prevPath = process.env.PATH;
+    const sidecars = path.join(codexHome, "ragon-automations");
+    fs.mkdirSync(sidecars, { recursive: true, mode: 0o700 });
+    const lockFile = path.join(sidecars, ".lock");
+
+    // Child process holds an exclusive `fcntl.flock` on `.lock` until stdin closes.
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        [
+          "import fcntl, os, sys",
+          "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)",
+          "fcntl.flock(fd, fcntl.LOCK_EX)",
+          "sys.stdout.write('LOCKED\\n')",
+          "sys.stdout.flush()",
+          "sys.stdin.read()",
+        ].join("\n"),
+        lockFile,
+      ],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.once("error", reject);
+        holder.stdout.once("data", (chunk: Buffer) => {
+          if (chunk.toString("utf8").includes("LOCKED")) resolve();
+          else reject(new Error(`unexpected holder output: ${chunk.toString("utf8")}`));
+        });
+      });
+
+      // Hide `flock` CLI by setting PATH to an empty directory (simulating macOS where `flock` is absent)
+      // and use a short 150ms lock timeout so contention fails fast.
+      const noFlockBin = path.join(home, "empty-bin");
+      fs.mkdirSync(noFlockBin, { recursive: true });
+      process.env.PATH = noFlockBin;
+      setStoreLockOptionsForTests({ timeoutMs: 150 });
+
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "POST", "/api/automations", {
+          id: "blocked-direct",
+          kind: "cron",
+          name: "Blocked direct",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).toThrow(/lock timed out/);
+
+      await expect(
+        viaApp(codexHome, home, "POST", "/api/automations", {
+          id: "blocked-ipc",
+          kind: "cron",
+          name: "Blocked IPC",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).rejects.toThrow(/lock timed out/);
+
+      // Zero automation or sidecar files were written while `.lock` was held.
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+      expect(fs.readdirSync(sidecars)).toEqual([".lock"]);
+
+      // If no POSIX lock helper is available at all, fail closed with zero writes.
+      setStoreLockOptionsForTests({ commands: [["/nonexistent/lock-helper", []]] });
+      expect(() =>
+        localAutomationsRequest(codexHome, MACHINE, "POST", "/api/automations", {
+          id: "blocked-unavailable",
+          kind: "cron",
+          name: "Unavailable helper",
+          prompt: "Must not write.",
+          status: "PAUSED",
+          rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+          cwds: ["/repo"],
+        }),
+      ).toThrow(/lock unavailable/);
+      expect(fs.existsSync(path.join(codexHome, "automations"))).toBe(false);
+
+      // Release external holder and verify writes succeed through the `fcntl.flock` fallback when `flock` CLI is still hidden.
+      await new Promise<void>((resolve) => {
+        holder.once("close", () => resolve());
+        holder.stdin.end();
+      });
+      setStoreLockOptionsForTests({ timeoutMs: 500 });
+      await viaApp(codexHome, home, "POST", "/api/automations", {
+        id: "after-unlock",
+        kind: "cron",
+        name: "After unlock",
+        prompt: "Written once unlocked.",
+        status: "PAUSED",
+        rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+        cwds: ["/repo"],
+      });
+      expect(fs.existsSync(path.join(codexHome, "automations", "after-unlock", "automation.toml"))).toBe(true);
+    } finally {
+      process.env.PATH = prevPath;
+      setStoreLockOptionsForTests(null);
+      try {
+        holder.stdin.end();
+        holder.kill();
+      } catch {
+        // Already exited.
+      }
+      cleanup();
+    }
   });
 });
