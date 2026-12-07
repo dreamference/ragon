@@ -14,6 +14,8 @@ interface SessionListener {
     fun diagnostic(text: String)
     /** The child exited (it may be restarted). */
     fun exited(code: Int?)
+    /** A restarted child answered `initialize` again (`answer` is its answer, or a refusal); the first start is `handshake`'s. */
+    fun reconnected(answer: Map<String, Any?>) {}
 }
 
 /** The identity the extension announces (§3.1); the IDE name travels in `name`, the plugin's version in `version`. */
@@ -38,6 +40,7 @@ class AppServerSession(
     private val filter = PolicyFilter()
     private val waiting = ConcurrentHashMap<String, CompletableFuture<Map<String, Any?>>>()
     private val ids = AtomicLong(0)
+    @Volatile private var everStarted = false
 
     private val child = ChildProcess(
         command,
@@ -51,6 +54,18 @@ class AppServerSession(
             }
 
             override fun stderr(line: String) = listener.diagnostic(line)
+
+            override fun started() {
+                // A child after the first is a restart: it knows nothing of this client until `initialize` is sent again.
+                if (!everStarted) { everStarted = true; return }
+                Thread({
+                    try {
+                        listener.reconnected(handshake())
+                    } catch (e: Exception) {
+                        listener.diagnostic("no answer to initialize after the restart: ${e.message}")
+                    }
+                }, "ragon-reinitialize").apply { isDaemon = true }.start()
+            }
 
             override fun exit(code: Int?) {
                 filter.reset()
@@ -75,6 +90,12 @@ class AppServerSession(
     }
 
     val running: Boolean get() = child.running
+
+    /** The folder the server named for a thread, where its air-gap level is read; null when unknown. */
+    fun placeOf(threadId: String): String? = filter.placeOf(threadId)
+
+    /** One account message from the panel, held to the fields the policy names. */
+    fun account(message: Any?): AccountAnswer = filter.account(message)
 
     fun start() = child.start()
 

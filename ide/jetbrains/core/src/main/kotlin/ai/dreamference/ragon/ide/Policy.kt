@@ -35,6 +35,8 @@ class Policy(
     val promptThreadConfig: Map<String, Map<String, Any?>>,
     val windowToolsField: String,
     val windowTools: Map<String, Any?>,
+    /** The window's account messages: type to (field to kind), a kind being "text", "secret" or the list of values allowed. */
+    val desktopAccount: Map<String, Map<String, Any>>,
 ) {
     companion object {
         private const val RESOURCE = "/ragon-policy.json"
@@ -46,6 +48,20 @@ class Policy(
         }
 
         fun parse(text: String): Policy = parse(Json.parse(text))
+
+        private fun accountMessages(value: Any?): Map<String, Map<String, Any>> {
+            val messages = Json.asObject(Json.asObject(value)?.get("messages")) ?: throw PolicyException("policy.json: `desktopAccount.messages` must be an object")
+            return messages.mapValues { (type, spec) ->
+                val fields = Json.asObject(spec) ?: throw PolicyException("policy.json: the account message `$type` must be an object")
+                fields.mapValues { (name, kind) ->
+                    when {
+                        kind == "text" || kind == "secret" -> kind as Any
+                        kind is List<*> && kind.all { it is String } -> kind.map { it as String }.toSet()
+                        else -> throw PolicyException("policy.json: the field `$name` of `$type` must be text, secret or a list of values")
+                    }
+                }
+            }
+        }
 
         fun parse(value: Any?): Policy {
             val root = Json.asObject(value) ?: throw PolicyException("policy.json: not an object")
@@ -87,6 +103,7 @@ class Policy(
                 promptThreadConfig = promptConfig,
                 windowToolsField = string("windowToolsField"),
                 windowTools = obj("windowTools"),
+                desktopAccount = accountMessages(root["desktopAccount"]),
             )
             for ((name, spec) in policy.windowTools) {
                 if (Json.asObject(spec)?.get("name") != name) throw PolicyException("policy.json: the window tool `$name` must carry its own name")
@@ -133,6 +150,39 @@ class Refused(message: String) : Exception(message)
 
 object Vetting {
     private fun obj(v: Any?): Map<String, Any?>? = Json.asObject(v)
+
+    const val ACCOUNT_TEXT_MAX = 256
+    const val ACCOUNT_SECRET_MAX = 1024
+    private val CONTROL = Regex("[\\u0000-\\u001f\\u007f-\\u009f]")
+
+    /**
+     * Checks an account message from the panel (`desktopAccount`): a type the policy names, exactly its
+     * fields, each of its kind. A refusal names the message and the field, never what the field held.
+     * JavaScript counts a string in UTF-16 units, as Kotlin does, so the lengths agree.
+     */
+    fun vetDesktopAccount(message: Any?, policy: Policy = Policy.DEFAULT): Map<String, Any?> {
+        val m = obj(message)
+        val type = m?.get("type") as? String ?: throw Refused("an account message must name its type")
+        val fields = policy.desktopAccount[type] ?: throw Refused("not an account message the policy names")
+        for (key in m.keys) if (key != "type" && key !in fields) throw Refused("`$type` carries a field the policy does not name")
+        for ((key, kind) in fields) {
+            val item = m[key]
+            val ok = when (kind) {
+                "text" -> item is String && item.isNotEmpty() && item.length <= ACCOUNT_TEXT_MAX && !CONTROL.containsMatchIn(item)
+                "secret" -> item is String && item.length <= ACCOUNT_SECRET_MAX
+                else -> item is String && item in (kind as Set<*>)
+            }
+            if (!ok) {
+                val what = when (kind) {
+                    "text" -> "text of 1 to $ACCOUNT_TEXT_MAX characters"
+                    "secret" -> "a secret of at most $ACCOUNT_SECRET_MAX characters"
+                    else -> "one of its values"
+                }
+                throw Refused("`$type`: `$key` is missing or not $what")
+            }
+        }
+        return m
+    }
 
     @Suppress("UNCHECKED_CAST")
     private fun mutable(v: Any?): JsonObject = LinkedHashMap(v as Map<String, Any?>)
