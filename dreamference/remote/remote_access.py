@@ -31,6 +31,7 @@ from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import RemoteEnrolment
+from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
@@ -909,7 +910,9 @@ class RemoteAccess:
             int: The exit status.
         """
         record = RemoteSettings.read()
-        if record is None or not (record.get("public_certificate") or record.get("relay_name")):
+        if record is None or not (
+            record.get("public_certificate") or record.get("relay_name") or record.get("hooks_name")
+        ):
             print(
                 "The control plane has no public certificate (ragon-admin remote certificate issue)."
             )
@@ -920,6 +923,11 @@ class RemoteAccess:
         if record.get("relay_name"):
             if RemoteRelayCertificate.renew(record):
                 print("✅ The relay's certificate is current on the box.")
+            else:
+                failed = True
+        if record.get("hooks_name"):
+            if RemoteHooks.renew(record):
+                print("✅ The hooks certificate is current on the node.")
             else:
                 failed = True
         return 1 if failed else 0
@@ -1049,8 +1057,8 @@ class RemoteAccess:
                 "❌ The node CA's control-plane certificate is missing (ragon-admin remote setup)."
             )
             return 1
-        if not record.get("relay_name"):
-            # The relay's own certificate (spec §15.5) is still renewed by the same timer.
+        if not (record.get("relay_name") or record.get("hooks_name")):
+            # The relay's own certificate (spec §15.5) and the hooks name's are renewed by the same timer.
             RemotePublicCertificate.remove_timer()
         record["public_certificate"] = False
         RemoteSettings.write(record)
@@ -1454,7 +1462,8 @@ class RemoteAccess:
         if not yes and not cls._confirm(f"Remove {what}?"):
             print("Nothing changed.")
             return 1
-        status = 0
+        # The hooks name first: its exposure closes before the box's units go.
+        status = RemoteHooks.off_if_on(record)
         if dns_name and not RemoteBox.remove(dns_name, ssh_to=(record or {}).get("ssh")):
             status = 1
         RemoteTunnel.remove()
