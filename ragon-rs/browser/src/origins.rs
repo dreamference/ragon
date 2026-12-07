@@ -21,6 +21,8 @@ use crate::turn::TurnLifecycle;
 
 const MAX_TRACKED_THREADS: usize = 64;
 const MAX_RETIRED_TURNS: usize = 1024;
+/// Refusal when a thread has read more sites than the carry-over gate remembers (§7.1).
+pub const CARRY_OVER_SATURATED_MESSAGE: &str = "not sent: this thread has read too many sites for the browser to ask about each one; call browser_handoff";
 const MAX_DECISIONS_PER_SCOPE: usize = 256;
 const MAX_SITES_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -933,6 +935,8 @@ pub struct OriginGate {
     airgap_reader: Box<dyn Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync>,
     saved_store: Arc<dyn SavedOriginsStore>,
     session: Arc<Mutex<OriginSessionState>>,
+    /// What each thread has read, for the carry-over gate (`BU21`).
+    reads: Mutex<crate::carry_over::ReadOrigins>,
 }
 
 impl OriginGate {
@@ -962,7 +966,65 @@ impl OriginGate {
             airgap_reader: Box::new(reader),
             saved_store,
             session: Arc::new(Mutex::new(OriginSessionState::default())),
+            reads: Mutex::new(crate::carry_over::ReadOrigins::default()),
         }
+    }
+
+    /// Count loopback and LAN origins in the carry-over gate too, for fixtures that stand a whole
+    /// web on one host (`BU35`). It only adds prompts.
+    pub fn set_carry_over_includes_local(&self, include: bool) {
+        self.reads.lock().unwrap().set_include_local(include);
+    }
+
+    /// Note that the thread of `call` has read the page at `url` (`BU21`). A page that is not a
+    /// valid web address, or is not an internet origin, adds nothing.
+    pub fn note_read(&self, url: &str, scope: &CallScope) {
+        if let Ok(validated) = validate_navigation_url(url) {
+            self.reads
+                .lock()
+                .unwrap()
+                .record(scope.thread_id.as_deref(), &validated);
+        }
+    }
+
+    /// The carry-over gate (`BU21`, §7.1): in the user's own browser (`attached`), a thread that
+    /// has read origin `A` and now acts on a different origin `B` asks the user, showing both,
+    /// once per pair and thread. `always` never covers it, and nothing is read from `sites.toml`.
+    /// A denial, a cancel or a timeout refuses before any input or request is sent.
+    pub fn check_carry_over<W: Write>(
+        &self,
+        target: &ValidatedUrl,
+        attached: bool,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        if !attached {
+            return Ok(());
+        }
+        let (target_origin, sources) = {
+            let reads = self.reads.lock().unwrap();
+            let Some(origin) = reads.counted_origin(target).map(str::to_owned) else {
+                return Ok(());
+            };
+            if reads.is_saturated(call.scope().thread_id.as_deref()) {
+                return Err(ToolOutput::error(CARRY_OVER_SATURATED_MESSAGE));
+            }
+            let sources = reads.sources(call.scope().thread_id.as_deref(), &origin);
+            (origin, sources)
+        };
+        for source in sources {
+            let Some(prompt) = ApprovalPrompt::carry_over(&source, &target_origin) else {
+                return Err(ToolOutput::error(NEEDS_APPROVAL_MESSAGE));
+            };
+            match call.authorize(&prompt) {
+                Outcome::Approved(_) => {}
+                denied @ Outcome::Denied(_) => {
+                    return Err(ToolOutput::error(
+                        denied.denial_message().unwrap_or(NEEDS_APPROVAL_MESSAGE),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn codex_home(&self) -> &Path {
