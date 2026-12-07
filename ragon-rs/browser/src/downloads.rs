@@ -1,0 +1,643 @@
+//! Downloads per agent target (`BU18`, §§4.6, 7.1, 7.4).
+//!
+//! A download is handled where the response arrives, per target: the tab's `Fetch` interception
+//! pauses the response of a navigation, and this module decides whether it is a download, whether
+//! the policy lets it through, and where its body may be saved. The browser's own download
+//! setting is never changed in the user's browser (the clean browser, which Ragon owns, is told
+//! to refuse every download of its own). Allowed bytes land only in `~/Downloads/Ragon/`, a
+//! `0700` directory opened without following symlinks, as `0600` regular files created
+//! exclusively. A denied download is cancelled before a byte is read, so nothing stays on disk.
+
+use crate::config::{Access, BrowserConfig};
+use crate::origins::{ValidatedUrl, validate_navigation_url};
+use crate::policy::{CategoryPolicy, MutationPolicy};
+use rustix::fs::AtFlags;
+use rustix::fs::{CWD, Mode, OFlags, fchmod, fstat, mkdirat, openat, unlinkat};
+use rustix::io::Errno;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
+
+/// The most bytes one download may save.
+pub const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+/// Collision suffixes tried before giving up on a name.
+const MAX_COLLISIONS: u32 = 999;
+
+/// Longest saved file name, in bytes.
+const MAX_NAME_BYTES: usize = 120;
+
+/// Refusal when no gate can answer for a download.
+pub const DOWNLOAD_NEEDS_APPROVAL: &str = "download refused: needs approval; nothing was saved";
+
+/// Refusal when the policy forbids downloads.
+pub const DOWNLOAD_BLOCKED_BY_POLICY: &str = "download refused: blocked by browser policy";
+
+/// What the gate shows and what the saver uses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DownloadInfo {
+    pub url: String,
+    /// Already sanitised: no separators, no control characters, no leading dot.
+    pub filename: String,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+}
+
+impl DownloadInfo {
+    pub fn from_response(url: &str, headers: &[(String, String)]) -> Self {
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+        };
+        let raw_name = header("content-disposition")
+            .and_then(filename_from_disposition)
+            .or_else(|| url_filename(url))
+            .unwrap_or_default();
+        Self {
+            url: url.to_owned(),
+            filename: sanitize_filename(&raw_name),
+            mime: header("content-type")
+                .map(|value| {
+                    value
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase()
+                })
+                .filter(|value| !value.is_empty()),
+            size: header("content-length").and_then(|value| value.trim().parse().ok()),
+        }
+    }
+}
+
+/// What the policy decides about one download before anyone is asked.
+#[derive(Debug, Eq, PartialEq)]
+pub enum DownloadVerdict {
+    /// An explicit `origins."<o>".downloads = "allow"` rule.
+    Allow,
+    /// Ask the user.
+    Ask(crate::config::OriginPolicy),
+    Deny(&'static str),
+}
+
+/// Resolve the precedence for a download from `origin`: `/airgapped on`, then the managed and
+/// user `policy.toml` `download` key (a `deny` in either wins, §7.4), then
+/// `origins."<o>".downloads` with the managed requirements winning over the user's config, then
+/// the default, `ask`.
+pub fn evaluate(
+    codex_home: &Path,
+    requirements_file: &Path,
+    airgapped: bool,
+    target: &ValidatedUrl,
+) -> DownloadVerdict {
+    if airgapped && !target.allowed_when_airgapped() {
+        return DownloadVerdict::Deny(
+            "download refused: airgapped mode is on, so nothing is fetched from another site",
+        );
+    }
+    let Ok(config) = BrowserConfig::load(codex_home, requirements_file) else {
+        return DownloadVerdict::Deny("download refused: could not read browser configuration");
+    };
+    if !config.enabled() {
+        return DownloadVerdict::Deny("download refused: browser use is disabled");
+    }
+    if MutationPolicy::load(codex_home, requirements_file).download() == CategoryPolicy::Deny {
+        return DownloadVerdict::Deny(DOWNLOAD_BLOCKED_BY_POLICY);
+    }
+    let policy = config.origin_policy(target.frame_origin());
+    match policy.downloads {
+        Some(Access::Deny) => DownloadVerdict::Deny(DOWNLOAD_BLOCKED_BY_POLICY),
+        Some(Access::Allow) => DownloadVerdict::Allow,
+        None => DownloadVerdict::Ask(policy),
+    }
+}
+
+/// Whether a navigation response is one the browser would save instead of showing.
+pub fn is_download_response(status: u64, headers: &[(String, String)]) -> bool {
+    if (300..400).contains(&status) || status == 204 || status == 205 || status >= 400 {
+        return false;
+    }
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim().to_ascii_lowercase())
+    };
+    if header("content-disposition")
+        .is_some_and(|value| value.split(';').next().unwrap_or_default().trim() == "attachment")
+    {
+        return true;
+    }
+    let Some(content_type) = header("content-type") else {
+        return false;
+    };
+    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    let Some(("application", subtype)) = mime.split_once('/') else {
+        return false;
+    };
+    !(matches!(
+        subtype,
+        "json"
+            | "xml"
+            | "xhtml+xml"
+            | "javascript"
+            | "x-javascript"
+            | "ecmascript"
+            | "ld+json"
+            | "pdf"
+            | "wasm"
+            | "x-www-form-urlencoded"
+            | "rss+xml"
+            | "atom+xml"
+    ) || subtype.ends_with("+json")
+        || subtype.ends_with("+xml"))
+}
+
+/// The `filename` of a `Content-Disposition` value, `filename*` first.
+pub fn filename_from_disposition(value: &str) -> Option<String> {
+    let mut plain = None;
+    let mut extended = None;
+    for part in split_params(value).into_iter().skip(1) {
+        let Some((key, raw)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let raw = raw.trim();
+        if key == "filename*" {
+            let rest = raw.split_once("''").map_or(raw, |(_, rest)| rest);
+            extended = Some(percent_decode(rest.trim_matches('"')));
+        } else if key == "filename" {
+            plain = Some(raw.trim_matches('"').to_owned());
+        }
+    }
+    extended.or(plain).filter(|name| !name.is_empty())
+}
+
+fn split_params(value: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    for (index, ch) in value.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                parts.push(&value[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+
+fn url_filename(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let last = parsed.path_segments()?.next_back()?;
+    (!last.is_empty()).then(|| percent_decode(last))
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = raw.get(index + 1..index + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const RISKY_EXTENSIONS: &[&str] = &[
+    "exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "js", "jse", "wsf", "jar", "sh",
+    "command", "app", "dmg", "pkg", "lnk", "desktop", "appimage", "run", "bin", "dll", "reg",
+    "hta", "cpl",
+];
+
+/// A file name that is safe to create inside the download directory: the last path component
+/// only, no control or reserved characters, no leading dots, no `..`, bounded length, and a
+/// `.download` suffix on an executable type so a saved file never runs by name.
+pub fn sanitize_filename(raw: &str) -> String {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = last
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        .collect();
+    let mut name = cleaned.trim().trim_start_matches('.').to_owned();
+    while name.contains("..") {
+        name = name.replace("..", ".");
+    }
+    let name = name.trim_end_matches(['.', ' ']).to_owned();
+    let mut name = truncate_name(&name, MAX_NAME_BYTES);
+    if name.is_empty() {
+        name = "download".to_owned();
+    }
+    let risky = name
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| RISKY_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()));
+    if risky {
+        name.push_str(".download");
+    }
+    name
+}
+
+fn truncate_name(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_owned();
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, ext)) if ext.len() <= 16 => (stem, format!(".{ext}")),
+        _ => (name, String::new()),
+    };
+    let budget = max.saturating_sub(ext.len());
+    let mut end = budget.min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ext}", &stem[..end])
+}
+
+fn private_dir_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
+/// Open or create `home/Downloads/Ragon`: `Downloads` is the user's own folder and may be a
+/// link they made; `Ragon` is ours, created `0700`, never a symlink, owned by this account.
+fn open_ragon_dir(home: &Path) -> io::Result<OwnedFd> {
+    let downloads_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let home_fd = openat(CWD, home, downloads_flags, Mode::empty())?;
+    let downloads = match openat(&home_fd, "Downloads", downloads_flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => {
+            match mkdirat(&home_fd, "Downloads", Mode::from_bits_truncate(0o755)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(err) => return Err(err.into()),
+            }
+            openat(&home_fd, "Downloads", downloads_flags, Mode::empty())?
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let ragon = match openat(&downloads, "Ragon", private_dir_flags(), Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => {
+            match mkdirat(&downloads, "Ragon", Mode::from_bits_truncate(0o700)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(err) => return Err(err.into()),
+            }
+            openat(&downloads, "Ragon", private_dir_flags(), Mode::empty())?
+        }
+        Err(Errno::LOOP | Errno::NOTDIR) => {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Downloads/Ragon must not be a symlink",
+            ));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let stat = fstat(&ragon)?;
+    // SAFETY: geteuid has no arguments or preconditions.
+    if stat.st_uid != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Downloads/Ragon must be owned by the current account",
+        ));
+    }
+    fchmod(&ragon, Mode::from_bits_truncate(0o700))?;
+    Ok(ragon)
+}
+
+fn candidate(name: &str, attempt: u32) -> String {
+    if attempt == 0 {
+        return name.to_owned();
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({attempt}).{ext}"),
+        _ => format!("{name} ({attempt})"),
+    }
+}
+
+/// Save `bytes` as a new `0600` file in `home/Downloads/Ragon`, never replacing a file and never
+/// following a symlink. Returns the absolute path.
+pub fn save_download(home: &Path, filename: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let dir = open_ragon_dir(home)?;
+    let name = sanitize_filename(filename);
+    for attempt in 0..=MAX_COLLISIONS {
+        let candidate = candidate(&name, attempt);
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        match openat(
+            &dir,
+            candidate.as_str(),
+            flags,
+            Mode::from_bits_truncate(0o600),
+        ) {
+            Ok(fd) => {
+                let mut file = File::from(fd);
+                if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    let _ = unlinkat(&dir, candidate.as_str(), AtFlags::empty());
+                    return Err(err);
+                }
+                let home = std::path::absolute(home)?;
+                return Ok(home.join("Downloads").join("Ragon").join(candidate));
+            }
+            Err(Errno::EXIST) => continue,
+            Err(Errno::LOOP | Errno::NOTDIR) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refused symlink in the download path",
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(io::Error::other("too many files with this name"))
+}
+
+/// The user's home directory, where `Downloads/Ragon` lives.
+pub fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Origin of a download's address, or `None` when it is not a web address.
+pub fn download_target(url: &str) -> Option<ValidatedUrl> {
+    validate_navigation_url(url).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn filenames_are_sanitised() {
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("..\\..\\boot.ini"), "boot.ini");
+        assert_eq!(sanitize_filename(".bashrc"), "bashrc");
+        assert_eq!(sanitize_filename(".."), "download");
+        assert_eq!(sanitize_filename(""), "download");
+        assert_eq!(sanitize_filename("a\0b\x07c.txt"), "abc.txt");
+        assert_eq!(sanitize_filename("re..port.pdf"), "re.port.pdf");
+        assert_eq!(
+            sanitize_filename("invoice.pdf.exe"),
+            "invoice.pdf.exe.download"
+        );
+        assert_eq!(sanitize_filename("run.SH"), "run.SH.download");
+        assert_eq!(sanitize_filename("notes.txt"), "notes.txt");
+        assert_eq!(sanitize_filename("what?*.txt"), "what.txt");
+        let long = format!("{}.tar", "é".repeat(200));
+        let out = sanitize_filename(&long);
+        assert!(out.len() <= MAX_NAME_BYTES && out.ends_with(".tar"));
+    }
+
+    #[test]
+    fn disposition_and_urls_name_the_file() {
+        assert_eq!(
+            filename_from_disposition("attachment; filename=\"a;b.zip\"").as_deref(),
+            Some("a;b.zip")
+        );
+        assert_eq!(
+            filename_from_disposition(
+                "attachment; filename=\"x.zip\"; filename*=UTF-8''r%C3%A9.zip"
+            )
+            .as_deref(),
+            Some("ré.zip")
+        );
+        let info = DownloadInfo::from_response(
+            "https://example.com/files/data%20set.csv?x=1",
+            &headers(&[
+                ("Content-Type", "text/csv; charset=utf-8"),
+                ("Content-Length", "12"),
+            ]),
+        );
+        assert_eq!(info.filename, "data set.csv");
+        assert_eq!(info.mime.as_deref(), Some("text/csv"));
+        assert_eq!(info.size, Some(12));
+        let hostile = DownloadInfo::from_response(
+            "https://example.com/x",
+            &headers(&[(
+                "Content-Disposition",
+                "attachment; filename=\"../../.ssh/authorized_keys\"",
+            )]),
+        );
+        assert_eq!(hostile.filename, "authorized_keys");
+    }
+
+    #[test]
+    fn downloads_are_recognised_by_disposition_and_type() {
+        assert!(is_download_response(
+            200,
+            &headers(&[("content-disposition", "Attachment; filename=a.txt")])
+        ));
+        assert!(is_download_response(
+            200,
+            &headers(&[("content-type", "application/zip")])
+        ));
+        assert!(is_download_response(
+            200,
+            &headers(&[("content-type", "application/octet-stream")])
+        ));
+        assert!(!is_download_response(
+            200,
+            &headers(&[("content-type", "text/html")])
+        ));
+        assert!(!is_download_response(
+            200,
+            &headers(&[("content-type", "application/json")])
+        ));
+        assert!(!is_download_response(
+            200,
+            &headers(&[("content-type", "application/pdf")])
+        ));
+        assert!(!is_download_response(
+            200,
+            &headers(&[("content-type", "application/vnd.api+json")])
+        ));
+        assert!(!is_download_response(
+            302,
+            &headers(&[("content-disposition", "attachment")])
+        ));
+        assert!(!is_download_response(200, &headers(&[])));
+    }
+
+    fn config_home(
+        policy: Option<&str>,
+        managed_policy: Option<&str>,
+        config: &str,
+        requirements: &str,
+    ) -> (tempfile::TempDir, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let managed = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.toml"), config).unwrap();
+        std::fs::write(managed.path().join("requirements.toml"), requirements).unwrap();
+        if let Some(text) = policy {
+            std::fs::create_dir_all(home.path().join("browser")).unwrap();
+            std::fs::write(home.path().join("browser/policy.toml"), text).unwrap();
+        }
+        if let Some(text) = managed_policy {
+            std::fs::write(managed.path().join("browser-policy.toml"), text).unwrap();
+        }
+        (home, managed)
+    }
+
+    fn verdict(
+        dirs: &(tempfile::TempDir, tempfile::TempDir),
+        airgapped: bool,
+        url: &str,
+    ) -> DownloadVerdict {
+        evaluate(
+            dirs.0.path(),
+            &dirs.1.path().join("requirements.toml"),
+            airgapped,
+            &validate_navigation_url(url).unwrap(),
+        )
+    }
+
+    const ALLOW_EXAMPLE: &str =
+        "[browser_use.origins.\"https://example.com\"]\ndownloads = \"allow\"\n";
+    const DENY_EXAMPLE: &str =
+        "[browser_use.origins.\"https://example.com\"]\ndownloads = \"deny\"\n";
+
+    #[test]
+    fn download_policy_precedence() {
+        let url = "https://example.com/a.zip";
+        // The default asks.
+        let none = config_home(None, None, "", "");
+        assert!(matches!(
+            verdict(&none, false, url),
+            DownloadVerdict::Ask(_)
+        ));
+        // An explicit user origin rule allows; a default rule can never allow.
+        let allow = config_home(None, None, ALLOW_EXAMPLE, "");
+        assert_eq!(verdict(&allow, false, url), DownloadVerdict::Allow);
+        let default_allow = config_home(
+            None,
+            None,
+            "[browser_use.default_origin_policy]\ndownloads = \"allow\"\n",
+            "",
+        );
+        assert!(matches!(
+            verdict(&default_allow, false, url),
+            DownloadVerdict::Ask(_)
+        ));
+        // The managed requirements beat the user's config in both directions.
+        let managed_deny = config_home(None, None, ALLOW_EXAMPLE, DENY_EXAMPLE);
+        assert!(matches!(
+            verdict(&managed_deny, false, url),
+            DownloadVerdict::Deny(_)
+        ));
+        let managed_allow = config_home(None, None, DENY_EXAMPLE, ALLOW_EXAMPLE);
+        assert_eq!(verdict(&managed_allow, false, url), DownloadVerdict::Allow);
+        // `policy.toml` deny beats an origin allow, from the user or the managed copy.
+        let policy_deny = config_home(Some("download='deny'"), None, ALLOW_EXAMPLE, "");
+        assert!(matches!(
+            verdict(&policy_deny, false, url),
+            DownloadVerdict::Deny(_)
+        ));
+        let managed_policy_deny = config_home(None, Some("download='deny'"), ALLOW_EXAMPLE, "");
+        assert!(matches!(
+            verdict(&managed_policy_deny, false, url),
+            DownloadVerdict::Deny(_)
+        ));
+        // `policy.toml` cannot allow: `allow` is floored to ask.
+        let policy_allow = config_home(Some("download='allow'"), None, "", "");
+        assert!(matches!(
+            verdict(&policy_allow, false, url),
+            DownloadVerdict::Ask(_)
+        ));
+        // An unreadable policy denies.
+        let junk = config_home(Some("= broken"), None, ALLOW_EXAMPLE, "");
+        assert!(matches!(
+            verdict(&junk, false, url),
+            DownloadVerdict::Deny(_)
+        ));
+    }
+
+    #[test]
+    fn airgapped_denies_remote_downloads_without_asking_even_when_allowed() {
+        let dirs = config_home(None, None, ALLOW_EXAMPLE, "");
+        assert!(matches!(
+            verdict(&dirs, true, "https://example.com/a.zip"),
+            DownloadVerdict::Deny(_)
+        ));
+        assert!(matches!(
+            verdict(&dirs, true, "http://192.168.1.5/a.zip"),
+            DownloadVerdict::Deny(_)
+        ));
+        assert!(matches!(
+            verdict(&dirs, true, "http://127.0.0.1:8080/a.zip"),
+            DownloadVerdict::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn saving_is_confined_private_and_exclusive() {
+        let home = tempfile::tempdir().unwrap();
+        let first = save_download(home.path(), "../../escape.txt", b"one").unwrap();
+        assert_eq!(first, home.path().join("Downloads/Ragon/escape.txt"));
+        let second = save_download(home.path(), "escape.txt", b"two").unwrap();
+        assert_eq!(second, home.path().join("Downloads/Ragon/escape (1).txt"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"one");
+        assert!(!home.path().join("escape.txt").exists());
+        let dir_mode = std::fs::metadata(home.path().join("Downloads/Ragon"))
+            .unwrap()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+        let file_mode = std::fs::metadata(&first).unwrap().mode();
+        assert_eq!(file_mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn saving_never_follows_a_symlink() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("Downloads")).unwrap();
+        symlink(elsewhere.path(), home.path().join("Downloads/Ragon")).unwrap();
+        let err = save_download(home.path(), "a.txt", b"x").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            std::fs::read_dir(elsewhere.path())
+                .unwrap()
+                .next()
+                .is_none()
+        );
+
+        // A planted link with the file's own name is never written through either.
+        let home = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("Downloads/Ragon")).unwrap();
+        std::fs::set_permissions(
+            home.path().join("Downloads/Ragon"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        symlink(
+            target.path().join("victim"),
+            home.path().join("Downloads/Ragon/a.txt"),
+        )
+        .unwrap();
+        let saved = save_download(home.path(), "a.txt", b"x").unwrap();
+        assert_eq!(saved, home.path().join("Downloads/Ragon/a (1).txt"));
+        assert!(!target.path().join("victim").exists());
+    }
+}

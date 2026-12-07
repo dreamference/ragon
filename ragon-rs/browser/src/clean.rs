@@ -69,6 +69,8 @@ impl CleanBrowser {
                 "--profile-directory=Default",
                 "--no-first-run",
                 "--no-default-browser-check",
+                // A page's request for a permission is denied without a prompt (§6.2, `BU18`).
+                "--deny-permission-prompts",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -678,7 +680,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
-        --enable-automation|--disable-crashpad-for-testing|--no-first-run|--no-default-browser-check|about:blank) ;;
+        --enable-automation|--disable-crashpad-for-testing|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
         *) exit 20 ;;
     esac
 done

@@ -1,6 +1,6 @@
-//! The gated-category policy of `$CODEX_HOME/browser/policy.toml` (§7.4), as `BU17` needs it.
+//! The gated-category policy of `$CODEX_HOME/browser/policy.toml` (§7.4), as `BU17` and `BU18` need it.
 //!
-//! Each of `submit`, `purchase`, `send` and `delete` is `ask` or `deny`; grant access is
+//! Each of `submit`, `purchase`, `send`, `delete` and `download` is `ask` or `deny`; grant access is
 //! answered under `submit`. The floor is `ask`: no category can be `allow`. A missing file or
 //! key means `ask`; a value or file the server cannot read means `deny`. A managed copy beside
 //! the requirements file wins over the user's: a `deny` in either is a `deny`.
@@ -41,13 +41,14 @@ impl CategoryPolicy {
     }
 }
 
-/// The four policy keys, resolved across the user and managed copies.
+/// The five policy keys, resolved across the user and managed copies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MutationPolicy {
     submit: CategoryPolicy,
     purchase: CategoryPolicy,
     send: CategoryPolicy,
     delete: CategoryPolicy,
+    download: CategoryPolicy,
 }
 
 impl MutationPolicy {
@@ -60,6 +61,7 @@ impl MutationPolicy {
             purchase: value,
             send: value,
             delete: value,
+            download: value,
         }
     }
 
@@ -76,6 +78,7 @@ impl MutationPolicy {
             purchase: self.purchase.strictest(other.purchase),
             send: self.send.strictest(other.send),
             delete: self.delete.strictest(other.delete),
+            download: self.download.strictest(other.download),
         }
     }
 
@@ -109,7 +112,13 @@ impl MutationPolicy {
             purchase: value("purchase"),
             send: value("send"),
             delete: value("delete"),
+            download: value("download"),
         }
+    }
+
+    /// What the policy says about downloads (`BU18`, §7.4).
+    pub fn download(&self) -> CategoryPolicy {
+        self.download
     }
 
     pub fn for_category(&self, category: Category) -> CategoryPolicy {
@@ -230,6 +239,14 @@ mod tests {
         assert_eq!(junk.for_category(Category::Delete), CategoryPolicy::Deny);
         assert_eq!(junk.for_category(Category::Submit), CategoryPolicy::Ask);
         assert_eq!(MutationPolicy::parse("= broken"), MutationPolicy::DENY);
+        let download = MutationPolicy::parse("download='deny'");
+        assert_eq!(download.download(), CategoryPolicy::Deny);
+        assert_eq!(download.for_category(Category::Submit), CategoryPolicy::Ask);
+        assert_eq!(
+            MutationPolicy::parse("download='allow'").download(),
+            CategoryPolicy::Ask
+        );
+        assert_eq!(MutationPolicy::parse("").download(), CategoryPolicy::Ask);
         let grant = MutationPolicy::parse("submit='deny'");
         assert_eq!(grant.for_category(Category::Grant), CategoryPolicy::Deny);
     }
