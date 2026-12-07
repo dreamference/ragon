@@ -33,6 +33,9 @@ pub(super) fn in_child(name: &str) -> bool {
         "DYLD_FALLBACK_LIBRARY_PATH",
         "LANG",
         "LC_ALL",
+        // Set only by a coverage run (cargo llvm-cov): the child does the test's work, so without
+        // it the run records none of the launcher's coverage.
+        "LLVM_PROFILE_FILE",
     ] {
         if let Some(value) = env::var_os(key) {
             child.env(key, value);
