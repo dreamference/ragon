@@ -48,11 +48,13 @@ jobs:
           cargo install cargo-llvm-cov --locked
           mkdir -p coverage/raw
           for crate in ragon-web-rs ragon-code-rs ragon-docs-rs; do
-            (cd "$crate" && cargo llvm-cov --release --locked --json --summary-only --output-path "$GITHUB_WORKSPACE/coverage/raw/rust-$crate.json")
+            (cd "$crate" && cargo llvm-cov --release --locked --ignore-run-fail --json --summary-only --output-path "$GITHUB_WORKSPACE/coverage/raw/rust-$crate.json")
           done
       - name: Gather and check the ratchet
         id: check
         run: |
+          # A suite that crashed before writing its report must fail the job, not skip the comparison.
+          test -f coverage/raw/py.json
           python scripts/coverage.py gather > /dev/null
           set +e
           python scripts/coverage.py check > coverage/table.md
