@@ -8380,4 +8380,78 @@ mod tests {
         rig.advance(2);
         assert!(rig.dispatcher.close_if_idle());
     }
+
+    #[test]
+    fn a_session_in_the_users_browser_attaches_again_after_the_idle_close_and_never_goes_clean() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-bu29");
+        let attaches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&attaches);
+        let seams = Seams {
+            attach: Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let (runtime, ..) = MockChromium::spawn(sample_pages(), true);
+                Ok(crate::attach::AttachedBrowser {
+                    browser: "Test Browser".into(),
+                    product: "Chrome/158".into(),
+                    runtime,
+                })
+            }),
+            start_browser: Box::new(|_| Ok(())),
+            start_wait: Duration::from_millis(10),
+            clean: Box::new(|_, _| Err(io::Error::other("the clean browser must not start"))),
+        };
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                screen: true,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+            },
+            seams,
+        ));
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+        let seconds = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let base = Instant::now();
+        let ticks = Arc::clone(&seconds);
+        dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+            base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+        });
+        let dispatcher = Arc::new(dispatcher);
+        let open = || {
+            call_mcp_sync(
+                Arc::clone(&dispatcher),
+                &channel,
+                "turn-bu29",
+                "thr-1",
+                "browser_open",
+                json!({"url": "http://127.0.0.1:8080/shop"}),
+            )
+        };
+        assert_eq!(open()["isError"], false);
+        assert_eq!(attaches.load(Ordering::SeqCst), 1);
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+
+        seconds.fetch_add(601, Ordering::SeqCst);
+        assert!(dispatcher.close_if_idle());
+        assert!(!dispatcher.session().lock().unwrap().has_runtime());
+
+        assert_eq!(open()["isError"], false);
+        assert_eq!(
+            attaches.load(Ordering::SeqCst),
+            2,
+            "the choice holds: attach again"
+        );
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+    }
 }

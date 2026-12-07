@@ -306,9 +306,30 @@ impl MemoryCap {
 }
 
 /// A snap's launcher: snapd puts the browser in a scope of its own, so a cap on the launcher
-/// does not bind it (bu2.md, P0.2).
+/// does not bind it (bu2.md, P0.2). Besides the snap's own paths, this catches what only leads
+/// to it: a symlink into the snap tree, and the wrapper script Ubuntu's `chromium-browser`
+/// package installs, which `exec`s `/snap/bin/chromium`.
 fn is_snap_launcher(executable: &Path) -> bool {
-    executable.starts_with("/snap/bin") || executable.starts_with("/var/lib/snapd/snap/bin")
+    use std::io::Read;
+    let in_snap = |path: &Path| {
+        path.starts_with("/snap")
+            || path.starts_with("/var/lib/snapd")
+            || path.starts_with("/usr/lib/snapd")
+    };
+    if in_snap(executable) {
+        return true;
+    }
+    if std::fs::canonicalize(executable).is_ok_and(|resolved| in_snap(&resolved)) {
+        return true;
+    }
+    let mut head = Vec::new();
+    let read =
+        std::fs::File::open(executable).and_then(|file| file.take(4096).read_to_end(&mut head));
+    read.is_ok()
+        && head.starts_with(b"#!")
+        && head
+            .windows(b"/snap/".len())
+            .any(|window| window == b"/snap/")
 }
 
 #[cfg(test)]
@@ -391,6 +412,23 @@ mod tests {
         assert_eq!(command.get_program(), "/snap/bin/chromium");
         assert!(matches!(&status, CapStatus::Failed(r) if r.contains("snap")));
         assert!(status.notice().unwrap().contains("without a memory cap"));
+    }
+
+    #[test]
+    fn what_only_leads_to_a_snap_launcher_is_one_too() {
+        let dir = std::env::temp_dir().join(format!("ragon-guard-snap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wrapper = dir.join("chromium-browser");
+        std::fs::write(&wrapper, "#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n").unwrap();
+        let elf = dir.join("chromium");
+        std::fs::write(&elf, b"\x7fELF\x02\x01 /snap/ is only text in a binary").unwrap();
+        let script = dir.join("plain");
+        std::fs::write(&script, "#!/bin/sh\nexec /opt/browser/chrome \"$@\"\n").unwrap();
+        assert!(is_snap_launcher(&wrapper));
+        assert!(!is_snap_launcher(&elf));
+        assert!(!is_snap_launcher(&script));
+        assert!(!is_snap_launcher(&dir.join("missing")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
