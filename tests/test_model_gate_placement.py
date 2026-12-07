@@ -372,7 +372,6 @@ def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path)
             await say(first[0], first[1], b"first")
             reader, writer, head = await attach_at(c.nodes["P"], BOB)
             echoed = await say(reader, writer, b"second")
-            await say(reader, writer, b"bye") if False else None
             last = json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_text())
             result = (head, echoed, c.frames("P"), c.frames("S"), c.nodes["S"]["app"].heads, last)
             writer.close()
@@ -490,15 +489,13 @@ def test_an_attach_at_the_secondary_stays_when_the_primary_places_it_there(tmp_p
     assert primary == [(TEXT, b"hold")] and secondary == [(TEXT, b"stay")]
 
 
-def test_a_secondary_hands_an_attach_to_another_secondary_through_the_primary(tmp_path):
-    """The primary names a node the asking secondary cannot reach itself: it relays."""
+def test_an_attach_at_the_secondary_whose_last_node_is_the_primary_goes_to_the_primary(tmp_path):
 
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
             first = await attach_at(c.nodes["P"], ALICE)
             await say(first[0], first[1], b"hold")
-            # Bob's last node is S; ask at the primary-full cluster from S's side is the case
-            # above. Here the asker is S but bob's last node is P.
+            # The asker is S, but bob's last node is P: the primary places him on itself.
             (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"bob": "P"}))
             c.nodes["P"]["gate"].placement.last = None
             reader, writer, head = await attach_at(c.nodes["S"], BOB)
@@ -510,6 +507,38 @@ def test_a_secondary_hands_an_attach_to_another_secondary_through_the_primary(tm
     head, echoed, primary = run(go())
     assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"relay")
     assert primary == [(TEXT, b"hold"), (TEXT, b"relay")]
+
+
+def test_the_primary_hands_a_ticketed_attach_on_to_the_secondary_the_ticket_names(tmp_path):
+    """The relay: a secondary that cannot reach another node itself asks the primary to."""
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            placement = c.nodes["P"]["gate"].placement
+            token = placement.issue(KEY, {"aud": "P", "sub": "carol", "iss": "S", "to": "S"})
+            reader, writer, head = await attach_at(c.nodes["P"], None, ticket_header(token))
+            echoed = await say(reader, writer, b"handed on")
+            writer.close()
+            again = await refused_at(c.nodes["P"], None, ticket_header(token))
+            return head, echoed, again, c.frames("P"), c.frames("S"), c.nodes["S"]["app"].heads
+
+    head, echoed, again, primary, secondary, heads = run(go())
+    assert head.startswith(b"HTTP/1.1 101 ") and echoed == (TEXT, b"handed on")
+    assert primary == [] and secondary == [(TEXT, b"handed on")]
+    assert status(again) == 401
+    assert b"authorization" not in heads[0].lower() and b"ragon-node-ticket" not in heads[0].lower()
+
+
+def test_a_ticket_that_names_a_node_the_primary_does_not_know_is_refused(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            token = c.nodes["P"]["gate"].placement.issue(
+                KEY, {"aud": "P", "sub": "carol", "iss": "S", "to": "Z"}
+            )
+            return await refused_at(c.nodes["P"], None, ticket_header(token)), c.frames("S")
+
+    answer, secondary = run(go())
+    assert status(answer) == 502 and secondary == []
 
 
 # -- T13: the primary is down --------------------------------------------------------------------
@@ -778,3 +807,44 @@ def test_a_primary_whose_certificate_does_not_verify_is_a_refusal_not_a_node_tha
 
     answer, secondary, primary = run(go())
     assert status(answer) == 502 and secondary == [] and primary == []
+
+
+def test_a_node_call_answer_that_arrives_in_pieces_is_read_whole(tmp_path):
+    """A status answer written head first and body later must not read as a node that is down."""
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls as Tls
+
+    folder = Tls.ensure(tmp_path / "tls", ["localhost"])
+
+    async def go():
+        async def one(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            payload = json.dumps({"sessions": 2, "capacity": 4}).encode()
+            writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n".encode())
+            await writer.drain()
+            await asyncio.sleep(0.2)
+            writer.write(payload[:5])
+            await writer.drain()
+            await asyncio.sleep(0.2)
+            writer.write(payload[5:])
+            await writer.drain()
+            writer.close()
+
+        context = Tls.server_context(str(folder))
+        server = await asyncio.start_server(one, "127.0.0.1", 0, ssl=context)
+        port = server.sockets[0].getsockname()[1]
+        target = mgp.Target("S", "127.0.0.1", port, str(folder / "ca.pem"), "localhost")
+        placement = mgp.GatePlacement(str(tmp_path))
+        try:
+            return await placement.call(target, "GET", mgp.STATUS_PATH, b"", (KEY, "P"), None)
+        finally:
+            server.close()
+
+    assert run(go()) == (200, {"sessions": 2, "capacity": 4})
+
+
+def test_a_place_call_carries_no_client_headers_so_the_header_match_passes():
+    from dreamference.vllm_server.model_gate_auth import ModelGateAuth
+
+    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "a"}}
+    assert ModelGateAuth.headers_match(claims, [(b"ragon-node", b"S")])
+    assert not ModelGateAuth.headers_match(claims, [(b"chatgpt-account-id", b"other")])
