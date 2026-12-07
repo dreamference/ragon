@@ -61,3 +61,48 @@ def test_an_upload_goes_to_the_first_drive_account_and_refuses_without_one(monke
     assert "error" in GmailSearchService.upload_file({"name": "../l.pdf"}, b"x")
     connect(monkeypatch, [GMAIL_SCOPE])
     assert "error" in GmailSearchService.upload_file({"name": "l.pdf"}, b"x")
+
+
+def _serve(monkeypatch):
+    import socket
+    import threading
+    import time
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    threading.Thread(
+        target=GmailSearchService.serve, kwargs={"port": port, "secret": "s3"}, daemon=True
+    ).start()
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return port
+        except OSError:
+            time.sleep(0.1)
+    raise AssertionError("the service did not start")
+
+
+def _post(port, path, headers, body=b"%PDF"):
+    import http.client
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection.request("POST", path, body=body, headers={"Host": f"127.0.0.1:{port}", **headers})
+    response = connection.getresponse()
+    return response.status, json.loads(response.read() or b"{}")
+
+
+def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(monkeypatch):
+    sent = connect(monkeypatch, [GMAIL_SCOPE, DRIVE_SCOPE])
+    port = _serve(monkeypatch)
+    meta = {"X-Ragon-Meta": json.dumps(MAIL)}
+    assert _post(port, "/gmail/send", meta)[0] == 401
+    assert _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "wrong"})[0] == 401
+    browser = {**meta, "X-Ragon-Gmail-Token": "s3", "Origin": f"http://127.0.0.1:{port}"}
+    assert _post(port, "/gmail/send", browser)[0] == 403
+    assert _post(port, "/drive/upload", browser)[0] == 403
+    assert "error" in _post(port, "/gmail/send", {"X-Ragon-Gmail-Token": "s3"})[1]
+    assert _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3", "Content-Length": str(26 * 1024 * 1024)}, b"")[0] == 413
+    assert not sent
+    status, answer = _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3"})
+    assert status == 200 and answer["sent"] is True and len(sent) == 1
