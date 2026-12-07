@@ -19,6 +19,17 @@ class AirgappedTest {
         assertNull(AirgapReader.parseAnswer("""{"level":"on"}""", null))
     }
 
+    @Test fun aRunThatHangsIsCutOffAndCountsAsNoAnswer() {
+        val sleeper = File.createTempFile("ragon-sleep", ".sh").also { it.writeText("#!/bin/sh\nexec sleep 30\n"); it.setExecutable(true) }
+        try {
+            val started = System.nanoTime()
+            assertNull(runBounded(listOf(sleeper.path), null, 1))
+            assertTrue((System.nanoTime() - started) / 1_000_000_000 < 10, "the wait must be what is bounded")
+        } finally {
+            sleeper.delete()
+        }
+    }
+
     @Test fun noAnswerCountsAsOn() {
         assertTrue(AirgapReader.on("ragon", null, null, run = { _, _, _ -> null }))
         assertFalse(AirgapReader.on("ragon", null, null, run = { _, _, _ -> """{"level":"off","source":"default"}""" to 0 }))

@@ -8,7 +8,7 @@ network code: it speaks to `ragon app-server` on this machine, as the VS Code ex
 
 | Module | What | Needs an IDE? |
 |---|---|---|
-| `core` | `Policy`/`Vetting` (a port of `desktop/shared/policy.ts`), `PolicyFilter`, `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines, restart, `initialize` handshake), `AirgapReader`, `EditorHost` | no, plain JUnit |
+| `core` | `Policy`/`Vetting` (a port of `desktop/shared/policy.ts`), `PolicyFilter`, `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines, restart, `initialize` handshake), `AirgapReader`, `EditorHost`; the account messages of `account.json` too | no, plain JUnit |
 | `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
 
 The policy is the file `ragon web` enforces: `core` copies `ragon-rs/web/policy.json` into its
@@ -34,6 +34,8 @@ The core's tests read the repository's `ragon-rs/web/` files, so they run from a
 Nothing is added to the shipped plugin beyond the IDE's own libraries: the core has no runtime
 dependency (its JSON reader is its own, so it cannot clash with what an IDE bundles) and the Kotlin
 standard library is the IDE's. Build tooling: Gradle (Apache-2.0), the Kotlin Gradle plugin and
-compiler (Apache-2.0), the IntelliJ Platform Gradle Plugin (Apache-2.0), IntelliJ IDEA
-Community sources and jars as the compile-time API (Apache-2.0). Test-only, never packaged: `kotlin-test`
-(Apache-2.0) and JUnit 5 (EPL-2.0).
+compiler (Apache-2.0), the IntelliJ Platform Gradle Plugin (Apache-2.0). The build downloads the
+IntelliJ IDEA 2025.3 distribution (the `idea` artifact, which the vendor ships as one product since
+2025.3) as the compile-time API only; none of it is copied into the plugin or redistributed.
+Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-2.0); no JUnit
+(EPL-2.0) is declared, though Gradle's own test runner uses it internally.
