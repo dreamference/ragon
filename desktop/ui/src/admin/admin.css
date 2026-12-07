@@ -1,4 +1,4 @@
-.admin-shell { font-family: var(--font-ui); font-size: var(--size-base); line-height: 1.45; display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); height: 100dvh; color: var(--text); background: var(--canvas); font: inherit; }
+.admin-shell { display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); height: 100dvh; color: var(--text); background: var(--canvas); font: inherit; }
 .admin-shell aside { overflow: auto; padding: 16px 12px; }
 .admin-shell main { overflow: auto; padding: 24px 32px 48px; max-inline-size: 820px; inline-size: 100%; box-sizing: border-box; justify-self: center; }
 .admin-shell aside { border-inline-end: 1px solid var(--line); background: var(--panel); }
