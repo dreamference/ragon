@@ -157,10 +157,12 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     }
 
     /** One protocol message from the panel, through the filter; the refusal comes back, or null. Blocking. */
-    fun send(message: Any?): Map<String, Any?>? {
+    fun send(message: Any?, withContext: Boolean = true): Map<String, Any?>? {
         val s = session ?: return mapOf("__ragonFailed" to "ragon app-server is not running")
         val found = (state as? RagonState.Ready)?.found ?: return mapOf("__ragonFailed" to "ragon app-server is not ready")
-        return EditorHost(s, found.path, projectDir()).send(message)
+        // The editor's context goes in front of a turn's text before the policy sees the message (spec §4.1); the composer's toggle turns it off.
+        val sent = if (withContext) ai.dreamference.ragon.ide.ContextInjector.inject(message, ContextCollector.collect(project)) else message
+        return EditorHost(s, found.path, projectDir()).send(sent)
     }
 
     override fun message(message: Map<String, Any?>) {
