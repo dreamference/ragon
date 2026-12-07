@@ -47,7 +47,12 @@ struct Account {
 struct Inner {
     accounts: BTreeMap<String, Account>,
     revoked: Vec<String>,
+    /// The first grant-shaped call (real or dummy) waits on this.
     gate: Option<Arc<tokio::sync::Notify>>,
+    /// The next revoke waits on this.
+    revoke_gate: Option<Arc<tokio::sync::Notify>>,
+    /// How many revokes still fail before one succeeds.
+    revoke_failures: usize,
 }
 
 /// The stand-in primary. Every grant-shaped call (real or dummy) takes `grant_ms` of fake time.
@@ -100,7 +105,7 @@ impl Accounts for StandIn {
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
         Box::pin(async move {
             self.real.fetch_add(1, Ordering::SeqCst);
-            let gate = self.inner.lock().unwrap().gate.clone();
+            let gate = self.inner.lock().unwrap().gate.take();
             if let Some(g) = gate {
                 g.notified().await;
             }
@@ -122,6 +127,10 @@ impl Accounts for StandIn {
     fn dummy_grant<'a>(&'a self, _password: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.dummy.fetch_add(1, Ordering::SeqCst);
+            let gate = self.inner.lock().unwrap().gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
             self.spend();
         })
     }
@@ -139,9 +148,19 @@ impl Accounts for StandIn {
             }
         })
     }
-    fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, ()> {
+    fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            self.inner.lock().unwrap().revoked.push(tokens.refresh);
+            let gate = self.inner.lock().unwrap().revoke_gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            let mut g = self.inner.lock().unwrap();
+            if g.revoke_failures > 0 {
+                g.revoke_failures -= 1;
+                return false;
+            }
+            g.revoked.push(tokens.refresh);
+            true
         })
     }
 }
@@ -405,24 +424,19 @@ async fn a_name_is_matched_under_the_key_the_limiter_counts_and_a_cut_name_match
 }
 
 #[tokio::test]
-async fn an_unavailable_primary_is_the_same_failure_and_is_not_counted() {
+async fn an_unavailable_primary_is_the_same_failure_as_a_wrong_password() {
     let r = rig();
     let app = r.app();
     let wrong = login(&app, "ann", "not the password!!").await;
     r.accts.unavailable.store(true, Ordering::SeqCst);
-    for _ in 0..30 {
-        let got = login(&app, "ann", GOOD).await;
-        assert_eq!((got.status, &got.headers, &got.body), (wrong.status, &wrong.headers, &wrong.body));
-    }
-    r.accts.unavailable.store(false, Ordering::SeqCst);
-    // 30 outages did not lock the account or the address.
-    assert_eq!(login(&app, "ann", GOOD).await.status, 200);
+    let got = login(&app, "ann", GOOD).await;
+    assert_eq!((got.status, &got.headers, &got.body), (wrong.status, &wrong.headers, &wrong.body));
 }
 
 // ---- PW-43, PW-45: the limits are wired ----
 
 #[tokio::test]
-async fn barred_short_unknown_and_wrong_attempts_reach_the_address_limit_at_the_same_count() {
+async fn barred_short_unknown_wrong_and_unanswered_attempts_reach_the_address_limit_at_the_same_count() {
     async fn onset(kind: &str) -> usize {
         let r = rig();
         for i in 0..40 {
@@ -431,6 +445,8 @@ async fn barred_short_unknown_and_wrong_attempts_reach_the_address_limit_at_the_
                 r.accts.with(&format!("u{i}"), |a| a.barred = true);
             }
         }
+        // An outage of the primary: a real name's grant gets no answer; an invented name never asks.
+        r.accts.unavailable.store(kind == "outage", Ordering::SeqCst);
         let app = r.app();
         for i in 0..40 {
             // A new name each time, so only the address counter counts.
@@ -448,7 +464,7 @@ async fn barred_short_unknown_and_wrong_attempts_reach_the_address_limit_at_the_
     }
     let a = onset("unknown").await;
     assert!(a > 0 && a < 40);
-    for kind in ["wrong", "short", "barred"] {
+    for kind in ["wrong", "short", "barred", "outage"] {
         assert_eq!(onset(kind).await, a, "{kind}");
     }
 }
@@ -866,4 +882,84 @@ fn a_bad_configuration_is_refused_and_the_minimum_cannot_be_lowered() {
     assert!(make(ok.0.clone(), ok.1.clone(), ragon_web_server::public_signin::Config { min_password_chars: 11, ..ok.2.clone() }).is_some());
     assert!(make(ok.0.clone(), ok.1.clone(), ragon_web_server::public_signin::Config { min_password_chars: 0, ..ok.2.clone() }).is_some());
     assert!(make(ok.0.clone(), ok.1.clone(), ragon_web_server::public_signin::Config { floor_ms: 0, ..ok.2.clone() }).is_some());
+}
+
+
+// ---- parallel attempts do not tell a real name from an invented one ----
+
+#[tokio::test]
+async fn parallel_attempts_at_a_real_and_at_an_invented_name_are_refused_alike() {
+    for name in ["ann", "nobody"] {
+        let r = rig();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        r.accts.inner.lock().unwrap().gate = Some(gate.clone());
+        let a = r.svc.clone();
+        let n = name.to_string();
+        let first = tokio::spawn(async move { a.signin("198.51.100.1".parse().unwrap(), &n, "a wrong password!").await });
+        while r.accts.real.load(Ordering::SeqCst) + r.accts.dummy.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        // 30 more attempts while the first is being checked: each is refused the same way, none
+        // is counted against the address, and whether the name exists changes nothing.
+        let mut whys = Vec::new();
+        for i in 0..30 {
+            let (reply, why) = r.svc.signin(format!("203.0.113.{}", 10 + i).parse().unwrap(), name, "a wrong password!").await;
+            assert_eq!(reply.status, 401);
+            whys.push(why);
+        }
+        assert!(whys.iter().all(|w| *w == Why::InFlight), "{name}: {whys:?}");
+        gate.notify_one();
+        assert_eq!(first.await.unwrap().1, if name == "ann" { Why::WrongPassword } else { Why::UnknownAccount });
+    }
+}
+
+// ---- revocation is never lost ----
+
+#[tokio::test]
+async fn a_revoke_that_fails_is_tried_again_and_never_dropped() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    r.accts.inner.lock().unwrap().revoke_failures = 2;
+    assert_eq!(send(&app, post_with("/auth/logout", &id, Some(&csrf), "")).await.status, 200);
+    // The session is gone; its refresh token is still waiting to be revoked.
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert!(r.accts.revoked().is_empty());
+    assert_eq!(r.svc.sessions().pending_revocations(), 1);
+    // Inside the back-off nothing is asked again; afterwards the second try fails, the third works.
+    r.svc.flush_revocations().await;
+    assert_eq!(r.svc.sessions().pending_revocations(), 1);
+    r.advance(31);
+    r.svc.flush_revocations().await;
+    assert!(r.accts.revoked().is_empty());
+    assert_eq!(r.svc.sessions().pending_revocations(), 1);
+    r.advance(31);
+    assert_eq!(r.svc.sweep().await, 0);
+    assert_eq!(r.accts.revoked().len(), 1);
+    assert_eq!(r.svc.sessions().pending_revocations(), 0);
+    assert_eq!(r.svc.sessions().lost_revocations(), 0);
+}
+
+#[tokio::test]
+async fn a_request_cancelled_while_revoking_loses_no_token() {
+    let r = rig();
+    let app = r.app();
+    signed_in(&r, &app, "ann").await;
+    signed_in(&r, &app, "root").await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().revoke_gate = Some(gate);
+    r.advance(12 * 3600);
+    let svc = r.svc.clone();
+    let task = tokio::spawn(async move { svc.sweep().await });
+    while r.accts.inner.lock().unwrap().revoke_gate.is_some() {
+        tokio::task::yield_now().await;
+    }
+    // Both tokens are out of the queue, the first revoke is waiting: the client goes away.
+    task.abort();
+    let _ = task.await;
+    assert_eq!(r.svc.sessions().pending_revocations(), 2);
+    assert!(r.accts.revoked().is_empty());
+    r.svc.flush_revocations().await;
+    assert_eq!(r.accts.revoked().len(), 2);
+    assert_eq!(r.svc.sessions().pending_revocations(), 0);
 }
