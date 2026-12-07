@@ -4,7 +4,9 @@ Covers task discovery/filtering across ``tests/desk/``, Stage 1 ``desk_check`` r
 rendering, Stage 2 ``check.py`` verification, Stage 3 fresh-session five-point visual rubric judge
 with strict prompt isolation from agent transcripts/messages, ``>= 13/15`` human calibration vs
 ``12/15`` rejection, Q8's ``uncalibrated (second-model fallback)`` label, the ``42/60`` (70%) bar,
-and ``< 50%`` per-type release-notes disclosure flags — with zero live network or GPU calls.
+and ``< 50%`` per-type release-notes disclosure flags, plus an offline end-to-end pass over the
+whole 60-task ``tests/desk/`` corpus (reference, blank and inputs-only layouts, mixed pass/fail
+synthetic runs, and 15-task judge calibration) — with zero live network or GPU calls.
 """
 
 from __future__ import annotations
@@ -12,10 +14,12 @@ from __future__ import annotations
 import email.message
 import importlib.util
 import json
+import multiprocessing
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import ModuleType
 from urllib.request import Request
@@ -686,3 +690,277 @@ def test_balanced_image_cap_and_cli_missing_host_exit_code(
 
     monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
     assert desk_eval.main(["--limit", "1"]) == 2
+
+
+# --- Offline end-to-end pass over the real 60-task corpus (tests/desk/) -------------------------
+#
+# Every case below runs ``scripts/desk_eval.py``'s per-task pipeline (Stage 1 opens, Stage 2
+# ``check.py``, Stage 3 judge where a case needs it) on the stored corpus. Stage 1 runs with
+# LibreOffice off and the builtin checker, Stage 3 is either absent or a plain Python stub, and no
+# agent is launched: zero model, GPU or network calls. Tasks run on a small process pool because
+# each Stage 2 check is a subprocess; forked workers keep each grade on its own main thread
+# (the checker installs signal handlers), and results come back in task order.
+
+CORPUS_TYPES: tuple[str, ...] = ("doc", "sheet", "slides", "pdf")
+CORPUS_WORKERS: int = 8
+CORPUS_STAGE1 = desk_eval.Stage1Options(
+    office_mode=desk_eval.OFFICE_OFF, desk_check_mode=desk_eval.DESK_CHECK_BUILTIN
+)
+PASSING_CALIBRATION = desk_eval.CalibrationResult(
+    label="calibrated (14/15 owner agreement)",
+    mode=desk_eval.MODE_HUMAN,
+    calibrated=True,
+    passed=True,
+    agreed=14,
+    total=15,
+    min_required=13,
+)
+
+
+def _blank_runner(task: desk_eval.DeskTask, workdir: Path) -> object:
+    """Stand-in agent that creates every expected output as an empty (zero-byte) file."""
+    for name in task.expected_outputs:
+        target = workdir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"")
+    return desk_eval.AgentRunResult(returncode=0, duration_s=0.0)
+
+
+def _grade_one(
+    task: object,
+    base_dir: Path,
+    options: object,
+    runner: object | None,
+    judge: object | None,
+) -> object:
+    return desk_eval._evaluate_single_task(task, base_dir, options, runner, judge)
+
+
+def _grade_corpus(
+    tasks: Sequence[object],
+    base_dir: Path,
+    *,
+    reference_only: bool,
+    runner: object | None = None,
+    judge: object | None = None,
+) -> list[object]:
+    """Grade every task through ``desk_eval``'s per-task pipeline, in parallel, in task order."""
+    options = desk_eval.EvalOptions(reference_only=reference_only, stage1=CORPUS_STAGE1)
+    context = multiprocessing.get_context("fork")
+    with ProcessPoolExecutor(max_workers=CORPUS_WORKERS, mp_context=context) as pool:
+        futures = [
+            pool.submit(_grade_one, task, base_dir, options, runner, judge) for task in tasks
+        ]
+        return [future.result() for future in futures]
+
+
+def _reference_only_calibration() -> object:
+    return desk_eval.CalibrationResult(
+        label=desk_eval.REFERENCE_ONLY_CALIBRATION_LABEL,
+        mode=desk_eval.MODE_NONE,
+        calibrated=False,
+        passed=True,
+        agreed=0,
+        total=0,
+        min_required=0,
+    )
+
+
+@pytest.fixture(scope="module")
+def corpus_tasks() -> list[object]:
+    tasks = desk_eval.discover_tasks()
+    assert len(tasks) == 60
+    return tasks
+
+
+@pytest.fixture(scope="module")
+def reference_corpus_results(
+    corpus_tasks: list[object], tmp_path_factory: pytest.TempPathFactory
+) -> list[object]:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("XDG_RUNTIME_DIR", str(tmp_path_factory.mktemp("no-dbus")))
+        return _grade_corpus(
+            corpus_tasks, tmp_path_factory.mktemp("reference"), reference_only=True
+        )
+
+
+def test_reference_layout_scores_sixty_of_sixty_and_passes_the_gate(
+    corpus_tasks: list[object], reference_corpus_results: list[object]
+) -> None:
+    assert len(reference_corpus_results) == 60
+    report = desk_eval.summarize_results(
+        reference_corpus_results, _reference_only_calibration(), reference_only=True
+    )
+
+    assert report["overall"]["total"] == 60
+    assert report["overall"]["passed"] == 60
+    assert report["overall"]["pass_percent"] == 100.0
+    assert report["overall"]["opens_passed"] == 60
+    assert report["overall"]["correct_passed"] == 60
+    for kind in CORPUS_TYPES:
+        assert report["by_type"][kind]["total"] == 15
+        assert report["by_type"][kind]["passed"] == 15
+        assert report["by_type"][kind]["below_floor"] is False
+    assert report["meets_bar"] is True
+    assert report["gate_passed"] is True
+    assert report["release_status"] == "reference_check"
+    assert report["release_notes_disclosures"] == []
+
+
+@pytest.mark.parametrize("layout", ["blank", "inputs_only"])
+def test_blank_and_inputs_only_layouts_score_zero_and_fail_the_gate(
+    layout: str,
+    corpus_tasks: list[object],
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    runner = _blank_runner if layout == "blank" else None
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("XDG_RUNTIME_DIR", str(tmp_path_factory.mktemp("no-dbus")))
+        results = _grade_corpus(
+            corpus_tasks, tmp_path / layout, reference_only=False, runner=runner
+        )
+    assert len(results) == 60
+    assert all(not item.passed for item in results)
+    assert all(not item.opens.passed and item.opens.errors for item in results)
+
+    report = desk_eval.summarize_results(results, PASSING_CALIBRATION)
+    assert report["overall"]["passed"] == 0
+    assert report["overall"]["total"] == 60
+    for kind in CORPUS_TYPES:
+        assert report["by_type"][kind]["passed"] == 0
+        assert report["by_type"][kind]["below_floor"] is True
+    assert report["meets_bar"] is False
+    assert report["gate_passed"] is False
+    assert report["release_status"] == "preview"
+    assert set(report["release_notes_disclosures"]) == set(CORPUS_TYPES)
+
+
+def _pass_counts_report(pass_counts: dict[str, int], calibration: object) -> dict[str, object]:
+    results: list[object] = []
+    for kind, pass_count in pass_counts.items():
+        for idx in range(15):
+            results.append(
+                _synthetic_result(f"{kind}/{idx:02d}", kind, looks_right=idx < pass_count)
+            )
+    return desk_eval.summarize_results(results, calibration)
+
+
+def test_mixed_run_51_of_60_passes_the_gate_but_flags_pdf_under_fifty_percent() -> None:
+    # doc 15 + sheet 15 + slides 15 + pdf 6 = 51/60 (85%): clears 70%; pdf 6/15 = 40% < 50%.
+    report = _pass_counts_report(
+        {"doc": 15, "sheet": 15, "slides": 15, "pdf": 6}, PASSING_CALIBRATION
+    )
+    assert report["overall"]["total"] == 60
+    assert report["overall"]["passed"] == 51
+    assert report["meets_bar"] is True
+    assert report["gate_passed"] is True
+    assert report["release_status"] == "full"
+    assert report["by_type"]["pdf"]["below_floor"] is True
+    assert report["by_type"]["pdf"]["passed"] == 6
+    for kind in ("doc", "sheet", "slides"):
+        assert report["by_type"][kind]["below_floor"] is False
+    assert report["release_notes_disclosures"] == ["pdf"]
+    assert "Release-notes disclosure (§9.3)" in desk_eval.render_markdown_summary(report)
+
+
+def test_mixed_run_41_of_60_fails_the_seventy_percent_gate_and_flags_pdf() -> None:
+    # doc 15 + sheet 15 + slides 11 + pdf 0 = 41/60 (68.3%): misses the 70% bar.
+    report = _pass_counts_report(
+        {"doc": 15, "sheet": 15, "slides": 11, "pdf": 0}, PASSING_CALIBRATION
+    )
+    assert report["overall"]["passed"] == 41
+    assert report["meets_bar"] is False
+    assert report["gate_passed"] is False
+    assert report["release_status"] == "preview"
+    assert report["by_type"]["pdf"]["below_floor"] is True
+    assert report["release_notes_disclosures"] == ["pdf"]
+
+
+def _owner_grades_file(tmp_path: Path, grades: Mapping[str, bool]) -> Path:
+    path = tmp_path / "owner_grades.json"
+    path.write_text(
+        json.dumps(
+            [
+                {"task": tid, "looks_right": "pass" if verdict else "fail"}
+                for tid, verdict in grades.items()
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_calibration_15_stratified_tasks_against_stored_owner_grades(
+    corpus_tasks: list[object], tmp_path: Path
+) -> None:
+    chosen = desk_eval.select_calibration_tasks(corpus_tasks)
+    assert len(chosen) == 15
+    counts = {kind: sum(1 for t in chosen if t.task_type == kind) for kind in CORPUS_TYPES}
+    assert counts == {"doc": 4, "sheet": 4, "slides": 4, "pdf": 3}
+
+    # Stored owner grades: deterministic pass/fail for each of the 15 stratified tasks.
+    owner = {t.task_id: (idx % 3 != 0) for idx, t in enumerate(chosen)}
+    owner_path = _owner_grades_file(tmp_path, owner)
+
+    # Mocked model judge: deterministic verdicts equal to the owner grades, except two flips.
+    flipped = {chosen[0].task_id, chosen[7].task_id}
+    img = _make_png(tmp_path / "page-1.png")
+
+    def mocked_judge_for(task_id: str) -> object:
+        verdict = owner[task_id] != (task_id in flipped)
+
+        def judge(request_text: str, images: Sequence[Path]) -> object:
+            return desk_eval.LooksRightResult(
+                passed=verdict,
+                criteria=dict.fromkeys(desk_eval.RUBRIC_KEYS, True),
+                reason="deterministic mock",
+            )
+
+        return judge
+
+    verdicts: dict[str, bool] = {}
+    for task in chosen:
+        looks = desk_eval.grade_looks_right(
+            task.request_text, (img,), mocked_judge_for(task.task_id)
+        )
+        verdicts[task.task_id] = looks.passed
+
+    # 13/15 agreement: calibrated, and the two flips are the reported disagreements.
+    cal = desk_eval.check_human_calibration(verdicts, desk_eval.load_human_grades(owner_path))
+    assert cal.passed and cal.calibrated
+    assert cal.agreed == 13 and cal.total == 15
+    assert cal.label == "calibrated (13/15 owner agreement)"
+    assert len(cal.disagreements) == 2
+
+    # Q8 fallback: with no owner grades the second model labels the run uncalibrated.
+    by_id = {
+        task.task_id: desk_eval.TaskEvalResult(
+            task_id=task.task_id,
+            task_type=task.task_type,
+            passed=True,
+            opens=desk_eval.OpensResult(
+                passed=True, files_checked=("out.pdf",), rendered_images=(img,)
+            ),
+            correct=desk_eval.CorrectResult(passed=True, returncode=0, stdout="PASS", stderr=""),
+            looks_right=desk_eval.LooksRightResult(
+                passed=True, criteria=dict.fromkeys(desk_eval.RUBRIC_KEYS, True), reason="ok"
+            ),
+        )
+        for task in corpus_tasks
+    }
+    fallback = desk_eval.run_second_model_calibration(
+        corpus_tasks, by_id, mocked_judge_for(chosen[0].task_id)
+    )
+    assert fallback.label == "uncalibrated (second-model fallback)"
+    assert fallback.calibrated is False and fallback.mode == "second_model"
+
+    # 12/15 agreement blocks the gate even when all 60 tasks pass.
+    twelve = dict(verdicts)
+    twelve[chosen[1].task_id] = not twelve[chosen[1].task_id]
+    failing = desk_eval.check_human_calibration(twelve, desk_eval.load_human_grades(owner_path))
+    assert not failing.calibrated and failing.agreed == 12
+    report = _pass_counts_report(dict.fromkeys(CORPUS_TYPES, 15), failing)
+    assert report["overall"]["passed"] == 60
+    assert report["gate_passed"] is False
+    assert report["release_status"] == "preview"
