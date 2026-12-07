@@ -308,7 +308,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             if ctrl.is_file_input() || ctrl.file_label {
                 return ToolOutput::error(FILE_UPLOAD_REFUSAL);
             }
-            if ctrl.tag == "permission" {
+            if is_permission_element(&ctrl.tag) {
                 return ToolOutput::error(PERMISSION_ELEMENT_REFUSAL);
             }
             if ctrl.download_link && session.is_attached_runtime() {
@@ -2988,6 +2988,12 @@ impl ParsedKey {
     }
 }
 
+/// The elements that ask the browser for a permission: `<permission>` and, in Chrome 144 and
+/// later, `<geolocation>`. Only the browser's own prompt grants them, never the page's.
+fn is_permission_element(tag: &str) -> bool {
+    matches!(tag, "permission" | "geolocation")
+}
+
 fn check_press_refusal(
     inspection: &PageInspection,
     parsed_key: &ParsedKey,
@@ -2997,6 +3003,11 @@ fn check_press_refusal(
         .and_then(|id| inspection.controls.get(&id));
 
     if let Some(ctrl) = focused {
+        // 0. Enter or Space on a permission element would open the permission request.
+        if is_permission_element(&ctrl.tag) && parsed_key.can_activate_button() {
+            return Some(PERMISSION_ELEMENT_REFUSAL);
+        }
+
         // 1. Pressing any key while a secret field itself is focused is refused (§4.2, §6.1).
         if ctrl.secret_kind().is_some() {
             if parsed_key.can_submit_form() && inspection.scope_has_filled_secret(ctrl.form_scope) {
@@ -4516,6 +4527,102 @@ mod tests {
     }
 
     #[test]
+    fn permission_elements_refuse_click_and_enter_or_space_press() {
+        for tag in ["permission", "geolocation"] {
+            let dir = tempfile::tempdir().unwrap();
+            let channel = channel_in(dir.path());
+            let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+            let mut root = ax_root("Location");
+            root["childIds"] = json!(["10"]);
+            let allow_ax = ax_labeled(10, "button", "Allow location", false, &[]);
+            let page = MockPage {
+                url: "http://127.0.0.1:8080/geo".to_owned(),
+                title: "Location".to_owned(),
+                loader_id: "l1".to_owned(),
+                ax_nodes: vec![root, allow_ax],
+                dom_root: dom_doc(vec![dom_el(10, tag, &[], vec![])]),
+                focused_id: Some(10),
+                field_values: HashMap::new(),
+                checked_ids: HashSet::new(),
+                selected_options: HashMap::new(),
+                click_navigations: HashMap::new(),
+                click_labels: HashMap::new(),
+                zero_box_ids: HashSet::new(),
+            };
+            let mut pages = HashMap::new();
+            pages.insert(page.url.clone(), page);
+
+            let (runtime, _state, _recorded) = ActMockState::spawn(pages);
+            let session = BrowserSession::with_runtime(runtime);
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                dir.path().to_path_buf(),
+                dir.path().join("req.toml"),
+                |_| ragon_airgapped::Level::Off,
+            );
+            let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+                dir.path().to_path_buf(),
+                session,
+                gate,
+            ));
+            let act_disp = Arc::new(ActDispatcher::new());
+
+            let opened = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                "browser_open",
+                json!({"url": "http://127.0.0.1:8080/geo"}),
+            );
+            assert_eq!(opened["result"]["isError"], false, "<{tag}> open: {opened}");
+            let snapshot = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                "browser_snapshot",
+                json!({}),
+            );
+            let text = snapshot["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let reference = ref_in(&text, "Allow location");
+
+            let click = run_single_tool(
+                Arc::clone(&read_disp),
+                Arc::clone(&act_disp),
+                &channel,
+                "turn-1",
+                "browser_click",
+                json!({"ref": reference, "element": "Allow location"}),
+            );
+            assert_eq!(click["result"]["isError"], true, "<{tag}> click: {click}");
+            assert!(
+                click.to_string().contains(PERMISSION_ELEMENT_REFUSAL),
+                "<{tag}> click: {click}"
+            );
+
+            for key in ["Enter", "Space"] {
+                let press = run_single_tool(
+                    Arc::clone(&read_disp),
+                    Arc::clone(&act_disp),
+                    &channel,
+                    "turn-1",
+                    "browser_press",
+                    json!({"key": key}),
+                );
+                assert_eq!(press["result"]["isError"], true, "<{tag}> {key}: {press}");
+                assert!(
+                    press.to_string().contains(PERMISSION_ELEMENT_REFUSAL),
+                    "<{tag}> {key}: {press}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn filled_secret_blocks_submit_and_press_blocks_autofill_suggestion_keys() {
         let dir = tempfile::tempdir().unwrap();
         let channel = channel_in(dir.path());
@@ -5993,6 +6100,54 @@ mod tests {
             "safe GET continues"
         );
         assert!(!cont.iter().any(|p| p["requestId"] == "req-13-1"));
+    }
+
+    #[test]
+    fn a_denial_stops_asking_and_fails_every_later_page_post_in_the_call() {
+        // BU17 polish: after the first denial, `resolve_held` must not elicit again; the
+        // remaining unsafe requests of the same call fail closed with no prompt.
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_requests.insert(
+            13,
+            vec![
+                (
+                    "POST".to_owned(),
+                    "http://127.0.0.1:8080/track".to_owned(),
+                    "Fetch".to_owned(),
+                ),
+                (
+                    "POST".to_owned(),
+                    "http://127.0.0.1:8080/track-again".to_owned(),
+                    "Fetch".to_owned(),
+                ),
+            ],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "deny",
+        );
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        assert_eq!(result["result"]["isError"], true);
+        let failed = calls(&recorded, "Fetch.failRequest");
+        assert!(
+            failed.iter().any(|p| p["requestId"] == "req-13-0"),
+            "{failed:?}"
+        );
+        assert!(
+            failed.iter().any(|p| p["requestId"] == "req-13-1"),
+            "{failed:?}"
+        );
+        assert!(
+            !calls(&recorded, "Fetch.continueRequest")
+                .iter()
+                .any(|p| p["requestId"] == "req-13-0" || p["requestId"] == "req-13-1")
+        );
     }
 
     #[test]
