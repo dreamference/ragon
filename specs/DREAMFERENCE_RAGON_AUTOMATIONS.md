@@ -650,7 +650,7 @@ Phase 8 grew from 1.5 to 3 days with A2 (the window moves, not only the template
 - **AU-3. Concurrency.** Up to the node's session pool minus two sessions kept for people run at once; the rest queue (owner answer Q36 of 2026-12-07). A test with a pool of four starts five due runs and checks two run, three wait, and a person's session still opens.
 - **AU-4. Attempts.** The Night Shift kind keeps best-of-3 and its 20:00 to 08:00 default window; other kinds run one attempt unless the user sets more (coordinator default, owner may veto, questions Q37 and Q39).
 - **AU-5. From a phone bridge.** "Every morning, …" sent to a bridge creates an automation only after a confirmation reply (owner answer Q38 of 2026-12-07).
-- **AU-6. `/airgapped on`.** Automations run in the same empty network namespace as interactive commands (DEFAULT, question Q40).
+- **AU-6. `/airgapped on`.** Automations run in the same empty network namespace as interactive commands (lead default, no answer in the 12-07 round, owner may veto, question Q40).
 - **AU-7. The benchmark gate.** A run due while a SWE-bench run holds the node's model gate waits in the queue and runs after the gate opens, with a note in the inbox (coordinator default, owner may veto, question Q41).
 - **AU-8. Every node platform.** The scheduler runs on Linux (systemd), macOS (launchd) and Windows (inside the node's Windows service, which already runs at boot with no one signed in) nodes (owner answer Q42 of 2026-12-07).
 
@@ -686,7 +686,7 @@ Phase 8 grew from 1.5 to 3 days with A2 (the window moves, not only the template
 | Q37 attempts | Coordinator default (owner may veto): Best-of-3 for the Night Shift kind only |
 | Q38 from a phone bridge | ANSWERED: Yes, after a confirmation reply |
 | Q39 the Night Shift window | Coordinator default (owner may veto): Kept as that kind's default |
-| Q40 `/airgapped on` | Allowed, no network |
+| Q40 `/airgapped on` | Lead default (no answer in the 12-07 round, owner may veto): allowed, no network |
 | Q41 the benchmark gate | Coordinator default (owner may veto): Wait, then run |
 | Q42 macOS and Windows nodes | ANSWERED: Yes |
 | Q83 P14's patch | ANSWERED: from the release's one patch-cap budget, a DECISIONS line per spend |
