@@ -18,6 +18,7 @@ pub mod discord_gateway;
 pub mod hooks;
 pub mod hub;
 pub mod limits;
+pub mod lines;
 pub mod matrix;
 pub mod render;
 pub mod repo_notice;
