@@ -959,13 +959,16 @@ impl Hub {
         self.purge_if_due(now);
         // Only tagged messages are logged (GR-14), with the sender's id and role.
         let role = self.group_role(chat, sender);
-        crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, text);
         // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
         // until the answers-only profile (GR1) can run one without tools. Its tagged messages count
         // against the rate limits (GR-11); a burst over them gets one line an hour.
         if role != Role::Member {
             match self.limiter.admit(chat, sender, now) {
-                crate::grouplog::Admit::Yes => crate::grouplog::refusal(&self.config.dir, now, chat, sender, "answers-only-turn"),
+                crate::grouplog::Admit::Yes => {
+                    crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, text);
+                    crate::grouplog::refusal(&self.config.dir, now, chat, sender, "answers-only-turn");
+                }
+                // A message over the limit is not stored: the limit bounds the log as well as the replies.
                 crate::grouplog::Admit::No { tell } => {
                     crate::grouplog::refusal(&self.config.dir, now, chat, sender, "rate-limit");
                     if tell {
@@ -975,6 +978,7 @@ impl Hub {
             }
             return;
         }
+        crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, text);
         // The air gap holds in a group as in a chat (CHAT §3).
         if off_node(adapter_of(chat)) && self.airgapped {
             self.notice(chat, airgap_pause(adapter_of(chat)));
@@ -2582,7 +2586,9 @@ impl Hub {
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
-        self.purge_if_due((self.clock)());
+        let at = (self.clock)();
+        self.purge_if_due(at);
+        self.limiter.sweep(at);
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();

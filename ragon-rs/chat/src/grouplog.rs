@@ -75,6 +75,25 @@ impl Limiter {
     }
 }
 
+impl Limiter {
+    /// Drops the keys whose windows are empty at `now` and the told marks an hour old, so idle
+    /// users and groups cost nothing.
+    pub fn sweep(&mut self, now: u64) {
+        for windows in [&mut self.users, &mut self.groups] {
+            windows.retain(|_, window| {
+                within(window, now);
+                !window.is_empty()
+            });
+        }
+        self.told.retain(|_, at| now.saturating_sub(*at) < HOUR);
+    }
+
+    /// How many keys are held (for the sweep's test).
+    pub fn held(&self) -> usize {
+        self.users.len() + self.groups.len() + self.told.len()
+    }
+}
+
 /// The messenger's own message length, in characters.
 pub fn message_limit(adapter: &str) -> usize {
     match adapter {
@@ -175,6 +194,19 @@ mod tests {
         assert_eq!(limiter.admit("telegram:-1", "8", 1102), Admit::Yes);
         // An hour on, the user may ask again; the line is owed again only for a new burst.
         assert_eq!(limiter.admit("telegram:-1", "7", 1000 + HOUR + 20), Admit::Yes);
+    }
+
+    #[test]
+    fn idle_keys_are_swept() {
+        let mut limiter = Limiter::default();
+        for i in 0..30 {
+            limiter.admit("telegram:-1", &format!("u{i}"), 100);
+        }
+        assert!(limiter.held() >= 31);
+        limiter.sweep(100 + 10);
+        assert!(limiter.held() >= 31, "still inside the hour");
+        limiter.sweep(100 + HOUR);
+        assert_eq!(limiter.held(), 0);
     }
 
     #[test]

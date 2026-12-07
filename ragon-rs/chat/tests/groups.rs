@@ -369,6 +369,10 @@ async fn a_burst_of_strangers_questions_gets_one_line_an_hour() {
         rig.say("99", true, "again").await;
     }
     assert_eq!(notices(&rig.shown()).len(), 1);
+    // Only the ten counted messages are stored; the ones over the limit are not (the log is bounded).
+    let stored = ragon_chat::grouplog::log_lines(&rig.dir, GROUP);
+    assert_eq!(stored.iter().filter(|l| l["sender"] == "99" && l["way"] == "in").count(), 10 + 10);
+    assert!(!stored.iter().any(|l| l["text"] == "one more" || l["text"] == "and another"));
     let lines = ragon_chat::grouplog::admin_lines(&rig.dir, GROUP);
     assert!(lines.iter().any(|l| l["kind"] == "rate-limit" && l["user"] == "99"));
     assert!(!std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap().contains("question"));
