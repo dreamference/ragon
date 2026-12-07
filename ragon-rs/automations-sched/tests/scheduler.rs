@@ -23,11 +23,12 @@ struct Fake {
     project_missing: bool,
     started: Vec<String>,
     alive: bool,
+    pool: Option<usize>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, pool: None }
     }
 }
 
@@ -40,6 +41,9 @@ impl Machine for Fake {
     }
     fn benchmark(&self) -> Option<String> {
         self.benchmark.clone()
+    }
+    fn session_pool(&self) -> Option<usize> {
+        self.pool
     }
     fn model_up(&self) -> bool {
         self.model_up
@@ -269,16 +273,17 @@ fn the_queue_is_first_in_first_out() {
 }
 
 #[test]
-fn a_benchmark_skips_then_the_run_is_caught_up_after_it() {
+fn a_benchmark_holds_the_run_in_the_queue_with_a_note_then_it_runs() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.tick(T0 + HOUR + 10_000);
     rig.tick(T0 + HOUR + 20 * MIN);
     assert!(rig.machine.started.is_empty());
-    let skipped = rig.records();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].skip_reason.as_deref(), Some("benchmark running"));
+    let notes = rig.records();
+    assert_eq!(notes.len(), 1, "one inbox note, however long the gate holds");
+    assert_eq!(notes[0].skip_reason.as_deref(), Some(ragon_automations_sched::engine::NOTE_GATE_WAIT));
+    assert!(!notes[0].archived, "the note shows in the inbox");
     rig.machine.benchmark = None;
     rig.tick(T0 + HOUR + 30 * MIN);
     assert_eq!(rig.machine.started.len(), 1);
@@ -430,7 +435,8 @@ fn the_night_kind_is_not_run_late() {
 
 #[test]
 fn a_benchmark_skip_is_not_caught_up_after_a_pause_and_resume() {
-    let mut rig = rig(HOURLY);
+    // A heartbeat is stale after a benchmark, so it still skips (AU-7 holds standalone runs only).
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
     rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.tick(T0 + HOUR + 10_000);
@@ -640,4 +646,64 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
     sched.tick(&mut machine, &control, T0 + HOUR + 5_000).unwrap();
     assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
     assert_eq!(machine.night_running, 1);
+}
+
+#[test]
+fn a_pool_of_four_runs_two_of_five_due_runs_and_keeps_two_sessions_for_people() {
+    // AU-3: the pool minus two sessions kept for people; the rest queue.
+    let mut rig = rig(HOURLY);
+    for n in 1..=4 {
+        create(&rig.store, &format!("extra-{n}"), AutomationKind::Cron, HOURLY, T0, None);
+    }
+    rig.machine.pool = Some(4);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 2, "two run");
+    assert_eq!(rig.machine.running, 2, "two of the four sessions stay free for people");
+    assert!(rig.machine.running <= 4 - ragon_automations_sched::engine::PEOPLE_SESSIONS);
+    let all = rig.store.list_runs(None, None).unwrap();
+    assert_eq!(all.len(), 2, "the other three wait in the queue, not skipped");
+    assert!(all.iter().all(|r| r.state != RunState::Skipped));
+    // A slot frees: the next in line starts, never more than two at once.
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 3);
+    assert_eq!(rig.machine.running, 2);
+}
+
+#[test]
+fn a_pool_of_two_or_less_still_runs_one_at_a_time() {
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.pool = Some(2);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+}
+
+#[test]
+fn a_run_held_by_the_gate_for_hours_is_not_skipped_and_runs_once_after_it_opens() {
+    // AU-7 with a mocked clock and gate: no skip at the 30-minute slot limit.
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    for step in 0..=24 {
+        rig.tick(T0 + HOUR + 10_000 + step * 10 * MIN);
+    }
+    assert!(rig.machine.started.is_empty());
+    let notes: Vec<_> = rig.records().into_iter().filter(|r| r.skip_reason.as_deref() == Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).collect();
+    assert_eq!(notes.len(), 1, "one note and one waiting run; later due times while it waits are missed");
+    assert!(rig.count(RunState::Missed) >= 3);
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 5 * HOUR + 30 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "runs after the gate opens");
+}
+
+#[test]
+fn a_manual_run_ignores_the_gate_wait_note() {
+    let mut rig = rig(HOURLY);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.control.request_run("watch", "run-manual-1");
+    rig.tick(T0 + 10 * MIN);
+    assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
 }

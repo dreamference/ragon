@@ -479,6 +479,10 @@ impl Machine for HostMachine {
         benchmark_reason(&self.night_dir, &self.home)
     }
 
+    fn session_pool(&self) -> Option<usize> {
+        std::env::var("RAGON_AUTOMATIONS_SESSION_POOL").ok().and_then(|value| value.trim().parse().ok()).filter(|pool| *pool > 0)
+    }
+
     fn model_up(&self) -> bool {
         model_answers(&self.model_host, self.model_port)
     }
