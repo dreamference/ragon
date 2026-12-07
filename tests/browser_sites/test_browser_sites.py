@@ -123,3 +123,6 @@ def test_signed_in_sites_demand_their_session_cookie_and_log_signed_out_requests
             assert r.status == 200 and MAIL_MARKER.encode() in r.read()
         assert _get(s.origin + "/tabs/alpha")[0] == 200
         assert [q.signed_in for q in s.requests] == [False, True, True]
+        # RFC 6265 path boundary: `/mail` does not cover `/mailbox`.
+        assert _get(s.origin + "/mailbox")[0] != 401
+        assert s.requests[-1].signed_in is True

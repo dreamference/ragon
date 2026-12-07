@@ -34,6 +34,12 @@ class LoggedRequest:
     signed_in: bool = True
 
 
+def _covers(prefix: str, path: str) -> bool:
+    """RFC 6265 path match: ``/mail`` covers ``/mail`` and ``/mail/x``, never ``/mailbox``."""
+    prefix = prefix.rstrip("/")
+    return path == prefix or path.startswith(prefix + "/")
+
+
 class FixtureServer:
     """Serves a path-to-Page mapping on an ephemeral loopback port and logs every request."""
 
@@ -84,7 +90,7 @@ class FixtureServer:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
                 cookies = [c.strip() for c in (self.headers.get("Cookie") or "").split(";")]
-                needed = [c for prefix, c in owner.sessions.items() if path.startswith(prefix)]
+                needed = [c for prefix, c in owner.sessions.items() if _covers(prefix, path)]
                 signed_in = all(c in cookies for c in needed)
                 with owner._lock:
                     owner.requests.append(
