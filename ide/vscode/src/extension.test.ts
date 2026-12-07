@@ -89,8 +89,8 @@ test("in a dev container without ragon, activation offers the install command an
     activate(context);
     await new Promise((r) => setTimeout(r, 0));
   } finally {
-    process.env.PATH = saved;
-    process.env.HOME = savedHome;
+    if (saved === undefined) delete process.env.PATH; else process.env.PATH = saved;
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
   }
   expect(messages).toEqual([{ message: STRINGS.containerNoRagon, items: [STRINGS.copyInstallCommand] }]);
   expect(env.clipboard.text).toContain("install.sh");

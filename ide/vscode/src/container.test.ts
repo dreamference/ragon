@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import { findRagon, INSTALL_COMMAND, offerInstall, placement, startup } from "./container";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const probe = (present: string[], env: Record<string, string> = { PATH: "/usr/bin:/opt/bin", HOME: "/home/dev" }) => ({
+const probe = (present: string[], env: Record<string, string> = { PATH: "/usr/bin:/opt/bin", HOME: "/home/user" }) => ({
   env,
   isExecutable: (p: string) => present.includes(p),
 });
@@ -23,7 +23,7 @@ test("the extension runs in the container: workspace kind only, nothing forwarde
 
 test("ragon is found on the container's PATH, then in the installer's folder", () => {
   expect(findRagon(probe(["/opt/bin/ragon"]))).toBe("/opt/bin/ragon");
-  expect(findRagon(probe(["/home/dev/.local/bin/ragon"]))).toBe("/home/dev/.local/bin/ragon");
+  expect(findRagon(probe(["/home/user/.local/bin/ragon"]))).toBe("/home/user/.local/bin/ragon");
   expect(findRagon(probe(["/usr/bin/ragon", "/opt/bin/ragon"]))).toBe("/usr/bin/ragon");
   expect(findRagon(probe([]))).toBeUndefined();
   expect(findRagon(probe([], {}))).toBeUndefined();
