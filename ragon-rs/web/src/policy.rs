@@ -247,6 +247,14 @@ impl Policy {
     /// Parses a policy file.
     pub fn parse(text: &str) -> Result<Policy, String> {
         let value: Value = serde_json::from_str(text).map_err(|err| format!("policy.json: {err}"))?;
+        // One policy for every listener (PUBLIC_WEB PW-36): a rule keyed to where a request came
+        // from would be read by nothing here, so it is refused rather than ignored.
+        if let Some(key) = value.as_object().and_then(|object| object.keys().find(|key| {
+            let key = key.to_ascii_lowercase();
+            ["internet", "public", "remote", "overlay", "listener"].iter().any(|word| key.contains(word))
+        })) {
+            return Err(format!("policy.json: `{key}`: the policy has no rules of its own for a listener"));
+        }
         let monitor_notices = value
             .get("monitorNotices")
             .filter(|value| value.is_object())
@@ -1470,8 +1478,33 @@ mod tests {
 
     #[test]
     fn every_conformance_vector_holds() {
+        run_vectors(&Policy::embedded());
+    }
+
+    /// The public listener runs the LAN listener's policy (PUBLIC_WEB PW-36, PW8): the server
+    /// both listeners share holds one `Policy`, and the conformance vectors (Full Access and "never
+    /// ask" among them) hold for a policy built the way the public application's server builds it.
+    #[test]
+    fn the_public_listeners_policy_passes_the_same_vectors_and_has_no_rules_of_its_own() {
+        let value: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        for key in value.as_object().unwrap().keys() {
+            let key = key.to_ascii_lowercase();
+            assert!(!["internet", "public", "remote", "overlay", "listener"].iter().any(|word| key.contains(word)), "{key}");
+        }
+        run_vectors(&Policy::parse(POLICY_JSON).unwrap());
+        for key in ["internetRefusedRequests", "publicAllowedRequests", "overlayRefusalReasons"] {
+            let mut value: Value = serde_json::from_str(POLICY_JSON).unwrap();
+            value[key] = serde_json::json!(["thread/start"]);
+            let err = Policy::parse(&value.to_string()).unwrap_err();
+            assert!(err.contains(key), "{err}");
+        }
+        // Full Access and "never ask": a Work thread the user made Full Access runs without a sandbox.
         let vectors: Value = serde_json::from_str(include_str!("../vectors/outgoing.json")).unwrap();
-        let policy = Policy::embedded();
+        assert!(vectors["cases"].as_array().unwrap().iter().any(|case| case.get("repoFullAccess").is_some()));
+    }
+
+    fn run_vectors(policy: &Policy) {
+        let vectors: Value = serde_json::from_str(include_str!("../vectors/outgoing.json")).unwrap();
         let stub = Stub {
             made: Mutex::new(0),
             airgapped: Default::default(),

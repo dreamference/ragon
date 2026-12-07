@@ -262,6 +262,31 @@ pub fn public_router(config: PublicConfig, inner: Router) -> Router {
     }))
 }
 
+/// Why the public application was not built.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WiringError {
+    /// The server does not answer to the public name (`public_names`), so its own `Host` and
+    /// `Origin` checks would refuse every request: refused at build time, not at the first request.
+    NameNotServed,
+}
+
+/// The public listener's application (PW8): the LAN listener's own router over the same `server`,
+/// so the one `Policy` (`policy.json`, `policy.rs`), the credential check, the admin routes and
+/// the admin catalogue are the ones the LAN page runs, with no list of their own. Only the
+/// transport checks of `public_router` and the Apps callback (`apps_connect`) are added. Everything
+/// is behind `public_router`, so the connect routes carry its `Host` and `Origin` checks too.
+pub fn public_app(
+    server: Arc<crate::server::Server>,
+    config: PublicConfig,
+    connect: Arc<crate::apps_connect::ConnectState>,
+) -> Result<Router, WiringError> {
+    if !server.addresses.host_ok(Some(config.name())) {
+        return Err(WiringError::NameNotServed);
+    }
+    let lan = crate::server::router(server.clone());
+    Ok(public_router(config, lan.merge(crate::apps_connect::routes(server, connect))))
+}
+
 fn refuse() -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::FORBIDDEN;
