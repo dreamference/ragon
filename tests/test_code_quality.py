@@ -56,6 +56,7 @@ SINGLE_FILE_CONTAINER_SCRIPTS: Final[frozenset[str]] = frozenset(
         "dreamference/chat/image_search_service.py",  # dreamference-image-search, python:3-slim
         "dreamference/chat/gmail_search_service.py",  # dreamference-gmail, stdlib only
         "dreamference/vllm_server/diffusion_openai_service.py",  # bind-mounted entrypoint
+        "dreamference/vllm_server/model_gate_placement.py",  # staged beside the gate's service, stdlib only
     }
 )
 

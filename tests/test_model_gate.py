@@ -662,6 +662,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         "model_gate_listener.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
+        "model_gate_placement.py",
     ):
         (tmp_path / helper).write_text(SERVICE.with_name(helper).read_text())
     probe = socket.socket()
