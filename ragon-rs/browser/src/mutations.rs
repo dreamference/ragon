@@ -26,6 +26,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -101,6 +102,8 @@ pub struct MutationGate {
     window: Mutex<WindowState>,
     /// The action being gated and its page address, for prompts about its requests.
     current: Mutex<Option<(PlannedAction, String)>>,
+    /// The browser being driven is the user's own, set at each action (`BU21`).
+    attached: AtomicBool,
 }
 
 impl MutationGate {
@@ -148,7 +151,13 @@ impl MutationGate {
             origin_gate,
             window: Mutex::new(WindowState::default()),
             current: Mutex::new(None),
+            attached: AtomicBool::new(false),
         }
+    }
+
+    /// Count loopback and LAN origins in the carry-over gate too (`BU35` fixtures).
+    pub fn set_carry_over_includes_local(&self, include: bool) {
+        self.origin_gate.set_carry_over_includes_local(include);
     }
 
     fn denied(message: &str) -> ToolOutput {
@@ -223,6 +232,15 @@ impl MutationGate {
                 return Ok(());
             }
         }
+        // A held request that leaves for an origin the thread did not read it on is a carry-over
+        // too (a form posting to another site); the action's own page was asked at the action.
+        if phase == Phase::Request {
+            self.origin_gate.check_carry_over(
+                &validated,
+                self.attached.load(Ordering::SeqCst),
+                call,
+            )?;
+        }
         let repeat: Option<ApprovalLifetime> = category
             .repeatable()
             .then_some(tiers.access_approval_lifetime);
@@ -285,7 +303,30 @@ impl ActionGate for MutationGate {
     ) -> Result<(), ToolOutput> {
         self.window.lock().unwrap().ticket = None;
         *self.current.lock().unwrap() = Some((action.clone(), page_url.to_owned()));
-        if let Some(category) = classify_action(action, page_url) {
+        let attached = session.lock().unwrap().is_attached_runtime();
+        self.attached.store(attached, Ordering::SeqCst);
+        let category = classify_action(action, page_url);
+        // Cross-origin carry-over (`BU21`): typing, filling or selecting always counts; a click
+        // or key press counts when it would submit or otherwise mutate. A category the policy
+        // forbids is refused first, so nobody is asked about something that cannot happen.
+        let carries = match action {
+            PlannedAction::Type { .. }
+            | PlannedAction::FillForm { .. }
+            | PlannedAction::Select { .. } => true,
+            PlannedAction::Click { .. } | PlannedAction::Press { .. } => category.is_some(),
+        };
+        if attached && carries {
+            if let Some(category) = category {
+                let policy = MutationPolicy::load(&self.codex_home, &self.requirements_file);
+                if policy.for_category(category) == CategoryPolicy::Deny {
+                    return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));
+                }
+            }
+            if let Ok(validated) = validate_navigation_url(page_url) {
+                self.origin_gate.check_carry_over(&validated, true, call)?;
+            }
+        }
+        if let Some(category) = category {
             let (method, target) = action_endpoint(action, page_url);
             self.decide(call, category, &method, &target, Phase::Action)?;
         }

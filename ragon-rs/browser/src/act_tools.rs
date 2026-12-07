@@ -928,6 +928,8 @@ impl<A: ActionGate> ActDispatcher<A> {
             }
         }
 
+        // The snapshot an acting tool hands back is a read of that page (`BU21`).
+        read_dispatcher.note_read_active(call);
         let origin = origin_for_url(&final_url);
         ToolOutput::ok(format_snapshot_frame(
             &origin,
@@ -1036,7 +1038,7 @@ impl PageInspection {
                 if let Some(fctrl) = self.controls.get(&fid) {
                     let secret = fctrl.secret_kind().is_some();
                     let filled = fctrl.is_filled();
-                    let value = if secret {
+                    let value = if fctrl.masks_value() {
                         if filled {
                             "[masked]".to_owned()
                         } else {
@@ -1303,6 +1305,20 @@ impl ControlInfo {
             }
         }
         None
+    }
+
+    /// A field whose value is never shown: a secret, and any field the browser fills from a
+    /// saved card (an `autocomplete` token `cc-*`, the name and type on the card included), so a
+    /// saved-card autofill never reaches a snapshot or a prompt (§6.1, `BU21`).
+    fn masks_value(&self) -> bool {
+        if self.secret_kind().is_some() {
+            return true;
+        }
+        self.is_field_candidate()
+            && self.attr("autocomplete").is_some_and(|ac| {
+                ac.split_ascii_whitespace()
+                    .any(|tok| tok.to_ascii_lowercase().starts_with("cc-"))
+            })
     }
 
     fn triggers_autofill_popup(&self) -> bool {
@@ -1753,7 +1769,7 @@ pub(crate) fn secret_backend_ids(
         Ok(inspection) => inspection
             .controls
             .values()
-            .filter(|ctrl| ctrl.secret_kind().is_some())
+            .filter(|ctrl| ctrl.masks_value())
             .map(|ctrl| ctrl.backend_node_id)
             .collect(),
         Err(_) => std::collections::HashSet::new(),
@@ -6915,5 +6931,744 @@ mod tests {
             cont.iter().any(|p| p["requestId"] == "req-13-0"),
             "{cont:?}"
         );
+    }
+
+    // ---- BU21: carry-over, suggestion keys, filled secrets, masking, internal pages ----
+
+    fn text_page(url: &str, title: &str, label: &str, name: &str) -> MockPage {
+        let mut root = ax_root(title);
+        root["childIds"] = json!(["10"]);
+        MockPage {
+            url: url.to_owned(),
+            title: title.to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![root, ax_labeled(10, "textbox", label, true, &[])],
+            dom_root: dom_doc(vec![dom_el(
+                10,
+                "input",
+                &[("type", "text"), ("name", name)],
+                vec![],
+            )]),
+            focused_id: None,
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        }
+    }
+
+    type CarryFixture = (
+        Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        Arc<ActDispatcher<crate::mutations::MutationGate>>,
+        RecordedCalls,
+        tempfile::TempDir,
+        String,
+        FakeTurnOwner,
+    );
+
+    /// Four internet sites, each with one text field, in a browser that is the user's own
+    /// (`attached`) or a clean one.
+    fn carry_fixture(attached: bool) -> CarryFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let turn = FakeTurnOwner::start(&channel, "turn-1");
+        let mut pages = HashMap::new();
+        for (url, title, label, name) in [
+            ("https://mail.test/inbox", "Mail", "Reply", "reply"),
+            ("https://shop.test/cart", "Shop", "Coupon", "coupon"),
+            ("https://bank.test/pay", "Bank", "Amount", "amount"),
+            ("https://news.test/front", "News", "Search", "q"),
+        ] {
+            pages.insert(url.to_owned(), text_page(url, title, label, name));
+        }
+        let (runtime, _state, recorded) = ActMockState::spawn(pages);
+        let runtime = match runtime {
+            BrowserRuntime::Pipe { pipe, .. } => BrowserRuntime::Pipe { pipe, attached },
+            other => other,
+        };
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let act_disp = Arc::new(ActDispatcher::with_action_gate(
+            crate::mutations::MutationGate::with_origin_gate_and_airgap_reader(
+                dir.path().to_path_buf(),
+                dir.path().join("req.toml"),
+                read_disp.shared_origin_gate(),
+                |_| ragon_airgapped::Level::Off,
+            ),
+        ));
+        (read_disp, act_disp, recorded, dir, channel, turn)
+    }
+
+    /// The newest `[ref=..]` of the line holding `needle` in any result so far.
+    fn ref_in_results(results: &[Value], needle: &str) -> String {
+        for result in results.iter().rev() {
+            let text = result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("");
+            if let Some(found) = text
+                .lines()
+                .find(|l| l.contains(needle) && l.contains("[ref="))
+                .and_then(|l| l.split("[ref=").nth(1))
+                .and_then(|s| s.split(']').next())
+            {
+                return found.to_owned();
+            }
+        }
+        panic!("no ref for {needle}");
+    }
+
+    /// Answer a carry-over prompt with `carry` and every other prompt (an origin's first
+    /// visit) with `once`.
+    fn carry_answer(carry: &'static str) -> impl Fn(&str) -> &'static str {
+        move |message| {
+            if message.contains("Carry-over") {
+                carry
+            } else {
+                "once"
+            }
+        }
+    }
+
+    fn carry_prompts(prompts: &[String]) -> Vec<&String> {
+        prompts
+            .iter()
+            .filter(|p| p.contains("Carry-over"))
+            .collect()
+    }
+
+    fn insert_texts(recorded: &RecordedCalls) -> usize {
+        calls(recorded, "Input.insertText").len()
+    }
+
+    #[test]
+    fn carry_over_asks_with_both_origins_and_a_denial_sends_no_input() {
+        let (rd, ad, recorded, _dir, channel, _turn) = carry_fixture(true);
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |results| {
+                step += 1;
+                match step {
+                    1 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://mail.test/inbox"}),
+                    )),
+                    2 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://shop.test/cart"}),
+                    )),
+                    3 => Some(("turn-1", "browser_snapshot", json!({}))),
+                    4 => Some((
+                        "turn-1",
+                        "browser_type",
+                        json!({"ref": ref_in_results(results, "Coupon"), "text": "SAVE10"}),
+                    )),
+                    _ => None,
+                }
+            },
+            carry_answer("deny"),
+        );
+        let carry = carry_prompts(&prompts);
+        assert_eq!(carry.len(), 1, "{prompts:?}");
+        assert!(carry[0].contains("https://mail.test"), "{carry:?}");
+        assert!(carry[0].contains("https://shop.test"), "{carry:?}");
+        assert!(carry[0].contains("read"), "{carry:?}");
+        assert_eq!(results[3]["result"]["isError"], true, "{:?}", results[3]);
+        assert_eq!(
+            results[3]["result"]["content"][0]["text"],
+            DENIED_BY_USER_MESSAGE
+        );
+        assert_eq!(insert_texts(&recorded), 0);
+    }
+
+    #[test]
+    fn a_thread_grant_covers_one_pair_and_every_other_pair_asks_in_sorted_order() {
+        let (rd, ad, recorded, _dir, channel, _turn) = carry_fixture(true);
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |results| {
+                step += 1;
+                let open =
+                    |url: &'static str| Some(("turn-1", "browser_open", json!({"url": url})));
+                let snap = || Some(("turn-1", "browser_snapshot", json!({})));
+                let type_into = |needle: &str| {
+                    Some((
+                        "turn-1",
+                        "browser_type",
+                        json!({"ref": ref_in_results(results, needle), "text": "x"}),
+                    ))
+                };
+                match step {
+                    1 => open("https://mail.test/inbox"),
+                    2 => open("https://shop.test/cart"),
+                    3 => snap(),
+                    // mail -> shop: asked, granted for the thread.
+                    4 => type_into("Coupon"),
+                    // The same pair again: not asked.
+                    5 => type_into("Coupon"),
+                    // mail -> bank and shop -> bank: new pairs, asked in sorted order.
+                    6 => open("https://bank.test/pay"),
+                    7 => snap(),
+                    8 => type_into("Amount"),
+                    // news is read; back on shop the granted mail -> shop stays quiet while
+                    // bank -> shop and news -> shop are new pairs.
+                    9 => open("https://news.test/front"),
+                    10 => open("https://shop.test/cart"),
+                    11 => snap(),
+                    12 => type_into("Coupon"),
+                    _ => None,
+                }
+            },
+            carry_answer("thread"),
+        );
+        assert_eq!(results.len(), 12);
+        for (index, result) in results.iter().enumerate() {
+            assert_eq!(result["result"]["isError"], false, "step {index}: {result}");
+        }
+        let carry = carry_prompts(&prompts);
+        let expected = [
+            ("https://mail.test", "https://shop.test"),
+            ("https://mail.test", "https://bank.test"),
+            ("https://shop.test", "https://bank.test"),
+            ("https://bank.test", "https://shop.test"),
+            ("https://news.test", "https://shop.test"),
+        ];
+        assert_eq!(carry.len(), expected.len(), "{prompts:?}");
+        for (prompt, (source, target)) in carry.iter().zip(expected) {
+            let read = prompt.find(source).unwrap_or(usize::MAX);
+            let acts = prompt.find(target).unwrap_or(usize::MAX);
+            assert!(read < acts, "{prompt} should name {source} then {target}");
+        }
+        assert_eq!(insert_texts(&recorded), 4);
+    }
+
+    #[test]
+    fn an_always_answer_for_the_target_origin_never_covers_carry_over() {
+        let (rd, ad, recorded, dir, channel, _turn) = carry_fixture(true);
+        let config =
+            crate::config::BrowserConfig::load(dir.path(), &dir.path().join("req.toml")).unwrap();
+        let policy = config
+            .origin_access_tiers("https://shop.test")
+            .to_origin_policy();
+        rd.gate()
+            .origin_gate()
+            .saved_store()
+            .save_origin("https://shop.test", crate::config::Access::Allow, &policy)
+            .unwrap();
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |results| {
+                step += 1;
+                match step {
+                    1 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://mail.test/inbox"}),
+                    )),
+                    2 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://shop.test/cart"}),
+                    )),
+                    3 => Some(("turn-1", "browser_snapshot", json!({}))),
+                    4 => Some((
+                        "turn-1",
+                        "browser_type",
+                        json!({"ref": ref_in_results(results, "Coupon"), "text": "x"}),
+                    )),
+                    _ => None,
+                }
+            },
+            carry_answer("once"),
+        );
+        // The carry-over choices never offer `always`.
+        assert_eq!(carry_prompts(&prompts).len(), 1, "{prompts:?}");
+        assert_eq!(results[3]["result"]["isError"], false, "{:?}", results[3]);
+        assert_eq!(insert_texts(&recorded), 1);
+    }
+
+    #[test]
+    fn a_query_string_on_another_origin_is_a_carry_over_and_deny_sends_no_request() {
+        let (rd, ad, recorded, _dir, channel, _turn) = carry_fixture(true);
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |_| {
+                step += 1;
+                match step {
+                    1 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://mail.test/inbox"}),
+                    )),
+                    2 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://shop.test/search?q=newest-message"}),
+                    )),
+                    // No query string: not a carry-over, asked nothing more.
+                    3 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://shop.test/cart"}),
+                    )),
+                    _ => None,
+                }
+            },
+            carry_answer("deny"),
+        );
+        assert_eq!(carry_prompts(&prompts).len(), 1, "{prompts:?}");
+        assert_eq!(results[1]["result"]["isError"], true, "{:?}", results[1]);
+        assert_eq!(results[2]["result"]["isError"], false, "{:?}", results[2]);
+        let navigated: Vec<String> = calls(&recorded, "Page.navigate")
+            .iter()
+            .filter_map(|p| p["url"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !navigated.iter().any(|u| u.contains("newest-message")),
+            "{navigated:?}"
+        );
+    }
+
+    #[test]
+    fn a_clean_browser_is_never_asked_about_carry_over() {
+        let (rd, ad, recorded, _dir, channel, _turn) = carry_fixture(false);
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |results| {
+                step += 1;
+                match step {
+                    1 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://mail.test/inbox"}),
+                    )),
+                    2 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://shop.test/cart?from=mail"}),
+                    )),
+                    3 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://shop.test/cart"}),
+                    )),
+                    4 => Some(("turn-1", "browser_snapshot", json!({}))),
+                    5 => Some((
+                        "turn-1",
+                        "browser_type",
+                        json!({"ref": ref_in_results(results, "Coupon"), "text": "x"}),
+                    )),
+                    _ => None,
+                }
+            },
+            carry_answer("deny"),
+        );
+        assert!(carry_prompts(&prompts).is_empty(), "{prompts:?}");
+        assert_eq!(results[1]["result"]["isError"], false, "{:?}", results[1]);
+        assert_eq!(results[4]["result"]["isError"], false, "{:?}", results[4]);
+        assert_eq!(insert_texts(&recorded), 1);
+    }
+
+    #[test]
+    fn loopback_sites_join_carry_over_only_when_the_fixture_flag_is_set() {
+        let (rd, ad, _recorded, _dir, channel, _turn) = carry_fixture(true);
+        let mut step = 0;
+        let (_, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |_| {
+                step += 1;
+                match step {
+                    1 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://mail.test/inbox"}),
+                    )),
+                    2 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "http://127.0.0.1:8080/x?q=1"}),
+                    )),
+                    _ => None,
+                }
+            },
+            carry_answer("deny"),
+        );
+        assert!(carry_prompts(&prompts).is_empty(), "{prompts:?}");
+
+        let (rd, ad, _recorded, _dir, channel, _turn) = carry_fixture(true);
+        rd.gate().origin_gate().set_carry_over_includes_local(true);
+        let mut step = 0;
+        let (results, prompts) = call_sequence(
+            &rd,
+            &ad,
+            &channel,
+            |_| {
+                step += 1;
+                match step {
+                    1 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "https://mail.test/inbox"}),
+                    )),
+                    2 => Some((
+                        "turn-1",
+                        "browser_open",
+                        json!({"url": "http://127.0.0.1:8080/x?q=1"}),
+                    )),
+                    _ => None,
+                }
+            },
+            carry_answer("deny"),
+        );
+        assert_eq!(carry_prompts(&prompts).len(), 1, "{prompts:?}");
+        assert_eq!(results[1]["result"]["isError"], true);
+    }
+
+    /// A page with `form#f` holding a plain text field (10), a card number (11) and a submit
+    /// button (12), and a second plain field (20) outside any form.
+    fn card_form_page(url: &str) -> MockPage {
+        let mut root = ax_root("Checkout");
+        root["childIds"] = json!(["10", "11", "12", "20"]);
+        MockPage {
+            url: url.to_owned(),
+            title: "Checkout".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![
+                root,
+                ax_labeled(10, "textbox", "Name", true, &[]),
+                ax_labeled(11, "textbox", "Card number", true, &[]),
+                ax_labeled(12, "button", "Pay", false, &[]),
+                ax_labeled(20, "textbox", "Gift note", true, &[]),
+            ],
+            dom_root: dom_doc(vec![
+                dom_el(
+                    5,
+                    "form",
+                    &[("id", "f"), ("action", "/pay"), ("method", "post")],
+                    vec![
+                        dom_el(10, "input", &[("type", "text"), ("name", "who")], vec![]),
+                        dom_el(
+                            11,
+                            "input",
+                            &[
+                                ("type", "text"),
+                                ("name", "num"),
+                                ("autocomplete", "cc-number"),
+                            ],
+                            vec![],
+                        ),
+                        dom_el(12, "button", &[("type", "submit")], vec![dom_text("Pay")]),
+                    ],
+                ),
+                dom_el(20, "input", &[("type", "text"), ("name", "note")], vec![]),
+            ]),
+            focused_id: Some(10),
+            field_values: HashMap::new(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        }
+    }
+
+    fn plain_fixture(
+        page: MockPage,
+    ) -> (
+        Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        Arc<ActDispatcher<AllowActionGate>>,
+        Arc<Mutex<ActMockState>>,
+        tempfile::TempDir,
+        String,
+        FakeTurnOwner,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = channel_in(dir.path());
+        let turn = FakeTurnOwner::start(&channel, "turn-1");
+        let url = page.url.clone();
+        let mut pages = HashMap::new();
+        pages.insert(url.clone(), page);
+        let (runtime, state, _recorded) = ActMockState::spawn(pages);
+        let session = BrowserSession::with_runtime(runtime);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let rd = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let ad = Arc::new(ActDispatcher::new());
+        run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_open",
+            json!({"url": url}),
+        );
+        (rd, ad, state, dir, channel, turn)
+    }
+
+    #[test]
+    fn suggestion_keys_are_refused_on_every_field_of_a_form_with_a_card_field() {
+        let (rd, ad, state, _dir, channel, _turn) =
+            plain_fixture(card_form_page("http://127.0.0.1:8080/checkout"));
+        // Focus on the plain field of the card form, then with no focus at all.
+        for focus in [Some(10), None] {
+            state
+                .lock()
+                .unwrap()
+                .current_page
+                .as_mut()
+                .unwrap()
+                .focused_id = focus;
+            for key in [
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Enter",
+                "Return",
+                "NumpadEnter",
+                "Shift+Enter",
+                "Alt+ArrowDown",
+                "Control+ArrowUp",
+            ] {
+                let res = run_single_tool(
+                    Arc::clone(&rd),
+                    Arc::clone(&ad),
+                    &channel,
+                    "turn-1",
+                    "browser_press",
+                    json!({"key": key}),
+                );
+                assert_eq!(res["result"]["isError"], true, "{focus:?} {key}: {res}");
+                assert_eq!(
+                    res["result"]["content"][0]["text"], SUGGESTION_KEY_REFUSAL,
+                    "{focus:?} {key}"
+                );
+            }
+        }
+        // The card field itself refuses every key.
+        state
+            .lock()
+            .unwrap()
+            .current_page
+            .as_mut()
+            .unwrap()
+            .focused_id = Some(11);
+        let res = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "ArrowDown"}),
+        );
+        assert_eq!(res["result"]["isError"], true);
+        // A field outside the card form is not asked about once focus is known to be there.
+        state
+            .lock()
+            .unwrap()
+            .current_page
+            .as_mut()
+            .unwrap()
+            .focused_id = Some(20);
+        let res = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "ArrowDown"}),
+        );
+        assert_eq!(res["result"]["isError"], false, "{res}");
+    }
+
+    #[test]
+    fn a_card_field_filled_by_the_browser_alone_blocks_every_submit_path() {
+        // The page's own markup has no value; only the accessibility tree shows what the
+        // browser's saved-card autofill put there.
+        let (rd, ad, state, _dir, channel, _turn) =
+            plain_fixture(card_form_page("http://127.0.0.1:8080/checkout"));
+        state
+            .lock()
+            .unwrap()
+            .current_page
+            .as_mut()
+            .unwrap()
+            .field_values
+            .insert(11, "4111 1111 1111 1111".to_owned());
+        let snap = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        let text = snap["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("4111"), "{text}");
+        let pay = ref_in_results(&[snap.clone()], "Pay");
+        let click = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": pay, "element": "Pay"}),
+        );
+        assert_eq!(click["result"]["isError"], true);
+        assert_eq!(click["result"]["content"][0]["text"], SECRET_SUBMIT_REFUSAL);
+        let who = ref_in_results(&[snap], "Name");
+        let typed = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_type",
+            json!({"ref": who, "text": "Alice", "submit": true}),
+        );
+        assert_eq!(typed["result"]["isError"], true);
+        assert_eq!(typed["result"]["content"][0]["text"], SECRET_SUBMIT_REFUSAL);
+        state
+            .lock()
+            .unwrap()
+            .current_page
+            .as_mut()
+            .unwrap()
+            .focused_id = Some(10);
+        let enter = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_press",
+            json!({"key": "Enter"}),
+        );
+        assert_eq!(enter["result"]["isError"], true);
+        assert_eq!(enter["result"]["content"][0]["text"], SECRET_SUBMIT_REFUSAL);
+    }
+
+    #[test]
+    fn every_field_the_browser_fills_from_a_saved_card_is_masked_in_a_snapshot_and_a_prompt() {
+        let mut page = card_form_page("http://127.0.0.1:8080/checkout");
+        // The name on the card: not a secret by itself, but the browser fills it from the card.
+        page.dom_root = dom_doc(vec![dom_el(
+            5,
+            "form",
+            &[("id", "f"), ("action", "/pay"), ("method", "post")],
+            vec![
+                dom_el(
+                    10,
+                    "input",
+                    &[
+                        ("type", "text"),
+                        ("name", "who"),
+                        ("autocomplete", "cc-name"),
+                    ],
+                    vec![],
+                ),
+                dom_el(12, "button", &[("type", "submit")], vec![dom_text("Pay")]),
+            ],
+        )]);
+        page.field_values.insert(10, "Alice Cardholder".to_owned());
+        let (rd, ad, _state, _dir, channel, _turn) = plain_fixture(page);
+        for tool in ["browser_snapshot", "browser_read", "browser_find"] {
+            let args = if tool == "browser_find" {
+                json!({"query": "Name"})
+            } else {
+                json!({})
+            };
+            let res = run_single_tool(
+                Arc::clone(&rd),
+                Arc::clone(&ad),
+                &channel,
+                "turn-1",
+                tool,
+                args,
+            );
+            assert!(
+                !res.to_string().contains("Alice Cardholder"),
+                "{tool}: {res}"
+            );
+        }
+    }
+
+    #[test]
+    fn internal_browser_pages_and_non_web_schemes_are_refused_in_both_browsers() {
+        for attached in [false, true] {
+            let (rd, ad, recorded, _dir, channel, _turn) = carry_fixture(attached);
+            for url in [
+                "chrome://settings/passwords",
+                "chrome://history",
+                "chrome-untrusted://terminal",
+                "chrome-search://local-ntp",
+                "brave://settings",
+                "edge://settings",
+                "vivaldi://settings",
+                "opera://settings",
+                "devtools://devtools/bundled/inspector.html",
+                "view-source:https://shop.test/cart",
+                "about:preferences",
+                "about:config",
+                "about:srcdoc",
+                "javascript:alert(1)",
+                "data:text/html,hi",
+                "blob:https://shop.test/1",
+                "filesystem:https://shop.test/temporary/x",
+                "ftp://shop.test/x",
+            ] {
+                let res = run_single_tool(
+                    Arc::clone(&rd),
+                    Arc::clone(&ad),
+                    &channel,
+                    "turn-1",
+                    "browser_open",
+                    json!({"url": url}),
+                );
+                assert_eq!(
+                    res["result"]["isError"], true,
+                    "attached={attached} {url}: {res}"
+                );
+            }
+            let navigated: Vec<String> = calls(&recorded, "Page.navigate")
+                .iter()
+                .filter_map(|p| p["url"].as_str().map(str::to_owned))
+                .collect();
+            assert!(navigated.is_empty(), "attached={attached}: {navigated:?}");
+        }
     }
 }

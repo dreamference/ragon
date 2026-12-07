@@ -198,6 +198,23 @@ pub trait NavigationGate: Send + Sync {
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput>;
 
+    /// The cross-origin carry-over gate (`BU21`, §7.1) for a main-frame `target` in the user's
+    /// own browser (`attached`). The default asks nothing.
+    fn check_carry_over<W: Write>(
+        &self,
+        target: &ValidatedUrl,
+        attached: bool,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        let _ = (target, attached, call);
+        Ok(())
+    }
+
+    /// Note that the thread of `scope` has read the page at `url` (`BU21`). The default forgets.
+    fn note_read(&self, url: &str, scope: &crate::elicit::CallScope) {
+        let _ = (url, scope);
+    }
+
     /// Decide one download that a navigation response would start (`BU18`, §7.1). The default
     /// refuses: a gate that cannot ask lets no download through.
     fn check_download<W: Write>(
@@ -271,6 +288,19 @@ impl NavigationGate for ConfigNavigationGate {
         self.origin_gate
             .evaluate_call(target, call)
             .into_tool_result()
+    }
+
+    fn check_carry_over<W: Write>(
+        &self,
+        target: &ValidatedUrl,
+        attached: bool,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        self.origin_gate.check_carry_over(target, attached, call)
+    }
+
+    fn note_read(&self, url: &str, scope: &crate::elicit::CallScope) {
+        self.origin_gate.note_read(url, scope);
     }
 
     fn check_download<W: Write>(
@@ -565,6 +595,9 @@ struct NavigationIntercept<'a, 'b, G: NavigationGate, W: Write> {
     current_permitted_origin: Option<String>,
     initial_file_url: Option<String>,
     main_frame_denied: Option<ToolOutput>,
+    /// The first request of this navigation was already put through the carry-over gate by the
+    /// tool that started it; only its redirect hops are asked about here (`BU21`).
+    carry_over_checked_first: bool,
 }
 
 /// Session state shared across reading (`BU8`) and acting (`BU9`) browser tools.
@@ -1239,6 +1272,7 @@ impl BrowserSession {
             .is_some_and(|v| !v.is_null());
         let frame_id = params["frameId"].as_str();
 
+        let attached = self.is_attached_runtime();
         let Some(ctx) = intercept.as_deref_mut() else {
             return fail();
         };
@@ -1272,6 +1306,22 @@ impl BrowserSession {
             }
             Ok(validated) => {
                 let target_origin = validated.policy_origin();
+                // A main-frame request that carries a query string and leaves the origins the
+                // thread read is a carry-over, even when it stays on the permitted origin (§7.1).
+                let carry = if is_main_frame
+                    && (is_redirect || !ctx.carry_over_checked_first)
+                    && crate::carry_over::has_query(validated.as_str())
+                {
+                    ctx.gate.check_carry_over(&validated, attached, ctx.call)
+                } else {
+                    Ok(())
+                };
+                if let Err(denied) = carry {
+                    if is_main_frame && ctx.main_frame_denied.is_none() {
+                        ctx.main_frame_denied = Some(denied);
+                    }
+                    return fail();
+                }
                 if is_main_frame
                     && target_origin.is_some()
                     && target_origin == ctx.current_permitted_origin.as_deref()
@@ -1674,6 +1724,7 @@ impl BrowserSession {
             current_permitted_origin: pre_origin,
             initial_file_url: None,
             main_frame_denied: None,
+            carry_over_checked_first: false,
         };
         let mut denied: Option<ToolOutput> = None;
         for _ in 0..MAX_SETTLE_ROUNDS {
@@ -2649,19 +2700,36 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
-        match name {
-            "browser_open" => Some(self.handle_open(arguments, call)),
-            "browser_back" => Some(self.handle_back(call)),
-            "browser_snapshot" => Some(self.handle_snapshot(arguments, call)),
-            "browser_find" => Some(self.handle_find(arguments, call)),
-            "browser_read" => Some(self.handle_read(call)),
-            "browser_wait_for" => Some(self.handle_wait_for(arguments, call)),
-            "browser_tabs" => Some(self.handle_tabs(arguments, call)),
-            "browser_screenshot" => Some(self.handle_screenshot(arguments, call)),
-            "browser_console" => Some(self.handle_console(arguments, call)),
-            "browser_close" => Some(self.handle_close(call)),
-            _ => None,
+        let output = match name {
+            "browser_open" => self.handle_open(arguments, call),
+            "browser_back" => self.handle_back(call),
+            "browser_snapshot" => self.handle_snapshot(arguments, call),
+            "browser_find" => self.handle_find(arguments, call),
+            "browser_read" => self.handle_read(call),
+            "browser_wait_for" => self.handle_wait_for(arguments, call),
+            "browser_tabs" => self.handle_tabs(arguments, call),
+            "browser_screenshot" => self.handle_screenshot(arguments, call),
+            "browser_console" => self.handle_console(arguments, call),
+            "browser_close" => self.handle_close(call),
+            _ => return None,
+        };
+        // Every tool that hands back page content is a read of that page's origin (`BU21`).
+        if !output.is_error
+            && matches!(
+                name,
+                "browser_open"
+                    | "browser_back"
+                    | "browser_snapshot"
+                    | "browser_find"
+                    | "browser_read"
+                    | "browser_wait_for"
+                    | "browser_screenshot"
+                    | "browser_console"
+            )
+        {
+            self.note_read_active(call);
         }
+        Some(output)
     }
 
     /// The start of every browser tool call, read or act: which conversation it is for, and
@@ -2669,6 +2737,26 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
     pub fn prepare_call<W: Write>(&self, call: &Call<'_, W>) {
         if let Ok(mut session) = self.session.lock() {
             session.observe_call(call.scope().thread_id.as_deref());
+        }
+    }
+
+    /// Whether the browser in use is the user's own (`BU21`).
+    fn attached(&self) -> bool {
+        self.session
+            .lock()
+            .map(|session| session.is_attached_runtime())
+            .unwrap_or(true)
+    }
+
+    /// Note that the thread of `call` has read the page now in the active tab (`BU21`).
+    pub fn note_read_active<W: Write>(&self, call: &Call<'_, W>) {
+        let url = self
+            .session
+            .lock()
+            .ok()
+            .and_then(|session| session.active_url().ok().map(str::to_owned));
+        if let Some(url) = url {
+            self.gate.note_read(&url, call.scope());
         }
     }
 
@@ -2713,6 +2801,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Err(denied) = self.gate.check_navigation(&target, call) {
             return denied;
         }
+        if crate::carry_over::has_query(target.as_str())
+            && let Err(denied) = self.gate.check_carry_over(&target, self.attached(), call)
+        {
+            return denied;
+        }
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -2727,6 +2820,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 _ => None,
             },
             main_frame_denied: None,
+            carry_over_checked_first: true,
         };
 
         let (tab_index, session_id) = {
@@ -2923,6 +3017,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 _ => None,
             },
             main_frame_denied: None,
+            carry_over_checked_first: true,
         };
 
         {
@@ -7930,5 +8025,153 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    /// `BU21`: a redirect hop that carries a query string to another origin the thread did not
+    /// read it on asks again in the user's own browser, and a hop to an internal browser page
+    /// is refused in either browser.
+    #[test]
+    fn a_query_carrying_redirect_hop_is_a_carry_over_and_internal_pages_are_refused() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let reqs = home.join("requirements.toml");
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-c-1");
+
+        let mut chains = HashMap::new();
+        chains.insert(
+            "https://hop.test/start".to_owned(),
+            vec![
+                "https://hop.test/start".to_owned(),
+                "https://shop.test/land?msg=hello".to_owned(),
+            ],
+        );
+        chains.insert(
+            "https://bounce.test/start".to_owned(),
+            vec![
+                "https://bounce.test/start".to_owned(),
+                "chrome://settings/passwords".to_owned(),
+            ],
+        );
+        let (runtime, _, _, _, _, _, sent_urls) =
+            MockChromium::spawn_with_redirects(sample_pages(), chains, HashMap::new(), true);
+        let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home.clone(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        let mut client_reader = BufReader::new(client_read);
+        let disp_bg = Arc::clone(&dispatcher);
+        let channel_bg = channel.clone();
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel_bg),
+                Duration::from_secs(3),
+                move |name, args, call| disp_bg.dispatch_read_tool(name, args, call).unwrap(),
+            )
+            .unwrap();
+        });
+
+        let prompts: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+        let mut next_id = 0u64;
+        let mut open = |url: &str| -> Value {
+            next_id += 1;
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": next_id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": url},
+                        "_meta": {
+                            "threadId": "thr-c",
+                            "x-codex-turn-metadata": {"thread_id": "thr-c", "turn_id": "turn-c-1"}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+            client_write.flush().unwrap();
+            loop {
+                let mut line = String::new();
+                client_reader.read_line(&mut line).unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                if msg["method"] == "elicitation/create" {
+                    let message = msg["params"]["message"].as_str().unwrap().to_owned();
+                    let decision = if message.contains("Carry-over") {
+                        "deny"
+                    } else {
+                        "once"
+                    };
+                    prompts.borrow_mut().push(message);
+                    writeln!(
+                        client_write,
+                        "{}",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": msg["id"],
+                            "result": {"action": "accept", "content": {"decision": decision}}
+                        })
+                    )
+                    .unwrap();
+                    client_write.flush().unwrap();
+                } else if msg.get("result").is_some() {
+                    return msg;
+                }
+            }
+        };
+
+        // Read the mail, then follow a redirect that carries a query string to the shop.
+        let read = open("https://mail.test/inbox");
+        assert_eq!(read["result"]["isError"], false, "{read}");
+        let hop = open("https://hop.test/start");
+        assert_eq!(hop["result"]["isError"], true, "{hop}");
+        let seen = prompts.borrow().clone();
+        let carry: Vec<&String> = seen.iter().filter(|p| p.contains("Carry-over")).collect();
+        assert_eq!(carry.len(), 1, "{seen:?}");
+        assert!(carry[0].contains("https://mail.test"), "{carry:?}");
+        assert!(carry[0].contains("https://shop.test"), "{carry:?}");
+        assert!(
+            !sent_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.contains("shop.test/land")),
+            "the hop was sent after a denial"
+        );
+
+        // A hop onto the browser's own pages is refused fail-closed, nothing is sent.
+        let bounce = open("https://bounce.test/start");
+        assert_eq!(bounce["result"]["isError"], true, "{bounce}");
+        assert!(
+            bounce["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("refused URL scheme `chrome:`"),
+            "{bounce}"
+        );
+        assert!(
+            !sent_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.starts_with("chrome:")),
+        );
+        drop(open);
+        drop(client_write);
+        drop(client_reader);
+        server.join().unwrap();
     }
 }
