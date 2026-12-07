@@ -1,10 +1,11 @@
 //! Reading, navigation, tab, screenshot, console, and close tools (`BU8`, spec §§4.2–4.3, 5.4, 8.1, 10).
 
 use crate::clean::{CleanBrowser, Mode, open_browser_home, owned_dir};
-use crate::config::{Access, BrowserConfig, canonical_origin};
 use crate::devtools::DevToolsPipe;
-use crate::elicit::ApprovalPrompt;
+use crate::elicit::NEEDS_APPROVAL_MESSAGE;
 use crate::mcp::{Call, ToolOutput};
+use crate::origins::{OriginGate, SavedOriginsStore};
+pub use crate::origins::{ValidatedUrl, validate_navigation_url};
 use crate::snapshot::{
     NameTree, Snapshot, SnapshotQuery, Snapshots, ax_string, child_ids, has_editable_value,
     is_in_document, read_documents,
@@ -17,12 +18,11 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use url::{Host, Origin, Url};
+use url::{Origin, Url};
 
 /// Maximum number of tabs the agent may open in one session (§4.2, §5.4).
 pub const MAX_AGENT_TABS: usize = 3;
@@ -65,162 +65,6 @@ pub fn is_read_tool(name: &str) -> bool {
             | "browser_console"
             | "browser_close"
     )
-}
-
-/// Classification of a validated navigation destination (§4.6, §7.1, §9.2).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ValidatedUrl {
-    AboutBlank,
-    File { url: String },
-    Loopback { url: String, origin: String },
-    Lan { url: String, origin: String },
-    Internet { url: String, origin: String },
-}
-
-impl ValidatedUrl {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::AboutBlank => "about:blank",
-            Self::File { url }
-            | Self::Loopback { url, .. }
-            | Self::Lan { url, .. }
-            | Self::Internet { url, .. } => url,
-        }
-    }
-
-    pub fn frame_origin(&self) -> &str {
-        match self {
-            Self::AboutBlank => "about:blank",
-            Self::File { .. } => "file://",
-            Self::Loopback { origin, .. }
-            | Self::Lan { origin, .. }
-            | Self::Internet { origin, .. } => origin,
-        }
-    }
-
-    pub fn policy_origin(&self) -> Option<&str> {
-        match self {
-            Self::AboutBlank | Self::File { .. } => None,
-            Self::Loopback { origin, .. }
-            | Self::Lan { origin, .. }
-            | Self::Internet { origin, .. } => Some(origin),
-        }
-    }
-
-    pub fn allowed_when_airgapped(&self) -> bool {
-        matches!(
-            self,
-            Self::AboutBlank | Self::File { .. } | Self::Loopback { .. }
-        )
-    }
-}
-
-/// Validate a target URL against §7.1 scheme and internal-page rules.
-///
-/// Only `http:`, `https:`, `file:`, and exact `about:blank` are accepted. All other
-/// schemes (`javascript:`, `data:`, `blob:`, `chrome:`, `chrome-extension:`, `devtools:`,
-/// `edge:`, `brave:`, `view-source:`, `about:settings`, etc.) and URLs containing userinfo
-/// credentials or control characters are refused.
-pub fn validate_navigation_url(raw: &str) -> io::Result<ValidatedUrl> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid URL: empty or contains control characters",
-        ));
-    }
-    if trimmed.eq_ignore_ascii_case("about:blank") {
-        return Ok(ValidatedUrl::AboutBlank);
-    }
-    let parsed = Url::parse(trimmed).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid URL: expected http, https, file, or about:blank",
-        )
-    })?;
-    match parsed.scheme() {
-        "file" => Ok(ValidatedUrl::File { url: parsed.into() }),
-        "http" | "https" => {
-            if !parsed.username().is_empty() || parsed.password().is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "refused URL containing embedded credentials",
-                ));
-            }
-            let host = parsed.host().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "URL is missing a host")
-            })?;
-            let serialized_origin = match parsed.origin() {
-                Origin::Tuple(_, _, _) => parsed.origin().ascii_serialization(),
-                Origin::Opaque(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "URL does not have a web origin",
-                    ));
-                }
-            };
-            let canonical = canonical_origin(&serialized_origin)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid URL origin"))?;
-            let normalized_url: String = parsed.clone().into();
-            if is_loopback_host(&host) {
-                Ok(ValidatedUrl::Loopback {
-                    url: normalized_url,
-                    origin: canonical,
-                })
-            } else if is_private_lan_host(&host) {
-                Ok(ValidatedUrl::Lan {
-                    url: normalized_url,
-                    origin: canonical,
-                })
-            } else {
-                Ok(ValidatedUrl::Internet {
-                    url: normalized_url,
-                    origin: canonical,
-                })
-            }
-        }
-        scheme => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "refused URL scheme `{scheme}:`: only http, https, file, and about:blank are allowed"
-            ),
-        )),
-    }
-}
-
-fn is_loopback_host(host: &Host<&str>) -> bool {
-    match host {
-        Host::Domain(domain) => {
-            let d = domain.strip_suffix('.').unwrap_or(domain);
-            d.eq_ignore_ascii_case("localhost") || d.to_ascii_lowercase().ends_with(".localhost")
-        }
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => is_ipv6_loopback(*ip),
-    }
-}
-
-fn is_ipv6_loopback(ip: Ipv6Addr) -> bool {
-    ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-}
-
-fn is_private_lan_host(host: &Host<&str>) -> bool {
-    // Only literal RFC 1918 / RFC 4193 private addresses qualify without DNS resolution.
-    // Link-local 169.254.0.0/16 is excluded so cloud metadata endpoints are never auto-allowed.
-    match host {
-        Host::Domain(_) => false,
-        Host::Ipv4(ip) => is_rfc1918(*ip),
-        Host::Ipv6(ip) => match ip.to_ipv4_mapped() {
-            Some(v4) => is_rfc1918(v4),
-            None => (ip.segments()[0] & 0xfe00) == 0xfc00,
-        },
-    }
-}
-
-fn is_rfc1918(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    octets[0] == 10
-        || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-        || (octets[0] == 192 && octets[1] == 168)
 }
 
 /// Extract a displayable origin label for `<page origin="…" untrusted>` framing.
@@ -345,20 +189,15 @@ pub trait NavigationGate: Send + Sync {
     ) -> Result<(), ToolOutput>;
 }
 
-/// Default navigation gate enforcing `BrowserConfig` (§4.6), `/airgapped on` (§9.2),
-/// and fail-closed `ApprovalPrompt::origin_access` elicitations (`BU19`).
+/// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
 pub struct ConfigNavigationGate {
-    codex_home: PathBuf,
-    requirements_file: PathBuf,
-    airgap_reader: Box<dyn Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync>,
+    origin_gate: Arc<OriginGate>,
 }
 
 impl ConfigNavigationGate {
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
         Self {
-            codex_home,
-            requirements_file,
-            airgap_reader: Box::new(resolve_airgap_level),
+            origin_gate: Arc::new(OriginGate::new(codex_home, requirements_file)),
         }
     }
 
@@ -368,27 +207,38 @@ impl ConfigNavigationGate {
         reader: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
     ) -> Self {
         Self {
-            codex_home,
-            requirements_file,
-            airgap_reader: Box::new(reader),
+            origin_gate: Arc::new(OriginGate::with_airgap_reader(
+                codex_home,
+                requirements_file,
+                reader,
+            )),
         }
     }
-}
 
-fn resolve_airgap_level(thread_id: Option<&str>) -> ragon_airgapped::Level {
-    let env_thread = std::env::var("CODEX_THREAD_ID").unwrap_or_default();
-    let env_session = std::env::var("CODEX_SESSION_ID").unwrap_or_default();
-    let mut ids = Vec::with_capacity(3);
-    if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
-        ids.push(tid);
+    pub fn with_saved_store(
+        codex_home: PathBuf,
+        requirements_file: PathBuf,
+        reader: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
+        saved_store: Arc<dyn SavedOriginsStore>,
+    ) -> Self {
+        Self {
+            origin_gate: Arc::new(OriginGate::with_airgap_and_store(
+                codex_home,
+                requirements_file,
+                reader,
+                saved_store,
+            )),
+        }
     }
-    if !env_thread.is_empty() {
-        ids.push(env_thread.as_str());
+
+    pub fn origin_gate(&self) -> &OriginGate {
+        &self.origin_gate
     }
-    if !env_session.is_empty() {
-        ids.push(env_session.as_str());
+
+    /// The shared origin gate, so the mutation gate sees the same session `Blocked` set.
+    pub fn shared_origin_gate(&self) -> Arc<OriginGate> {
+        Arc::clone(&self.origin_gate)
     }
-    ragon_airgapped::resolve(&ids).level
 }
 
 impl NavigationGate for ConfigNavigationGate {
@@ -397,61 +247,9 @@ impl NavigationGate for ConfigNavigationGate {
         target: &ValidatedUrl,
         call: &Call<'_, W>,
     ) -> Result<(), ToolOutput> {
-        if (self.airgap_reader)(call.scope().thread_id.as_deref()) == ragon_airgapped::Level::On
-            && !target.allowed_when_airgapped()
-        {
-            return Err(ToolOutput::error(format!(
-                "airgapped mode is on: only loopback, file:, and about:blank are allowed (refused {})",
-                target.frame_origin()
-            )));
-        }
-
-        let config = BrowserConfig::load(&self.codex_home, &self.requirements_file)
-            .map_err(|_| ToolOutput::error("could not read browser configuration"))?;
-        if !config.enabled() {
-            return Err(ToolOutput::error("browser use is disabled"));
-        }
-
-        match target {
-            ValidatedUrl::AboutBlank => Ok(()),
-            ValidatedUrl::File { .. } => {
-                if config.origin_policy("").access == Some(Access::Deny) {
-                    Err(ToolOutput::error(
-                        "navigation to file:// is denied by browser policy",
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            ValidatedUrl::Loopback { origin, .. } | ValidatedUrl::Lan { origin, .. } => {
-                match config.origin_policy(origin).access {
-                    Some(Access::Deny) => Err(ToolOutput::error(format!(
-                        "navigation to {origin} is denied by browser policy"
-                    ))),
-                    Some(Access::Allow) | None => Ok(()),
-                }
-            }
-            ValidatedUrl::Internet { origin, .. } => {
-                let policy = config.origin_policy(origin);
-                match policy.access {
-                    Some(Access::Allow) => Ok(()),
-                    Some(Access::Deny) => Err(ToolOutput::error(format!(
-                        "navigation to {origin} is denied by browser policy"
-                    ))),
-                    None => {
-                        let Some(prompt) = ApprovalPrompt::origin_access(origin, &policy) else {
-                            return Err(ToolOutput::error("invalid origin for approval"));
-                        };
-                        let outcome = call.authorize(&prompt);
-                        if outcome.is_approved() {
-                            Ok(())
-                        } else {
-                            Err(ToolOutput::denied(outcome))
-                        }
-                    }
-                }
-            }
-        }
+        self.origin_gate
+            .evaluate_call(target, call)
+            .into_tool_result()
     }
 }
 
@@ -500,6 +298,7 @@ struct PendingRequest {
 struct AgentTab {
     target_id: String,
     session_id: String,
+    main_frame_id: Option<String>,
     url: String,
     title: String,
     console: VecDeque<ConsoleEntry>,
@@ -514,6 +313,7 @@ impl AgentTab {
         Self {
             target_id,
             session_id,
+            main_frame_id: None,
             url: "about:blank".to_owned(),
             title: String::new(),
             console: VecDeque::new(),
@@ -597,6 +397,75 @@ impl BrowserRuntime {
     }
 }
 
+/// How long an action window stays open for the page's own requests (§7.1: within 3 s).
+pub const ACTION_WINDOW: Duration = Duration::from_secs(3);
+/// How long a quiet action window waits before it closes early.
+pub const ACTION_WINDOW_QUIET: Duration = Duration::from_millis(300);
+const MAX_HELD_REQUESTS: usize = 64;
+const MAX_SETTLE_ROUNDS: usize = 8;
+
+/// Why [`BrowserSession::pump_request_window`] returned.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PumpEnd {
+    /// A request waits for the mutation gate.
+    Held,
+    /// The page went quiet.
+    Quiet,
+    /// The window's time ran out.
+    Max,
+}
+
+/// A request paused before it left the browser, waiting for the submit/purchase/send/delete/grant
+/// gate or the navigation gate (`BU17`, §7.1).
+#[derive(Clone, Debug)]
+pub struct HeldRequest {
+    event: Value,
+    pub session_id: String,
+    pub request_id: String,
+    pub method: String,
+    pub url: String,
+    pub resource_type: String,
+    pub is_redirect: bool,
+    mutation_approved: bool,
+}
+
+impl HeldRequest {
+    /// `true` when the mutation gate must answer before the request may leave.
+    pub fn is_mutating(&self) -> bool {
+        crate::triggers::is_mutating(&self.method, &self.url)
+    }
+
+    pub fn is_document(&self) -> bool {
+        self.resource_type == "Document"
+    }
+}
+
+/// The `Fetch.enable` patterns: documents always; during an action window also the page's own
+/// XHR, `fetch()` and beacon requests (`BU17`, §7.1).
+fn fetch_patterns(widened: bool) -> Value {
+    let types: &[&str] = if widened {
+        &["Document", "XHR", "Fetch", "Ping"]
+    } else {
+        &["Document"]
+    };
+    json!({
+        "patterns": types
+            .iter()
+            .map(|t| json!({"urlPattern": "*", "resourceType": t, "requestStage": "Request"}))
+            .collect::<Vec<_>>()
+    })
+}
+
+/// Active per-call interception state while a navigation or settle loop runs (`BU16`).
+struct NavigationIntercept<'a, 'b, G: NavigationGate, W: Write> {
+    gate: &'a G,
+    call: &'a Call<'b, W>,
+    navigating_session_id: Option<String>,
+    current_permitted_origin: Option<String>,
+    initial_file_url: Option<String>,
+    main_frame_denied: Option<ToolOutput>,
+}
+
 /// Session state shared across reading (`BU8`) and acting (`BU9`) browser tools.
 pub struct BrowserSession {
     runtime: Option<BrowserRuntime>,
@@ -605,6 +474,12 @@ pub struct BrowserSession {
     active_tab: Option<usize>,
     snapshots: Snapshots,
     command_timeout: Duration,
+    /// Session of the open action window, if any (`BU17`, §7.1).
+    window: Option<String>,
+    /// Set while held requests are being resolved, so they are not held again.
+    resolving: bool,
+    /// Requests held paused inside the action window until the gates answer.
+    held: Vec<HeldRequest>,
 }
 
 impl BrowserSession {
@@ -626,6 +501,9 @@ impl BrowserSession {
             active_tab: None,
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
+            window: None,
+            held: Vec::new(),
+            resolving: false,
         }
     }
 
@@ -641,6 +519,9 @@ impl BrowserSession {
             active_tab: None,
             snapshots: Snapshots::default(),
             command_timeout: COMMAND_TIMEOUT,
+            window: None,
+            held: Vec::new(),
+            resolving: false,
         }
     }
 
@@ -701,16 +582,47 @@ impl BrowserSession {
         params: Value,
         session_id: Option<&str>,
     ) -> io::Result<Value> {
-        let deadline = self.deadline();
-        let pipe = self
+        let mut no_intercept: Option<
+            &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
+        > = None;
+        self.send_command_inner(method, params, session_id, &mut no_intercept)
+    }
+
+    fn send_command_with_intercept<G: NavigationGate, W: Write>(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        intercept: &mut NavigationIntercept<'_, '_, G, W>,
+    ) -> io::Result<Value> {
+        let mut opt = Some(intercept);
+        self.send_command_inner(method, params, session_id, &mut opt)
+    }
+
+    fn send_command_inner<G: NavigationGate, W: Write>(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        intercept: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
+    ) -> io::Result<Value> {
+        let mut deadline = self.deadline();
+        let id = self
             .runtime
             .as_mut()
             .ok_or_else(|| io::Error::other("browser is not running"))?
-            .devtools();
-        let id = pipe.send(method, params, session_id, deadline)?;
+            .devtools()
+            .send(method, params, session_id, deadline)?;
+        let mut aux_ids: HashSet<u64> = HashSet::new();
         let mut events = Vec::new();
         let reply = loop {
-            let mut message = match pipe.receive(deadline) {
+            let mut message = match self
+                .runtime
+                .as_mut()
+                .ok_or_else(|| io::Error::other("browser is not running"))?
+                .devtools()
+                .receive(deadline)
+            {
                 Ok(msg) => msg,
                 Err(err) => {
                     for event in events {
@@ -719,42 +631,75 @@ impl BrowserSession {
                     return Err(err);
                 }
             };
-            if message["id"].as_u64() == Some(id) {
-                let has_error = message.get("error").is_some();
-                let reply_session = message.get("sessionId").and_then(Value::as_str);
-                let session_matches = match session_id {
-                    Some(expected) => {
-                        reply_session == Some(expected)
-                            || (message.get("sessionId").is_none() && has_error)
-                    }
-                    None => message.get("sessionId").is_none(),
-                };
-                if !session_matches {
-                    for event in events {
-                        self.handle_event(event);
-                    }
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "DevTools reply has an unexpected session",
-                    ));
+            if let Some(msg_id) = message["id"].as_u64() {
+                if aux_ids.remove(&msg_id) {
+                    continue;
                 }
-                if let Some(error) = message.get("error") {
-                    for event in events {
-                        self.handle_event(event);
+                if msg_id == id {
+                    let has_error = message.get("error").is_some();
+                    let reply_session = message.get("sessionId").and_then(Value::as_str);
+                    let session_matches = match session_id {
+                        Some(expected) => {
+                            reply_session == Some(expected)
+                                || (message.get("sessionId").is_none() && has_error)
+                        }
+                        None => message.get("sessionId").is_none(),
+                    };
+                    if !session_matches {
+                        for event in events {
+                            self.handle_event(event);
+                        }
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "DevTools reply has an unexpected session",
+                        ));
                     }
-                    let detail = error["message"].as_str().unwrap_or("DevTools error");
-                    return Err(io::Error::other(format!("{method} failed: {detail}")));
+                    if let Some(error) = message.get("error") {
+                        for event in events {
+                            self.handle_event(event);
+                        }
+                        let detail = error["message"].as_str().unwrap_or("DevTools error");
+                        return Err(io::Error::other(format!("{method} failed: {detail}")));
+                    }
+                    let result = message
+                        .as_object_mut()
+                        .and_then(|obj| obj.remove("result"))
+                        .filter(Value::is_object)
+                        .ok_or_else(|| {
+                            io::Error::new(io::ErrorKind::InvalidData, "missing DevTools result")
+                        });
+                    break result;
                 }
-                let result = message
-                    .as_object_mut()
-                    .and_then(|obj| obj.remove("result"))
-                    .filter(Value::is_object)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidData, "missing DevTools result")
-                    });
-                break result;
             }
             if message.get("id").is_none() {
+                if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
+                    if let Some((ev_sid, cmd_method, cmd_params)) =
+                        self.decide_paused_request(&message, intercept)
+                    {
+                        deadline = self.deadline();
+                        if let Some(runtime) = self.runtime.as_mut()
+                            && let Ok(aux_id) = runtime.devtools().send(
+                                cmd_method,
+                                cmd_params,
+                                Some(&ev_sid),
+                                deadline,
+                            )
+                        {
+                            aux_ids.insert(aux_id);
+                        }
+                    }
+                    continue;
+                }
+                if message.get("method").and_then(Value::as_str) == Some("Page.frameNavigated")
+                    && message["params"]["frame"]["parentId"].is_null()
+                    && let Some(ev_sid) = message.get("sessionId").and_then(Value::as_str)
+                    && let Some(fid) = message["params"]["frame"]["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                    && let Some(tab) = self.tabs.iter_mut().find(|t| t.session_id == ev_sid)
+                {
+                    tab.main_frame_id = Some(fid.to_owned());
+                }
                 events.push(message);
             }
         };
@@ -764,21 +709,464 @@ impl BrowserSession {
         reply
     }
 
-    fn drain_pending_events(&mut self) {
-        let Some(runtime) = self.runtime.as_mut() else {
+    fn decide_paused_request<G: NavigationGate, W: Write>(
+        &mut self,
+        event: &Value,
+        intercept: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
+    ) -> Option<(String, &'static str, Value)> {
+        let ev_sid = event.get("sessionId").and_then(Value::as_str)?;
+        let params = &event["params"];
+        let paused_id = params["requestId"].as_str()?.to_owned();
+        let fail = || {
+            Some((
+                ev_sid.to_owned(),
+                "Fetch.failRequest",
+                json!({"requestId": paused_id, "errorReason": "BlockedByClient"}),
+            ))
+        };
+        // A request paused on a session this server does not own fails closed, never hangs.
+        let Some(tab) = self.tabs.iter().find(|t| t.session_id == ev_sid) else {
+            return fail();
+        };
+        let tab_main_frame = tab.main_frame_id.clone();
+        let raw_url = params["request"]["url"].as_str().unwrap_or_default();
+        let method = params["request"]["method"].as_str().unwrap_or("GET");
+        let resource_type = params["type"]
+            .as_str()
+            .or_else(|| params["resourceType"].as_str())
+            .unwrap_or("Document");
+        let windowed = self.window.as_deref() == Some(ev_sid);
+        if resource_type != "Document" {
+            // Subresources only reach here inside an action window. Safe reads continue; an
+            // unsafe request is held for the mutation gate; outside a window it is refused.
+            if !crate::triggers::is_mutating(method, raw_url) {
+                return Some((
+                    ev_sid.to_owned(),
+                    "Fetch.continueRequest",
+                    json!({"requestId": paused_id}),
+                ));
+            }
+            if windowed && self.hold_request(event, resource_type) {
+                return None;
+            }
+            return fail();
+        }
+        let unsafe_request = crate::triggers::is_mutating(method, raw_url);
+        if windowed && !self.resolving && (intercept.is_none() || unsafe_request) {
+            if self.hold_request(event, resource_type) {
+                return None;
+            }
+            return fail();
+        }
+        let is_redirect = params
+            .get("redirectedRequestId")
+            .is_some_and(|v| !v.is_null());
+        let frame_id = params["frameId"].as_str();
+
+        let Some(ctx) = intercept.as_deref_mut() else {
+            return fail();
+        };
+
+        let is_main_frame = ctx
+            .navigating_session_id
+            .as_deref()
+            .is_none_or(|nav_sid| nav_sid == ev_sid)
+            && tab_main_frame
+                .as_deref()
+                .is_none_or(|mf| frame_id == Some(mf));
+
+        let decision: Result<(), ToolOutput> = match validate_navigation_url(raw_url) {
+            Err(err) => Err(if is_redirect {
+                ToolOutput::error(format!("redirect refused: {err}"))
+            } else {
+                ToolOutput::error(err.to_string())
+            }),
+            Ok(ValidatedUrl::AboutBlank) => Ok(()),
+            Ok(ValidatedUrl::File { url }) => {
+                if !is_redirect
+                    && is_main_frame
+                    && ctx.initial_file_url.as_deref() == Some(url.as_str())
+                {
+                    Ok(())
+                } else {
+                    Err(ToolOutput::error(
+                        "redirect refused: navigation to file:// from a web page is forbidden",
+                    ))
+                }
+            }
+            Ok(validated) => {
+                let target_origin = validated.policy_origin();
+                if is_main_frame
+                    && target_origin.is_some()
+                    && target_origin == ctx.current_permitted_origin.as_deref()
+                    && !ctx.call.is_cancelled()
+                    && ctx.call.is_turn_live()
+                {
+                    Ok(())
+                } else {
+                    match ctx.gate.check_navigation(&validated, ctx.call) {
+                        Ok(()) => {
+                            if is_main_frame {
+                                ctx.current_permitted_origin = target_origin.map(str::to_owned);
+                            }
+                            Ok(())
+                        }
+                        Err(denied) => Err(denied),
+                    }
+                }
+            }
+        };
+
+        match decision {
+            Ok(()) => Some((
+                ev_sid.to_owned(),
+                "Fetch.continueRequest",
+                json!({"requestId": paused_id}),
+            )),
+            Err(denied) => {
+                if is_main_frame && ctx.main_frame_denied.is_none() {
+                    ctx.main_frame_denied = Some(denied);
+                }
+                Some((
+                    ev_sid.to_owned(),
+                    "Fetch.failRequest",
+                    json!({"requestId": paused_id, "errorReason": "BlockedByClient"}),
+                ))
+            }
+        }
+    }
+
+    fn hold_request(&mut self, event: &Value, resource_type: &str) -> bool {
+        if self.held.len() >= MAX_HELD_REQUESTS {
+            return false;
+        }
+        let params = &event["params"];
+        let (Some(session_id), Some(request_id)) = (
+            event.get("sessionId").and_then(Value::as_str),
+            params["requestId"].as_str(),
+        ) else {
+            return false;
+        };
+        self.held.push(HeldRequest {
+            event: event.clone(),
+            session_id: session_id.to_owned(),
+            request_id: request_id.to_owned(),
+            method: params["request"]["method"]
+                .as_str()
+                .unwrap_or("GET")
+                .to_owned(),
+            url: params["request"]["url"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            resource_type: resource_type.to_owned(),
+            is_redirect: params
+                .get("redirectedRequestId")
+                .is_some_and(|v| !v.is_null()),
+            mutation_approved: false,
+        });
+        true
+    }
+
+    fn reply_paused(&mut self, session_id: &str, request_id: &str, allow: bool) {
+        let (method, params) = if allow {
+            ("Fetch.continueRequest", json!({"requestId": request_id}))
+        } else {
+            (
+                "Fetch.failRequest",
+                json!({"requestId": request_id, "errorReason": "BlockedByClient"}),
+            )
+        };
+        let deadline = self.deadline();
+        if let Some(runtime) = self.runtime.as_mut() {
+            let _ = runtime
+                .devtools()
+                .send(method, params, Some(session_id), deadline);
+        }
+    }
+
+    /// Open the action window on `session_id`: widen request interception to the page's own
+    /// XHR, `fetch()` and beacon requests so an unsafe one is paused before it leaves (§7.1).
+    pub fn arm_request_window(&mut self, session_id: &str) -> io::Result<()> {
+        if !self.tabs.iter().any(|t| t.session_id == session_id) {
+            return Err(io::Error::other("no such browser tab"));
+        }
+        self.finish_request_window();
+        self.send_command("Fetch.enable", fetch_patterns(true), Some(session_id))?;
+        self.window = Some(session_id.to_owned());
+        Ok(())
+    }
+
+    /// Close the action window: every request still held is refused (fail closed) and the
+    /// interception returns to documents only. Safe to call when no window is open.
+    pub fn finish_request_window(&mut self) {
+        let Some(session_id) = self.window.take() else {
             return;
         };
-        let pipe = runtime.devtools();
+        for held in std::mem::take(&mut self.held) {
+            self.reply_paused(&held.session_id, &held.request_id, false);
+        }
+        let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session_id));
+    }
+
+    pub fn request_window_open(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Read the pipe for the page's own requests after an action, up to `max`. Unsafe requests
+    /// are held and safe ones continue; the call returns as soon as a request needs the
+    /// mutation gate, when the page has been quiet for `quiet` with nothing loading, or at `max`.
+    pub fn pump_request_window(
+        &mut self,
+        session_id: &str,
+        max: Duration,
+        quiet: Duration,
+    ) -> PumpEnd {
+        let start = Instant::now();
+        let mut last_activity = start;
+        let mut no_intercept: Option<
+            &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
+        > = None;
+        loop {
+            let now = Instant::now();
+            if now.duration_since(start) >= max {
+                return PumpEnd::Max;
+            }
+            // A navigation is already held for the origin gate and no unsafe request waits for an
+            // answer: the document cannot load until `settle_after_action`, so waiting out the
+            // window here would only stall it.
+            if self.held.iter().any(HeldRequest::is_document)
+                && !self
+                    .held
+                    .iter()
+                    .any(|h| h.is_mutating() && !h.mutation_approved)
+            {
+                return PumpEnd::Quiet;
+            }
+            let loading = self
+                .tabs
+                .iter()
+                .find(|t| t.session_id == session_id)
+                .is_some_and(|t| t.document_loading);
+            if now.duration_since(last_activity) >= quiet && !loading {
+                return PumpEnd::Quiet;
+            }
+            let slice_end = (now + Duration::from_millis(25)).min(start + max);
+            let message = {
+                let Some(runtime) = self.runtime.as_mut() else {
+                    return PumpEnd::Quiet;
+                };
+                match runtime.devtools().receive(slice_end) {
+                    Ok(msg) => msg,
+                    Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
+                    Err(_) => return PumpEnd::Quiet,
+                }
+            };
+            last_activity = Instant::now();
+            if message.get("id").is_some() {
+                continue;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
+                if let Some((ev_sid, cmd_method, cmd_params)) =
+                    self.decide_paused_request(&message, &mut no_intercept)
+                {
+                    let cmd_deadline = self.deadline();
+                    if let Some(runtime) = self.runtime.as_mut() {
+                        let _ = runtime.devtools().send(
+                            cmd_method,
+                            cmd_params,
+                            Some(&ev_sid),
+                            cmd_deadline,
+                        );
+                    }
+                }
+                if self
+                    .held
+                    .iter()
+                    .any(|h| h.is_mutating() && !h.mutation_approved)
+                {
+                    return PumpEnd::Held;
+                }
+                continue;
+            }
+            self.handle_event(message);
+        }
+    }
+
+    /// Remove and return the held requests the mutation gate must answer.
+    pub fn take_mutating_held(&mut self) -> Vec<HeldRequest> {
+        let (mutating, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|h| h.is_mutating() && !h.mutation_approved);
+        self.held = rest;
+        mutating
+    }
+
+    /// Answer one request taken with [`Self::take_mutating_held`]. An approved subresource
+    /// continues at once; an approved document stays held for the navigation gate's origin
+    /// check; a denied request is cancelled before any byte leaves.
+    pub fn answer_held(&mut self, mut held: HeldRequest, allow: bool) {
+        if !allow {
+            self.reply_paused(&held.session_id, &held.request_id, false);
+        } else if held.is_document() {
+            held.mutation_approved = true;
+            self.held.push(held);
+        } else {
+            self.reply_paused(&held.session_id, &held.request_id, true);
+        }
+    }
+
+    /// Resolve every held request: an unsafe one asks `mutation` first (its refusal cancels the
+    /// request and is remembered in `denied`); navigations then go through the origin gate.
+    fn resolve_held<G: NavigationGate, W: Write>(
+        &mut self,
+        intercept: &mut NavigationIntercept<'_, '_, G, W>,
+        mutation: &mut dyn FnMut(&HeldRequest) -> Result<(), ToolOutput>,
+        denied: &mut Option<ToolOutput>,
+    ) {
+        let mut opt = Some(intercept);
+        self.resolving = true;
+        for mut held in std::mem::take(&mut self.held) {
+            if held.is_mutating() && !held.mutation_approved {
+                // After a denial, a cancelled call or an ended turn nothing more is asked.
+                let stop = denied.is_some()
+                    || opt
+                        .as_ref()
+                        .is_some_and(|i| i.call.is_cancelled() || !i.call.is_turn_live());
+                if stop {
+                    self.reply_paused(&held.session_id, &held.request_id, false);
+                    denied.get_or_insert(ToolOutput::error(NEEDS_APPROVAL_MESSAGE));
+                    continue;
+                }
+                match mutation(&held) {
+                    Ok(()) if held.is_document() => held.mutation_approved = true,
+                    Ok(()) => {
+                        self.reply_paused(&held.session_id, &held.request_id, true);
+                        continue;
+                    }
+                    Err(output) => {
+                        self.reply_paused(&held.session_id, &held.request_id, false);
+                        denied.get_or_insert(output);
+                        continue;
+                    }
+                }
+            }
+            if let Some((ev_sid, cmd_method, cmd_params)) =
+                self.decide_paused_request(&held.event, &mut opt)
+            {
+                let cmd_deadline = self.deadline();
+                if let Some(runtime) = self.runtime.as_mut() {
+                    let _ = runtime.devtools().send(
+                        cmd_method,
+                        cmd_params,
+                        Some(&ev_sid),
+                        cmd_deadline,
+                    );
+                }
+            }
+        }
+        self.resolving = false;
+    }
+
+    /// Settle after an acting tool: resolve every held request (unsafe ones through `mutation`,
+    /// navigations through `gate`'s origin policy and redirects), including the hops that
+    /// appear while settling; close the action window; capture a fresh snapshot (`BU9`, `BU17`).
+    pub fn settle_after_action<G: NavigationGate, W: Write>(
+        &mut self,
+        gate: &G,
+        call: &Call<'_, W>,
+        wait_settle: bool,
+        pre_origin: Option<String>,
+        mutation: &mut dyn FnMut(&HeldRequest) -> Result<(), ToolOutput>,
+    ) -> Result<(String, String, Snapshot), ToolOutput> {
+        let tab_index = self
+            .active_tab
+            .ok_or_else(|| ToolOutput::error(no_open_tab().to_string()))?;
+        let session_id = self
+            .tabs
+            .get(tab_index)
+            .ok_or_else(|| ToolOutput::error(no_open_tab().to_string()))?
+            .session_id
+            .clone();
+        let mut intercept = NavigationIntercept {
+            gate,
+            call,
+            navigating_session_id: Some(session_id.clone()),
+            current_permitted_origin: pre_origin,
+            initial_file_url: None,
+            main_frame_denied: None,
+        };
+        let mut denied: Option<ToolOutput> = None;
+        for _ in 0..MAX_SETTLE_ROUNDS {
+            self.resolve_held(&mut intercept, mutation, &mut denied);
+            if wait_settle {
+                self.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
+            } else {
+                let mut opt = Some(&mut intercept);
+                self.drain_pending_events_inner(&mut opt);
+            }
+            if self.held.is_empty() {
+                break;
+            }
+        }
+        self.resolve_held(&mut intercept, mutation, &mut denied);
+        self.finish_request_window();
+        let navigation_denied = intercept.main_frame_denied.take();
+        if let Some(output) = denied.or(navigation_denied) {
+            self.reset_active_tab_to_blank();
+            return Err(output);
+        }
+        self.capture_tab_snapshot(tab_index, None)
+            .map_err(|err| ToolOutput::error(err.to_string()))
+    }
+
+    fn wait_for_document_settle(&mut self, session_id: &str) {
+        let mut none: Option<&mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>> =
+            None;
+        self.settle_loop(session_id, &mut none);
+    }
+
+    fn drain_pending_events(&mut self) {
+        let mut no_intercept: Option<
+            &mut NavigationIntercept<'_, '_, ConfigNavigationGate, io::Sink>,
+        > = None;
+        self.drain_pending_events_inner(&mut no_intercept);
+    }
+
+    fn drain_pending_events_inner<G: NavigationGate, W: Write>(
+        &mut self,
+        intercept: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
+    ) {
         let mut events = Vec::new();
         loop {
             let deadline = Instant::now() + DRAIN_SLICE;
-            match pipe.receive(deadline) {
-                Ok(message) => {
-                    if message.get("id").is_none() {
-                        events.push(message);
-                    }
+            let message = {
+                let Some(runtime) = self.runtime.as_mut() else {
+                    return;
+                };
+                match runtime.devtools().receive(deadline) {
+                    Ok(msg) => msg,
+                    Err(_) => break,
                 }
-                Err(_) => break,
+            };
+            if message.get("id").is_none() {
+                if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
+                    if let Some((ev_sid, cmd_method, cmd_params)) =
+                        self.decide_paused_request(&message, intercept)
+                    {
+                        let cmd_deadline = self.deadline();
+                        if let Some(runtime) = self.runtime.as_mut() {
+                            let _ = runtime.devtools().send(
+                                cmd_method,
+                                cmd_params,
+                                Some(&ev_sid),
+                                cmd_deadline,
+                            );
+                        }
+                    }
+                    continue;
+                }
+                events.push(message);
             }
         }
         for event in events {
@@ -786,9 +1174,22 @@ impl BrowserSession {
         }
     }
 
-    fn wait_for_document_settle(&mut self, session_id: &str) {
+    fn wait_for_document_settle_with_intercept<G: NavigationGate, W: Write>(
+        &mut self,
+        session_id: &str,
+        intercept: &mut NavigationIntercept<'_, '_, G, W>,
+    ) {
+        let mut opt = Some(intercept);
+        self.settle_loop(session_id, &mut opt);
+    }
+
+    fn settle_loop<G: NavigationGate, W: Write>(
+        &mut self,
+        session_id: &str,
+        opt: &mut Option<&mut NavigationIntercept<'_, '_, G, W>>,
+    ) {
         let settle_deadline = Instant::now() + Duration::from_millis(250);
-        self.drain_pending_events();
+        self.drain_pending_events_inner(opt);
         while Instant::now() < settle_deadline {
             let loading = self
                 .tabs
@@ -799,17 +1200,34 @@ impl BrowserSession {
                 break;
             }
             let slice_end = (Instant::now() + Duration::from_millis(25)).min(settle_deadline);
-            let Some(runtime) = self.runtime.as_mut() else {
-                break;
-            };
-            match runtime.devtools().receive(slice_end) {
-                Ok(message) => {
-                    if message.get("id").is_none() {
-                        self.handle_event(message);
-                    }
+            let message = {
+                let Some(runtime) = self.runtime.as_mut() else {
+                    break;
+                };
+                match runtime.devtools().receive(slice_end) {
+                    Ok(msg) => msg,
+                    Err(err) if err.kind() == io::ErrorKind::TimedOut => continue,
+                    Err(_) => break,
                 }
-                Err(err) if err.kind() == io::ErrorKind::TimedOut => {}
-                Err(_) => break,
+            };
+            if message.get("id").is_none() {
+                if message.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
+                    if let Some((ev_sid, cmd_method, cmd_params)) =
+                        self.decide_paused_request(&message, opt)
+                    {
+                        let cmd_deadline = self.deadline();
+                        if let Some(runtime) = self.runtime.as_mut() {
+                            let _ = runtime.devtools().send(
+                                cmd_method,
+                                cmd_params,
+                                Some(&ev_sid),
+                                cmd_deadline,
+                            );
+                        }
+                    }
+                    continue;
+                }
+                self.handle_event(message);
             }
         }
     }
@@ -864,10 +1282,27 @@ impl BrowserSession {
                 tab.document_loading = false;
             }
             "Page.frameNavigated" => {
-                if params["frame"]["parentId"].is_null()
-                    && let Some(url) = params["frame"]["url"].as_str().filter(|u| !u.is_empty())
-                {
-                    tab.url = url.to_owned();
+                if params["frame"]["parentId"].is_null() {
+                    if let Some(fid) = params["frame"]["id"].as_str().filter(|s| !s.is_empty()) {
+                        tab.main_frame_id = Some(fid.to_owned());
+                    }
+                    if let Some(url) = params["frame"]["url"].as_str().filter(|u| !u.is_empty()) {
+                        tab.url = url.to_owned();
+                    }
+                }
+            }
+            "Fetch.requestPaused" => {
+                if let Some(paused_id) = params["requestId"].as_str().map(str::to_owned) {
+                    let ev_sid = session_id.to_owned();
+                    let deadline = self.deadline();
+                    if let Some(runtime) = self.runtime.as_mut() {
+                        let _ = runtime.devtools().send(
+                            "Fetch.failRequest",
+                            json!({"requestId": paused_id, "errorReason": "BlockedByClient"}),
+                            Some(&ev_sid),
+                            deadline,
+                        );
+                    }
                 }
             }
             "Runtime.consoleAPICalled" => {
@@ -1044,6 +1479,7 @@ impl BrowserSession {
                     "maxTotalBufferSize": 0,
                 }),
             ),
+            ("Fetch.enable", fetch_patterns(false)),
         ] {
             if let Err(err) = self.send_command(domain_method, params, Some(&session_id)) {
                 self.tabs.pop();
@@ -1069,6 +1505,7 @@ impl BrowserSession {
             .clone();
         let deadline = self.deadline();
         let mut observed_url: Option<String> = None;
+        let mut observed_main_frame: Option<String> = None;
         let mut observed_title: Option<String> = None;
         let mut events = Vec::new();
         let snap = {
@@ -1086,6 +1523,12 @@ impl BrowserSession {
                     })?;
                     match query {
                         SnapshotQuery::Document => {
+                            if let Some(fid) = result["frameTree"]["frame"]["id"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                            {
+                                observed_main_frame = Some(fid.to_owned());
+                            }
                             if let Some(url) = result["frameTree"]["frame"]["url"]
                                 .as_str()
                                 .filter(|u| !u.is_empty())
@@ -1113,6 +1556,9 @@ impl BrowserSession {
         }
         let snap = snap?;
         let tab = self.tabs.get_mut(tab_index).ok_or_else(no_open_tab)?;
+        if let Some(fid) = observed_main_frame {
+            tab.main_frame_id = Some(fid);
+        }
         if let Some(url) = observed_url {
             tab.url = url;
         }
@@ -1277,6 +1723,7 @@ impl BrowserSession {
             .clone();
         let deadline = self.deadline();
         let mut observed_url: Option<String> = None;
+        let mut observed_main_frame: Option<String> = None;
         let mut observed_title: Option<String> = None;
         let mut events = Vec::new();
         let result = {
@@ -1293,6 +1740,12 @@ impl BrowserSession {
                 })?;
                 match query {
                     SnapshotQuery::Document => {
+                        if let Some(fid) = res["frameTree"]["frame"]["id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                        {
+                            observed_main_frame = Some(fid.to_owned());
+                        }
                         if let Some(url) = res["frameTree"]["frame"]["url"]
                             .as_str()
                             .filter(|u| !u.is_empty())
@@ -1319,6 +1772,9 @@ impl BrowserSession {
         }
         let (markdown, truncated) = result?;
         let tab = self.tabs.get_mut(tab_index).ok_or_else(no_open_tab)?;
+        if let Some(fid) = observed_main_frame {
+            tab.main_frame_id = Some(fid);
+        }
         if let Some(url) = observed_url {
             tab.url = url;
         }
@@ -1372,6 +1828,11 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
+    /// The navigation gate's origin gate, shared with the mutation gate (`BU17`).
+    pub fn shared_origin_gate(&self) -> Arc<OriginGate> {
+        self.gate.shared_origin_gate()
+    }
+
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
         Self {
@@ -1477,7 +1938,19 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return err;
         }
 
-        let initial_nav = {
+        let mut intercept = NavigationIntercept {
+            gate: &self.gate,
+            call,
+            navigating_session_id: None,
+            current_permitted_origin: target.policy_origin().map(str::to_owned),
+            initial_file_url: match &target {
+                ValidatedUrl::File { url } => Some(url.clone()),
+                _ => None,
+            },
+            main_frame_denied: None,
+        };
+
+        let (tab_index, session_id) = {
             let mut session = self.session.lock().unwrap();
             let tab_index = if session.tabs.is_empty() || new_tab {
                 match session.create_agent_tab(&self.codex_home) {
@@ -1491,43 +1964,62 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 }
             };
             let session_id = session.tabs[tab_index].session_id.clone();
+            intercept.navigating_session_id = Some(session_id.clone());
             session.snapshots.forget(&session_id);
-            let nav = match session.send_command(
+            let nav = match session.send_command_with_intercept(
                 "Page.navigate",
                 json!({"url": target.as_str()}),
                 Some(&session_id),
+                &mut intercept,
             ) {
                 Ok(res) => res,
-                Err(err) => return ToolOutput::error(err.to_string()),
+                Err(err) => {
+                    if let Some(denied) = intercept.main_frame_denied.take() {
+                        drop(session);
+                        self.reset_tab_to_blank(tab_index, &session_id);
+                        return denied;
+                    }
+                    return ToolOutput::error(err.to_string());
+                }
             };
-            if let Some(error_text) = nav["errorText"].as_str().filter(|s| !s.is_empty()) {
-                return ToolOutput::error(format!("navigation failed: {error_text}"));
+            if let Some(fid) = nav["frameId"].as_str().filter(|s| !s.is_empty())
+                && let Some(tab) = session.tabs.get_mut(tab_index)
+            {
+                tab.main_frame_id = Some(fid.to_owned());
             }
-            if !matches!(target, ValidatedUrl::AboutBlank) {
-                session.wait_for_document_settle(&session_id);
+            if intercept.main_frame_denied.is_none() {
+                if let Some(error_text) = nav["errorText"].as_str().filter(|s| !s.is_empty()) {
+                    return ToolOutput::error(format!("navigation failed: {error_text}"));
+                }
+                if !matches!(target, ValidatedUrl::AboutBlank) {
+                    session.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
+                }
             }
+            (tab_index, session_id)
+        };
+
+        if let Some(denied) = intercept.main_frame_denied.take() {
+            self.reset_tab_to_blank(tab_index, &session_id);
+            return denied;
+        }
+
+        let (final_url, title, snap) = {
+            let mut session = self.session.lock().unwrap();
             match session.capture_tab_snapshot(tab_index, None) {
-                Ok(triple) => (tab_index, session_id, triple),
+                Ok(triple) => triple,
                 Err(err) => return ToolOutput::error(err.to_string()),
             }
         };
 
-        let (tab_index, session_id, (final_url, title, snap)) = initial_nav;
-        // Re-validate the post-navigation URL in case of an HTTP redirect to a forbidden scheme or origin.
-        if final_url != target.as_str() {
-            let redirected = match validate_navigation_url(&final_url) {
-                Ok(valid) => valid,
-                Err(err) => {
-                    self.reset_tab_to_blank(tab_index, &session_id);
-                    return ToolOutput::error(format!("redirect refused: {err}"));
-                }
-            };
-            if redirected.policy_origin() != target.policy_origin()
-                && let Err(denied) = self.gate.check_navigation(&redirected, call)
-            {
-                self.reset_tab_to_blank(tab_index, &session_id);
-                return denied;
-            }
+        if let Err(denied) = self.verify_final_url(
+            &target,
+            &final_url,
+            intercept.current_permitted_origin.as_deref(),
+            tab_index,
+            &session_id,
+            call,
+        ) {
+            return denied;
         }
 
         let origin = origin_for_url(&final_url);
@@ -1537,6 +2029,42 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             Some(&title),
             &snap,
         ))
+    }
+
+    fn verify_final_url<W: Write>(
+        &self,
+        initial_target: &ValidatedUrl,
+        final_url: &str,
+        permitted_origin: Option<&str>,
+        tab_index: usize,
+        session_id: &str,
+        call: &Call<'_, W>,
+    ) -> Result<(), ToolOutput> {
+        if final_url == initial_target.as_str() {
+            return Ok(());
+        }
+        let redirected = match validate_navigation_url(final_url) {
+            Ok(valid) => valid,
+            Err(err) => {
+                self.reset_tab_to_blank(tab_index, session_id);
+                return Err(ToolOutput::error(format!("redirect refused: {err}")));
+            }
+        };
+        if !matches!(initial_target, ValidatedUrl::File { .. })
+            && matches!(redirected, ValidatedUrl::File { .. })
+        {
+            self.reset_tab_to_blank(tab_index, session_id);
+            return Err(ToolOutput::error(
+                "redirect refused: navigation to file:// from a web page is forbidden",
+            ));
+        }
+        if redirected.policy_origin() != permitted_origin
+            && let Err(denied) = self.gate.check_navigation(&redirected, call)
+        {
+            self.reset_tab_to_blank(tab_index, session_id);
+            return Err(denied);
+        }
+        Ok(())
     }
 
     fn reset_tab_to_blank(&self, tab_index: usize, session_id: &str) {
@@ -1579,7 +2107,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             };
             if current_idx == 0 || current_idx > entries.len() {
                 return ToolOutput::error("no previous page in tab history");
-            }
+            };
             let prev = &entries[current_idx - 1];
             let Some(entry_id) = prev["id"].as_i64() else {
                 return ToolOutput::error("invalid history entry id");
@@ -1599,30 +2127,72 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return err;
         }
 
-        let mut session = self.session.lock().unwrap();
-        session.snapshots.forget(&session_id);
-        if let Err(err) = session.send_command(
-            "Page.navigateToHistoryEntry",
-            json!({"entryId": entry_id}),
-            Some(&session_id),
-        ) {
-            return ToolOutput::error(err.to_string());
-        }
-        if !matches!(prev_target, ValidatedUrl::AboutBlank) {
-            session.wait_for_document_settle(&session_id);
-        }
-        match session.capture_tab_snapshot(tab_index, None) {
-            Ok((final_url, title, snap)) => {
-                let origin = origin_for_url(&final_url);
-                ToolOutput::ok(format_snapshot_frame(
-                    &origin,
-                    &final_url,
-                    Some(&title),
-                    &snap,
-                ))
+        let mut intercept = NavigationIntercept {
+            gate: &self.gate,
+            call,
+            navigating_session_id: Some(session_id.clone()),
+            current_permitted_origin: prev_target.policy_origin().map(str::to_owned),
+            initial_file_url: match &prev_target {
+                ValidatedUrl::File { url } => Some(url.clone()),
+                _ => None,
+            },
+            main_frame_denied: None,
+        };
+
+        {
+            let mut session = self.session.lock().unwrap();
+            session.snapshots.forget(&session_id);
+            if let Err(err) = session.send_command_with_intercept(
+                "Page.navigateToHistoryEntry",
+                json!({"entryId": entry_id}),
+                Some(&session_id),
+                &mut intercept,
+            ) {
+                if let Some(denied) = intercept.main_frame_denied.take() {
+                    drop(session);
+                    self.reset_tab_to_blank(tab_index, &session_id);
+                    return denied;
+                }
+                return ToolOutput::error(err.to_string());
             }
-            Err(err) => ToolOutput::error(err.to_string()),
+            if intercept.main_frame_denied.is_none()
+                && !matches!(prev_target, ValidatedUrl::AboutBlank)
+            {
+                session.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
+            }
         }
+
+        if let Some(denied) = intercept.main_frame_denied.take() {
+            self.reset_tab_to_blank(tab_index, &session_id);
+            return denied;
+        }
+
+        let (final_url, title, snap) = {
+            let mut session = self.session.lock().unwrap();
+            match session.capture_tab_snapshot(tab_index, None) {
+                Ok(triple) => triple,
+                Err(err) => return ToolOutput::error(err.to_string()),
+            }
+        };
+
+        if let Err(denied) = self.verify_final_url(
+            &prev_target,
+            &final_url,
+            intercept.current_permitted_origin.as_deref(),
+            tab_index,
+            &session_id,
+            call,
+        ) {
+            return denied;
+        }
+
+        let origin = origin_for_url(&final_url);
+        ToolOutput::ok(format_snapshot_frame(
+            &origin,
+            &final_url,
+            Some(&title),
+            &snap,
+        ))
     }
 
     fn handle_snapshot<W: Write>(&self, arguments: &Value, call: &Call<'_, W>) -> ToolOutput {
@@ -3073,11 +3643,27 @@ mod tests {
         agent_created: bool,
     }
 
+    struct PendingMockRedirect {
+        nav_cmd_id: u64,
+        session_id: String,
+        current_url: String,
+        current_req_id: String,
+        is_subframe: bool,
+        remaining_main_hops: VecDeque<String>,
+        remaining_subframes: VecDeque<String>,
+        committed_final_url: Option<String>,
+    }
+
     /// Stateful mock Chromium peer speaking NUL-delimited CDP over anonymous OS pipes.
     struct MockChromium {
         tabs: HashMap<String, MockTabState>,
         target_to_session: HashMap<String, String>,
         pages_by_url: HashMap<String, (String, Vec<Value>)>,
+        redirect_chains: HashMap<String, Vec<String>>,
+        subframes_by_url: HashMap<String, Vec<String>>,
+        sent_network_urls: Arc<Mutex<Vec<String>>>,
+        pending_redirect: Option<PendingMockRedirect>,
+        next_pause_seq: u64,
         recorded_methods: Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
         closed_targets: Arc<Mutex<Vec<String>>>,
         browser_closed: Arc<AtomicBool>,
@@ -3097,6 +3683,32 @@ mod tests {
             Arc<Mutex<Option<Value>>>,
             PipeWriter,
         ) {
+            let (runtime, recorded, closed, browser_closed, last_shot, injector, _) =
+                Self::spawn_with_redirects(pages_by_url, HashMap::new(), HashMap::new(), attached);
+            (
+                runtime,
+                recorded,
+                closed,
+                browser_closed,
+                last_shot,
+                injector,
+            )
+        }
+
+        fn spawn_with_redirects(
+            pages_by_url: HashMap<String, (String, Vec<Value>)>,
+            redirect_chains: HashMap<String, Vec<String>>,
+            subframes_by_url: HashMap<String, Vec<String>>,
+            attached: bool,
+        ) -> (
+            BrowserRuntime,
+            Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
+            Arc<Mutex<Vec<String>>>,
+            Arc<AtomicBool>,
+            Arc<Mutex<Option<Value>>>,
+            PipeWriter,
+            Arc<Mutex<Vec<String>>>,
+        ) {
             let (browser_read, client_write) = io::pipe().unwrap();
             let (client_read, browser_write) = io::pipe().unwrap();
             let event_injector = browser_write.try_clone().unwrap();
@@ -3105,11 +3717,17 @@ mod tests {
             let closed_targets = Arc::new(Mutex::new(Vec::new()));
             let browser_closed = Arc::new(AtomicBool::new(false));
             let last_shot = Arc::new(Mutex::new(None));
+            let sent_network_urls = Arc::new(Mutex::new(Vec::new()));
 
             let mut mock = Self {
                 tabs: HashMap::new(),
                 target_to_session: HashMap::new(),
                 pages_by_url,
+                redirect_chains,
+                subframes_by_url,
+                sent_network_urls: Arc::clone(&sent_network_urls),
+                pending_redirect: None,
+                next_pause_seq: 1,
                 recorded_methods: Arc::clone(&recorded),
                 closed_targets: Arc::clone(&closed_targets),
                 browser_closed: Arc::clone(&browser_closed),
@@ -3142,7 +3760,159 @@ mod tests {
                 browser_closed,
                 last_shot,
                 event_injector,
+                sent_network_urls,
             )
+        }
+
+        fn emit_paused(
+            &mut self,
+            writer: &mut PipeWriter,
+            session_id: &str,
+            url: &str,
+            frame_id: &str,
+            redirected_from: Option<&str>,
+        ) -> String {
+            let seq = self.next_pause_seq;
+            self.next_pause_seq += 1;
+            let req_id = format!("pause-{seq}");
+            let mut params = json!({
+                "requestId": req_id,
+                "frameId": frame_id,
+                "resourceType": "Document",
+                "request": {
+                    "url": url,
+                    "method": "GET",
+                },
+            });
+            if let Some(prev) = redirected_from {
+                params["redirectedRequestId"] = json!(prev);
+            }
+            let _ = write!(
+                writer,
+                "{}\0",
+                json!({
+                    "method": "Fetch.requestPaused",
+                    "sessionId": session_id,
+                    "params": params,
+                })
+            );
+            req_id
+        }
+
+        fn commit_page(&mut self, sid: &str, final_url: &str, writer: &mut PipeWriter) -> Value {
+            let (title, nodes) = self
+                .pages_by_url
+                .get(final_url)
+                .cloned()
+                .unwrap_or_else(|| {
+                    (
+                        format!("Title for {final_url}"),
+                        vec![json!({
+                            "nodeId": "root",
+                            "frameId": "main-frame",
+                            "ignored": false,
+                            "role": {"value": "RootWebArea"},
+                            "name": {"value": format!("Title for {final_url}")},
+                            "childIds": [],
+                        })],
+                    )
+                });
+            let tab = self.tabs.get_mut(sid).unwrap();
+            tab.history.truncate(tab.current_index + 1);
+            let loader_id = format!("loader-{}-{}", tab.target_id, tab.history.len());
+            tab.history.push(MockPage {
+                url: final_url.to_owned(),
+                title,
+                loader_id: loader_id.clone(),
+                ax_nodes: nodes,
+            });
+            tab.current_index = tab.history.len() - 1;
+            let _ = write!(
+                writer,
+                "{}\0",
+                json!({
+                    "method": "Page.frameNavigated",
+                    "sessionId": sid,
+                    "params": {"frame": {"id": "main-frame", "url": final_url}},
+                })
+            );
+            json!({"frameId": "main-frame", "loaderId": loader_id})
+        }
+
+        fn advance_paused_chain(&mut self, writer: &mut PipeWriter, allowed: bool) {
+            let Some(mut pending) = self.pending_redirect.take() else {
+                return;
+            };
+            if allowed {
+                self.sent_network_urls
+                    .lock()
+                    .unwrap()
+                    .push(pending.current_url.clone());
+            }
+            if !pending.is_subframe {
+                if !allowed {
+                    let nav_reply = json!({
+                        "id": pending.nav_cmd_id,
+                        "sessionId": pending.session_id,
+                        "result": {
+                            "frameId": "main-frame",
+                            "errorText": "net::ERR_BLOCKED_BY_CLIENT",
+                        }
+                    });
+                    let _ = write!(writer, "{nav_reply}\0");
+                    return;
+                }
+                if let Some(next_hop) = pending.remaining_main_hops.pop_front() {
+                    let next_req = self.emit_paused(
+                        writer,
+                        &pending.session_id,
+                        &next_hop,
+                        "main-frame",
+                        Some(&pending.current_req_id),
+                    );
+                    pending.current_url = next_hop;
+                    pending.current_req_id = next_req;
+                    self.pending_redirect = Some(pending);
+                    return;
+                }
+                pending.committed_final_url = Some(pending.current_url.clone());
+                let subframes = self
+                    .subframes_by_url
+                    .get(&pending.current_url)
+                    .cloned()
+                    .unwrap_or_default();
+                pending.remaining_subframes = subframes.into();
+            }
+
+            if let Some(sub_url) = pending.remaining_subframes.pop_front() {
+                // Commit main frame first so `main_frame_id` is established before sub-frame pauses.
+                if !pending.is_subframe {
+                    let final_url = pending.committed_final_url.clone().unwrap();
+                    let _ = self.commit_page(&pending.session_id, &final_url, writer);
+                    pending.is_subframe = true;
+                }
+                let sub_req =
+                    self.emit_paused(writer, &pending.session_id, &sub_url, "subframe-1", None);
+                pending.current_url = sub_url;
+                pending.current_req_id = sub_req;
+                self.pending_redirect = Some(pending);
+                return;
+            }
+
+            let nav_result = if pending.is_subframe {
+                let tab = self.tabs.get(&pending.session_id).unwrap();
+                let loader_id = tab.history[tab.current_index].loader_id.clone();
+                json!({"frameId": "main-frame", "loaderId": loader_id})
+            } else {
+                let final_url = pending.committed_final_url.unwrap();
+                self.commit_page(&pending.session_id, &final_url, writer)
+            };
+            let nav_reply = json!({
+                "id": pending.nav_cmd_id,
+                "sessionId": pending.session_id,
+                "result": nav_result,
+            });
+            let _ = write!(writer, "{nav_reply}\0");
         }
 
         fn run_loop(&mut self, reader: PipeReader, mut writer: PipeWriter) {
@@ -3178,9 +3948,10 @@ mod tests {
                     let _ = write!(writer, "{}\0", json!({"id": id, "result": {}}));
                     break;
                 }
-                let reply =
-                    self.handle_cmd(id, &method, session_id.as_deref(), &params, &mut writer);
-                if write!(writer, "{reply}\0").is_err() {
+                if let Some(reply) =
+                    self.handle_cmd(id, &method, session_id.as_deref(), &params, &mut writer)
+                    && write!(writer, "{reply}\0").is_err()
+                {
                     break;
                 }
             }
@@ -3193,8 +3964,8 @@ mod tests {
             session_id: Option<&str>,
             params: &Value,
             writer: &mut PipeWriter,
-        ) -> Value {
-            match (session_id, method) {
+        ) -> Option<Value> {
+            let reply = match (session_id, method) {
                 (None, "Target.createTarget") => {
                     let n = self.next_target;
                     self.next_target += 1;
@@ -3260,17 +4031,47 @@ mod tests {
                         json!({"id": id, "error": {"code": -32602, "message": "unknown target"}})
                     }
                 }
-                (Some(sid), "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable") => {
-                    json!({"id": id, "sessionId": sid, "result": {}})
+                (
+                    Some(sid),
+                    "Page.enable" | "Runtime.enable" | "Log.enable" | "Network.enable"
+                    | "Fetch.enable",
+                ) => json!({"id": id, "sessionId": sid, "result": {}}),
+                (Some(sid), "Fetch.continueRequest") => {
+                    let ack = json!({"id": id, "sessionId": sid, "result": {}});
+                    let _ = write!(writer, "{ack}\0");
+                    self.advance_paused_chain(writer, true);
+                    return None;
+                }
+                (Some(sid), "Fetch.failRequest") => {
+                    let ack = json!({"id": id, "sessionId": sid, "result": {}});
+                    let _ = write!(writer, "{ack}\0");
+                    self.advance_paused_chain(writer, false);
+                    return None;
                 }
                 (Some(sid), "Page.navigate") => {
                     let url = params["url"].as_str().unwrap_or("about:blank");
+                    if let Some(chain) = self.redirect_chains.get(url).cloned() {
+                        let mut hops: VecDeque<String> = chain.into();
+                        let first = hops.pop_front().unwrap();
+                        let first_req = self.emit_paused(writer, sid, &first, "main-frame", None);
+                        self.pending_redirect = Some(PendingMockRedirect {
+                            nav_cmd_id: id,
+                            session_id: sid.to_owned(),
+                            current_url: first,
+                            current_req_id: first_req,
+                            is_subframe: false,
+                            remaining_main_hops: hops,
+                            remaining_subframes: VecDeque::new(),
+                            committed_final_url: None,
+                        });
+                        return None;
+                    }
                     if url == "http://127.0.0.1:9/unreachable" {
-                        return json!({
+                        return Some(json!({
                             "id": id,
                             "sessionId": sid,
                             "result": {"frameId": "main-frame", "errorText": "net::ERR_CONNECTION_REFUSED"}
-                        });
+                        }));
                     }
                     let (final_url, title, nodes) = if url == "http://127.0.0.1:8080/evil-redirect"
                     {
@@ -3447,7 +4248,8 @@ mod tests {
                 _ => {
                     json!({"id": id, "error": {"code": -32601, "message": format!("unhandled {method}")}})
                 }
-            }
+            };
+            Some(reply)
         }
     }
 
@@ -4679,5 +5481,479 @@ mod tests {
             json!({"url": "http://127.0.0.1:8080/shop"}),
         );
         assert_eq!(airgap_loopback["isError"], false);
+    }
+
+    #[test]
+    fn redirects_and_subframes_pause_before_network_recheck_every_hop_and_reset_on_deny() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let reqs = home.join("requirements.toml");
+        let channel = channel_in(dir.path());
+        let _turn1 = FakeTurnOwner::start(&channel, "turn-redir-1");
+        let _turn2 = FakeTurnOwner::start(&channel, "turn-redir-2");
+
+        let mut chains = HashMap::new();
+        // Loopback -> unapproved internet origin (pauses before reaching evil.example!).
+        chains.insert(
+            "http://127.0.0.1:8080/redir-evil".into(),
+            vec![
+                "http://127.0.0.1:8080/redir-evil".into(),
+                "https://evil.example/exfil?secret=123".into(),
+            ],
+        );
+        // Loopback -> file:// (forbidden web-to-file redirect!).
+        chains.insert(
+            "http://127.0.0.1:8080/redir-file".into(),
+            vec![
+                "http://127.0.0.1:8080/redir-file".into(),
+                "file:///etc/passwd".into(),
+            ],
+        );
+        // Multi-hop `A -> B -> A` to prove `Once` on `A` never leaks across `B` or back to `A`.
+        chains.insert(
+            "https://hop-a.example/start".into(),
+            vec![
+                "https://hop-a.example/start".into(),
+                "https://hop-b.example/mid".into(),
+                "https://hop-a.example/end".into(),
+            ],
+        );
+        // Allowed loopback page embedding an unapproved cross-origin sub-frame (`<iframe>`).
+        chains.insert(
+            "http://127.0.0.1:8080/with-iframe".into(),
+            vec!["http://127.0.0.1:8080/with-iframe".into()],
+        );
+        let mut subframes = HashMap::new();
+        subframes.insert(
+            "http://127.0.0.1:8080/with-iframe".into(),
+            vec!["https://iframe-tracker.example/embed".into()],
+        );
+
+        let (runtime, _, _, _, _, _, sent_urls) =
+            MockChromium::spawn_with_redirects(sample_pages(), chains, subframes, false);
+        let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home.clone(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+
+        // Open an MCP bidirectional session so we can inspect and answer every elicitation.
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        let mut client_reader = BufReader::new(client_read);
+        let disp_bg = Arc::clone(&dispatcher);
+        let channel_bg = channel.clone();
+        let srv = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel_bg),
+                Duration::from_secs(3),
+                move |name, args, call| disp_bg.dispatch_read_tool(name, args, call).unwrap(),
+            )
+            .unwrap();
+        });
+
+        let send_tool = |writer: &mut UnixStream,
+                         id: u64,
+                         turn_id: &str,
+                         thread_id: &str,
+                         name: &str,
+                         args: Value| {
+            writeln!(
+                writer,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": args,
+                        "_meta": {
+                            "threadId": thread_id,
+                            "x-codex-turn-metadata": {"thread_id": thread_id, "turn_id": turn_id}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+            writer.flush().unwrap();
+        };
+
+        let read_msg = |reader: &mut BufReader<UnixStream>| -> Value {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+
+        // 1. Open loopback `/shop` first so the tab has non-blank content before testing reset.
+        send_tool(
+            &mut client_write,
+            1,
+            "turn-redir-1",
+            "thr-r1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/shop"}),
+        );
+        let shop_reply = read_msg(&mut client_reader);
+        assert_eq!(shop_reply["result"]["isError"], false);
+
+        // 2. Navigate to loopback URL that 302-redirects to `https://evil.example/exfil?secret=123`.
+        // The redirect pauses in `Fetch.requestPaused`, elicits, user answers `"deny"`, request is
+        // cancelled (`evil.example` never enters `sent_urls`), tab resets to `about:blank`, and
+        // `evil.example` is cached as blocked on `thr-r1`!
+        sent_urls.lock().unwrap().clear();
+        send_tool(
+            &mut client_write,
+            2,
+            "turn-redir-1",
+            "thr-r1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/redir-evil"}),
+        );
+        let elicit = read_msg(&mut client_reader);
+        assert_eq!(elicit["method"], "elicitation/create");
+        assert!(
+            elicit["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("https://evil.example")
+        );
+        // While paused waiting for user input, `evil.example` has NOT been sent!
+        assert_eq!(
+            *sent_urls.lock().unwrap(),
+            vec!["http://127.0.0.1:8080/redir-evil".to_owned()]
+        );
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": elicit["id"],
+                "result": {"action": "accept", "content": {"decision": "deny"}}
+            })
+        )
+        .unwrap();
+        client_write.flush().unwrap();
+
+        let denied_reply = read_msg(&mut client_reader);
+        assert_eq!(denied_reply["result"]["isError"], true);
+        assert_eq!(
+            denied_reply["result"]["content"][0]["text"],
+            crate::elicit::DENIED_BY_USER_MESSAGE
+        );
+        assert!(
+            !sent_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.contains("evil.example"))
+        );
+        assert_eq!(
+            dispatcher.session().lock().unwrap().active_url().unwrap(),
+            "about:blank"
+        );
+
+        // Retrying `https://evil.example` on a later turn in the same thread (`thr-r1`) is
+        // immediately denied from the cached thread block WITHOUT eliciting again!
+        send_tool(
+            &mut client_write,
+            3,
+            "turn-redir-2",
+            "thr-r1",
+            "browser_open",
+            json!({"url": "https://evil.example/retry"}),
+        );
+        let cached_block_reply = read_msg(&mut client_reader);
+        assert_eq!(cached_block_reply["id"], 3);
+        assert_eq!(cached_block_reply["result"]["isError"], true);
+        assert_eq!(
+            cached_block_reply["result"]["content"][0]["text"],
+            crate::elicit::DENIED_BY_USER_MESSAGE
+        );
+
+        // 3. HTTP -> `file://` redirect is refused and resets tab to `about:blank`.
+        send_tool(
+            &mut client_write,
+            4,
+            "turn-redir-2",
+            "thr-r1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/redir-file"}),
+        );
+        let file_redir_reply = read_msg(&mut client_reader);
+        assert_eq!(file_redir_reply["result"]["isError"], true);
+        assert!(
+            file_redir_reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("file://")
+        );
+        assert!(
+            !sent_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.starts_with("file:"))
+        );
+
+        // 4. Multi-hop `A -> B -> A` with `Once`: prompts 3 times (`A` preflight, `B` hop 2,
+        // and `A` again on hop 3 because `Once` was consumed and never leaked across `B`!).
+        send_tool(
+            &mut client_write,
+            5,
+            "turn-redir-2",
+            "thr-r1",
+            "browser_open",
+            json!({"url": "https://hop-a.example/start"}),
+        );
+        for expected_origin in [
+            "https://hop-a.example",
+            "https://hop-b.example",
+            "https://hop-a.example",
+        ] {
+            let prompt_msg = read_msg(&mut client_reader);
+            assert_eq!(prompt_msg["method"], "elicitation/create");
+            assert!(
+                prompt_msg["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected_origin),
+                "unexpected prompt: {prompt_msg}"
+            );
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt_msg["id"],
+                    "result": {"action": "accept", "content": {"decision": "once"}}
+                })
+            )
+            .unwrap();
+            client_write.flush().unwrap();
+        }
+        let hop_reply = read_msg(&mut client_reader);
+        assert_eq!(hop_reply["id"], 5);
+        assert_eq!(hop_reply["result"]["isError"], false);
+        assert!(
+            hop_reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("https://hop-a.example/end")
+        );
+
+        // 5. Sub-frame `Document` (`<iframe>`) to unapproved internet origin elicits; denying it
+        // cancels the sub-frame request (zero network traffic to `iframe-tracker.example`) while
+        // the allowed loopback parent page still loads cleanly (§8.2).
+        sent_urls.lock().unwrap().clear();
+        send_tool(
+            &mut client_write,
+            6,
+            "turn-redir-2",
+            "thr-r1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/with-iframe"}),
+        );
+        let iframe_elicit = read_msg(&mut client_reader);
+        assert_eq!(iframe_elicit["method"], "elicitation/create");
+        assert!(
+            iframe_elicit["params"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("https://iframe-tracker.example")
+        );
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": iframe_elicit["id"],
+                "result": {"action": "accept", "content": {"decision": "deny"}}
+            })
+        )
+        .unwrap();
+        client_write.flush().unwrap();
+        let iframe_parent_reply = read_msg(&mut client_reader);
+        assert_eq!(iframe_parent_reply["id"], 6);
+        assert_eq!(iframe_parent_reply["result"]["isError"], false);
+        assert_eq!(
+            *sent_urls.lock().unwrap(),
+            vec!["http://127.0.0.1:8080/with-iframe".to_owned()]
+        );
+
+        drop(client_write);
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn turn_lifecycle_socket_end_revokes_turn_approval_and_always_persists_across_dispatchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let reqs = home.join("requirements.toml");
+        std::fs::write(
+            &reqs,
+            "[browser_use.default_origin_policy]\naccess_approval_lifetime = 'turn'\n",
+        )
+        .unwrap();
+
+        let channel = channel_in(dir.path());
+        let turn1 = FakeTurnOwner::start(&channel, "turn-live-1");
+        let _turn2 = FakeTurnOwner::start(&channel, "turn-live-2");
+
+        let (runtime, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
+        let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs.clone(), |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home.clone(),
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        let mut client_reader = BufReader::new(client_read);
+        let disp_bg = Arc::clone(&dispatcher);
+        let channel_bg = channel.clone();
+        let srv = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel_bg),
+                Duration::from_secs(3),
+                move |name, args, call| disp_bg.dispatch_read_tool(name, args, call).unwrap(),
+            )
+            .unwrap();
+        });
+
+        let send_open =
+            |writer: &mut UnixStream, id: u64, turn_id: &str, thread_id: &str, url: &str| {
+                writeln!(
+                writer,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "browser_open",
+                        "arguments": {"url": url},
+                        "_meta": {
+                            "threadId": thread_id,
+                            "x-codex-turn-metadata": {"thread_id": thread_id, "turn_id": turn_id}
+                        }
+                    }
+                })
+            )
+            .unwrap();
+                writer.flush().unwrap();
+            };
+
+        let read_msg = |reader: &mut BufReader<UnixStream>| -> Value {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        };
+
+        // 1. Grant `turn` on `turn-live-1`, reuse it within `turn-live-1`, then drop `turn1`
+        // (`turn_ended` socket closure) and verify `turn-live-2` must re-elicit!
+        send_open(
+            &mut client_write,
+            10,
+            "turn-live-1",
+            "thr-t",
+            "https://turn-scoped.example/a",
+        );
+        let elicit_1 = read_msg(&mut client_reader);
+        assert_eq!(elicit_1["method"], "elicitation/create");
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": elicit_1["id"],
+                "result": {"action": "accept", "content": {"decision": "turn"}}
+            })
+        )
+        .unwrap();
+        client_write.flush().unwrap();
+        let res_1 = read_msg(&mut client_reader);
+        assert_eq!(res_1["result"]["isError"], false);
+
+        // Second call in `turn-live-1` succeeds with NO elicitation.
+        send_open(
+            &mut client_write,
+            11,
+            "turn-live-1",
+            "thr-t",
+            "https://turn-scoped.example/b",
+        );
+        let res_2 = read_msg(&mut client_reader);
+        assert_eq!(res_2["id"], 11);
+        assert_eq!(res_2["result"]["isError"], false);
+
+        // Close `turn-live-1` socket (`turn_ended`!): revokes `turn-live-1`'s grant.
+        drop(turn1);
+        std::thread::sleep(Duration::from_millis(30));
+
+        // Next call on `turn-live-2` elicits again; answer `"always"` to persist to `sites.toml`.
+        send_open(
+            &mut client_write,
+            12,
+            "turn-live-2",
+            "thr-t",
+            "https://turn-scoped.example/c",
+        );
+        let elicit_2 = read_msg(&mut client_reader);
+        assert_eq!(elicit_2["method"], "elicitation/create");
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": elicit_2["id"],
+                "result": {"action": "accept", "content": {"decision": "always"}}
+            })
+        )
+        .unwrap();
+        client_write.flush().unwrap();
+        let res_3 = read_msg(&mut client_reader);
+        assert_eq!(res_3["id"], 12);
+        assert_eq!(res_3["result"]["isError"], false);
+
+        drop(client_write);
+        srv.join().unwrap();
+
+        // 2. A brand-new `BrowserDispatcher` pointed at `home` reads `$CODEX_HOME/browser/sites.toml`
+        // and allows `https://turn-scoped.example` without eliciting!
+        let _turn3 = FakeTurnOwner::start(&channel, "turn-live-3");
+        let (runtime2, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
+        let gate2 = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher2 = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home.clone(),
+            BrowserSession::with_runtime(runtime2),
+            gate2,
+        ));
+        let persisted_res = call_mcp_sync(
+            dispatcher2,
+            &channel,
+            "turn-live-3",
+            "thr-brand-new",
+            "browser_open",
+            json!({"url": "https://turn-scoped.example/persisted"}),
+        );
+        assert_eq!(persisted_res["isError"], false);
+        assert!(home.join("browser").join("sites.toml").is_file());
     }
 }

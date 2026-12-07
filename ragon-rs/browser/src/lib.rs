@@ -10,9 +10,16 @@ pub mod devtools;
 pub mod elicit;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod mutations;
+pub mod origins;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod policy;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod read_tools;
 pub mod snapshot;
 pub mod tools;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod triggers;
 
 #[cfg(unix)]
 pub mod turn;
