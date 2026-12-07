@@ -2,16 +2,17 @@
 // Needs a display, so the script is `xvfb-run -a npm run test:e2e`. The VS Code build is cached
 // outside the worktree (~/.cache/dreamference/vscode-test). Offline with no cached build, the run
 // says SKIPPED and exits 0; a missing display is NOT a skip: it exits 2 and says why.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { runTests } from "@vscode/test-electron";
+import { cachedBuild } from "./cached-build.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extensionDevelopmentPath = path.resolve(here, "..", "..");
-const cachePath = path.join(homedir(), ".cache", "dreamference", "vscode-test");
+const cachePath = process.env.RAGON_VSCODE_TEST_CACHE || path.join(homedir(), ".cache", "dreamference", "vscode-test");
 const version = process.env.RAGON_VSCODE_VERSION || "1.96.0"; // the engines floor; "stable" runs too (T7)
 
 if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
@@ -59,13 +60,7 @@ try {
   writeFileSync(path.join(workspace, "client.py"), CLIENT_PY);
   mkdirSync(path.join(userDataDir, "User"), { recursive: true });
   writeFileSync(path.join(userDataDir, "User", "settings.json"), JSON.stringify({ "ragon.executable": standIn.ragonPath }, null, 2));
-  const hadCache = (() => {
-    try {
-      return readdirSync(cachePath).length > 0;
-    } catch {
-      return false;
-    }
-  })();
+  const hadCache = cachedBuild(cachePath) !== undefined;
 
   try {
     exitCode = await runTests({

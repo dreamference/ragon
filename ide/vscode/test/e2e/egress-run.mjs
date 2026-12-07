@@ -6,12 +6,13 @@
 // the suite writes the last two from inside the extension host). Downloads nothing: with no cached
 // editor it says so and exits non-zero, which the audit reports as unproven, never as a pass.
 // The directories are the audit's: this script creates and removes nothing of its own.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { runTests } from "@vscode/test-electron";
+import { cachedBuild } from "./cached-build.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extensionDevelopmentPath = path.resolve(here, "..", "..");
@@ -44,12 +45,7 @@ const fail = (message, code = 1) => {
 // HOME at a throwaway home, so the cache is found by the account's own home (or RAGON_VSCODE_TEST_CACHE).
 const cachePath =
   process.env.RAGON_VSCODE_TEST_CACHE || path.join(userInfo().homedir, ".cache", "dreamference", "vscode-test");
-let build;
-try {
-  build = readdirSync(cachePath).filter((name) => name.startsWith("vscode-")).sort().at(-1);
-} catch {
-  build = undefined;
-}
+const build = cachedBuild(cachePath);
 const vscodeExecutablePath = build ? path.join(cachePath, build, "code") : undefined;
 if (!vscodeExecutablePath || !existsSync(vscodeExecutablePath)) {
   fail(`no cached VS Code under ${cachePath}: run \`xvfb-run -a npm run test:e2e\` in ide/vscode once, with network.`, 3);
