@@ -674,3 +674,51 @@ fn host_machine_heartbeat_skips_with_no_live_app_server_when_the_socket_is_absen
         Some("no live app-server")
     );
 }
+
+#[test]
+fn heartbeat_blocker_pauses_a_heartbeat_whose_thread_was_archived_outside_the_web_server() {
+    use ragon_automations::{
+        AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, Sidecar,
+    };
+    use ragon_automations_sched::engine::Machine;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let codex_home = home.join(".ragon");
+    std::fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/node-id"), "node-a\n").unwrap();
+    std::fs::write(
+        codex_home.join("archived_sessions/rollout-2026-12-06T10-00-00-thr-gone.jsonl"),
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"thr-gone\"}}\n",
+    )
+    .unwrap();
+    let file = AutomationFile::new(
+        AutomationCreate {
+            id: Some("hb-gone".to_string()),
+            kind: AutomationKind::Heartbeat,
+            name: "hb-gone".to_string(),
+            prompt: "Check thread.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: Some("thr-gone".to_string()),
+            destination: Some("thread".to_string()),
+            extra: Default::default(),
+        },
+        1_796_000_000_000,
+    )
+    .unwrap();
+    let store = AutomationStore::new(&codex_home);
+    store.create(&file, None).unwrap();
+
+    let machine = host::HostMachine::new(&home, &codex_home);
+    assert_eq!(
+        machine.launch_blocker(&file, &Sidecar::default()).as_deref(),
+        Some("target thread is archived")
+    );
+    let saved = store.load("hb-gone").unwrap().file.unwrap();
+    assert_eq!(saved.status, AutomationStatus::Paused);
+}

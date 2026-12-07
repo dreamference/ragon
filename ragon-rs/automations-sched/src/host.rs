@@ -531,6 +531,14 @@ impl HostMachine {
         if has_rollout_for_thread(&self.codex_home.join("archived_sessions"), tid, 0)
             && !has_rollout_for_thread(&self.codex_home.join("sessions"), tid, 0)
         {
+            // Q9: a chat archived from Desktop or the TUI pauses its heartbeats once, instead of
+            // skipping on every tick and raising the three-skip alert.
+            let _ = crate::pause_heartbeats_for_thread(
+                &self.codex_home,
+                Some(&local_machine),
+                tid,
+                crate::serve::now_ms(),
+            );
             return Some("target thread is archived".to_string());
         }
         if let Some(foreign_dev) = foreign_sync_thread_owner(&self.codex_home, tid, &local_machine)
