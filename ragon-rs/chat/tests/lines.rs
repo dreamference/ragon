@@ -17,6 +17,8 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::Airgapped,
         Line::VersionRefused,
         Line::Failed,
+        Line::TextOnly,
+        Line::PickNumber { request: "Pick", code },
     ]
 }
 
