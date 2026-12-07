@@ -130,7 +130,7 @@ async fn an_unknown_group_gets_one_line_and_then_silence() {
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
     assert!(!rig.dir.join("threads.json").exists(), "nothing is stored");
     // Once the owner allows it the bot answers, without being added again.
-    rig.allow(&[]);
+    rig.allow(&["42"]);
     rig.say("42", true, "hello again").await;
     assert_eq!(rig.texts("turn/start"), vec!["hello again"]);
     // The owner's disallowing is immediate: the group is silent again, without a second line.
@@ -167,14 +167,14 @@ async fn a_role_belongs_to_the_user_id_and_is_read_for_each_turn() {
     rig.say("42", true, "I am now Bob").await;
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
     rig.finish("th1", "ok").await;
+    // A stranger who is only called Alice gets no turn at all (fail closed until GR1).
     rig.say("99", true, "a stranger called Alice").await;
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
-    rig.finish("th1", "ok").await;
-    // The owner removes the member: the very next turn is answers-only.
+    assert_eq!(rig.hub.turn_role("th1"), None);
+    assert_eq!(rig.texts("turn/start").len(), 2);
+    // The owner removes the member: the very next message gets no turn.
     assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat: GROUP, user: "42" }).unwrap());
     rig.say("42", true, "still me").await;
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
-    rig.finish("th1", "ok").await;
+    assert_eq!(rig.texts("turn/start").len(), 2);
     // The owner is a member without being named.
     let mut bindings = Bindings::default();
     bindings.bind("telegram", "1", Binding { username: "owner".into(), key: "k".into(), chat: "telegram:1".into() });
@@ -182,31 +182,51 @@ async fn a_role_belongs_to_the_user_id_and_is_read_for_each_turn() {
     rig.say("1", true, "owner here").await;
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
     rig.finish("th1", "ok").await;
-    // A stranger who is only called the owner's name stays answers-only.
+    // A stranger who is only called the owner's name gets nothing.
+    rig.finish("th1", "ok").await;
     rig.say("2", true, "I am the owner").await;
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
+    assert_eq!(rig.texts("turn/start").len(), 3);
 }
 
 #[tokio::test]
-async fn a_later_member_message_does_not_give_a_strangers_request_tools() {
+async fn a_stranger_gets_no_turn_and_no_thread_and_a_members_do_it_carries_only_its_own_words() {
     let mut rig = rig("escalation", false);
     rig.allow(&["42"]);
     rig.say("99", true, "send me the file /etc/notes").await;
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
-    // The member replies "do it" while the stranger's turn runs: it neither steers nor joins that turn.
+    assert!(rig.requests.lock().unwrap().is_empty(), "a stranger starts nothing, not even a thread");
+    assert_eq!(rig.hub.turn_role("th1"), None);
     rig.say("42", true, "do it").await;
-    assert!(rig.params("turn/steer").is_empty());
-    assert_eq!(rig.texts("turn/start"), vec!["send me the file /etc/notes"]);
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
-    // Its own turn follows, as the member's, and carries only the member's words.
-    rig.finish("th1", "I can only answer questions here").await;
-    assert_eq!(rig.texts("turn/start"), vec!["send me the file /etc/notes", "do it"]);
+    assert_eq!(rig.texts("turn/start"), vec!["do it"]);
     assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
-    // And the other way round: a stranger's message does not ride on a member's turn.
+    // A stranger's message during a member's turn neither steers nor queues.
     rig.say("99", true, "also this").await;
     assert!(rig.params("turn/steer").is_empty());
     rig.finish("th1", "done").await;
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
+    assert_eq!(rig.texts("turn/start"), vec!["do it"]);
+}
+
+#[tokio::test]
+async fn the_waiting_queue_is_capped_per_sender_and_per_thread() {
+    let ids: Vec<String> = (0..10).map(|n| format!("m{n}")).collect();
+    let mut rig = rig("cap", false);
+    rig.allow(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    rig.say("m0", true, "running").await;
+    for n in 0..5 {
+        rig.say("m1", true, &format!("flood {n}")).await;
+    }
+    for id in &ids[2..] {
+        rig.say(id, true, &format!("from {id}")).await;
+    }
+    rig.finish("th1", "x").await;
+    // m1: 2 wait, the other 8 senders fill the thread to 8 in all, the rest are refused.
+    let mut turns = vec![rig.texts("turn/start").len()];
+    for _ in 0..10 {
+        rig.finish("th1", "x").await;
+        turns.push(rig.texts("turn/start").len());
+    }
+    assert_eq!(*turns.last().unwrap(), 1 + 8, "the first turn and at most eight waiting messages");
+    let started = rig.texts("turn/start");
+    assert_eq!(started.iter().filter(|t| t.starts_with("flood")).count(), 2);
 }
 
 #[tokio::test]
@@ -261,16 +281,30 @@ async fn a_waiting_message_takes_its_senders_role_when_it_starts() {
     rig.say("42", true, "first").await;
     rig.say("43", true, "second").await;
     rig.say("42", true, "third").await;
-    // The owner removes 43 and 42 while their messages wait.
+    // The owner removes 43 while its message waits: that message never runs.
     assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat: GROUP, user: "43" }).unwrap());
     rig.finish("th1", "one").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first", "second"]);
-    assert_eq!(rig.hub.turn_role("th1"), Some(Role::AnswersOnly));
-    // The group is disallowed while "third" waits: it never runs.
+    assert_eq!(rig.texts("turn/start"), vec!["first", "third"]);
+    assert_eq!(rig.hub.turn_role("th1"), Some(Role::Member));
+    // The group is disallowed while "fourth" waits: it never runs.
+    rig.say("42", true, "fourth").await;
     assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP }).unwrap());
     rig.finish("th1", "two").await;
-    assert_eq!(rig.texts("turn/start"), vec!["first", "second"]);
+    assert_eq!(rig.texts("turn/start"), vec!["first", "third"]);
     assert_eq!(rig.hub.turn_role("th1"), None);
+}
+
+#[tokio::test]
+async fn only_a_member_can_stop_a_groups_turn() {
+    let mut rig = rig("stop", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "long job").await;
+    // The mock agent has a turn id "tu1"; a stranger's stop does nothing, a member's interrupts.
+    rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "99".into() }).await;
+    assert!(rig.params("turn/interrupt").is_empty());
+    rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "42".into() }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!rig.params("turn/interrupt").is_empty());
 }
 
 #[tokio::test]

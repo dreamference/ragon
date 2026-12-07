@@ -54,6 +54,8 @@ pub enum Inbound {
     /// identity a pairing binds), `tagged` whether it mentions the bot or replies to it (GR-3). The
     /// hub decides what the group is allowed and what role the turn has, the owner included.
     Group { chat: String, sender: String, tagged: bool, text: String },
+    /// The stop control in a group: only the owner and named members may stop its turn.
+    GroupStop { chat: String, sender: String },
 }
 
 /// What the hub asks an adapter to show.
@@ -300,6 +302,10 @@ impl Turn {
         self.dirty = true;
     }
 }
+
+/// How many messages may wait behind a group thread's running turn, and how many of them one sender's.
+pub const GROUP_QUEUE_PER_THREAD: usize = 8;
+pub const GROUP_QUEUE_PER_SENDER: usize = 2;
 
 /// When no repository can take a phone's Night Shift task.
 pub const NO_NIGHT_REPOS: &str = "Night Shift has no repository to queue in from the phone yet. Queue one task from a checkout on the node (`ragon`, then /night add), or list it as night_repos = [\"~/path/to/repo\"] under [chat] in ~/.config/dreamference/config.toml.";
@@ -852,7 +858,7 @@ impl Hub {
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
             Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } => Some(chat),
-            Inbound::Group { .. } => None,
+            Inbound::Group { .. } | Inbound::GroupStop { .. } => None,
         };
         if let Some(chat) = named
             && Groups::load(&self.config.dir).is_allowed(chat)
@@ -905,6 +911,11 @@ impl Hub {
             }
             Inbound::Stop { chat } => self.stop(&chat).await,
             Inbound::Answer { chat, approval, choice } => self.answer(&chat, &approval, choice),
+            Inbound::GroupStop { chat, sender } => {
+                if Groups::load(&self.config.dir).is_allowed(&chat) && self.group_role(&chat, &sender) == Role::Member {
+                    self.stop(&chat).await;
+                }
+            }
             Inbound::Group { chat, sender, tagged, text } => self.group_message(&chat, &sender, tagged, &text).await,
         }
     }
@@ -925,6 +936,12 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
+        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
+        // until the answers-only profile (GR1) can run one without tools.
+        let role = self.group_role(chat, sender);
+        if role != Role::Member {
+            return;
+        }
         // The air gap holds in a group as in a chat (CHAT §3).
         if off_node(adapter_of(chat)) && self.airgapped {
             self.notice(chat, airgap_pause(adapter_of(chat)));
@@ -942,11 +959,15 @@ impl Hub {
         };
         let input = text_input(text);
         if self.turns.contains_key(&thread) {
-            self.group_queue.entry(thread).or_default().push_back((chat.to_string(), sender.to_string(), input));
+            let waiting = self.group_queue.entry(thread).or_default();
+            if waiting.len() >= GROUP_QUEUE_PER_THREAD || waiting.iter().filter(|(_, from, _)| from == sender).count() >= GROUP_QUEUE_PER_SENDER {
+                self.notice(chat, "Too many messages are waiting here: ask again when the current answer is done.");
+                return;
+            }
+            waiting.push_back((chat.to_string(), sender.to_string(), input));
             self.notice(chat, "Noted: this goes in as soon as the current answer is done.");
             return;
         }
-        let role = self.group_role(chat, sender);
         self.start_group_turn(chat, &thread, role, input).await;
     }
 
@@ -2244,6 +2265,9 @@ impl Hub {
                 continue;
             }
             let role = self.group_role(&group, &sender);
+            if role != Role::Member {
+                continue;
+            }
             self.start_group_turn(&group, thread, role, input).await;
             if self.turns.contains_key(thread) {
                 return;
