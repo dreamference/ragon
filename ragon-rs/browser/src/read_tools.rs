@@ -68,6 +68,15 @@ pub fn is_read_tool(name: &str) -> bool {
 }
 
 /// Extract a displayable origin label for `<page origin="…" untrusted>` framing.
+/// The tool result for a navigation that ended in a saved download. The path carries a name a
+/// server chose, so it stays inside the untrusted frame (§8.1).
+fn download_saved_output(url: &str, path: &Path) -> ToolOutput {
+    ToolOutput::ok(frame_untrusted_page(
+        &origin_for_url(url),
+        &format!("download saved: {}", path.display()),
+    ))
+}
+
 pub fn origin_for_url(url: &str) -> String {
     if let Ok(validated) = validate_navigation_url(url) {
         return validated.frame_origin().to_owned();
@@ -275,6 +284,24 @@ impl NavigationGate for ConfigNavigationGate {
             return Err(ToolOutput::error(DOWNLOAD_NEEDS_APPROVAL));
         }
         let gate = &self.origin_gate;
+        // The non-interactive origin tiers come first: a managed or user `access = "deny"`, a
+        // blocked or saved-as-denied origin and an unreadable `sites.toml` all refuse, and
+        // `downloads = "allow"` never overrides them.
+        match crate::config::BrowserConfig::load(gate.codex_home(), gate.requirements_file()) {
+            Ok(config) => {
+                let live = !call.is_cancelled() && call.is_turn_live();
+                if gate.denies_origin(&config, target.frame_origin(), call.scope(), live) {
+                    return Err(ToolOutput::error(
+                        crate::downloads::DOWNLOAD_BLOCKED_BY_POLICY,
+                    ));
+                }
+            }
+            Err(_) => {
+                return Err(ToolOutput::error(
+                    "download refused: could not read browser configuration",
+                ));
+            }
+        }
         let airgapped =
             gate.airgap_level(call.scope().thread_id.as_deref()) == ragon_airgapped::Level::On;
         match evaluate(
@@ -353,6 +380,8 @@ struct AgentTab {
     target_id: String,
     session_id: String,
     main_frame_id: Option<String>,
+    /// Every frame this tab has reported, sub-frames included.
+    frame_ids: HashSet<String>,
     url: String,
     title: String,
     console: VecDeque<ConsoleEntry>,
@@ -368,6 +397,7 @@ impl AgentTab {
             target_id,
             session_id,
             main_frame_id: None,
+            frame_ids: HashSet::new(),
             url: "about:blank".to_owned(),
             title: String::new(),
             console: VecDeque::new(),
@@ -376,6 +406,13 @@ impl AgentTab {
             pending_order: VecDeque::new(),
             document_loading: false,
         }
+    }
+
+    /// Whether `frame_id` is the main frame or a sub-frame of this agent tab.
+    fn owns_frame(&self, frame_id: &str) -> bool {
+        frame_id == self.target_id
+            || self.main_frame_id.as_deref() == Some(frame_id)
+            || self.frame_ids.contains(frame_id)
     }
 
     fn push_console(&mut self, level: ConsoleLevel, line: String) {
@@ -543,6 +580,8 @@ pub struct BrowserSession {
     notes: Vec<String>,
     /// Home directory holding `Downloads/Ragon`; `$HOME` when unset.
     download_home: Option<PathBuf>,
+    /// Where each download of the current call was saved, for a navigation that ended in one.
+    saved_downloads: Vec<PathBuf>,
     /// The runtime already refuses downloads of its own and denies permissions (`BU18`).
     hardened: bool,
 }
@@ -552,34 +591,46 @@ struct ApprovedDownload {
     session_id: String,
     request_id: String,
     filename: String,
+    size: Option<u64>,
 }
 
-/// Permissions a page may ask for; every one is denied without asking (`BU18`, §6.2, §7.1).
-const DENIED_PERMISSIONS: &[&str] = &[
-    "geolocation",
-    "notifications",
-    "midi",
-    "midiSysex",
-    "camera",
-    "microphone",
-    "audioCapture",
-    "videoCapture",
-    "clipboardReadWrite",
-    "clipboardSanitizedWrite",
-    "durableStorage",
-    "idleDetection",
-    "localFonts",
-    "displayCapture",
-    "sensors",
-    "backgroundSync",
-    "protectedMediaIdentifier",
-    "windowManagement",
-    "wakeLockScreen",
-    "wakeLockSystem",
-    "panTiltZoom",
-    "storageAccess",
-    "topLevelStorageAccess",
-];
+/// The longest a single download may take in all, however slowly its server sends.
+const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(120);
+
+/// W3C `PermissionDescriptor` objects for every permission a page may ask for; each is denied
+/// without asking (`BU18`, §6.2, §7.1). `Browser.setPermission` rejects anything but a
+/// descriptor (`{"name": "camera"}`), so a Chromium `PermissionType` name is never listed here.
+fn denied_permissions() -> Vec<Value> {
+    vec![
+        json!({"name": "geolocation"}),
+        json!({"name": "notifications"}),
+        json!({"name": "midi"}),
+        json!({"name": "midi", "sysex": true}),
+        json!({"name": "camera"}),
+        json!({"name": "camera", "panTiltZoom": true}),
+        json!({"name": "microphone"}),
+        json!({"name": "clipboard-read"}),
+        json!({"name": "clipboard-write"}),
+        json!({"name": "clipboard-write", "allowWithoutSanitization": true}),
+        json!({"name": "persistent-storage"}),
+        json!({"name": "idle-detection"}),
+        json!({"name": "local-fonts"}),
+        json!({"name": "display-capture"}),
+        json!({"name": "sensors"}),
+        json!({"name": "accelerometer"}),
+        json!({"name": "gyroscope"}),
+        json!({"name": "magnetometer"}),
+        json!({"name": "ambient-light-sensor"}),
+        json!({"name": "background-sync"}),
+        json!({"name": "payment-handler"}),
+        json!({"name": "push", "userVisibleOnly": true}),
+        json!({"name": "window-management"}),
+        json!({"name": "screen-wake-lock"}),
+        json!({"name": "storage-access"}),
+        json!({"name": "top-level-storage-access"}),
+        json!({"name": "local-network-access"}),
+    ]
+}
 
 impl BrowserSession {
     pub fn new_clean() -> Self {
@@ -606,6 +657,7 @@ impl BrowserSession {
             approved_downloads: Vec::new(),
             notes: Vec::new(),
             download_home: None,
+            saved_downloads: Vec::new(),
             hardened: false,
         }
     }
@@ -628,6 +680,7 @@ impl BrowserSession {
             approved_downloads: Vec::new(),
             notes: Vec::new(),
             download_home: None,
+            saved_downloads: Vec::new(),
             hardened: false,
         }
     }
@@ -649,6 +702,21 @@ impl BrowserSession {
         }
     }
 
+    /// Cancel a browser download of an agent tab that did not pass the download gate (a blob, an
+    /// `a download`), and say so.
+    fn cancel_stray_download(&mut self, guid: &str) {
+        let deadline = self.deadline();
+        if let Some(runtime) = self.runtime.as_mut() {
+            let _ = runtime.devtools().send(
+                "Browser.cancelDownload",
+                json!({"guid": guid}),
+                None,
+                deadline,
+            );
+        }
+        self.note("download refused: it did not pass the download gate; nothing was saved");
+    }
+
     /// In a browser Ragon owns, refuse the browser's own downloads and deny every permission a
     /// page may ask for. In the user's own browser nothing global is changed (§7.1): downloads
     /// are decided per target at the response, and a prompt there is never answered by the agent.
@@ -666,10 +734,10 @@ impl BrowserSession {
                 json!({"behavior": "deny", "eventsEnabled": true}),
                 None,
             );
-            for name in DENIED_PERMISSIONS {
+            for descriptor in denied_permissions() {
                 let _ = self.send_command(
                     "Browser.setPermission",
-                    json!({"permission": {"name": name}, "setting": "denied"}),
+                    json!({"permission": descriptor, "setting": "denied"}),
                     None,
                 );
             }
@@ -677,45 +745,104 @@ impl BrowserSession {
         self.hardened = true;
     }
 
+    /// The path of a download saved during this call, once; its note is dropped so the tool
+    /// result names the path instead of repeating it.
+    fn take_saved_download(&mut self) -> Option<PathBuf> {
+        let path = self.saved_downloads.pop()?;
+        self.saved_downloads.clear();
+        self.notes
+            .retain(|note| !note.starts_with("download saved: "));
+        Some(path)
+    }
+
     /// Save the bodies of the downloads the gate allowed, then abort their requests so the
-    /// browser saves nothing itself. A failure leaves no file and a note.
-    pub fn service_downloads(&mut self) {
-        for download in std::mem::take(&mut self.approved_downloads) {
-            let outcome = self.fetch_download(&download);
+    /// browser saves nothing itself. A failure leaves no file and a note. `live` is asked
+    /// between chunks: a cancelled call or an ended turn stops the download.
+    pub fn service_downloads_while(&mut self, live: &dyn Fn() -> bool) {
+        for (session_id, request_id) in self.save_approved_downloads(live) {
             let _ = self.send_command(
                 "Fetch.failRequest",
-                json!({"requestId": download.request_id, "errorReason": "Aborted"}),
-                Some(&download.session_id),
+                json!({"requestId": request_id, "errorReason": "Aborted"}),
+                Some(&session_id),
             );
-            match outcome {
-                Ok(path) => self.note(format!("download saved: {}", path.display())),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn service_downloads(&mut self) {
+        self.service_downloads_while(&|| true);
+    }
+
+    /// Stream every approved download to disk and return the paused requests to abort.
+    fn save_approved_downloads(&mut self, live: &dyn Fn() -> bool) -> Vec<(String, String)> {
+        let mut aborts = Vec::new();
+        for download in std::mem::take(&mut self.approved_downloads) {
+            match self.fetch_download(&download, live) {
+                Ok(path) => {
+                    self.note(format!("download saved: {}", path.display()));
+                    self.saved_downloads.push(path);
+                }
                 Err(err) => self.note(format!(
                     "download of {} failed: {err}; nothing was saved",
                     download.filename
                 )),
             }
+            aborts.push((download.session_id, download.request_id));
         }
+        aborts
     }
 
-    fn fetch_download(&mut self, download: &ApprovedDownload) -> io::Result<PathBuf> {
+    /// Stream one paused response body into a new file chunk by chunk: nothing larger than one
+    /// chunk is held in memory, the file exists before the first byte arrives, and any error,
+    /// cancel, timeout or size-cap overflow removes the partial file.
+    fn fetch_download(
+        &mut self,
+        download: &ApprovedDownload,
+        live: &dyn Fn() -> bool,
+    ) -> io::Result<PathBuf> {
         let home = self
             .download_home
             .clone()
             .or_else(crate::downloads::user_home)
             .ok_or_else(|| io::Error::other("no home directory"))?;
+        if download
+            .size
+            .is_some_and(|size| size > crate::downloads::MAX_DOWNLOAD_BYTES as u64)
+        {
+            return Err(io::Error::other("the download is too large"));
+        }
+        let mut sink = crate::downloads::DownloadSink::create(&home, &download.filename)?;
         let session = download.session_id.as_str();
-        let taken = self.send_command(
+        let deadline = Instant::now() + DOWNLOAD_DEADLINE;
+        let taken = match self.send_command(
             "Fetch.takeResponseBodyAsStream",
             json!({"requestId": download.request_id}),
             Some(session),
-        )?;
-        let handle = taken["stream"]
+        ) {
+            Ok(taken) => taken,
+            Err(err) => {
+                sink.discard();
+                return Err(err);
+            }
+        };
+        let Some(handle) = taken["stream"]
             .as_str()
             .filter(|handle| !handle.is_empty())
-            .ok_or_else(|| io::Error::other("the browser gave no download stream"))?
-            .to_owned();
-        let mut bytes: Vec<u8> = Vec::new();
-        let read = loop {
+            .map(str::to_owned)
+        else {
+            sink.discard();
+            return Err(io::Error::other("the browser gave no download stream"));
+        };
+        let streamed: io::Result<()> = loop {
+            if !live() {
+                break Err(io::Error::other("the call ended"));
+            }
+            if Instant::now() >= deadline {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the download took too long",
+                ));
+            }
             let chunk = match self.send_command(
                 "IO.read",
                 json!({"handle": handle, "size": 65536}),
@@ -732,25 +859,32 @@ impl BrowserSession {
             } else {
                 Ok(data.as_bytes().to_vec())
             };
-            let decoded = match decoded {
-                Ok(decoded) => decoded,
-                Err(err) => break Err(err),
-            };
-            if bytes.len() + decoded.len() > crate::downloads::MAX_DOWNLOAD_BYTES {
-                break Err(io::Error::other("the download is too large"));
+            if let Err(err) = decoded.and_then(|decoded| sink.write(&decoded)) {
+                break Err(err);
             }
-            bytes.extend_from_slice(&decoded);
             if chunk["eof"].as_bool().unwrap_or(true) {
                 break Ok(());
             }
         };
         let _ = self.send_command("IO.close", json!({"handle": handle}), Some(session));
-        read?;
-        crate::downloads::save_download(&home, &download.filename, &bytes)
+        match streamed {
+            Ok(()) => sink.finish(),
+            Err(err) => {
+                sink.discard();
+                Err(err)
+            }
+        }
     }
 
     pub fn runtime_mode(&self) -> Option<Mode> {
         self.runtime.as_ref().and_then(BrowserRuntime::runtime_mode)
+    }
+
+    /// Whether the runtime is the user's own browser, attached to rather than launched.
+    pub fn is_attached_runtime(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(BrowserRuntime::is_attached)
     }
 
     /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
@@ -910,6 +1044,28 @@ impl BrowserSession {
                             )
                         {
                             aux_ids.insert(aux_id);
+                        }
+                    }
+                    // `Page.navigate` does not answer while an allowed download's response is
+                    // paused: save it now, then abort it, so the reply can come.
+                    if !self.approved_downloads.is_empty()
+                        && let Some(ctx) = intercept.as_deref()
+                    {
+                        let call = ctx.call;
+                        let aborts = self
+                            .save_approved_downloads(&|| !call.is_cancelled() && call.is_turn_live());
+                        for (abort_sid, abort_id) in aborts {
+                            deadline = self.deadline();
+                            if let Some(runtime) = self.runtime.as_mut()
+                                && let Ok(aux_id) = runtime.devtools().send(
+                                    "Fetch.failRequest",
+                                    json!({"requestId": abort_id, "errorReason": "Aborted"}),
+                                    Some(&abort_sid),
+                                    deadline,
+                                )
+                            {
+                                aux_ids.insert(aux_id);
+                            }
                         }
                     }
                     continue;
@@ -1105,6 +1261,16 @@ impl BrowserSession {
         }
         let url = params["request"]["url"].as_str().unwrap_or_default();
         let info = crate::downloads::DownloadInfo::from_response(url, &headers);
+        if self.is_attached_runtime() {
+            // The user's own browser: a download there is refused outright (§7.1, Q7), because
+            // nothing short of a browser-wide setting could keep the browser from saving others.
+            self.note(format!(
+                "download of {} refused: {}",
+                info.filename,
+                crate::act_tools::ATTACHED_DOWNLOAD_REFUSAL
+            ));
+            return Some(refuse);
+        }
         let windowed = self.window.as_deref() == Some(ev_sid.as_str());
         if windowed && !self.resolving && intercept.is_none() {
             // Held with the action's other requests; the gate answers while the call settles.
@@ -1136,6 +1302,7 @@ impl BrowserSession {
                     session_id: ev_sid,
                     request_id,
                     filename: info.filename,
+                    size: info.size,
                 });
                 None
             }
@@ -1430,7 +1597,7 @@ impl BrowserSession {
             }
         }
         self.resolve_held(&mut intercept, mutation, &mut denied);
-        self.service_downloads();
+        self.service_downloads_while(&|| !call.is_cancelled() && call.is_turn_live());
         self.finish_request_window();
         let navigation_denied = intercept.main_frame_denied.take();
         if let Some(output) = denied.or(navigation_denied) {
@@ -1493,7 +1660,10 @@ impl BrowserSession {
         for event in events {
             self.handle_event(event);
         }
-        self.service_downloads();
+        let call = intercept.as_deref().map(|ctx| ctx.call);
+        self.service_downloads_while(&|| {
+            call.is_none_or(|call| !call.is_cancelled() && call.is_turn_live())
+        });
     }
 
     fn wait_for_document_settle_with_intercept<G: NavigationGate, W: Write>(
@@ -1552,6 +1722,11 @@ impl BrowserSession {
                 self.handle_event(message);
             }
         }
+        // A download approved while the loop ran is saved before the call goes on.
+        let call = opt.as_deref().map(|ctx| ctx.call);
+        self.service_downloads_while(&|| {
+            call.is_none_or(|call| !call.is_cancelled() && call.is_turn_live())
+        });
     }
 
     fn handle_event(&mut self, event: Value) {
@@ -1591,6 +1766,18 @@ impl BrowserSession {
             return;
         }
 
+        if method == "Browser.downloadWillBegin" {
+            // Browser-wide event (no session): act only on a frame an agent tab owns.
+            let frame = event["params"]["frameId"].as_str();
+            let guid = event["params"]["guid"].as_str().map(str::to_owned);
+            if let (Some(frame), Some(guid)) = (frame, guid)
+                && self.tabs.iter().any(|tab| tab.owns_frame(frame))
+            {
+                self.cancel_stray_download(&guid);
+            }
+            return;
+        }
+
         // Strict target scoping: ignore all target events not belonging to an agent-owned session.
         let Some(session_id) = event.get("sessionId").and_then(Value::as_str) else {
             return;
@@ -1603,7 +1790,15 @@ impl BrowserSession {
             "Page.loadEventFired" | "Page.frameStoppedLoading" => {
                 tab.document_loading = false;
             }
+            "Page.frameAttached" => {
+                if let Some(fid) = params["frameId"].as_str().filter(|s| !s.is_empty()) {
+                    tab.frame_ids.insert(fid.to_owned());
+                }
+            }
             "Page.frameNavigated" => {
+                if let Some(fid) = params["frame"]["id"].as_str().filter(|s| !s.is_empty()) {
+                    tab.frame_ids.insert(fid.to_owned());
+                }
                 if params["frame"]["parentId"].is_null() {
                     if let Some(fid) = params["frame"]["id"].as_str().filter(|s| !s.is_empty()) {
                         tab.main_frame_id = Some(fid.to_owned());
@@ -1628,38 +1823,23 @@ impl BrowserSession {
                 }
             }
             "Page.fileChooserOpened" => {
+                // `Page.setInterceptFileChooserDialog` is enabled with `cancel: true`, so the
+                // browser has already dismissed the chooser; there is nothing to answer.
                 tab.push_console(
                     ConsoleLevel::Warning,
                     "[upload] a file chooser was refused: file uploads are disabled".to_owned(),
                 );
-                let ev_sid = session_id.to_owned();
-                let deadline = self.deadline();
-                if let Some(runtime) = self.runtime.as_mut() {
-                    let _ = runtime.devtools().send(
-                        "Page.handleFileChooser",
-                        json!({"action": "cancel"}),
-                        Some(&ev_sid),
-                        deadline,
-                    );
-                }
                 self.note("file upload refused: file uploads are disabled");
             }
             "Page.downloadWillBegin" => {
-                // A download that did not pass the response gate (a blob, an `a download`): the
-                // browser's own is cancelled, whatever the page asked for.
-                if let Some(guid) = params["guid"].as_str().map(str::to_owned) {
-                    let deadline = self.deadline();
-                    if let Some(runtime) = self.runtime.as_mut() {
-                        let _ = runtime.devtools().send(
-                            "Browser.cancelDownload",
-                            json!({"guid": guid}),
-                            None,
-                            deadline,
-                        );
-                    }
-                    self.note(
-                        "download refused: it did not pass the download gate; nothing was saved",
-                    );
+                // Only a download that belongs to this agent tab's own frames is cancelled; the
+                // user's other tabs share the browser context and must never be touched (P0.11).
+                let owned = params["frameId"]
+                    .as_str()
+                    .is_some_and(|frame| tab.owns_frame(frame));
+                let guid = params["guid"].as_str().map(str::to_owned);
+                if let (true, Some(guid)) = (owned, guid) {
+                    self.cancel_stray_download(&guid);
                 }
             }
             "Runtime.consoleAPICalled" => {
@@ -1841,7 +2021,7 @@ impl BrowserSession {
             // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
             (
                 "Page.setInterceptFileChooserDialog",
-                json!({"enabled": true}),
+                json!({"enabled": true, "cancel": true}),
             ),
         ] {
             if let Err(err) = self.send_command(domain_method, params, Some(&session_id)) {
@@ -1871,6 +2051,11 @@ impl BrowserSession {
         let mut observed_main_frame: Option<String> = None;
         let mut observed_title: Option<String> = None;
         let mut events = Vec::new();
+        let secrets = if self.active_tab == Some(tab_index) {
+            crate::act_tools::secret_backend_ids(self, &session_id)
+        } else {
+            Default::default()
+        };
         let snap = {
             let pipe = self
                 .runtime
@@ -1884,6 +2069,7 @@ impl BrowserSession {
                             events.push(msg);
                         }
                     })?;
+                    let result = crate::snapshot::mark_secret_nodes(result, query, &secrets);
                     match query {
                         SnapshotQuery::Document => {
                             if let Some(fid) = result["frameTree"]["frame"]["id"]
@@ -2089,6 +2275,11 @@ impl BrowserSession {
         let mut observed_main_frame: Option<String> = None;
         let mut observed_title: Option<String> = None;
         let mut events = Vec::new();
+        let secrets = if self.active_tab == Some(tab_index) {
+            crate::act_tools::secret_backend_ids(self, &session_id)
+        } else {
+            Default::default()
+        };
         let result = {
             let pipe = self
                 .runtime
@@ -2101,6 +2292,7 @@ impl BrowserSession {
                         events.push(msg);
                     }
                 })?;
+                    let res = crate::snapshot::mark_secret_nodes(res, query, &secrets);
                 match query {
                     SnapshotQuery::Document => {
                         if let Some(fid) = res["frameTree"]["frame"]["id"]
@@ -2353,6 +2545,12 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             }
             if intercept.main_frame_denied.is_none() {
                 if let Some(error_text) = nav["errorText"].as_str().filter(|s| !s.is_empty()) {
+                    // An approved download is saved, then its request is aborted on purpose.
+                    if error_text == "net::ERR_ABORTED"
+                        && let Some(path) = session.take_saved_download()
+                    {
+                        return download_saved_output(target.as_str(), &path);
+                    }
                     return ToolOutput::error(format!("navigation failed: {error_text}"));
                 }
                 if !matches!(target, ValidatedUrl::AboutBlank) {
@@ -2524,6 +2722,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             {
                 session.wait_for_document_settle_with_intercept(&session_id, &mut intercept);
             }
+            if intercept.main_frame_denied.is_none()
+                && let Some(path) = session.take_saved_download()
+            {
+                return download_saved_output(prev_target.as_str(), &path);
+            }
         }
 
         if let Some(denied) = intercept.main_frame_denied.take() {
@@ -2601,6 +2804,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         let deadline = session.deadline();
         let mut observed_url: Option<String> = None;
         let mut events = Vec::new();
+        let secrets = crate::act_tools::secret_backend_ids(&mut session, &session_id);
         let found = {
             let BrowserSession {
                 runtime, snapshots, ..
@@ -2615,6 +2819,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         events.push(msg);
                     }
                 })?;
+                    let res = crate::snapshot::mark_secret_nodes(res, query, &secrets);
                 if matches!(query, SnapshotQuery::Document)
                     && let Some(url) = res["frameTree"]["frame"]["url"]
                         .as_str()
@@ -4027,6 +4232,9 @@ mod tests {
         subframes_by_url: HashMap<String, Vec<String>>,
         sent_network_urls: Arc<Mutex<Vec<String>>>,
         pending_redirect: Option<PendingMockRedirect>,
+        /// A `Page.navigate` that waits, like Chromium, until its paused download response is
+        /// resolved: `(command id, session, paused request id)`.
+        pending_download: Option<(u64, String, String)>,
         next_pause_seq: u64,
         recorded_methods: Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
         closed_targets: Arc<Mutex<Vec<String>>>,
@@ -4091,6 +4299,7 @@ mod tests {
                 subframes_by_url,
                 sent_network_urls: Arc::clone(&sent_network_urls),
                 pending_redirect: None,
+                pending_download: None,
                 next_pause_seq: 1,
                 recorded_methods: Arc::clone(&recorded),
                 closed_targets: Arc::clone(&closed_targets),
@@ -4429,6 +4638,26 @@ mod tests {
                 (Some(sid), "Fetch.failRequest") => {
                     let ack = json!({"id": id, "sessionId": sid, "result": {}});
                     let _ = write!(writer, "{ack}\0");
+                    if let Some((nav_id, nav_sid, req_id)) = self.pending_download.take() {
+                        if params["requestId"] == req_id.as_str() {
+                            let error = if params["errorReason"] == "Aborted" {
+                                "net::ERR_ABORTED"
+                            } else {
+                                "net::ERR_BLOCKED_BY_CLIENT"
+                            };
+                            let _ = write!(
+                                writer,
+                                "{}\0",
+                                json!({
+                                    "id": nav_id,
+                                    "sessionId": nav_sid,
+                                    "result": {"frameId": "main-frame", "errorText": error},
+                                })
+                            );
+                        } else {
+                            self.pending_download = Some((nav_id, nav_sid, req_id));
+                        }
+                    }
                     self.advance_paused_chain(writer, false);
                     return None;
                 }
@@ -4448,6 +4677,34 @@ mod tests {
                             remaining_subframes: VecDeque::new(),
                             committed_final_url: None,
                         });
+                        return None;
+                    }
+                    if url == "http://127.0.0.1:8080/files/report.zip" {
+                        // Chromium answers `Page.navigate` only once the paused response is
+                        // continued or failed.
+                        let seq = self.next_pause_seq;
+                        self.next_pause_seq += 1;
+                        let req_id = format!("pause-{seq}");
+                        let _ = write!(
+                            writer,
+                            "{}\0",
+                            json!({
+                                "method": "Fetch.requestPaused",
+                                "sessionId": sid,
+                                "params": {
+                                    "requestId": req_id,
+                                    "frameId": "main-frame",
+                                    "resourceType": "Document",
+                                    "request": {"url": url, "method": "GET"},
+                                    "responseStatusCode": 200,
+                                    "responseHeaders": [
+                                        {"name": "Content-Disposition", "value": "attachment; filename=\"report.zip\""},
+                                        {"name": "Content-Type", "value": "application/zip"},
+                                    ],
+                                },
+                            })
+                        );
+                        self.pending_download = Some((id, sid.to_owned(), req_id));
                         return None;
                     }
                     if url == "http://127.0.0.1:9/unreachable" {
@@ -5514,7 +5771,7 @@ mod tests {
         assert_eq!(behavior.len(), 1);
         assert_eq!(behavior[0]["behavior"], "deny");
         let permissions = recorded_methods(&recorded, "Browser.setPermission");
-        assert_eq!(permissions.len(), DENIED_PERMISSIONS.len());
+        assert_eq!(permissions.len(), denied_permissions().len());
         assert!(
             permissions
                 .iter()
@@ -5526,7 +5783,53 @@ mod tests {
         }
         assert!(recorded_methods(&recorded, "Browser.grantPermissions").is_empty());
         let chooser = recorded_methods(&recorded, "Page.setInterceptFileChooserDialog");
-        assert_eq!(chooser, vec![json!({"enabled": true})]);
+        assert_eq!(chooser, vec![json!({"enabled": true, "cancel": true})]);
+        // Only W3C permission descriptors are accepted by `Browser.setPermission`.
+        const W3C_NAMES: &[&str] = &[
+            "geolocation",
+            "notifications",
+            "midi",
+            "camera",
+            "microphone",
+            "clipboard-read",
+            "clipboard-write",
+            "persistent-storage",
+            "idle-detection",
+            "local-fonts",
+            "display-capture",
+            "sensors",
+            "accelerometer",
+            "gyroscope",
+            "magnetometer",
+            "ambient-light-sensor",
+            "background-sync",
+            "payment-handler",
+            "push",
+            "window-management",
+            "screen-wake-lock",
+            "storage-access",
+            "top-level-storage-access",
+            "local-network-access",
+        ];
+        for params in &permissions {
+            let name = params["permission"]["name"].as_str().unwrap_or_default();
+            assert!(
+                W3C_NAMES.contains(&name),
+                "not a W3C permission name: {name}"
+            );
+        }
+        for (name, extra) in [
+            ("camera", "panTiltZoom"),
+            ("midi", "sysex"),
+            ("clipboard-write", "allowWithoutSanitization"),
+            ("push", "userVisibleOnly"),
+        ] {
+            assert!(
+                permissions
+                    .iter()
+                    .any(|p| { p["permission"]["name"] == name && p["permission"][extra] == true })
+            );
+        }
 
         // In the user's own browser the download setting and permissions are never changed.
         let (_dir, _dispatcher, recorded, _injector, _channel, _turn) = bu18_dispatcher(true);
@@ -5550,7 +5853,21 @@ mod tests {
             json!({
                 "method": "Page.downloadWillBegin",
                 "sessionId": "agent-session-1",
-                "params": {"guid": "g-1", "url": "blob:http://127.0.0.1:8080/x", "suggestedFilename": "x.bin"},
+                "params": {"guid": "g-1", "frameId": "main-frame", "url": "blob:http://127.0.0.1:8080/x", "suggestedFilename": "x.bin"},
+            }),
+            // A download of a frame no agent tab owns is the user's own: never cancelled.
+            json!({
+                "method": "Page.downloadWillBegin",
+                "sessionId": "agent-session-1",
+                "params": {"guid": "g-user", "frameId": "user-frame", "url": "https://u.example/f", "suggestedFilename": "f.bin"},
+            }),
+            json!({
+                "method": "Browser.downloadWillBegin",
+                "params": {"guid": "g-user-2", "frameId": "user-frame-2", "url": "https://u.example/f2"},
+            }),
+            json!({
+                "method": "Browser.downloadWillBegin",
+                "params": {"guid": "g-2", "frameId": "main-frame", "url": "blob:http://127.0.0.1:8080/y"},
             }),
         ] {
             write!(injector, "{event}\0").unwrap();
@@ -5564,13 +5881,12 @@ mod tests {
                 .unwrap();
             session.take_notes()
         };
-        assert_eq!(
-            recorded_methods(&recorded, "Page.handleFileChooser"),
-            vec![json!({"action": "cancel"})]
-        );
+        // The chooser is cancelled by `Page.setInterceptFileChooserDialog`, never by a method
+        // Chromium no longer has.
+        assert!(recorded_methods(&recorded, "Page.handleFileChooser").is_empty());
         assert_eq!(
             recorded_methods(&recorded, "Browser.cancelDownload"),
-            vec![json!({"guid": "g-1"})]
+            vec![json!({"guid": "g-1"}), json!({"guid": "g-2"})]
         );
         assert!(
             notes
@@ -5664,6 +5980,7 @@ mod tests {
                 session_id: "agent-session-1".to_owned(),
                 request_id: "dl-9".to_owned(),
                 filename: "report.zip".to_owned(),
+                size: None,
             });
             session.service_downloads();
             session.take_notes()
@@ -5676,6 +5993,150 @@ mod tests {
         assert_eq!(failed[0]["requestId"], "dl-9");
         assert_eq!(failed[0]["errorReason"], "Aborted");
         assert_eq!(recorded_methods(&recorded, "IO.close").len(), 1);
+    }
+
+    #[test]
+    fn a_download_in_the_users_own_browser_is_refused_even_when_the_origin_allows_it() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(true);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_download_home(home.clone());
+        std::fs::write(
+            dir.path().join("home/config.toml"),
+            "[browser_use.origins.\"http://127.0.0.1:8080\"]\ndownloads = \"allow\"\n",
+        )
+        .unwrap();
+        let result = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-dl",
+            "thr-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/files/report.zip"}),
+        );
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(!home.join("Downloads").exists(), "nothing is saved");
+        assert!(recorded_methods(&recorded, "Fetch.takeResponseBodyAsStream").is_empty());
+        let notes = dispatcher.session().lock().unwrap().take_notes();
+        assert!(
+            notes.iter().any(|n| n.contains("report.zip refused")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn an_oversized_or_cancelled_download_leaves_no_file() {
+        let (dir, dispatcher, recorded, _injector, _channel, _turn) = bu18_dispatcher(false);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        let download = |request_id: &str, size: Option<u64>| ApprovedDownload {
+            session_id: "agent-session-1".to_owned(),
+            request_id: request_id.to_owned(),
+            filename: "big.dat".to_owned(),
+            size,
+        };
+        let notes = {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.set_download_home(home.clone());
+            // A declared size above the cap is refused before a file or a stream exists.
+            session.approved_downloads.push(download(
+                "dl-big",
+                Some(crate::downloads::MAX_DOWNLOAD_BYTES as u64 + 1),
+            ));
+            session.service_downloads();
+            assert!(recorded_methods(&recorded, "Fetch.takeResponseBodyAsStream").is_empty());
+            assert!(!home.join("Downloads").exists());
+            // A call that ended while the file was open removes the partial file.
+            session
+                .approved_downloads
+                .push(download("dl-cancelled", None));
+            session.service_downloads_while(&|| false);
+            session.take_notes()
+        };
+        assert!(
+            notes.iter().all(|n| n.contains("nothing was saved")),
+            "{notes:?}"
+        );
+        let leftover: Vec<_> = std::fs::read_dir(home.join("Downloads/Ragon"))
+            .unwrap()
+            .collect();
+        assert!(leftover.is_empty(), "{leftover:?}");
+        // Both requests were still aborted so the browser saved nothing itself.
+        assert_eq!(recorded_methods(&recorded, "Fetch.failRequest").len(), 2);
+    }
+
+    #[test]
+    fn opening_an_allowed_download_saves_it_without_deadlocking_navigate() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_download_home(home.clone());
+        std::fs::write(
+            dir.path().join("home/config.toml"),
+            "[browser_use.origins.\"http://127.0.0.1:8080\"]\ndownloads = \"allow\"\n",
+        )
+        .unwrap();
+        let started = Instant::now();
+        let result = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-dl",
+            "thr-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/files/report.zip"}),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "navigate stalled"
+        );
+        let saved = home.join("Downloads/Ragon/report.zip");
+        assert_eq!(std::fs::read(&saved).unwrap(), b"hello download");
+        assert_eq!(result["isError"], false, "{result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("<page origin=\"http://127.0.0.1:8080\" untrusted>"), "{text}");
+        assert!(text.contains(&format!("download saved: {}", saved.display())), "{text}");
+        assert!(text.trim_end().ends_with("</page>"), "{text}");
+        let failed = recorded_methods(&recorded, "Fetch.failRequest");
+        assert!(
+            failed.iter().any(|p| p["errorReason"] == "Aborted"),
+            "{failed:?}"
+        );
+    }
+
+    #[test]
+    fn a_denied_origin_saves_nothing_even_with_a_downloads_allow_rule() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_download_home(home.clone());
+        std::fs::write(
+            dir.path().join("home/config.toml"),
+            "[browser_use.origins.\"http://127.0.0.1:8080\"]\ndownloads = \"allow\"\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        let result = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-dl",
+            "thr-1",
+            "browser_open",
+            json!({"url": "http://127.0.0.1:8080/files/report.zip"}),
+        );
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(!home.join("Downloads").exists(), "nothing is saved");
+        assert!(recorded_methods(&recorded, "Fetch.takeResponseBodyAsStream").is_empty());
     }
 
     #[test]

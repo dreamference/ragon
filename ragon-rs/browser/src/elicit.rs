@@ -451,15 +451,15 @@ impl ApprovalPrompt {
     }
 
     /// Download prompt naming the canonical origin, the sanitised file name and what is known of
-    /// the content type and size (`BU18`, §7.1). Only a turn or thread answer is offered: a
-    /// download is never allowed "always" except by an explicit `origins."<o>".downloads` rule.
+    /// the content type and size (`BU18`, §7.1). Only a one-time answer is offered: a download is
+    /// never remembered, except by an explicit `origins."<o>".downloads = "allow"` rule.
     pub fn download_file(
         origin: &str,
         filename: &str,
         target_url: &str,
         mime: Option<&str>,
         size: Option<u64>,
-        policy: &OriginPolicy,
+        _policy: &OriginPolicy,
     ) -> Option<Self> {
         let canonical = canonical_origin(origin)?;
         let filename = sanitize_text(filename, 128);
@@ -478,8 +478,10 @@ impl ApprovalPrompt {
         };
         Some(Self {
             message: format!("download from {canonical}: {filename}{details} <- {target_url}"),
-            choices: ChoiceSet::new(Some(policy.access_approval_lifetime), false),
-            key: Some(ApprovalKey::Download { origin: canonical }),
+            // Every download asks, with its own name, type and size shown: nothing carries over
+            // to the next file unless the origin's policy says `downloads = "allow"` (Q7).
+            choices: ChoiceSet::once_only(),
+            key: None,
         })
     }
 
@@ -1438,14 +1440,11 @@ mod tests {
         let message = prompt.message();
         assert!(message.starts_with("download from https://example.com: report.zip"));
         assert!(message.contains("application/zip, 2048 bytes"));
+        // Every download asks: no turn or thread answer, no key a later file could reuse.
         assert!(!prompt.choices().choices().contains(&Decision::Always));
-        assert!(prompt.choices().choices().contains(&Decision::Thread));
-        assert_eq!(
-            prompt.key(),
-            Some(&ApprovalKey::Download {
-                origin: "https://example.com".to_owned()
-            })
-        );
+        assert!(!prompt.choices().choices().contains(&Decision::Thread));
+        assert!(!prompt.choices().choices().contains(&Decision::Turn));
+        assert_eq!(prompt.key(), None);
         assert!(
             ApprovalPrompt::download_file(
                 "not an origin",
