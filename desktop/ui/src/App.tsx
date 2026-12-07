@@ -22,7 +22,7 @@ import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { folderViewMode, probeDeskFolder, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, probeDeskFolder, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -1091,7 +1091,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews) } as ParamsOf<"thread/start">);
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;

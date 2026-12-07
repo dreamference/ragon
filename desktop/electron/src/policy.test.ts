@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { AdminRefusal, POLICY, adminEffective, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetAdminInputs, vetAdminMessage, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
+import { AdminRefusal, DESK_PATH_KEY, DESK_VIEW_FIELD, POLICY, adminEffective, airgapThread, levelMatters, namedPrompt, parsePolicy, threadPlace, vetAdminInputs, vetAdminMessage, vetDesktopAccount, vetOutgoing, type PromptSource, type WorkspaceSandbox } from "../../shared/policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
 
@@ -404,5 +404,38 @@ describe("what the policy refuses or pins without a conformance case", () => {
   it("will not load a policy.json whose phone bridge may send a request the page may not", () => {
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     expect(() => parsePolicy({ ...file, bridgeAllowedRequests: [...file.bridgeAllowedRequests, "account/login/start"] })).toThrow(/every request a phone bridge may send must be allowed/);
+  });
+});
+
+describe("the desk folder's PATH (DESK_WORK §4.2, §6.1)", () => {
+  const DESK: PromptSource = { ...PLAIN, deskShellPath: (cwd, view) => ((cwd.startsWith("/desk/") && view !== "code") || view === "files" ? "/DESK/bin:/usr/bin" : null) };
+  const vet = (method: string, params: Record<string, unknown>, source: PromptSource = DESK) => vetOutgoing({ id: 1, method, params }, new Set(), source).params as Record<string, any>;
+
+  it("sets the PATH of a thread opened in a desk folder, on every thread opener, and never takes one from the page", () => {
+    for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
+      expect(vet(method, { threadId: "t1", cwd: "/desk/budget", config: { [DESK_PATH_KEY]: "/evil" } }).config[DESK_PATH_KEY], method).toBe("/DESK/bin:/usr/bin");
+    }
+  });
+
+  it("leaves a code project and a thread without a folder alone", () => {
+    expect(vet("thread/start", { cwd: "/work/repo" }).config).toBeUndefined();
+    expect(vet("thread/resume", { threadId: "t1" }).config).toBeUndefined();
+    expect(vet("thread/start", { cwd: "/desk/budget" }, PLAIN).config).toBeUndefined();
+  });
+
+  it("lets the header's choice decide per folder, and does not send it on", () => {
+    const code = vet("thread/start", { cwd: "/desk/budget", [DESK_VIEW_FIELD]: "code" });
+    expect(code.config).toBeUndefined();
+    expect(DESK_VIEW_FIELD in code).toBe(false);
+    expect(vet("thread/start", { cwd: "/work/repo", [DESK_VIEW_FIELD]: "files" }).config[DESK_PATH_KEY]).toBe("/DESK/bin:/usr/bin");
+    expect(() => vet("thread/start", { cwd: "/desk/x", [DESK_VIEW_FIELD]: "sideways" })).toThrow(/must be "files" or "code"/);
+  });
+
+  it("gives an Ask thread, whose scratch folder replaces the page's, no override, and keeps the air gap's config beside it", () => {
+    expect(vet("thread/start", { cwd: "/desk/budget", prompt: "ask" }).config).toBeUndefined();
+    const sealed: PromptSource = { ...DESK, airgappedOn: () => true };
+    const config = vet("thread/start", { cwd: "/desk/x" }, sealed).config;
+    expect(config["features.plugins"]).toBe(false);
+    expect(config[DESK_PATH_KEY]).toBe("/DESK/bin:/usr/bin");
   });
 });

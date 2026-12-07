@@ -19,6 +19,7 @@ import readline from "node:readline";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { deskShellPath, openerFolder } from "./desk-path";
 import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel } from "./bridge";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -231,7 +232,12 @@ export class AppServer {
     const on = thread !== null
       ? await airgappedOn(launch.ragon, thread, this.places.get(thread) ?? null)
       : level !== null && countsAsOn(level);
-    const prompts = new MessagePrompts(root, prompt, on);
+    // A thread opener that works in a desk folder gets the desk environment first on its PATH: the
+    // launcher decides (`ragon desk shell-path`), the policy sets it (shared/policy.ts).
+    const opener = openerFolder(message, POLICY.threadOpeners);
+    const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
+    const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.stdin.writable) throw new Error("the agent's server is not running");
