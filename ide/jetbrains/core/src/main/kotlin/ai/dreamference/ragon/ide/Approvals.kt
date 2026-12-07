@@ -81,11 +81,11 @@ data class FileChangeRecord(
 )
 
 object ApprovalText {
-    fun saveOrRevertFirst(file: String) = "Save or revert $file first"
+    fun saveOrRevertFirst(file: String) = Messages.text("saveOrRevertFirst", "file" to file)
     fun undoSkippedNote(skipped: List<UndoSkipped>) =
-        "Not undone: " + skipped.joinToString("; ") { "${it.path} (${it.reason})" }
-    const val NO_ACTIVE_THREAD = "No thread is open"
-    const val NO_TURN_TO_UNDO = "No turn with file changes to undo"
+        Messages.text("notUndone", "list" to skipped.joinToString("; ") { "${it.path} (${it.reason})" })
+    val NO_ACTIVE_THREAD get() = Messages.text("noActiveThread")
+    val NO_TURN_TO_UNDO get() = Messages.text("noTurnToUndo")
 }
 
 /**

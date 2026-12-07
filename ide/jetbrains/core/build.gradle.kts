@@ -29,6 +29,7 @@ sourceSets.main { resources.srcDir(policyResource.map { it.destinationDir }) }
 
 tasks.test {
     useTestNG()
+    jvmArgs("-Duser.language=en", "-Duser.country=US")
     systemProperty("ragon.repo", repoRoot.asFile.canonicalPath)
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
