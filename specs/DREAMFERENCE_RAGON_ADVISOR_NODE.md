@@ -1,6 +1,6 @@
 # Ragon Advisor Node: a dedicated DGX Spark that runs a larger model from SSD and advises the main model
 
-**Status:** *Proposed 2026-12-07 for 0.9.11; nothing built:* a dedicated second DGX Spark serves one large open model whose weights are read from its SSD, and the sessions of the main model ask it for advice when they are stuck and for a verdict before they finish. The document replaces the earlier on-hold draft (a Flash-Next advisor that fits in memory, written for the first release it was proposed for); §1.2 lists what was kept and what is replaced.
+**Status:** *Proposed 2026-12-07 for 0.9.11; nothing built:* a dedicated second DGX Spark serves one large open model whose weights are read from its SSD, and the sessions of the main model ask it for advice when they are stuck and for a verdict before they finish. The document replaces the earlier on-hold draft (a Flash-Next advisor that fits in memory, written for the first release it was proposed for); §1.2 lists what was kept and what is replaced. The owner's answers of 2026-12-07 to questions Q101 to Q106 are folded in (§0.1, §0.3); the one coordinator default left is question Q104, which the owner may veto.
 
 **Builds on:**
 - the client and node split, the advertised TXT records, `node.json`, pairing and `ragon-admin node set` ([RAGON_NODE](./DREAMFERENCE_RAGON_NODE.md));
@@ -21,11 +21,20 @@ Estimates are marked **[E]**: nothing in this document was measured on an adviso
 |---|---|---|
 | A1 | **New scope for 0.9.11:** support for an advisor DGX Spark node that runs a larger model read from SSD and advises the main model. | The whole document; the on-hold status of the earlier draft ends. |
 | A2 | **Role: both.** The advisor gives advice on hard steps during the task and a verdict on finished work. | Two consult kinds, `stuck` and `verdict` (§3). |
-| A3 | **Box: a dedicated second DGX Spark**, not the same machine in its idle time. | The 2026-11-30 idea of a judge on the same box in idle time is replaced (§1.2). The advisor node serves nothing else (§5.4). |
+| A3 | **Box: a dedicated second DGX Spark**, not the same machine in its idle time. | The 2026-11-30 idea of a judge on the same box in idle time is replaced (§1.2). The advisor node answers consults only, from interactive sessions, Night Shift and automations; it runs no coding session and no other model (§5.4). |
 | A4 | **Default: on when an advisor node exists.** | No setting is needed; a session that finds an advisor node consults it (§3.6). |
-| A5 | **Model: measure two or three candidate large open models and ship the best.** | The measurement plan (§6); the shipped model is the winner, not a pre-chosen one. |
+| A5 | **Model: measure two or three candidate large open models and ship the best.** | The measurement plan (§6); the owner names the candidates (A8), and the shipped model is the one of them that wins §6.4, not a pre-chosen one. |
 | A6 | **Calls: when the main model is stuck, and before it finishes.** | The two triggers (§3.2, §3.3). |
 | A7 | **Model size: the best quality that fits the SSD; minutes per answer are accepted.** | Size is bound by disk, not by memory (§4.1); time is bound by a stated limit (§3.5). |
+| A8 | **The owner names the candidate models:** the coordinator brings a short list of what fits the SSD, with scores and licences, and the owner picks (owner answer Q101 of 2026-12-07). | §6.1's rule produces the short list for the owner, not the choice. |
+| A9 | **First, measure how much slower SSD is:** the first row measures three candidate models read from SSD on a DGX Spark (seconds per token, batch throughput) before the model is chosen; the owner asked and no measurement exists. | Row AD0 (§10), ahead of every other row; the model choice depends on it and on the owner's pick. |
+| A10 | **Time limits: 10 minutes when stuck, 20 minutes for the verdict** (owner answer Q102 of 2026-12-07). | §3.5. |
+| A11 | **The main model waits during a `stuck` consult** (owner answer Q103 of 2026-12-07). | §3.5. |
+| A12 | **A `revise` verdict may stop a finish once per turn** (coordinator default, owner may veto, question Q104). | §3.3, ADV-T3. |
+| A13 | **Night Shift uses both kinds,** `stuck` help and the verdict (owner answer Q105 of 2026-12-07). | §1.1, §3.7; the cost is up to 10 minutes per `stuck` consult against the 90-minute task limit. |
+| A14 | **The advisor node also serves Night Shift and automations.** | §1.1, §3.7, §4.4. |
+| A15 | **The advisor box is not a normal coding node; a warning if forced** (owner answer Q106 of 2026-12-07). | §5.4, ADV-N4. |
+| A16 | **The advisor caches the most-used weights in memory to run faster:** the hot layers and experts stay resident, the rest is read from SSD on demand. | §4.2; AD0 reports the speed with and without the cache and the hit rate; row AD11 builds it. |
 
 ### 0.2 Earlier rulings that still bind
 
@@ -33,18 +42,18 @@ Estimates are marked **[E]**: nothing in this document was measured on an adviso
 - 2026-11-06 (1.0 gate rule, reused here as the bar): "not worse at p = 0.05 with a 3-instance margin", the rule written before each run (§6.4).
 - 2026-11-30: a big-model judge was to read its layers from SSD, give one-word or checklist verdicts, and have a check loop; the owner asked for a draft only. The Codex-as-judge trial of the same day (the method and a ceiling, not an own-hardware judge) on 58 tasks from two nights: first attempt 53.4 percent, chooser v1 67.2, Codex judge 70.7, ceiling 74.1, so +3.4 percentage points over the chooser with a confidence interval of 0.0 to +8.6; accept or reject precision 84.4 and recall 67.5; median 29,000 tokens per pick. Reading: a judge helps by a few points on three attempts, and the gain is near the noise floor. This document therefore treats the gain as small and unproven until §6 shows it.
 
-### 0.3 Open points (not decided by the owner)
+### 0.3 Open points, as answered on 2026-12-07
 
-Each is marked in the text as DEFAULT, open point Pn. The default applies until the owner answers. P1 to P6 are questions Q101 to Q106 of the 0.9.11 owner questions.
+P1 to P6 were questions Q101 to Q106 of the 0.9.11 owner questions. The owner's answers of 2026-12-07 settle five; one stands as a coordinator default until the owner vetoes it.
 
-| Point | Question | Default |
+| Point | Question | Status |
 |---|---|---|
-| P1 (Q101) | Which two or three models are measured | the shortlist rule of §6.1 |
-| P2 (Q102) | The time limits of one consult | 10 minutes for `stuck`, 20 minutes for `verdict` (§3.5) |
-| P3 (Q103) | Whether the main model waits during a `stuck` consult | it waits (§3.5) |
-| P4 (Q104) | Whether a `revise` verdict may block the main model more than once | once per turn (§3.3) |
-| P5 (Q105) | Whether Night Shift tasks use the advisor | yes, `verdict` only (§3.7) |
-| P6 (Q106) | Whether the advisor box is also offered as a normal node when it has no advisor model | no (§5.4) |
+| P1 (Q101) | Which two or three models are measured | ANSWERED: the owner names them from the coordinator's short list (owner answer Q101 of 2026-12-07; §6.1) |
+| P2 (Q102) | The time limits of one consult | ANSWERED: 10 minutes for `stuck`, 20 minutes for `verdict` (owner answer Q102 of 2026-12-07; §3.5) |
+| P3 (Q103) | Whether the main model waits during a `stuck` consult | ANSWERED: it waits (owner answer Q103 of 2026-12-07; §3.5) |
+| P4 (Q104) | Whether a `revise` verdict may block the main model more than once | coordinator default, owner may veto, question Q104: once per turn (§3.3) |
+| P5 (Q105) | Whether Night Shift tasks use the advisor | ANSWERED: both kinds, `stuck` and `verdict`; automations too (owner answer Q105 of 2026-12-07; §3.7) |
+| P6 (Q106) | Whether the advisor box is also offered as a normal node when it has no advisor model | ANSWERED: no; a warning if a coding session is forced onto it (owner answer Q106 of 2026-12-07; §5.4) |
 
 ---
 
@@ -55,7 +64,7 @@ Each is marked in the text as DEFAULT, open point Pn. The default applies until 
 **Goals**
 - A user with a main node and an advisor node types `ragon` and gets the agent as today, plus advice at two moments, with nothing to configure beyond assigning the advisor model to the second DGX Spark.
 - If the advisor is absent, slow or down, nothing changes beyond a log line, and the task never waits longer than the stated limit (§3.5).
-- Night Shift tasks get `verdict` consults only (DEFAULT, open point P5) and the benchmark's arms get both kinds; both record them in their reports.
+- Night Shift tasks and automations get both kinds, `stuck` and `verdict` (owner answer Q105 of 2026-12-07), as do the benchmark's arms; all three record them in their reports.
 - A measured answer, on this hardware, to whether the advice helps and by how much (§6), before the default is claimed in a release note.
 
 **Non-goals**
@@ -73,7 +82,7 @@ Each is marked in the text as DEFAULT, open point Pn. The default applies until 
 | Fail open: no node, loading node, timeout, unparseable answer all mean no block and a log line | **Kept** (§3.5) |
 | The packet is the transcript rendered by rule, not a summary; fixed order for prefix reuse | **Kept** (§3.4) |
 | The `Stop` gate rule and the stuck rule | **Kept**; the stuck rule moves from a later phase to the first (§3.2, §3.3) |
-| The advisor is Qwen3.8-Flash-Next in NVFP4, resident in memory beside a memory-mapped table | **Replaced 2026-12-07** (A5, A7): the model is the best of two or three measured candidates, larger than memory, read from SSD. Flash-Next stays as a measured control, not the answer |
+| The advisor is Qwen3.8-Flash-Next in NVFP4, resident in memory beside a memory-mapped table | **Replaced 2026-12-07** (A5, A7, A8): the model is the best of two or three measured candidates the owner names, larger than memory, read from SSD with the most-used weights cached in memory (A16). Flash-Next stays as a measured control, not the answer |
 | One DGX Spark, with the same box serving the judge in idle time (2026-11-30) | **Replaced 2026-12-07** (A3): a dedicated box |
 | Status "on hold until a suitable advisor model is found" | **Replaced 2026-12-07** (A1) |
 | `auto` review makes an interactive turn wait; the default for the TUI left open | **Replaced 2026-12-07** (A4): on when a node exists |
@@ -89,7 +98,7 @@ A search of `ragon-rs/` and `dreamference/` for the word "advisor" finds no advi
 | The matrix entry, engine recipes, pre-flight and the PSI watchdog | A matrix field `role`, a field `mmap_weights_gb`, an exclusive-node profile (§5) |
 | The launcher's hook registration and trust entries (the ledger hook) | The hooks `Stop` and `PostToolUse` for the advisor, and `ragon advise` |
 | The compaction ledger (files changed, failed commands, last test result) | Its reuse as part of the packet (§3.4) |
-| Night Shift's report and the benchmark's arms | An advisor section in both (§3.7, §6) |
+| Night Shift's report, the automations' inbox entries and the benchmark's arms | An advisor section in each (§3.7, §6) |
 | Fleet provisioning of a further DGX Spark | Nothing: the advisor box is provisioned as any fleet box (§8) |
 
 ---
@@ -122,16 +131,16 @@ A `PostToolUse` hook evaluates a rule over the tail of the session's rollout. It
 - 6 commands in a row exited non-zero;
 - 25 tool calls passed without a changed file after work began.
 
-The answer returns as `additionalContext` for the model's next step. The numbers are the earlier draft's starting values and are tuned by §6.3's replay (DEFAULT, set by Phase 0).
+The answer returns as `additionalContext` for the model's next step. The numbers are the earlier draft's starting values and are tuned by §6.3's replay (starting value, set by the measurement of row AD6).
 
 ### 3.3 Consult kind 2, `verdict` (A6)
 
-A `Stop` hook runs at the end of a turn and reviews it when all hold: `stop_hook_active` is false; files changed since the last consult; and either a test command ran in the turn or the last assistant message reads as completion. A turn that only answered a question, only read code or stopped to ask the user is not reviewed. The verdict is `accept`, `revise` with findings, or `unsure`. On `revise` the hook blocks once with the findings as the continuation prompt (DEFAULT, open point P4: a second `revise` in the same turn does not block again, the findings are shown and the turn ends; the alternative is two rounds, which doubles the wait for a small expected gain).
+A `Stop` hook runs at the end of a turn and reviews it when all hold: `stop_hook_active` is false; files changed since the last consult; and either a test command ran in the turn or the last assistant message reads as completion. A turn that only answered a question, only read code or stopped to ask the user is not reviewed. The verdict is `accept`, `revise` with findings, or `unsure`. On `revise` the hook blocks once with the findings as the continuation prompt (coordinator default, owner may veto, question Q104: a second `revise` in the same turn does not block again, the findings are shown and the turn ends; the alternative is two rounds, which doubles the wait for a small expected gain).
 
 ### 3.4 What is sent, and how the answer is framed
 
 - **Packet, in fixed order:** the advisor's system prompt; every user message verbatim; the session's items in order with long outputs clipped to their start and end; the ledger; the current diff against the session's starting commit with a stated cap; the question (a fixed request for `verdict`, "what is blocking progress" for `stuck`, the asker's text for a manual call).
-- **Size.** A packet over the cap (DEFAULT 48,000 tokens, **[E]**: recorded sessions peak at a median of 14,000 prompt tokens and a p90 of 31,000, RAGON_COMPACTION) is cut from the middle of the oldest tool outputs first, never the user messages or the diff. The cap is lower than the model's window on purpose: prefill on a model read from SSD touches every expert (§4.3), so each extra token costs time.
+- **Size.** A packet over the cap (48,000 tokens, a starting value set by the measurement of row AD0, which times prompt reading per candidate, **[E]**: recorded sessions peak at a median of 14,000 prompt tokens and a p90 of 31,000, RAGON_COMPACTION) is cut from the middle of the oldest tool outputs first, never the user messages or the diff. The cap is lower than the model's window on purpose: prefill on a model read from SSD touches every expert (§4.3), so each extra token costs time.
 - **Answer:** a JSON object (verdict, findings with file and line, one next step), at most 700 tokens, validated against a schema; one retry on an invalid answer.
 - **Framing for the coder:** the advice reaches the main model as a finding about its own task that it must check against the code and may reject. Advice that asks for unrelated work is dropped by the hook.
 - **Prefix reuse:** the fixed order lets a second consult in the same session reuse the first one's prefix in the advisor's cache, which matters when every prefill streams the weights.
@@ -149,22 +158,23 @@ The owner accepts minutes per answer (A7). The task still never blocks beyond a 
 | `verdict` takes longer than its limit | the same: no block, the turn ends as it would have |
 | Engine error or invalid answer after one retry | no block, the raw answer kept in the log |
 
-Limits: `stuck` 10 minutes, `verdict` 20 minutes (DEFAULT, open point P2; Codex's own default hook timeout is 600 seconds, so the hook's `timeout_sec` is set explicitly). During a consult the status line shows the hook's message, for example "Advisor on spark-2 is reviewing (up to 20 min)". Whether Esc ends the wait without losing the turn is a Phase 0 check, because the design needs it; if Codex cancels the whole turn, the limits fall to the lower of the two (DEFAULT).
+Limits: `stuck` 10 minutes, `verdict` 20 minutes (owner answer Q102 of 2026-12-07; Codex's own default hook timeout is 600 seconds, so the hook's `timeout_sec` is set explicitly). During a consult the status line shows the hook's message, for example "Advisor on the advisor node is reviewing (up to 20 min)". Whether Esc ends the wait without losing the turn is a check of row AD2, because the design needs it; if Codex cancels the whole turn, the owner is asked before either limit changes; until the owner answers, the limits stay at 10 and 20 minutes and Esc during a consult ends the turn, which the status line says.
 
-The main model waits during a `stuck` consult (DEFAULT, open point P3). The alternative is to let the main model keep working and inject the advice when it arrives; it hides the latency but the advice may arrive after the model has changed course, and Codex hooks have no such asynchronous channel without a patch. The wait is cheap: a stuck model is not producing anything.
+The main model waits during a `stuck` consult (owner answer Q103 of 2026-12-07). The alternative was to let the main model keep working and inject the advice when it arrives; it hides the latency but the advice may arrive after the model has changed course, and Codex hooks have no such asynchronous channel without a patch. The wait is cheap: a stuck model is not producing anything.
 
 Requirements:
 - **ADV-T1.** No consult makes a task wait longer than its limit plus 30 seconds; a test with a stub advisor that never answers checks it for each kind.
 - **ADV-T2.** Every skip and every timeout writes one line to the session's advisor log with the reason.
-- **ADV-T3.** A `revise` verdict blocks at most once per turn by default (P4).
+- **ADV-T3.** A `revise` verdict blocks at most once per turn (coordinator default, owner may veto, question Q104).
+- **ADV-T4.** A Night Shift task and an automation run with a stub advisor make both consult kinds, `stuck` and `verdict`, and the task's report or inbox entry records each consult's kind, verdict or advice, and latency.
 
 ### 3.6 On by default (A4)
 
 When a node resolves (§2), consults are on. `advisor.level` takes `off`, `verdict` (no `stuck` consults) and `auto` (both, the default); `ragon advise --status` prints what a session would do. With no advisor node the level is moot. The advice is never forced on the model: findings are text it weighs.
 
-### 3.7 Night Shift and the benchmark
+### 3.7 Night Shift, automations and the benchmark
 
-Night Shift tasks use `verdict` consults (DEFAULT, open point P5; the alternative also allows `stuck`, which lengthens a task's wall time by up to 10 minutes per consult against a 90-minute task limit). Each consult's verdict, findings and latency go into the task's report. The benchmark records the same fields per instance, and runs with the advisor off for the control arm of §6.
+Night Shift tasks and automations use both consult kinds, `stuck` and `verdict` (owner answer Q105 of 2026-12-07; the advisor node also serves Night Shift and automations, A14). The cost, stated plainly: each `stuck` consult can stop the task for up to 10 minutes while the main model waits (A11), against Night Shift's 90-minute task limit, so a task with several consults loses a large part of its time to them; a `verdict` adds up to 20 minutes at the end. The limit is not raised for this. Each consult's kind, verdict or advice, findings and latency go into the task's report (Night Shift) or the inbox entry (an automation). The benchmark records the same fields per instance, and runs with the advisor off for the control arm of §6.
 
 ---
 
@@ -172,7 +182,7 @@ Night Shift tasks use `verdict` consults (DEFAULT, open point P5; the alternativ
 
 ### 4.1 What "fits the SSD" means
 
-The model is larger than the box's memory and is read from its SSD. The size bound is the disk: weights on disk must leave at least 100 GB of the filesystem free (DEFAULT, **[E]**: for the engine's caches, the packet logs and a second model's download during a swap). The earlier draft read 292 GB free on the first DGX Spark's one filesystem, so a single node's disk is the binding fact; the advisor box's disk size is a question for the owner (§8). "Best quality that fits" is then a ranking by §6's measured score among the candidates whose files fit.
+The model is larger than the box's memory and is read from its SSD. The size bound is the disk: weights on disk must leave at least 100 GB of the filesystem free (starting value, set by the measurement of row AD2, **[E]**: for the engine's caches, the packet logs and a second model's download during a swap). The earlier draft read 292 GB free on the first DGX Spark's one filesystem, so a single node's disk is the binding fact; the advisor box's disk size is a question for the owner (§8). "Best quality that fits" is then a ranking by §6's measured score among the candidates whose files fit.
 
 ### 4.2 Memory budget on 128 GB
 
@@ -188,6 +198,7 @@ The numbers below come from the earlier draft's reading of a DGX Spark; nothing 
 | **Page cache for the streamed expert weights** | **the rest, about 55 to 60 [E]** | reclaimable; counted as available by earlyoom |
 
 Notes:
+- **The most-used weights are cached in memory** (owner, 2026-12-07: the advisor caches the most-used weights in memory to run faster). The hot layers and experts are pinned resident inside the "resident part" line above; the rest is read from SSD on demand through the page cache. Which weights count as hot and how much memory the pinned set takes are starting values, set by the measurement of row AD0 (speed with and without the cache, and its hit rate); row AD11 builds the cache into the launch recipe and keeps it inside this budget.
 - The weights are memory-mapped read-only. Mapped file pages are reclaimable, so they do not count against the arena and do not push the host toward the OOM line; the pre-flight counts the mapped size against disk and page cache (field `mmap_weights_gb`), not against the arena.
 - Nothing writes to the model files at run time. Reading is the only access; the node never copies the weights into memory beyond what the page cache holds.
 - The pre-flight (`check_host_safety()`) and the PSI watchdog stay exactly as they are. The watchdog's trigger on memory pressure must be tested with the page cache churning, because streaming creates a steady reclaim that a normal load does not; Phase 0 checks that it does not fire falsely, and the thresholds are not loosened to make it pass.
@@ -196,12 +207,12 @@ Notes:
 
 - **Decode** reads the experts the router picks. With the cache warm for the common ones, a token reads a fraction of the active weights from SSD; cold, all of them. For a mixture-of-experts model with about 16 GB of active weights at 4 bits and a sequential SSD read in the low single-digit GB per second, a cold token takes several seconds and a warm one under one second. A thinking answer of a few thousand tokens is then tens of minutes cold, which is why §3.5 sets limits and §6.2 measures the speed before any quality number.
 - **Prefill** of a packet of tens of thousands of tokens touches every expert once per prefill chunk, so it reads the whole model from SSD at least once, in the order of a few minutes. This is the reason for the packet cap and the prefix reuse of §3.4.
-- **Therefore** an answer takes minutes (A7), and the one-at-a-time rule (§4.4) is not a limitation worth removing: two requests would evict each other's cache.
+- **Therefore** an answer takes minutes (A7). The one-at-a-time rule (§4.4) is a starting value, set by the measurement of row AD0: two requests may evict each other's cache, or a batch may share one pass over the streamed weights; AD0's throughput at several batch sizes decides.
 - Whether a model on this engine can run with its expert weights memory-mapped from a file on SM121 is not known: the engine's offload path was never run there. Phase 0 settles it per candidate, and a candidate that cannot is dropped.
 
 ### 4.4 Concurrency
 
-One consult at a time per advisor node. Requests queue for at most 60 seconds (§3.5); a session behind a long one skips. Night Shift's up-to-3 tasks and interactive sessions share the node under this rule, with interactive sessions first (DEFAULT: a queued interactive consult jumps ahead of a queued Night Shift consult).
+One consult at a time per advisor node (starting value, set by the measurement of row AD0). Requests queue for at most 60 seconds (§3.5); a session behind a long one skips. Night Shift's up-to-3 tasks, automations and interactive sessions share the node under this rule, with interactive sessions first: a queued interactive consult jumps ahead of a queued Night Shift or automation consult (starting value, set by the measurement of row AD7, which records how often a queued consult is skipped).
 
 ### 4.5 Exclusive node
 
@@ -240,7 +251,10 @@ Nothing beyond the launcher. The consult is an HTTP request through the existing
 
 ### 5.4 The box serves only the advisor
 
-A node whose assigned model has role `advisor` is not offered as a coder (`main` suppressed). Whether it may also be used as a coder explicitly with `ragon node use` while it is loaded is left to the flag's existing behaviour (DEFAULT, open point P6: no special case, but the advisor's queue rule still applies, and a coding session on it would fight the page cache, so the user is warned).
+A node whose assigned model has role `advisor` is not offered as a coder (`main` suppressed). The advisor box is not a normal coding node (owner answer Q106 of 2026-12-07): it answers consults from interactive sessions, Night Shift and automations, and nothing else. A user who forces a coding session onto it with `ragon node use` gets a warning before the session starts (the box is the advisor node; a coding session fights the advisor's page cache and slows every consult); the session then runs, and the advisor's queue rule still applies.
+
+Requirement:
+- **ADV-N4.** `ragon node use` on a node that advertises `advisor=1` prints the warning of §5.4 before the session starts; a test reads it.
 
 ---
 
@@ -248,11 +262,13 @@ A node whose assigned model has role `advisor` is not offered as a coder (`main`
 
 ### 6.1 The candidates
 
-Two or three open models larger than 128 GB of memory whose files fit the box's SSD, chosen by this rule (DEFAULT, open point P1): from the earlier draft's survey, keep models whose published coding scores beat the main model's and whose size is under the disk rule; of those, take the two or three with the best published score on a code-agent benchmark, with the licence read before the download. The survey lists these as the realistic set, all unverified on SM121: DeepSeek V4.1-Flash (763 billion parameters as published, about 246 GiB at 2 bits), GLM-5.3-Flash (about 180 GB at NVFP4 **[E]**), DeepSeek V4-Flash (167 GB as released). The survey also found no sparse-attention backend on SM121 for the older 671-billion model, so it is excluded unless that changed.
+**The owner names the candidates** (owner answer Q101 of 2026-12-07). The coordinator brings the owner a short list of open models larger than 128 GB of memory whose files fit the box's SSD, made by this rule: from the earlier draft's survey, keep models whose published coding scores beat the main model's and whose size is under the disk rule; list each with its size on disk, its published score on a code-agent benchmark, its licence (read before any download) and, once measured, row AD0's speeds. Order: the short list goes to the owner; the owner names three of them; row AD0 measures those three read from SSD; with those numbers the owner confirms the two or three candidates; §6.2 to §6.4 run on them only and the owner's pick decides among them only. The survey lists these as the realistic set, all unverified on SM121: DeepSeek V4.1-Flash (763 billion parameters as published, about 246 GiB at 2 bits), GLM-5.3-Flash (about 180 GB at NVFP4 **[E]**), DeepSeek V4-Flash (167 GB as released). The survey also found no sparse-attention backend on SM121 for the older 671-billion model, so it is excluded unless that changed.
 
 Controls, measured in the same runs and not candidates: no advisor (arm A), and the main model itself with thinking on as its own advisor (the cheapest possible advisor). The earlier draft's Flash-Next (124 GiB, fits in memory) is a third control if the box has a spare night, since it is the strongest model that needs no SSD.
 
 ### 6.2 What is measured, per candidate
+
+The speed rows (SSD read rate, prefill, decode) are row AD0's numbers for a candidate AD0 measured, and are measured by row AD2 the same way for a picked candidate AD0 did not cover; the memory, load and answer rows are row AD2's.
 
 | Measure | How | Why |
 |---|---|---|
@@ -274,7 +290,7 @@ Controls, measured in the same runs and not candidates: no advisor (arm A), and 
 
 Written before any run and not moved after (the 1.0 gate rule of 2026-11-06):
 - **Harm bar:** the advisor arm is not worse than arm A at p = 0.05 with a 3-instance margin, on the same slice and the same analysis as the existing SWE-bench nights. Every instance resolved in A and not in B where the coder acted on a finding is read by a person; a candidate that breaks correct patches does not ship on by default whatever its total.
-- **Benefit bar:** the resolved-rate difference is reported with the paired interval; the candidate ships as the default model only if its interval is above the control D's best, or equal to it with fewer harmful findings. If every interval contains zero, the report says "no measurable difference", the feature ships off by default (the owner's A4 reversed by evidence) and the owner is asked (this is stated here so that the evidence, not the default, decides).
+- **Benefit bar:** the resolved-rate difference is reported with the paired interval; the candidate ships as the default model only if its interval is above the control D's best, or equal to it with fewer harmful findings. If every interval contains zero, the report says "no measurable difference", the feature stays on by default as the owner decided (A4), the result goes to the owner with the numbers, and only the owner switches the default.
 - **Time bar:** the median consult latency is within its limit (§3.5) on at least 9 of 10 real packets, cold start excluded.
 - **Reference scale:** the 2026-11-30 trial's +3.4 points with an interval of 0.0 to +8.6 is the size of effect a judge showed on one slice; a candidate is expected to be of that order, and a measured gain far above it is checked for contamination before it is believed.
 - **The winner** is the candidate that passes the three bars with the best resolved rate; ties go to the smaller model. The numbers of the SWE-bench slice (instances, seed) are those of the current night, not new ones, so no number is set here.
@@ -301,7 +317,7 @@ Requirement:
 ## 8. Fleet and install
 
 - The advisor box is provisioned as any further DGX Spark in the fleet (RAGON_FLEET): first-boot wizard, `node provision`, pairing. The install adds no software specific to the advisor; the model is the assignment.
-- **The owner steps:** a second DGX Spark for the fleet, if one is not already a fleet box that can be given over; **the owner names which DGX Spark becomes the advisor box.** A box taken from the fleet stops being a test box for the main model while it serves the advisor. The owner also says how large its SSD is, because §4.1's size bound is the disk.
+- **The owner steps:** a second DGX Spark for the fleet, if one is not already a fleet box that can be given over; **the owner names which DGX Spark becomes the advisor box.** A box taken from the fleet stops being a test box for the main model while it serves the advisor. The owner also says how large its SSD is, because §4.1's size bound is the disk. **The owner names the candidate models** from the coordinator's short list with row AD0's numbers in hand (§6.1, A8); rows AD2, AD6 and AD7 wait for that pick.
 - Nothing is bought, moved or switched by this document.
 
 ## 9. Out of scope
@@ -318,37 +334,43 @@ Requirement:
 
 ## 10. Rows
 
-Phase 0 in the text means rows AD2 and AD6: the measurements on the advisor box that settle every **[E]** and every DEFAULT marked as set by Phase 0.
+Phase 0 in the text means rows AD0, AD2 and AD6: the measurements on the advisor box that settle every **[E]** and every starting value the text names with its row. AD0 is the first row (A9): it runs before the model is chosen, and the choice depends on it and on the owner's pick (A8). Its id is AD0 so that the existing ids stay as they were.
 
 Box classes: "DGX Spark gate box" is the advisor box (§8); "Linux build host" builds and tests without a model; "none" is writing.
 
 | Row | What | Depends on | Size (agent-days) | Box | Model |
 |---|---|---|---|---|---|
-| AD1 | Hard security review of the consult path: what leaves the main node in a packet (user text, diff, tool outputs), the advisor box's channel and its authentication, the advice injected into the coder, the log contents, air-gap behaviour, the sandbox of the advisor's engine | AD3, AD4 | 2 | Linux build host | strongest; **gates the release** |
-| AD2 | Phase 0: load each candidate from SSD on the advisor box; memory, page cache, PSI and SSD-rate report (§6.2) | the advisor box | 4 | DGX Spark gate box | mid |
+| AD0 | **SSD speed of three candidates, before the model is chosen:** download the three models the owner names from the §6.1 short list (A8), load each read from SSD on a DGX Spark, and measure load time, decode seconds per token at batch 1, throughput at batch sizes 1, 2 and 4, prompt reading speed at 8,000, 32,000 and 48,000 tokens, and the SSD read rate observed, cold and warm, each with and without the hot-weight cache (A16) and with the cache's hit rate ("with the cache" here is a measurement-only pin of the most-used weight files in memory; AD11 turns it into the shipped recipe); the numbers go back to the owner beside the short list | the advisor box, the short list (§6.1), the owner's pick of three (A8) | 4 | DGX Spark gate box | mid |
+| AD1 | Hard security review of the consult path: what leaves the main node in a packet (user text, diff, tool outputs), the advisor box's channel and its authentication, the advice injected into the coder, the log contents, air-gap behaviour, the sandbox of the advisor's engine | AD3, AD4, AD11 | 2 | Linux build host | strongest; **gates the release** |
+| AD2 | Phase 0 on the owner's pick: each picked candidate's memory, page cache, PSI and watchdog behaviour under churn, the disk rule, the Esc check of §3.5, the Codex hook check of §3.1, and the speed rows of §6.2 for a picked candidate AD0 did not measure | AD0, the owner's pick (A8) | 3 | DGX Spark gate box | mid |
 | AD3 | Matrix fields `role`, `exclusive`, `mmap_weights_gb`; advertisement of `advisor=1`; pre-flight disk and mapped-size checks; exclusive profile | none | 3 | Linux build host | mid |
 | AD4 | `ragon advise` with the hooks, the gate rules, the packet, the schema, fail-open, limits and the log | none | 5 | Linux build host | mid |
-| AD5 | Client-side resolution of the advisor, `advisor.level`, `--status`, the status-line message | AD4 | 2 | Linux build host | cheapest |
+| AD5 | Client-side resolution of the advisor, `advisor.level`, `--status`, the status-line message, the warning when a coding session is forced onto the advisor node (ADV-N4) | AD4 | 2 | Linux build host | cheapest |
 | AD6 | Offline replay of §6.3, step 1, for each candidate | AD2, AD4 | 3 | DGX Spark gate box | mid |
-| AD7 | The A/B nights of §6.3, step 2, and the Night Shift set, step 3; the report and the winner | AD6 | 5 | DGX Spark gate box | strongest |
-| AD8 | The advisor matrix entry of the winner; download and disk rule; the default on; the Night Shift and benchmark report sections | AD7 | 2 | Linux build host | mid |
+| AD7 | The model choice: the A/B nights of §6.3, step 2, and the Night Shift set, step 3; the report and the winner among the owner's pick | AD6, AD0, the owner's pick (A8) | 5 | DGX Spark gate box | strongest |
+| AD8 | The advisor matrix entry of the winner with the hot-weight cache; download and disk rule; the default on; both consult kinds for Night Shift and automations; the Night Shift, automation and benchmark report sections | AD7, AD11 | 2 | Linux build host | mid |
 | AD9 | Stub-advisor hook tests on each platform's gate box | AD4 | 3 | Windows AMD box, Mac gate box, DGX Spark gate box | cheapest |
-| AD10 | Docs: the user page for the advisor node, `docs/dev/advisor.md`, the spec's status update | AD8 | 1 | none | cheapest |
+| AD10 | Docs: the user page for the advisor node, `docs/dev/advisor.md`, the spec's status update; the Night Shift cost of `stuck` consults (§3.7) and the warning of §5.4 | AD8 | 1 | none | cheapest |
+| AD11 | The hot-weight cache in the engine (A16): the most-used layers and experts pinned in memory, the rest read from SSD on demand, the pinned set's size from AD0's hit rate, inside the memory budget of §4.2 and under the watchdog | AD0, AD3 | 5 | DGX Spark gate box | strongest |
+
+Total about 38 agent-days (30 before the owner's answers of 2026-12-07; AD0 adds 4 agent-days, AD11 adds 5 agent-days, and AD2 shrinks by 1 agent-day because AD0 takes over its speed measurements). AD0 runs first; AD3, AD4 and AD5 run in parallel with it.
 
 ### 10.1 Acceptance
 
 | Row | Accepted when |
 |---|---|
+| AD0 | for each of the three models: load time, decode seconds per token at batch 1, throughput at each batch size, prompt reading speed at each packet size, and the SSD read rate observed, cold and warm, with and without the hot-weight cache, plus the cache's hit rate; a model that does not load has the reason stated; the short list with these numbers is in front of the owner |
 | AD1 | the review's findings are fixed or accepted by the owner in writing; no open finding of high severity |
-| AD2 | every candidate has a load verdict and the §6.2 rows, or a stated reason it was dropped; ADV-M1 holds for each loaded one |
+| AD2 | every candidate of the owner's pick has a load verdict and the §6.2 rows, or a stated reason it was dropped; ADV-M1 holds for each loaded one; the Esc and hook checks have a recorded result |
 | AD3 | ADV-N1 and ADV-M2 pass in the suite, with the existing advertisement and pre-flight tests unchanged |
 | AD4 | ADV-T1, ADV-T2 and ADV-T3 pass against a stub advisor, including a stub that never answers |
-| AD5 | ADV-N2 passes; `--status` prints the resolved node and the level |
+| AD5 | ADV-N2 and ADV-N4 pass; `--status` prints the resolved node and the level |
 | AD6 | ADV-Q1 and ADV-Q2 hold for the replay |
-| AD7 | the report names a winner by §6.4, or names none and the feature is set off by default and the owner is asked |
-| AD8 | ADV-Q3 holds; a fresh pairing on a second box assigns the model and a consult succeeds |
+| AD7 | the report names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a queued consult was skipped (§4.4) |
+| AD8 | ADV-Q3 and ADV-T4 hold; a fresh pairing on a second box assigns the model and a consult succeeds |
 | AD9 | ADV-P1 passes on every platform's gate box |
 | AD10 | the docs build, and the README line and the spec status agree |
+| AD11 | with the cache on, decode on a warm cache is faster than without it by the margin AD0 measured, the hit rate is reported, ADV-M1 holds with the pinned set resident, and the watchdog does not fire falsely |
 
 ---
 
@@ -356,11 +378,12 @@ Box classes: "DGX Spark gate box" is the advisor box (§8); "Linux build host" b
 
 **Read in the repository on 2026-12-07:** that no advisor feature exists in `ragon-rs/` or `dreamference/` (§1.3); the earlier draft's reading of Codex's hook events, timeouts, the live `Stop` hook run and the DGX Spark's memory figures (taken over, not repeated here); the owner's decisions and the 2026-11-30 trial figures in the coordination log.
 
-**Not checked, so Phase 0 and AD2:** that any candidate loads on SM121 with its weights read from SSD; every number marked **[E]**; the SSD's read rate; the page cache's behaviour under the watchdog; whether Esc ends a hook wait; the licence text of each candidate.
+**Not checked, so Phase 0 (AD0, AD2):** how much slower a model read from SSD is (no measurement exists; AD0); that any candidate loads on SM121 with its weights read from SSD; how much the hot-weight cache gains; every number marked **[E]**; the SSD's read rate; the page cache's behaviour under the watchdog; whether Esc ends a hook wait; the licence text of each candidate.
 
 ## 12. Changes to other specs when this is built
 
 - RAGON_NODE: the `advisor=1` record and the `role` field, beside decision 7.
 - MODELS: the advisor entry and the new fields.
 - RAGON_NIGHT_SHIFT and RAGON_SWE_BENCH: the advisor section of a report and the control arm.
+- RAGON_AUTOMATIONS: an automation's run makes both consult kinds and its inbox entry records them (ADV-T4).
 - RAGON_FLEET: one line naming the advisor box.
