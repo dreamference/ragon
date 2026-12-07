@@ -86,6 +86,8 @@ four, and setup needs 2 GB of memory to spare. A Signal account can have only on
 
 ## Groups, through your own account
 
+New in 0.9.11 (not in 0.9.10).
+
 Signal groups work through the same linked account, and the risk is yours to accept before the
 first group is allowed. `ragon signal group allow GROUP-ID` prints the three points below and asks
 you to type `yes`:
