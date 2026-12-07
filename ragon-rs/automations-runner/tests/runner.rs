@@ -765,3 +765,15 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
 }
+
+#[test]
+fn at_airgapped_on_a_sandbox_with_network_is_refused() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.thread_sandbox = json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": []});
+    let (rec, log, _) = go(&fx, &auto, stub, true, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("full access is off at /airgapped on"));
+    assert!(sent(&log, "turn/start").is_none());
+}
