@@ -83,6 +83,10 @@ on:
         description: "Runner for the Windows node engine job only (JSON runs-on; empty: the WINDOWS_X64_RUNNER box when windows_x64_runner is box)"
         type: string
         default: ""
+      build_desk:
+        description: "Also build the desk environment archives, ragon-desk-<target>.tar.zst (desk-bundles.yml)"
+        type: boolean
+        default: true
       build_clients:
         description: "Also build the client for Intel/AMD Linux and macOS (build-clients.yml)"
         type: boolean
@@ -281,6 +285,7 @@ jobs:
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
       build_clients: ${{ inputs.build_clients }}
+      build_desk: ${{ inputs.build_desk }}
       macos_runner: ${{ inputs.macos_runner }}
       build_mac_preview: ${{ inputs.build_mac_preview }}
       # What mac-clients staged is not built again; empty lists the whole matrix.
@@ -394,6 +399,23 @@ jobs:
             mv -- "$file" "$target"
           done
           echo "renamed ${#tilded[@]} files"
+      # Each desk archive's checksum line joins its target's ragon-<target>.sha256sums, the file
+      # `ragon update` checks every archive against. A target whose client is not in this release has
+      # no sums file, so nothing would fetch its desk archive: it is left out.
+      - name: Add the desk archives to the per-target sums
+        run: |
+          shopt -s nullglob
+          for fragment in artifacts/ragon-desk-*.sha256; do
+            name="${fragment##*/}"; target="${name#ragon-desk-}"; target="${target%.sha256}"
+            sums="artifacts/ragon-$target.sha256sums"
+            if [[ -f "$sums" ]]; then
+              cat "$fragment" >> "$sums"
+            else
+              echo "::warning::No client for $target in this release; leaving out ragon-desk-$target.tar.zst"
+              rm -f -- "artifacts/ragon-desk-$target.tar.zst"
+            fi
+            rm -f -- "$fragment"
+          done
       - name: Write and sign SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
