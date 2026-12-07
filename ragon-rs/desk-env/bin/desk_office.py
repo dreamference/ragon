@@ -15,7 +15,7 @@ CONSENT = (
 )
 AIRGAPPED = (
     "LibreOffice is not installed and /airgapped is on. "
-    "Run `ragon desk setup --office --from <installer file>` to install it without the internet."
+    "Run `ragon desk setup --office` with an installer file you already have to install it without the internet."
 )
 DECLINED = "LibreOffice was not installed. The check runs without rendering."
 UNPINNED = "This platform has no pinned LibreOffice installer yet. Install LibreOffice yourself."

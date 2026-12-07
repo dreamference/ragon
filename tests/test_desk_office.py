@@ -37,11 +37,11 @@ def test_shipped_pins_fail_closed_until_hashes_are_pinned(tmp_path):
 
 
 def test_mac_candidates_packed_user_then_system(tmp_path):
-    found = candidates(tmp_path / "desk", "darwin", {}, tmp_path / "home")
-    tails = [str(p).replace(str(tmp_path), "") for p in found]
-    assert tails[1] == "/desk/office/LibreOffice.app/Contents/MacOS/soffice"
-    assert tails[2] == "/home/Applications/LibreOffice.app/Contents/MacOS/soffice"
-    assert tails[3] == "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+    found = candidates(tmp_path / "desk", "darwin", {}, tmp_path / "user-home")
+    app = "LibreOffice.app/Contents/MacOS/soffice"
+    assert found[1] == tmp_path / "desk" / "office" / app
+    assert found[2] == tmp_path / "user-home" / "Applications" / app
+    assert found[3] == Path("/Applications") / app
 
 
 def test_windows_candidates_cover_per_user_and_program_files(tmp_path):
@@ -141,7 +141,7 @@ def test_airgapped_refuses_download_but_takes_a_local_installer(tmp_path):
                   env={"LOCALAPPDATA": str(tmp_path)}, consent=True, airgapped=True,
                   run=lambda argv: 0, fetch=lambda *_: pytest.fail("network used"))
     assert install(pins, out=out, **common) == 2
-    assert "--from" in out.getvalue()
+    assert "installer file you already have" in out.getvalue()
     local = tmp_path / "LibreOffice.msi"
     local.write_bytes(data)
     assert install(pins, installer=local, out=io.StringIO(), **common) == 0
