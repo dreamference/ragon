@@ -127,6 +127,7 @@ pub struct Store {
     high: u64,
     sessions: BTreeMap<String, Entry>,
     revoke: Vec<Tokens>,
+    lost: u64,
 }
 
 /// The store key of a cookie id.
@@ -141,7 +142,7 @@ pub fn id_shape_ok(id: &str) -> bool {
 
 impl Store {
     pub fn new(cfg: Config) -> Result<Store, String> {
-        Ok(Store { cfg: cfg.validated()?, high: 0, sessions: BTreeMap::new(), revoke: Vec::new() })
+        Ok(Store { cfg: cfg.validated()?, high: 0, sessions: BTreeMap::new(), revoke: Vec::new(), lost: 0 })
     }
 
     pub fn config(&self) -> &Config {
@@ -281,6 +282,30 @@ impl Store {
         let mut out: Vec<View> = self.sessions.values().filter(|e| e.view.account == account && !self.over(&e.view, now.max(self.high))).map(|e| e.view.clone()).collect();
         out.sort_by_key(|v| (v.created, v.key.clone()));
         out
+    }
+
+    /// Puts token sets back whose revoke was not confirmed. Bounded: past `4 * max_sessions` the
+    /// oldest are dropped and counted ([`Store::lost_revocations`]).
+    pub fn requeue(&mut self, tokens: Vec<Tokens>) {
+        let mut all = tokens;
+        all.append(&mut self.revoke);
+        let cap = self.cfg.max_sessions.saturating_mul(4);
+        if all.len() > cap {
+            let drop = all.len() - cap;
+            self.lost += drop as u64;
+            all.drain(..drop);
+        }
+        self.revoke = all;
+    }
+
+    /// Token sets waiting to be revoked.
+    pub fn pending_revocations(&self) -> usize {
+        self.revoke.len()
+    }
+
+    /// Token sets dropped because the queue was full (the primary down for very long).
+    pub fn lost_revocations(&self) -> u64 {
+        self.lost
     }
 
     /// The token sets of every session that ended since the last call: the caller revokes each
