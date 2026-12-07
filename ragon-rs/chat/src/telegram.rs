@@ -281,6 +281,87 @@ fn topic_of_message(message: &Value) -> Option<i64> {
     (message.get("is_topic_message") == Some(&Value::Bool(true))).then(|| message.get("message_thread_id").and_then(Value::as_i64)).flatten()
 }
 
+/// The bot's identity, for reading mentions and replies in groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotIdentity {
+    pub id: i64,
+    pub username: String,
+}
+
+/// Whether a chat type is a group the bot may be added to (MESSENGER_GROUPS §6).
+fn is_group_type(kind: Option<&str>) -> bool {
+    matches!(kind, Some("group" | "supergroup"))
+}
+
+/// `len` UTF-16 units of `text` from `offset`: the unit Telegram counts entities in.
+fn utf16_slice(text: &str, offset: usize, len: usize) -> Option<String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let end = offset.checked_add(len)?;
+    String::from_utf16(units.get(offset..end)?).ok()
+}
+
+/// Whether the message's own entities address the bot: a `mention` of its username, a
+/// `text_mention` of its id, or a command written `/cmd@username`.
+fn mentions_bot(message: &Value, bot: &BotIdentity) -> bool {
+    let (text, entities) = if message.get("text").is_some() { ("text", "entities") } else { ("caption", "caption_entities") };
+    let Some(body) = message.get(text).and_then(Value::as_str) else { return false };
+    let handle = format!("@{}", bot.username).to_lowercase();
+    message.get(entities).and_then(Value::as_array).into_iter().flatten().any(|entity| {
+        let slice = || {
+            let offset = usize::try_from(entity.get("offset").and_then(Value::as_u64)?).ok()?;
+            let len = usize::try_from(entity.get("length").and_then(Value::as_u64)?).ok()?;
+            utf16_slice(body, offset, len)
+        };
+        match entity.get("type").and_then(Value::as_str) {
+            Some("mention") => slice().is_some_and(|named| named.to_lowercase() == handle),
+            Some("text_mention") => entity.pointer("/user/id").and_then(Value::as_i64) == Some(bot.id),
+            Some("bot_command") => slice().is_some_and(|command| command.to_lowercase().ends_with(&handle) && command.contains('@')),
+            _ => false,
+        }
+    })
+}
+
+/// Whether the message replies to one the bot sent. A forum topic's first message is the
+/// topic's service message, which every plain message of the topic "replies" to; when the bot
+/// opened the topic that is not a reply to the bot.
+fn replies_to_bot(message: &Value, bot: &BotIdentity) -> bool {
+    let Some(parent) = message.get("reply_to_message") else { return false };
+    parent.get("forum_topic_created").is_none() && parent.pointer("/from/id").and_then(Value::as_i64) == Some(bot.id)
+}
+
+/// A group or supergroup message as the hub's `Inbound::Group` (MESSENGER_GROUPS GR-3, GR-4).
+///
+/// The sender is the user who sent this very message: for a forward, the forwarder, never the
+/// author of what was forwarded. Nothing is emitted for anything but a human's own message with
+/// text: a bot, an anonymous admin or a channel (`sender_chat`), an automatic forward of a channel
+/// post, a service message. A forward is never tagged, since its entities were written by someone
+/// else; a message is tagged by its own mention of the bot or by replying to the bot.
+pub fn group_inbound(message: &Value, bot: &BotIdentity) -> Option<Inbound> {
+    let chat_id = message.pointer("/chat/id").and_then(Value::as_i64)?;
+    if !is_group_type(message.pointer("/chat/type").and_then(Value::as_str)) {
+        return None;
+    }
+    let from = message.get("from")?;
+    let user = from.get("id").and_then(Value::as_i64)?;
+    if from.get("is_bot").and_then(Value::as_bool) != Some(false) || user == bot.id || user <= 0 {
+        return None;
+    }
+    if message.get("sender_chat").is_some_and(|v| !v.is_null()) || message.get("is_automatic_forward").and_then(Value::as_bool) == Some(true) || message.get("via_bot").is_some() {
+        return None;
+    }
+    let text = message.get("text").or_else(|| message.get("caption")).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let forwarded = ["forward_origin", "forward_date", "forward_from", "forward_from_chat"].iter().any(|field| message.get(*field).is_some());
+    let tagged = !forwarded && (mentions_bot(message, bot) || replies_to_bot(message, bot));
+    Some(Inbound::Group { chat: chat_key(chat_id), sender: user.to_string(), tagged, text })
+}
+
+/// The line a tap on an approval button in a group gets from someone who may not answer it
+/// (MESSENGER_GROUPS GR-7).
+pub const APPROVAL_NOT_YOURS: &str = "Only the owner or a named member of this group may answer this approval.";
+
 /// The commands Telegram offers on `/`; `/app` only when a Mini App address is set.
 pub fn commands(mini_app: bool) -> Value {
     let mut list = vec![
@@ -339,6 +420,9 @@ pub struct Poller {
     /// without, through `ragon chat telegram pair`'s local code as in 0.9.7.
     accounts: bool,
     unpaired_replied: HashMap<i64, Instant>,
+    /// The bot's own id and username (`getMe`), to read tags in groups. Without it nothing in a
+    /// group counts as a tag: the poller asks again at the next group message.
+    pub bot: Option<BotIdentity>,
 }
 
 /// A new topic's name until the thread's first message names it.
@@ -346,7 +430,28 @@ pub const NEW_TOPIC_NAME: &str = "New thread";
 
 impl Poller {
     pub fn new(api: TelegramApi, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>) -> Poller {
-        Poller { api, dir, hub, topics: false, mini_app_url: None, wrong_codes: 0, accounts: true, unpaired_replied: HashMap::new() }
+        Poller { api, dir, hub, topics: false, mini_app_url: None, wrong_codes: 0, accounts: true, unpaired_replied: HashMap::new(), bot: None }
+    }
+
+    /// Sets the bot's identity (default: unknown until `getMe` answers).
+    #[must_use]
+    pub fn with_bot(mut self, bot: Option<BotIdentity>) -> Poller {
+        self.bot = bot;
+        self
+    }
+
+    /// A group's message or its edit, for the hub (GR-3). Fails closed: with no bot identity
+    /// nothing is read as a tag, and nothing is sent.
+    async fn group_update(&mut self, message: &Value) {
+        if self.bot.is_none() {
+            self.bot = self.api.call("getMe", json!({})).await.ok().and_then(|me| {
+                Some(BotIdentity { id: me.get("id").and_then(Value::as_i64)?, username: me.get("username").and_then(Value::as_str)?.to_string() })
+            });
+        }
+        let Some(bot) = self.bot.clone() else { return };
+        if let Some(inbound) = group_inbound(message, &bot) {
+            let _ = self.hub.send(inbound);
+        }
     }
 
     /// Sets whether the node has accounts (default: yes).
@@ -415,7 +520,7 @@ impl Poller {
             let params = json!({
                 "offset": offset,
                 "timeout": POLL_TIMEOUT_S,
-                "allowed_updates": ["message", "callback_query", "stopped_message_generation"],
+                "allowed_updates": ["message", "edited_message", "callback_query", "stopped_message_generation"],
             });
             match self.api.call("getUpdates", params).await {
                 Ok(updates) => {
@@ -439,8 +544,19 @@ impl Poller {
     /// One update.
     pub async fn handle(&mut self, update: &Value) {
         let paired = paired_users(&self.dir, self.accounts);
+        // An edit is read as a new message in a group (it re-emits); in a private chat it is not read.
+        if let Some(edited) = update.get("edited_message") {
+            if is_group_type(edited.pointer("/chat/type").and_then(Value::as_str)) {
+                self.group_update(edited).await;
+            }
+            return;
+        }
         if let Some(message) = update.get("message") {
             let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else { return };
+            if is_group_type(message.pointer("/chat/type").and_then(Value::as_str)) {
+                self.group_update(message).await;
+                return;
+            }
             if message.pointer("/chat/type").and_then(Value::as_str) != Some("private") {
                 let _ = self.api.call("leaveChat", json!({ "chat_id": chat_id })).await;
                 return;
@@ -514,6 +630,14 @@ impl Poller {
             let _ = self.hub.send(Inbound::Media { chat: key, text, attachments, dropped });
         } else if let Some(query) = update.get("callback_query") {
             let Some(user) = query.pointer("/from/id").and_then(Value::as_i64) else { return };
+            // A tap in a group is not handed to the hub: `Inbound::Answer` carries no sender, so
+            // the hub could not check the sender's role (GR-7). The tapper is told who may approve.
+            if is_group_type(query.pointer("/message/chat/type").and_then(Value::as_str)) {
+                if let Some(id) = query.get("id").and_then(Value::as_str) {
+                    let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id, "text": APPROVAL_NOT_YOURS, "show_alert": true })).await;
+                }
+                return;
+            }
             if let Some(id) = query.get("id").and_then(Value::as_str) {
                 let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id })).await;
             }
@@ -527,6 +651,13 @@ impl Poller {
             let _ = self.hub.send(Inbound::Answer { chat: key, approval, choice });
         } else if let Some(stopped) = update.get("stopped_message_generation") {
             let Some(chat_id) = stopped.pointer("/chat/id").and_then(Value::as_i64) else { return };
+            if is_group_type(stopped.pointer("/chat/type").and_then(Value::as_str)) {
+                // The hub checks the sender's role; an update that names no human sender stops nothing.
+                if let Some(sender) = stopped.pointer("/from/id").and_then(Value::as_i64).filter(|id| *id > 0) {
+                    let _ = self.hub.send(Inbound::GroupStop { chat: chat_key(chat_id), sender: sender.to_string() });
+                }
+                return;
+            }
             // A private chat's id is its user's id.
             if paired.contains(&chat_id) {
                 let topic = stopped.get("message_thread_id").and_then(Value::as_i64);
@@ -968,7 +1099,10 @@ pub async fn start(
             .with_mini_app_url(options.mini_app_url.clone())
             .run(outbound),
     );
-    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts);
+    let bot = me.as_ref().ok().and_then(|me| {
+        Some(BotIdentity { id: me.get("id").and_then(Value::as_i64)?, username: me.get("username").and_then(Value::as_str)?.to_string() })
+    });
+    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_bot(bot);
     poller.topics = use_topics;
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
