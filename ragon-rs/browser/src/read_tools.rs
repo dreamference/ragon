@@ -600,7 +600,7 @@ const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(120);
 /// W3C `PermissionDescriptor` objects for every permission a page may ask for; each is denied
 /// without asking (`BU18`, §6.2, §7.1). `Browser.setPermission` rejects anything but a
 /// descriptor (`{"name": "camera"}`), so a Chromium `PermissionType` name is never listed here.
-fn denied_permissions() -> Vec<Value> {
+pub fn denied_permissions() -> Vec<Value> {
     vec![
         json!({"name": "geolocation"}),
         json!({"name": "notifications"}),
@@ -616,7 +616,6 @@ fn denied_permissions() -> Vec<Value> {
         json!({"name": "idle-detection"}),
         json!({"name": "local-fonts"}),
         json!({"name": "display-capture"}),
-        json!({"name": "sensors"}),
         json!({"name": "accelerometer"}),
         json!({"name": "gyroscope"}),
         json!({"name": "magnetometer"}),
@@ -5894,7 +5893,6 @@ mod tests {
             "idle-detection",
             "local-fonts",
             "display-capture",
-            "sensors",
             "accelerometer",
             "gyroscope",
             "magnetometer",

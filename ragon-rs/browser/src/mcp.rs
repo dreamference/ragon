@@ -425,12 +425,21 @@ where
                     continue;
                 };
                 let (guard, _) = elicitor.begin_turn_call(Some(id.clone()), call_scope, turn);
-                if in_flight
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                        (count < MAX_IN_FLIGHT_CALLS).then_some(count + 1)
-                    })
-                    .is_err()
-                {
+                // A compare-exchange loop: `fetch_update` is deprecated for `try_update` on the
+                // newest toolchains, and the older ones do not have `try_update` yet.
+                let reserved = loop {
+                    let count = in_flight.load(Ordering::SeqCst);
+                    if count >= MAX_IN_FLIGHT_CALLS {
+                        break false;
+                    }
+                    if in_flight
+                        .compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break true;
+                    }
+                };
+                if !reserved {
                     writer.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,

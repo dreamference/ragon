@@ -77,7 +77,7 @@ impl CleanBrowser {
             .stderr(Stdio::null());
         // Linux Chromium can start a Crashpad helper in a separate session.
         #[cfg(target_os = "linux")]
-        command.arg("--disable-crashpad-for-testing");
+        command.arg("--disable-breakpad");
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -680,7 +680,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
-        --enable-automation|--disable-crashpad-for-testing|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
+        --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
         *) exit 20 ;;
     esac
 done
