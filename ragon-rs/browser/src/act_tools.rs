@@ -3352,6 +3352,12 @@ mod tests {
         paused_session_override: Option<String>,
         /// A redirect hop (method, url, type) the browser pauses once `requestId` continues.
         on_continue: HashMap<String, (String, String, String)>,
+        /// Pop-ups a click opens: (target id, session id, method, url of its first request).
+        click_popups: HashMap<u32, Vec<(String, String, String, String)>>,
+        /// First request of an attached pop-up, paused when it is resumed: session -> (method, url).
+        popup_requests: HashMap<String, (String, String)>,
+        /// Sessions whose `Target.autoAttachRelated` the browser refuses.
+        refuse_auto_attach: HashSet<String>,
     }
 
     impl ActMockState {
@@ -3373,6 +3379,9 @@ mod tests {
                 click_requests: HashMap::new(),
                 paused_session_override: None,
                 on_continue: HashMap::new(),
+                click_popups: HashMap::new(),
+                popup_requests: HashMap::new(),
+                refuse_auto_attach: HashSet::new(),
             }));
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
@@ -3510,10 +3519,39 @@ mod tests {
                 (None, "Target.activateTarget" | "Target.closeTarget") => {
                     json!({"id": id, "result": {"success": true}})
                 }
+                (None, "Target.autoAttachRelated") => {
+                    let target = params["targetId"].as_str().unwrap_or_default();
+                    if self.refuse_auto_attach.contains(target) {
+                        json!({"id": id, "error": {"code": -32000, "message": "not allowed"}})
+                    } else {
+                        json!({"id": id, "result": {}})
+                    }
+                }
+                (Some(sid), "Runtime.runIfWaitingForDebugger")
+                    if self.popup_requests.contains_key(sid) =>
+                {
+                    let (method, url) = self.popup_requests.remove(sid).unwrap_or_default();
+                    let _ = write!(
+                        writer,
+                        "{}\0",
+                        json!({
+                            "method": "Fetch.requestPaused",
+                            "sessionId": sid,
+                            "params": {
+                                "requestId": format!("popup-req-{sid}"),
+                                "frameId": "popup-frame",
+                                "resourceType": "Document",
+                                "request": {"url": url, "method": method},
+                            },
+                        })
+                    );
+                    json!({"id": id, "sessionId": sid, "result": {}})
+                }
                 (
                     Some(sid),
                     "Page.enable"
                     | "Runtime.enable"
+                    | "Runtime.runIfWaitingForDebugger"
                     | "Log.enable"
                     | "Network.enable"
                     | "Fetch.enable"
@@ -3658,6 +3696,31 @@ mod tests {
                             .current_page
                             .as_ref()
                             .and_then(|p| p.click_navigations.get(&clicked_bid).cloned());
+                        for (target, session, method, url) in self
+                            .click_popups
+                            .get(&clicked_bid)
+                            .cloned()
+                            .unwrap_or_default()
+                        {
+                            self.popup_requests.insert(session.clone(), (method, url));
+                            let _ = write!(
+                                writer,
+                                "{}\0",
+                                json!({
+                                    "method": "Target.attachedToTarget",
+                                    "params": {
+                                        "sessionId": session,
+                                        "waitingForDebugger": true,
+                                        "targetInfo": {
+                                            "targetId": target,
+                                            "type": "page",
+                                            "url": "",
+                                            "attached": true,
+                                        },
+                                    },
+                                })
+                            );
+                        }
                         if let Some(requests) = self.click_requests.get(&clicked_bid).cloned() {
                             for (i, (method, url, kind)) in requests.iter().enumerate() {
                                 let _ = write!(
@@ -6848,6 +6911,224 @@ mod tests {
             calls(&recorded, "Fetch.continueRequest")
                 .iter()
                 .all(|p| p["requestId"] != "req-13-0")
+        );
+    }
+
+    fn popup(target: &str, method: &str, url: &str) -> (String, String, String, String) {
+        (
+            target.to_owned(),
+            format!("{target}-session"),
+            method.to_owned(),
+            url.to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_popups_first_cross_origin_get_after_a_click_is_held_for_the_origin_gate_and_denied() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_popups.insert(
+            13,
+            vec![popup("popup-1", "GET", "https://evil.example/landing")],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (_result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "deny",
+        );
+        assert!(
+            prompts.iter().any(|p| p.contains("evil.example")),
+            "the origin gate was never asked: {prompts:?}"
+        );
+        let failed = calls(&recorded, "Fetch.failRequest");
+        assert!(
+            failed
+                .iter()
+                .any(|p| p["requestId"] == "popup-req-popup-1-session"),
+            "{failed:?}"
+        );
+        assert!(
+            !calls(&recorded, "Fetch.continueRequest")
+                .iter()
+                .any(|p| p["requestId"] == "popup-req-popup-1-session")
+        );
+        assert!(!rd.session().lock().unwrap().request_window_open());
+    }
+
+    #[test]
+    fn a_popups_first_cross_origin_get_after_a_click_continues_once_the_origin_gate_approves() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_popups.insert(
+            13,
+            vec![popup("popup-1", "GET", "https://evil.example/landing")],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (_result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "once",
+        );
+        assert!(
+            prompts.iter().any(|p| p.contains("evil.example")),
+            "{prompts:?}"
+        );
+        let cont = calls(&recorded, "Fetch.continueRequest");
+        assert!(
+            cont.iter()
+                .any(|p| p["requestId"] == "popup-req-popup-1-session"),
+            "{cont:?}"
+        );
+        // The pop-up's interception went back to documents only with the window.
+        let popup_enables: Vec<Value> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(sid, m, _)| sid.as_deref() == Some("popup-1-session") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .collect();
+        assert!(popup_enables.len() >= 2, "{popup_enables:?}");
+        assert!(
+            popup_enables.last().unwrap()["patterns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|pattern| pattern["resourceType"] == "Document")
+        );
+    }
+
+    #[test]
+    fn a_popups_first_same_origin_post_after_an_unclassified_click_asks_the_mutation_gate() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_popups.insert(
+            13,
+            vec![popup("popup-1", "POST", "http://127.0.0.1:8080/transfer")],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "deny",
+        );
+        assert!(
+            prompts
+                .iter()
+                .any(|p| p.contains("POST http://127.0.0.1:8080/transfer")),
+            "the mutation gate was never asked: {prompts:?}"
+        );
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        let id = "popup-req-popup-1-session";
+        assert!(
+            calls(&recorded, "Fetch.failRequest")
+                .iter()
+                .any(|p| p["requestId"] == id)
+        );
+        assert!(
+            !calls(&recorded, "Fetch.continueRequest")
+                .iter()
+                .any(|p| p["requestId"] == id),
+            "an unapproved POST left the browser"
+        );
+    }
+
+    #[test]
+    fn a_popups_first_same_origin_post_continues_only_after_the_mutation_gate_approves() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state.lock().unwrap().click_popups.insert(
+            13,
+            vec![popup("popup-1", "POST", "http://127.0.0.1:8080/transfer")],
+        );
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let (_result, prompts) = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "once",
+        );
+        assert!(
+            prompts
+                .iter()
+                .any(|p| p.contains("POST http://127.0.0.1:8080/transfer")),
+            "{prompts:?}"
+        );
+        assert!(
+            calls(&recorded, "Fetch.continueRequest")
+                .iter()
+                .any(|p| p["requestId"] == "popup-req-popup-1-session")
+        );
+    }
+
+    #[test]
+    fn a_failed_auto_attach_fails_closed_and_closes_the_new_tab() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        state
+            .lock()
+            .unwrap()
+            .refuse_auto_attach
+            .insert("agent-target-1".to_owned());
+        let opened = run_single_tool(
+            Arc::clone(&rd),
+            Arc::clone(&ad),
+            &channel,
+            "turn-1",
+            "browser_tabs",
+            json!({"action": "new"}),
+        );
+        assert_eq!(opened["result"]["isError"], true, "{opened}");
+        assert!(
+            calls(&recorded, "Target.closeTarget")
+                .iter()
+                .any(|p| p["targetId"] == "agent-target-1")
+        );
+    }
+
+    #[test]
+    fn a_popup_whose_auto_attach_fails_is_closed_unresumed() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = mutation_fixture();
+        {
+            let mut st = state.lock().unwrap();
+            st.refuse_auto_attach.insert("popup-1".to_owned());
+            st.click_popups.insert(
+                13,
+                vec![popup("popup-1", "GET", "http://127.0.0.1:8080/notes")],
+            );
+        }
+        let next = ref_of(&rd, &ad, &channel, "button \"Next\"");
+        let _ = call_with_answers(
+            &rd,
+            &ad,
+            &channel,
+            "turn-1",
+            "browser_click",
+            json!({"ref": next, "element": "Next"}),
+            |_| "once",
+        );
+        assert!(
+            calls(&recorded, "Target.closeTarget")
+                .iter()
+                .any(|p| p["targetId"] == "popup-1")
+        );
+        assert!(
+            !recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(sid, m, _)| sid.as_deref() == Some("popup-1-session")
+                    && m == "Runtime.runIfWaitingForDebugger")
         );
     }
 
