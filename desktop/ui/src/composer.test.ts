@@ -10,7 +10,7 @@ import launcher from "../../../ragon-rs/src/adapter.rs?raw";
 import { Composer, ModelPicker, type ComposerProps } from "./ComposerView";
 
 import {
-  BROWSER_MENTION, browserChipText, browserCompletion, browserMentioned, PromptHistory, reviewTarget, activeTrigger, collaborationMode, applyCompletion, composeInput, effortChoices, effortFor, enterSends, keyAnswer,
+  BROWSER_MENTION, browserChipText, browserState, browserCompletion, browserMentioned, PromptHistory, reviewTarget, activeTrigger, collaborationMode, applyCompletion, composeInput, effortChoices, effortFor, enterSends, keyAnswer,
   lastUserTurn, matchCommands, matchSkills, mentionPath, modelEntries, parseShell, parseSlash, rememberModel, slashSkills, THIRD_PARTY_ADAPTER_WARNING, userTexts,
 } from "./composer";
 import { DEFAULT_PREFS, cleanAppearance, sanitize } from "./prefs";
@@ -352,8 +352,22 @@ describe("@Browser in the composer (BU28, P4.6)", () => {
 
   it("says in plain words whether the mention takes effect", () => {
     expect(browserChipText("on")).toContain("Browser use is on for this chat");
+    expect(browserChipText("switchable")).toContain("turns it on for this chat only");
+    expect(browserChipText("later")).toContain("Start a new chat with @Browser");
+    expect(browserChipText("off")).toContain("administrator's policy");
     expect(browserChipText("off")).toContain("cannot turn it on");
-    for (const text of [browserChipText("on"), browserChipText("off")]) expect(text).not.toMatch(/thread/i);
+    for (const state of ["on", "switchable", "later", "off"] as const) expect(browserChipText(state)).not.toMatch(/thread|config|MCP|feature/i);
+  });
+
+  it("turns on for a new chat only where the user's own settings are what keeps it off", () => {
+    const none = new Set<string>();
+    expect(browserState(true, false, null, none)).toBe("on");
+    expect(browserState(false, true, null, none)).toBe("switchable");
+    expect(browserState(false, true, "t1", none)).toBe("later");
+    expect(browserState(false, true, "t1", new Set(["t1"]))).toBe("on");
+    // A managed or flagged "off" leaves no launcher note: it stays off, whatever a chat did before.
+    expect(browserState(false, false, null, none)).toBe("off");
+    expect(browserState(false, false, "t1", none)).toBe("off");
   });
 
   const props = (extra: Partial<ComposerProps>): ComposerProps => ({
@@ -374,6 +388,8 @@ describe("@Browser in the composer (BU28, P4.6)", () => {
     const off = renderToStaticMarkup(createElement(Composer, props({ browser: "off" })));
     expect(off).toContain("browser-chip off");
     expect(off).toContain("cannot turn it on");
+    const switchable = renderToStaticMarkup(createElement(Composer, props({ browser: "switchable" })));
+    expect(switchable).toContain("browser-chip switchable");
     const ask = renderToStaticMarkup(createElement(Composer, props({ browser: null, root: null, context: { view: "ask", hasThread: false } })));
     expect(ask).not.toContain("browser-chip");
     const unnamed = renderToStaticMarkup(createElement(Composer, props({ browser: "on", draft: "open example.org" })));

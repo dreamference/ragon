@@ -65,14 +65,33 @@ export function browserMentioned(text: string): boolean {
   return /(^|\s)@browser(?![\w-])/i.test(text);
 }
 
-/** What Work knows of browser use for the window: on (the agent has the tools) or off. Ask never has it. */
-export type BrowserUse = "on" | "off";
+/**
+ * What Work knows of browser use for the window: on (the agent has the tools); switchable (off in
+ * the user's own settings: `@Browser` in a new chat turns it on for that chat); later (the same, but
+ * a chat that is already open cannot gain it); off (an administrator's policy or a start-up flag
+ * holds it off, and nothing here may change that). Ask never has it.
+ */
+export type BrowserUse = "on" | "switchable" | "later" | "off";
+
+/** The state of the chip for the chat in front (`null`: a new one): see [`BrowserUse`]. */
+export function browserState(on: boolean, switchable: boolean, thread: string | null, enabledChats: ReadonlySet<string>): BrowserUse {
+  if (on || (thread !== null && enabledChats.has(thread))) return "on";
+  if (!switchable) return "off";
+  return thread === null ? "switchable" : "later";
+}
 
 /** The line under a message that names the browser: what the mention does here, in plain words. */
 export function browserChipText(state: BrowserUse): string {
-  return state === "on"
-    ? "Browser use is on for this chat: Ragon can work in a browser window of its own."
-    : "Browser use is switched off here (in Settings, or by your administrator), so @Browser cannot turn it on.";
+  switch (state) {
+    case "on":
+      return "Browser use is on for this chat: Ragon can work in a browser window of its own.";
+    case "switchable":
+      return "Browser use is off in Settings. Sending this message turns it on for this chat only: Ragon can then work in a browser window of its own.";
+    case "later":
+      return "Browser use is off in Settings, and this chat was started without it. Start a new chat with @Browser to turn it on there.";
+    case "off":
+      return "Your administrator's policy (or a start-up setting) blocks browser use, so @Browser cannot turn it on.";
+  }
 }
 
 /** What the view a command runs in must offer. */

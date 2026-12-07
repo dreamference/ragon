@@ -19,6 +19,11 @@ export function firstRunPath(codexHome: string): string {
   return `${codexHome.replace(/[\\/]+$/, "")}/browser/first-run.json`;
 }
 
+/** The launcher's note that browser use is off only in the user's own settings, so `@Browser` may turn it on for a chat (§10.3). */
+export function switchablePath(codexHome: string): string {
+  return `${codexHome.replace(/[\\/]+$/, "")}/browser/switchable.json`;
+}
+
 /** The note from the file's text; null when it is not the launcher's shape. */
 export function parseFirstRun(text: string | null | undefined): BrowserFirstRun | null {
   if (!text) return null;
