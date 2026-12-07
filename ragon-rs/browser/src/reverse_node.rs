@@ -83,7 +83,7 @@ impl<T: Transport> NodeBridge<T> {
             return false;
         }
         let mut s = self.lock();
-        if s.attached && epoch <= s.epoch {
+        if epoch <= s.epoch {
             return false; // an epoch never goes back
         }
         s.attached = true;
@@ -197,9 +197,10 @@ fn parse_reply(reply: &Value, call_id: &str) -> ToolOutput {
         Some(Value::String(s)) if s.len() <= 4 * MAX_OUTPUT_BYTES && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) => Some(s.clone()),
         Some(_) => return ToolOutput::error(BAD),
     };
-    // An error from the client is its own sentence; page data is marked as data.
-    let text = if is_error { text.to_owned() } else { format!("{UNTRUSTED_PREFIX}{text}") };
-    ToolOutput { text, image_png: image, is_error }
+    // Everything the client sends is page-derived until proven otherwise, errors included: mark it
+    // all as data, and an error carries no image.
+    let image = if is_error { None } else { image };
+    ToolOutput { text: format!("{UNTRUSTED_PREFIX}{text}"), image_png: image, is_error }
 }
 
 #[cfg(test)]
@@ -266,7 +267,7 @@ mod tests {
     }
 
     struct Rig {
-        node: NodeBridge<Arc<Loop>>,
+        node: Arc<NodeBridge<Arc<Loop>>>,
         wire: Arc<Loop>,
         acted: Arc<AtomicUsize>,
         asked: Arc<AtomicUsize>,
@@ -277,7 +278,7 @@ mod tests {
         let asked = Arc::new(AtomicUsize::new(0));
         let client = Arc::new(ReverseHost::new(Browser { acted: acted.clone() }, Person { asked: asked.clone(), outcome }));
         let wire = Arc::new(Loop { client, sent: Mutex::new(vec![]), mangle: Mutex::new(None), fail: Mutex::new(None), on_send: Mutex::new(None) });
-        Rig { node: NodeBridge::new(wire.clone(), unattended), wire, acted, asked }
+        Rig { node: Arc::new(NodeBridge::new(wire.clone(), unattended)), wire, acted, asked }
     }
 
     fn attach(r: &Rig) -> u64 {
@@ -346,11 +347,8 @@ mod tests {
     fn a_detach_while_a_call_is_in_flight_returns_the_sentence_and_no_page_data() {
         let r = rig(Outcome::Approved(Grant::Once), false);
         attach(&r);
-        let node = &r.node as *const NodeBridge<Arc<Loop>> as usize;
-        *r.wire.on_send.lock().unwrap() = Some(Box::new(move || {
-            // SAFETY: the rig outlives the call; on_detached only takes the internal lock.
-            unsafe { &*(node as *const NodeBridge<Arc<Loop>>) }.on_detached();
-        }));
+        let node = r.node.clone();
+        *r.wire.on_send.lock().unwrap() = Some(Box::new(move || node.on_detached()));
         let out = r.node.call("browser_read", &json!({}));
         assert_eq!(out.text, DETACHED_SENTENCE);
         assert!(out.is_error && out.image_png.is_none());
@@ -360,17 +358,40 @@ mod tests {
     fn a_reattach_makes_a_late_reply_from_the_old_attachment_fail() {
         let r = rig(Outcome::Approved(Grant::Once), false);
         let e = attach(&r);
-        let node = &r.node as *const NodeBridge<Arc<Loop>> as usize;
+        let n = r.node.clone();
         let client = r.wire.client.clone();
         *r.wire.on_send.lock().unwrap() = Some(Box::new(move || {
-            let n = unsafe { &*(node as *const NodeBridge<Arc<Loop>>) };
             n.on_detached();
             let e2 = client.attach("s1").unwrap();
             assert!(n.on_attached("s1", e2));
         }));
         assert_eq!(r.node.call("browser_read", &json!({})).text, DETACHED_SENTENCE);
         assert!(!r.node.on_attached("s1", e), "an old epoch cannot come back");
+        r.node.on_detached();
+        assert!(!r.node.on_attached("s1", e + 1), "nor after a detach");
     }
+
+    #[test]
+    fn an_epoch_never_goes_back_even_after_a_detach() {
+        let r = rig(Outcome::Approved(Grant::Once), false);
+        let e = attach(&r);
+        r.node.on_detached();
+        assert!(!r.node.on_attached("s1", e));
+        assert!(!r.node.on_attached("s1", e - 1));
+        assert!(r.node.on_attached("s1", e + 1));
+    }
+
+    #[test]
+    fn a_client_error_is_marked_as_data_and_carries_no_image() {
+        let r = rig(Outcome::Approved(Grant::Once), false);
+        attach(&r);
+        *r.wire.mangle.lock().unwrap() = Some(Box::new(|mut v| {
+            v["is_error"] = json!(true);
+            v["image_png"] = json!("AAAA");
+            v
+        }));
+        let out = r.node.call("browser_read", &json!({}));
+        assert!(out.is_error && out.image_png.is_none() && out.text.starts_with(UNTRUSTED_PREFIX));    }
 
     #[test]
     fn a_dropped_connection_detaches_and_a_timeout_says_so() {
