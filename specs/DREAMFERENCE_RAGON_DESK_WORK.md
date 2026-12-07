@@ -528,7 +528,7 @@ Empty until the gate run. Phase 6 records here: the gate result per file type, t
 - **DK-2. Where the folder is.** A desk task in a session that runs on a node works in a folder on that node; a client folder is never copied to a node. Choosing a client folder for a node session is refused with one sentence.
 - **DK-3. Sending a file.** A produced file is sent only through a connector the user has set up, only after an approval that names the file, the recipient or destination and the connector, every time; no "always". Under `/airgapped on` the send is refused with the air-gap sentence. The approval cannot be answered by the automatic reviewer.
 - **DK-4. The view.** Whether a folder opens in the plain view follows upstream's behaviour at the pinned tag, recorded with file and line evidence by DW3; until DW3 lands nothing switches automatically and the per-folder switch exists.
-- **DK-5. The office suite** comes, on first use with consent, from the official AppImage on Linux (coordinator default, owner may veto, question Q7) and the suite's official per-user installer on macOS and Windows (DEFAULT, question Q8).
+- **DK-5. The office suite** comes, on first use with consent, from the official AppImage on Linux (coordinator default, owner may veto, question Q7) and the suite's official per-user installer on macOS and Windows (lead default, no answer in the 12-07 round, owner may veto, question Q8).
 - **DK-6. Scheduled desk tasks** are ordinary automations in their folder, with the same snapshots as a live task (owner answer Q12 of 2026-12-07).
 - **DK-7. Desk tasks from a phone bridge** run in the primary's chosen work folder; the result file is sent back through the bridge (owner answer Q13 of 2026-12-07).
 
@@ -559,6 +559,6 @@ Empty until the gate run. Phase 6 records here: the gate result per file type, t
 | Question | Default |
 |---|---|
 | Q7 office suite on Linux | Coordinator default (owner may veto): The official AppImage in the user's home |
-| Q8 office suite on macOS and Windows | The suite's official per-user installer |
+| Q8 office suite on macOS and Windows | Lead default (no answer in the 12-07 round, owner may veto): the suite's official per-user installer |
 | Q12 scheduled desk tasks | ANSWERED: Yes, as automations |
 | Q13 desk tasks from a phone bridge | ANSWERED: Yes, the file sent back |
