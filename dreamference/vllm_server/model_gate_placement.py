@@ -290,7 +290,8 @@ class GatePlacement:
         self.sessions = 0
         self.forwarded: dict[str, int] = {}
         self.parsed: tuple[tuple[float, int], Config | None] | None = None
-        self.issued: dict[str, tuple[float, str, str]] = {}
+        self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.unusable = False
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
@@ -332,18 +333,28 @@ class GatePlacement:
         return None
 
     def config(self) -> Config | None:
-        """The parsed file, re-read when it changes; None when there is none or it is unusable."""
+        """The parsed file, re-read when it changes; None when there is none or it is unusable.
+
+        `unusable` says which: True when the file is there but cannot be read or parsed. The
+        front door refuses attaches then (fail closed); an absent file means no placement.
+        """
         path = self.state_dir / PLACEMENT_FILE
+        self.unusable = False
         try:
             info = path.stat()
             stamp = (info.st_mtime, info.st_size)
             if self.parsed is not None and self.parsed[0] == stamp:
+                self.unusable = self.parsed[1] is None
                 return self.parsed[1]
             data = json.loads(path.read_text())
+        except FileNotFoundError:
+            return None
         except (OSError, ValueError):
+            self.unusable = True
             return None
         config = self.parse(data) if isinstance(data, dict) else None
         self.parsed = (stamp, config)
+        self.unusable = config is None
         return config
 
     @classmethod
@@ -473,7 +484,7 @@ class GatePlacement:
         ticket, nonce = Ticket.mint(key, claims, now)
         if claims.get("iss"):
             self.sweep(self.issued, now)
-            self.issued[nonce] = (now + TICKET_TTL_S, str(claims["aud"]), str(claims["iss"]))
+            self.issued[nonce] = (now + TICKET_TTL_S, {**claims, "exp": int(now + TICKET_TTL_S)})
         return ticket
 
     def sweep(self, table: dict[str, Any], now: float) -> None:
@@ -566,7 +577,12 @@ class GatePlacement:
         nonce = str(valid["jti"])
         if issuer is not None:
             held = self.issued.get(nonce)
-            if held is None or held[1:] != (config.node_id, issuer):
+            # Every claim must be the one the primary issued: a secondary holds its own key, so it
+            # can MAC any payload, but not change who the ticket is for or where it goes.
+            same = held is not None and all(
+                valid.get(name) == held[1].get(name) for name in ("aud", "sub", "iss", "to", "exp")
+            )
+            if held is None or not same or held[1].get("iss") != issuer:
                 return False
             self.issued.pop(nonce)
         if not self.room(self.used) or nonce in self.used:
