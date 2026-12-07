@@ -53,8 +53,10 @@ pub const ALLOWED_CDP_METHODS: &[&str] = &[
     "Page.navigateToHistoryEntry",
     "Page.setInterceptFileChooserDialog",
     "Runtime.enable",
+    "Runtime.runIfWaitingForDebugger",
     "Target.activateTarget",
     "Target.attachToTarget",
+    "Target.autoAttachRelated",
     "Target.closeTarget",
     "Target.createTarget",
 ];
@@ -99,8 +101,10 @@ pub const ATTACHED_ALLOWED_CDP_METHODS: &[&str] = &[
     "Page.navigateToHistoryEntry",
     "Page.setInterceptFileChooserDialog",
     "Runtime.enable",
+    "Runtime.runIfWaitingForDebugger",
     "Target.activateTarget",
     "Target.attachToTarget",
+    "Target.autoAttachRelated",
     "Target.closeTarget",
     "Target.createTarget",
 ];
@@ -281,24 +285,29 @@ impl TargetScope {
             (true, None) => {}
         }
         match method {
-            "Target.attachToTarget" | "Target.closeTarget" | "Target.activateTarget" => {
+            "Target.attachToTarget"
+            | "Target.closeTarget"
+            | "Target.activateTarget"
+            | "Target.autoAttachRelated" => {
                 let target = params.get("targetId").and_then(Value::as_str).unwrap_or("");
                 if !self.owns_target(target) {
                     return Err(Refusal::ForeignTarget(target.to_owned()));
                 }
             }
             "Target.createTarget" => {
-                if self.targets.len() >= MAX_OWNED_TARGETS {
+                // A create in flight will own a target when its reply lands: count it now.
+                let owned = self.targets.len() + self.pending_creates();
+                if owned >= MAX_OWNED_TARGETS {
                     return Err(Refusal::TabLimit);
                 }
                 if self.attached {
                     let new_window = params.get("newWindow").and_then(Value::as_bool) == Some(true);
-                    if self.targets.is_empty() && !new_window {
+                    if owned == 0 && !new_window {
                         return Err(Refusal::Window(
                             "the agent's first tab opens a window of its own".to_owned(),
                         ));
                     }
-                    if !self.targets.is_empty() && new_window {
+                    if owned > 0 && new_window {
                         return Err(Refusal::Window(
                             "later agent tabs join the agent's window".to_owned(),
                         ));
@@ -308,6 +317,13 @@ impl TargetScope {
             _ => {}
         }
         Ok(())
+    }
+
+    fn pending_creates(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|pending| matches!(pending, Pending::Create))
+            .count()
     }
 
     /// Records a command that was written, so its reply can change what is owned.
@@ -429,7 +445,12 @@ impl TargetScope {
             "Target.targetCreated" | "Target.attachedToTarget" | "Target.targetInfoChanged" => {
                 if !self.owns_target(target) {
                     let is_page = info.get("type").and_then(Value::as_str) == Some("page");
-                    if !(is_page && self.opener_is_owned(info)) {
+                    // `Target.autoAttachRelated` is only ever sent for an owned target, so a
+                    // page attached without a session of ours is a pop-up of an owned tab,
+                    // even when `noopener` left `openerId` out. Created and changed events
+                    // carry no such proof and still need the opener.
+                    let related = method == "Target.attachedToTarget";
+                    if !(is_page && (related || self.opener_is_owned(info))) {
                         return Verdict::Drop;
                     }
                     if self.targets.len() >= MAX_OWNED_TARGETS {
@@ -707,5 +728,76 @@ mod tests {
             "params": {"sessionId": "SX", "targetInfo": {"targetId": "U1", "type": "page"}}});
         assert_eq!(scope.admit(&foreign), Verdict::Drop);
         assert!(!scope.owns_session("SX"));
+    }
+
+    #[test]
+    fn a_noopener_popup_attached_by_auto_attach_is_owned_up_to_the_cap() {
+        let mut scope = scope_with_tab(false);
+        let attached = |t: &str, sess: &str| {
+            json!({"method": "Target.attachedToTarget", "params": {
+                "sessionId": sess, "waitingForDebugger": true,
+                "targetInfo": {"targetId": t, "type": "page"}}})
+        };
+        assert_eq!(scope.admit(&attached("P1", "SP1")), Verdict::Keep);
+        assert!(scope.owns_target("P1") && scope.owns_session("SP1"));
+        assert_eq!(scope.admit(&attached("P2", "SP2")), Verdict::Keep);
+        assert_eq!(
+            scope.admit(&attached("P3", "SP3")),
+            Verdict::RefusePopup("P3".to_owned())
+        );
+        assert!(!scope.owns_target("P3") && !scope.owns_session("SP3"));
+        // Created events still need an owned opener.
+        let created = json!({"method": "Target.targetCreated", "params": {
+            "targetInfo": {"targetId": "P4", "type": "page"}}});
+        assert_eq!(TargetScope::new(false).admit(&created), Verdict::Drop);
+    }
+
+    #[test]
+    fn auto_attach_is_allowed_only_for_owned_targets_and_runif_only_in_owned_sessions() {
+        let scope = scope_with_tab(false);
+        assert!(
+            scope
+                .check("Target.autoAttachRelated", &json!({"targetId": "T1"}), None)
+                .is_ok()
+        );
+        assert!(
+            scope
+                .check("Target.autoAttachRelated", &json!({"targetId": "U"}), None)
+                .is_err()
+        );
+        assert!(
+            scope
+                .check("Runtime.runIfWaitingForDebugger", &json!({}), Some("S1"))
+                .is_ok()
+        );
+        assert!(
+            scope
+                .check("Runtime.runIfWaitingForDebugger", &json!({}), Some("X"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn creates_in_flight_count_towards_the_cap_and_the_first_window() {
+        let mut scope = TargetScope::new(false);
+        for id in 1..=3 {
+            assert!(scope.check("Target.createTarget", &json!({}), None).is_ok());
+            scope.sent(id, "Target.createTarget", &json!({}));
+        }
+        assert_eq!(
+            scope.check("Target.createTarget", &json!({}), None),
+            Err(Refusal::TabLimit)
+        );
+        let mut attached = TargetScope::new(true);
+        let first = json!({"newWindow": true});
+        assert!(attached.check("Target.createTarget", &first, None).is_ok());
+        attached.sent(1, "Target.createTarget", &first);
+        // A second create now joins the window; a second new window is refused.
+        assert!(attached.check("Target.createTarget", &first, None).is_err());
+        assert!(
+            attached
+                .check("Target.createTarget", &json!({}), None)
+                .is_ok()
+        );
     }
 }

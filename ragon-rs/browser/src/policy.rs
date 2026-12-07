@@ -135,7 +135,8 @@ impl MutationPolicy {
         };
         let browser = match table.get("browser") {
             None => BrowserSetting::User,
-            Some(toml::Value::String(s)) if s == "user" => BrowserSetting::User,
+            // `own` is the spec §7.4 word for the user's own browser; `user` stays accepted.
+            Some(toml::Value::String(s)) if s == "user" || s == "own" => BrowserSetting::User,
             // `clean`, and any other word, keeps the user's browser out.
             Some(toml::Value::String(_)) => BrowserSetting::Clean,
             // Not a word at all: no reading of it may let the user's browser in.
@@ -430,7 +431,15 @@ mod tests {
             BrowserSetting::User
         );
         assert_eq!(
+            MutationPolicy::parse("browser = 'own'").browser(),
+            BrowserSetting::User
+        );
+        assert_eq!(
             MutationPolicy::parse("browser = 'clean'").browser(),
+            BrowserSetting::Clean
+        );
+        assert_eq!(
+            MutationPolicy::parse("browser = 'bogus'").browser(),
             BrowserSetting::Clean
         );
         // Any other word keeps the user's browser out.

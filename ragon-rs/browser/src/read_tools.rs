@@ -595,6 +595,8 @@ pub struct BrowserSession {
     chooser: Option<Arc<Mutex<LazyBrowserRuntime>>>,
     /// The non-silent line about the browser choice, until the first tool output carries it.
     choice_notice: Option<String>,
+    /// Pop-ups of agent tabs attached and paused, waiting to be gated and resumed: `(target, session)`.
+    popups: Vec<(String, String)>,
 }
 
 /// One allowed download waiting for its body to be saved.
@@ -671,6 +673,7 @@ impl BrowserSession {
             hardened: false,
             chooser: None,
             choice_notice: None,
+            popups: Vec::new(),
         }
     }
 
@@ -747,6 +750,7 @@ impl BrowserSession {
             hardened: false,
             chooser: None,
             choice_notice: None,
+            popups: Vec::new(),
         }
     }
 
@@ -1173,6 +1177,7 @@ impl BrowserSession {
         for event in events {
             self.handle_event(event);
         }
+        self.adopt_popups();
         reply
     }
 
@@ -1747,6 +1752,7 @@ impl BrowserSession {
         for event in events {
             self.handle_event(event);
         }
+        self.adopt_popups();
         let call = intercept.as_deref().map(|ctx| ctx.call);
         self.service_downloads_while(&|| {
             call.is_none_or(|call| !call.is_cancelled() && call.is_turn_live())
@@ -1830,6 +1836,24 @@ impl BrowserSession {
                 let removed = self.tabs.remove(pos);
                 self.snapshots.forget(&removed.session_id);
                 self.adjust_active_after_remove(pos);
+            }
+            return;
+        }
+        if method == "Target.attachedToTarget" {
+            let info = &event["params"]["targetInfo"];
+            if let (Some(target), Some(session)) = (
+                info["targetId"].as_str(),
+                event["params"]["sessionId"].as_str(),
+            ) && info["type"].as_str() == Some("page")
+                // Our own `attachToTarget` raises this event too, but never paused.
+                && event["params"]["waitingForDebugger"].as_bool() == Some(true)
+                && !self.tabs.iter().any(|t| t.session_id == session)
+                && self
+                    .runtime
+                    .as_mut()
+                    .is_some_and(|runtime| runtime.devtools().owns_session(session))
+            {
+                self.popups.push((target.to_owned(), session.to_owned()));
             }
             return;
         }
@@ -2041,6 +2065,80 @@ impl BrowserSession {
         };
     }
 
+    /// Turns on a tab's domains and the request gate, and has the browser attach the pop-ups
+    /// it opens paused, so each is gated like any tab of the agent (§5.2).
+    fn enable_tab(&mut self, target_id: &str, session_id: &str) -> io::Result<()> {
+        // Without it a pop-up is never attached, so never driven; a browser that lacks the
+        // command leaves pop-ups unattached, which is safe.
+        let _ = self.send_command(
+            "Target.autoAttachRelated",
+            json!({
+                "targetId": target_id,
+                "waitForDebuggerOnStart": true,
+                "filter": [{"type": "page", "exclude": false}, {"exclude": true}],
+            }),
+            None,
+        );
+        for (domain_method, params) in [
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Log.enable", json!({})),
+            (
+                "Network.enable",
+                json!({
+                    "maxPostDataSize": 0,
+                    "maxResourceBufferSize": 0,
+                    "maxTotalBufferSize": 0,
+                }),
+            ),
+            ("Fetch.enable", fetch_patterns(false)),
+            // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
+            (
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": true, "cancel": true}),
+            ),
+        ] {
+            self.send_command(domain_method, params, Some(session_id))?;
+        }
+        Ok(())
+    }
+
+    /// Takes in the pop-ups that attached since the last call. Each is registered as a tab,
+    /// gated (`Fetch.enable`, file chooser), and only then resumed, so its first request is
+    /// paused and decided; one over the tab limit is closed unresumed.
+    fn adopt_popups(&mut self) {
+        let popups = std::mem::take(&mut self.popups);
+        for (target_id, session_id) in popups {
+            if self.tabs.iter().any(|t| t.session_id == session_id) {
+                continue;
+            }
+            let close = |this: &mut Self| {
+                let _ =
+                    this.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+            };
+            if self.tabs.len() >= MAX_AGENT_TABS {
+                close(self);
+                continue;
+            }
+            self.tabs
+                .push(AgentTab::new(target_id.clone(), session_id.clone()));
+            let ready = self.enable_tab(&target_id, &session_id).and_then(|()| {
+                self.send_command(
+                    "Runtime.runIfWaitingForDebugger",
+                    json!({}),
+                    Some(&session_id),
+                )
+            });
+            if ready.is_err() {
+                if let Some(pos) = self.tabs.iter().position(|t| t.session_id == session_id) {
+                    self.tabs.remove(pos);
+                    self.adjust_active_after_remove(pos);
+                }
+                close(self);
+            }
+        }
+    }
+
     fn create_agent_tab(&mut self, codex_home: &Path) -> io::Result<usize> {
         if self.tabs.len() >= MAX_AGENT_TABS {
             return Err(io::Error::new(
@@ -2105,32 +2203,11 @@ impl BrowserSession {
             .push(AgentTab::new(target_id.clone(), session_id.clone()));
         self.active_tab = Some(index);
 
-        for (domain_method, params) in [
-            ("Page.enable", json!({})),
-            ("Runtime.enable", json!({})),
-            ("Log.enable", json!({})),
-            (
-                "Network.enable",
-                json!({
-                    "maxPostDataSize": 0,
-                    "maxResourceBufferSize": 0,
-                    "maxTotalBufferSize": 0,
-                }),
-            ),
-            ("Fetch.enable", fetch_patterns(false)),
-            // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
-            (
-                "Page.setInterceptFileChooserDialog",
-                json!({"enabled": true, "cancel": true}),
-            ),
-        ] {
-            if let Err(err) = self.send_command(domain_method, params, Some(&session_id)) {
-                self.tabs.pop();
-                self.adjust_active_after_remove(index);
-                let _ =
-                    self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
-                return Err(err);
-            }
+        if let Err(err) = self.enable_tab(&target_id, &session_id) {
+            self.tabs.pop();
+            self.adjust_active_after_remove(index);
+            let _ = self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+            return Err(err);
         }
         Ok(index)
     }
@@ -4751,10 +4828,12 @@ mod tests {
                         json!({"id": id, "error": {"code": -32602, "message": "unknown target"}})
                     }
                 }
+                (None, "Target.autoAttachRelated") => json!({"id": id, "result": {}}),
                 (
                     Some(sid),
                     "Page.enable"
                     | "Runtime.enable"
+                    | "Runtime.runIfWaitingForDebugger"
                     | "Log.enable"
                     | "Network.enable"
                     | "Fetch.enable"
@@ -6295,6 +6374,106 @@ mod tests {
         assert!(
             notes.iter().any(|n| n.starts_with("download refused")),
             "{notes:?}"
+        );
+    }
+
+    fn popup_attached(target: &str, session: &str) -> Value {
+        // Chromium's default `rel="noopener"`: no `openerId` on the target.
+        json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": session,
+                "waitingForDebugger": true,
+                "targetInfo": {"targetId": target, "type": "page", "url": "", "attached": true},
+            },
+        })
+    }
+
+    fn sequence(recorded: &Arc<Mutex<Vec<(Option<String>, String, Value)>>>) -> Vec<String> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(sid, method, _)| format!("{}:{method}", sid.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    #[test]
+    fn a_noopener_popup_is_gated_before_it_is_resumed_listed_and_closed_with_the_session() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        assert!(
+            recorded_methods(&recorded, "Target.autoAttachRelated")
+                .iter()
+                .any(|p| p["targetId"] == "agent-target-1" && p["waitForDebuggerOnStart"] == true)
+        );
+        write!(injector, "{}\0", popup_attached("popup-1", "popup-s1")).unwrap();
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.drain_pending_events();
+            assert_eq!(session.tabs.len(), 2);
+        }
+        let seq = sequence(&recorded);
+        let at = |needle: &str| seq.iter().position(|m| m == needle).unwrap();
+        let gate = at("popup-s1:Fetch.enable");
+        assert!(
+            gate < at("popup-s1:Runtime.runIfWaitingForDebugger"),
+            "{seq:?}"
+        );
+        assert!(
+            at("popup-s1:Page.setInterceptFileChooserDialog")
+                < at("popup-s1:Runtime.runIfWaitingForDebugger")
+        );
+        assert!(
+            recorded_methods(&recorded, "Target.autoAttachRelated")
+                .iter()
+                .any(|p| p["targetId"] == "popup-1")
+        );
+        let listing = dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.target_id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(listing, vec!["agent-target-1", "popup-1"]);
+        dispatcher.session().lock().unwrap().close_all().unwrap();
+        let closed: Vec<Value> = recorded_methods(&recorded, "Target.closeTarget");
+        assert!(
+            closed.iter().any(|p| p["targetId"] == "popup-1"),
+            "{closed:?}"
+        );
+    }
+
+    #[test]
+    fn a_popup_over_the_tab_limit_is_closed_without_being_resumed() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(false);
+        for n in 1..=3 {
+            write!(
+                injector,
+                "{}\0",
+                popup_attached(&format!("popup-{n}"), &format!("popup-s{n}"))
+            )
+            .unwrap();
+        }
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.drain_pending_events();
+            session
+                .send_command("Page.enable", json!({}), Some("agent-session-1"))
+                .unwrap();
+            assert_eq!(session.tabs.len(), MAX_AGENT_TABS);
+        }
+        let seq = sequence(&recorded);
+        assert!(
+            seq.iter()
+                .any(|m| m == "popup-s2:Runtime.runIfWaitingForDebugger")
+        );
+        assert!(!seq.iter().any(|m| m.starts_with("popup-s3:")), "{seq:?}");
+        let closed = recorded_methods(&recorded, "Target.closeTarget");
+        assert!(
+            closed.iter().any(|p| p["targetId"] == "popup-3"),
+            "{closed:?}"
         );
     }
 

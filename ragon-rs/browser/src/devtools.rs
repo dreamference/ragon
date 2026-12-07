@@ -127,6 +127,11 @@ impl DevToolsPipe {
         self.scope.owned_count()
     }
 
+    /// Whether `session_id` drives a target the agent owns.
+    pub fn owns_session(&self, session_id: &str) -> bool {
+        self.scope.owns_session(session_id)
+    }
+
     /// The targets the agent owns now.
     pub fn owned_targets(&self) -> Vec<String> {
         self.scope.owned_targets()
