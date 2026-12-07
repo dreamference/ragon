@@ -44,6 +44,17 @@ pub fn url_allowed(url: &str) -> bool {
     }
 }
 
+/// Whether a request that started at `origin` may go to `next` (a redirect, or a download address
+/// an index page names): `next` must be allowed, and plain `http` to this machine only when
+/// `origin` was itself plain `http` to this machine, so an `https` request is never downgraded.
+pub fn follow_allowed(origin: &str, next: &str) -> bool {
+    if !url_allowed(next) {
+        return false;
+    }
+    let is_http = |url: &str| reqwest::Url::parse(url).is_ok_and(|parsed| parsed.scheme() == "http");
+    !is_http(next) || (url_allowed(origin) && is_http(origin))
+}
+
 /// The lowercase hex SHA-256 of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
@@ -106,14 +117,15 @@ fn http_get(url: &str, out: &mut (dyn Write + Send), limit: u64) -> Result<Fetch
     if !url_allowed(url) {
         return Err(format!("{url} is not an https address (http is allowed to this machine only)"));
     }
+    let origin = url.to_string();
     let client = reqwest::blocking::Client::builder()
         .user_agent("ragon-desk")
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(3600))
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 5 {
                 attempt.error("too many redirects")
-            } else if url_allowed(attempt.url().as_str()) {
+            } else if follow_allowed(&origin, attempt.url().as_str()) {
                 attempt.follow()
             } else {
                 attempt.error("a redirect to an address that is not https")
@@ -238,6 +250,19 @@ mod tests {
         assert!(!url_allowed("ftp://127.0.0.1/x"));
         assert!(!url_allowed("file:///etc/passwd"));
         assert!(!url_allowed("nonsense"));
+    }
+
+    #[test]
+    fn a_redirect_never_downgrades_https_to_clear_text() {
+        let https = "https://github.com/a";
+        let loopback = "http://127.0.0.1:8080/a";
+        assert!(follow_allowed(https, "https://objects.example/b"));
+        assert!(!follow_allowed(https, "http://127.0.0.1:8080/b"));
+        assert!(!follow_allowed(https, "http://localhost/b"));
+        assert!(!follow_allowed(https, "http://example.com/b"));
+        assert!(follow_allowed(loopback, "http://127.0.0.1:9090/b"));
+        assert!(follow_allowed(loopback, "https://objects.example/b"));
+        assert!(!follow_allowed(loopback, "http://example.com/b"));
     }
 
     #[test]
