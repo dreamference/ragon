@@ -9,7 +9,8 @@
 //!   stays in the service;
 //! - wraps what came from outside in `<untrusted …>` and says it is data.
 //!
-//! Nothing is written to Google: the service has no write endpoint. The only writes are the two
+//! Nothing is written to Google except by the two send verbs (`gmail_send_file`, `drive_upload`;
+//! DESK_WORK §8.1a), which Codex approves call by call. The other writes are the two
 //! save verbs (`drive_save`, `gmail_save_attachment`; specs/DREAMFERENCE_RAGON_DESK_WORK.md §8.1),
 //! which put one file the user's own account holds into the thread's working folder, never over
 //! an existing file. At `/airgapped on` no server runs, and a call that still arrives is refused.
@@ -43,7 +44,11 @@ pub trait Backend {
     fn download(&self, _path: &str) -> Result<http::Download, http::DownloadError> {
         Err(http::DownloadError::Bad("downloads are not available here".into()))
     }
-    /// The thread's working folder, where the save verbs write.
+    /// `POST path` with a file's bytes and a one-line JSON description, authenticated (the send verbs).
+    fn post(&self, _path: &str, _meta: &str, _body: &[u8]) -> Result<(u16, String), String> {
+        Err("sending is not available here".into())
+    }
+    /// The thread's working folder, where the save verbs write and the send verbs read.
     fn folder(&self) -> Option<PathBuf> {
         None
     }
@@ -69,6 +74,13 @@ impl Backend for Live {
             "Google has not been set up on this machine: connect an account with /apps.".to_string()
         })?;
         http::get(SERVICE_ADDR, path, Some(&secret), CALL_TIMEOUT)
+    }
+
+    fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), String> {
+        let secret = secret().ok_or_else(|| {
+            "Google has not been set up on this machine: connect an account with /apps.".to_string()
+        })?;
+        http::post(SERVICE_ADDR, path, Some(&secret), meta, body, SAVE_TIMEOUT)
     }
 
     fn download(&self, path: &str) -> Result<http::Download, http::DownloadError> {
@@ -210,6 +222,19 @@ fn save_tool(name: &str, title: &str, description: &str, properties: Value, requ
     })
 }
 
+/// A send verb: it sends one file of the working folder out of the machine through the user's own
+/// account. It is destructive and open-world, so Codex asks the user before every single call; the
+/// server has no setting that skips that.
+fn send_tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "title": title,
+        "description": format!("{description} This sends data out of the machine: the user is asked to approve each call, and only a file of the working folder can be sent. {UNTRUSTED_NOTE}"),
+        "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false},
+        "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": true},
+    })
+}
+
 /// The tools one app offers (§6.1).
 pub fn tools(app: App) -> Vec<Value> {
     let limit = |max: u32| json!({"type": "integer", "minimum": 1, "maximum": max});
@@ -237,6 +262,18 @@ pub fn tools(app: App) -> Vec<Value> {
                 json!({"id": text("The id from gmail_search."), "number": json!({"type": "integer", "minimum": 1, "description": "The attachment's number from gmail_read."})}),
                 &["id", "number"],
             ),
+            send_tool(
+                "gmail_send_file",
+                "Send a file by email",
+                "Sends one mail with one file of the working folder attached, from the user's connected Gmail account, to at most 10 addresses; at most 25 MiB.",
+                json!({
+                    "to": json!({"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10, "description": "Plain email addresses."}),
+                    "subject": text("One line."),
+                    "body": text("The mail's text, at most 20,000 characters."),
+                    "file": text("The file's name in the working folder (no folders, no path)."),
+                }),
+                &["to", "subject", "file"],
+            ),
         ],
         App::Drive => vec![
             tool(
@@ -259,6 +296,13 @@ pub fn tools(app: App) -> Vec<Value> {
                 "Exports a Google Doc, Sheet or Slides file as DOCX, XLSX, PPTX or PDF, or downloads a binary file as it is, into the working folder, at most 50 MiB.",
                 json!({"id": text("The id from drive_search."), "format": json!({"type": "string", "enum": ["docx", "xlsx", "pptx", "pdf"], "description": "For a Google file: the format; default DOCX, XLSX or PPTX by type."})}),
                 &["id"],
+            ),
+            send_tool(
+                "drive_upload",
+                "Upload a file to Drive",
+                "Uploads one file of the working folder as a new file in the root of the user's My Drive; nothing is replaced; at most 50 MiB.",
+                json!({"file": text("The file's name in the working folder (no folders, no path).")}),
+                &["file"],
             ),
         ],
         App::Calendar => vec![
@@ -311,6 +355,9 @@ pub fn call(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> V
     }
     if name == "drive_save" || name == "gmail_save_attachment" {
         return save(app, backend, name, arguments);
+    }
+    if name == "gmail_send_file" || name == "drive_upload" {
+        return send(app, backend, name, arguments);
     }
     let query = |key: &str, value: &str| format!("{key}={}", http::encode(value));
     let path = match name {
@@ -506,6 +553,102 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8], project_docs: &[String]) -
     Err("Too many files with that name in the working folder.".into())
 }
 
+/// Finds the one file a send verb may read: a plain name (no folder, no path, no hidden file) of a
+/// regular file that, once links are resolved, still sits directly in the working folder.
+fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
+    let plain = !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0', '\r', '\n'])
+        && Path::new(name).components().count() == 1;
+    if !plain {
+        return Err("file must be the name of a file in the working folder, with no folder or path.".into());
+    }
+    let target = folder.join(name);
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| format!("There is no file {name} in the working folder."))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{name} is not a plain file of the working folder (links and folders are refused)."));
+    }
+    let resolved = target.canonicalize().map_err(|error| format!("{name} cannot be read: {error}"))?;
+    if resolved.parent() != Some(folder) {
+        return Err(format!("{name} is not inside the working folder."));
+    }
+    if meta.len() as usize > cap {
+        return Err(format!("{name} is larger than {} MiB.", cap / (1024 * 1024)));
+    }
+    let bytes = std::fs::read(&resolved).map_err(|error| format!("{name} cannot be read: {error}"))?;
+    if bytes.len() > cap {
+        return Err(format!("{name} is larger than {} MiB.", cap / (1024 * 1024)));
+    }
+    Ok((name.to_string(), bytes))
+}
+
+/// The content type for a file name, from its extension; anything else is plain bytes.
+fn content_type(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("csv") => "text/csv",
+        Some("txt" | "md") => "text/plain",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `gmail_send_file` and `drive_upload`: reads one file of the working folder and hands it to the
+/// service. Codex asks the user before this runs; every refusal here happens before any byte leaves.
+fn send(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value {
+    let Some(file) = arg(arguments, "file") else { return text_result("file is required.".into(), true) };
+    let folder = match checked_folder(backend) {
+        Ok(folder) => folder,
+        Err(error) => return text_result(error, true),
+    };
+    let sending = name == "gmail_send_file";
+    let mut meta = json!({});
+    if sending {
+        let recipients: Vec<&str> = arguments
+            .get("to")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let listed = arguments.get("to").and_then(Value::as_array).map_or(0, Vec::len);
+        if recipients.is_empty() || recipients.len() != listed || recipients.len() > 10 {
+            return text_result("to must list 1 to 10 email addresses.".into(), true);
+        }
+        let subject = arg(arguments, "subject").unwrap_or_default();
+        let body = arguments.get("body").and_then(Value::as_str).unwrap_or_default();
+        if subject.is_empty() || subject.contains(['\r', '\n']) || body.chars().count() > 20_000 {
+            return text_result("subject is required, on one line, and the text is at most 20,000 characters.".into(), true);
+        }
+        meta["to"] = json!(recipients);
+        meta["subject"] = json!(subject);
+        meta["body"] = json!(body);
+    }
+    let cap = if sending { MAX_ATTACHMENT_SAVE_BYTES } else { MAX_DRIVE_SAVE_BYTES };
+    let (file_name, bytes) = match sendable_file(&folder, file, cap) {
+        Ok(found) => found,
+        Err(error) => return text_result(error, true),
+    };
+    meta["name"] = json!(file_name);
+    meta["type"] = json!(content_type(&file_name));
+    let path = if sending { "/gmail/send" } else { "/drive/upload" };
+    match backend.post(path, &meta.to_string(), &bytes) {
+        Err(error) => text_result(
+            format!("The Google service did not answer ({error}). Nothing was sent. Start it with: {}", crate::START_HINT),
+            true,
+        ),
+        Ok((status, body)) => match serde_json::from_str::<Value>(&body) {
+            Err(_) => text_result(format!("The Google service answered HTTP {status} with something that is not JSON."), true),
+            Ok(answer) if status == 200 && answer.get("error").is_none() => {
+                text_result(format!("Sent through the user's own account.\n\n{}", wrap(app.key(), &answer)), false)
+            }
+            Ok(answer) => render(app, status, &answer),
+        },
+    }
+}
+
 /// `drive_save` and `gmail_save_attachment`: fetches the bytes from the service, writes them.
 fn save(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value {
     let Some(id) = arg(arguments, "id") else { return text_result("id is required.".into(), true) };
@@ -687,6 +830,7 @@ mod tests {
         file: Option<(String, Vec<u8>)>,
         folder: Option<PathBuf>,
         codex_home: Option<PathBuf>,
+        posted: RefCell<Vec<(String, String, usize)>>,
     }
 
     impl Stub {
@@ -698,6 +842,7 @@ mod tests {
                 file: None,
                 folder: None,
                 codex_home: None,
+                posted: RefCell::new(Vec::new()),
             }
         }
     }
@@ -724,6 +869,10 @@ mod tests {
                     Ok(http::Download { status, name: String::new(), content_type: String::new(), body: body.into_bytes() })
                 }
             }
+        }
+        fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), String> {
+            self.posted.borrow_mut().push((path.to_string(), meta.to_string(), body.len()));
+            self.answer.clone()
         }
         fn folder(&self) -> Option<PathBuf> {
             self.folder.clone()
@@ -835,6 +984,101 @@ mod tests {
         assert!(folder.join("saved-AGENTS.md").exists());
     }
 
+    fn sender(tag: &str) -> (Stub, PathBuf) {
+        let folder = work_folder(tag);
+        std::fs::write(folder.join("letter.pdf"), b"%PDF").expect("file");
+        let mut stub = Stub::new(200, json!({"sent": true, "to": ["a@b.co"]}));
+        stub.folder = Some(folder.clone());
+        (stub, folder)
+    }
+
+    fn mail(file: &str) -> Value {
+        json!({"to": ["a@b.co"], "subject": "Letter", "body": "Attached.", "file": file})
+    }
+
+    #[test]
+    fn a_send_posts_one_file_of_the_folder_and_says_so() {
+        let (stub, _) = sender("send-ok");
+        let result = call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"));
+        assert_eq!(result["isError"], false, "{}", text(&result));
+        {
+            let posted = stub.posted.borrow();
+            assert_eq!(posted.len(), 1);
+            assert_eq!(posted[0].0, "/gmail/send");
+            assert_eq!(posted[0].2, 4);
+            assert!(posted[0].1.contains("application/pdf") && posted[0].1.contains("a@b.co"));
+        }
+        let upload = call(App::Drive, &stub, "drive_upload", &json!({"file": "letter.pdf"}));
+        assert_eq!(upload["isError"], false, "{}", text(&upload));
+        assert_eq!(stub.posted.borrow()[1].0, "/drive/upload");
+    }
+
+    #[test]
+    fn a_send_refuses_files_outside_the_folder_before_any_byte_leaves() {
+        let (stub, folder) = sender("send-escape");
+        let outside = work_folder("send-outside");
+        std::fs::write(outside.join("secret.txt"), b"s").expect("secret");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("secret.txt"), folder.join("link.txt")).expect("link");
+            std::os::unix::fs::symlink(&outside, folder.join("dir")).expect("dirlink");
+        }
+        std::fs::create_dir(folder.join("sub")).expect("sub");
+        std::fs::write(folder.join(".hidden"), b"h").expect("hidden");
+        let secret_path = outside.join("secret.txt").display().to_string();
+        for name in [
+            "../secret.txt", secret_path.as_str(), "sub/x", "sub", "link.txt", "dir/secret.txt", ".hidden", "", "missing.pdf", "a\\b",
+        ] {
+            for tool_call in [("gmail_send_file", App::Gmail, mail(name)), ("drive_upload", App::Drive, json!({"file": name}))] {
+                let result = call(tool_call.1, &stub, tool_call.0, &tool_call.2);
+                assert_eq!(result["isError"], true, "{name}: {}", text(&result));
+            }
+        }
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_send_refuses_bad_requests_and_a_service_that_is_not_connected() {
+        let (mut stub, folder) = sender("send-bad");
+        for bad in [
+            json!({"to": [], "subject": "s", "file": "letter.pdf"}),
+            json!({"to": ["a@b.co", 5], "subject": "s", "file": "letter.pdf"}),
+            json!({"to": ["a@b.co"], "subject": "a\nBcc: x@y.z", "file": "letter.pdf"}),
+            json!({"to": ["a@b.co"], "file": "letter.pdf"}),
+            json!({"to": ["a@b.co"], "subject": "s"}),
+        ] {
+            assert_eq!(call(App::Gmail, &stub, "gmail_send_file", &bad)["isError"], true, "{bad}");
+        }
+        assert!(stub.posted.borrow().is_empty());
+        stub.answer = Ok((200, json!({"error": "Gmail is not connected."}).to_string()));
+        let refused = call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"));
+        assert_eq!(refused["isError"], true);
+        assert!(text(&refused).contains("not connected"));
+        stub.answer = Err("refused".into());
+        assert_eq!(call(App::Drive, &stub, "drive_upload", &json!({"file": "letter.pdf"}))["isError"], true);
+        stub.folder = Some(PathBuf::from("/"));
+        assert_eq!(call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"))["isError"], true);
+        let _ = folder;
+    }
+
+    #[test]
+    fn a_send_is_refused_at_airgapped_on_and_always_needs_the_users_approval() {
+        let (mut stub, _) = sender("send-air");
+        stub.air_gapped = true;
+        assert_eq!(call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"))["isError"], true);
+        assert!(stub.posted.borrow().is_empty());
+        for app in [App::Gmail, App::Drive] {
+            for tool in tools(app) {
+                if tool["name"] == "gmail_send_file" || tool["name"] == "drive_upload" {
+                    assert_eq!(tool["annotations"]["readOnlyHint"], false);
+                    assert_eq!(tool["annotations"]["destructiveHint"], true);
+                    assert_eq!(tool["annotations"]["openWorldHint"], true);
+                }
+            }
+        }
+        assert!(tools(App::Calendar).iter().all(|tool| tool["annotations"]["readOnlyHint"] == true));
+    }
+
     #[test]
     fn a_save_needs_a_project_folder_and_respects_the_caps() {
         let (mut stub, folder) = saver("caps", "f.bin", b"abc");
@@ -883,9 +1127,10 @@ mod tests {
         for app in App::ALL {
             for tool in tools(app) {
                 let name = tool["name"].as_str().unwrap_or_default();
-                let saves = name == "drive_save" || name == "gmail_save_attachment";
+                let saves = ["drive_save", "gmail_save_attachment", "gmail_send_file", "drive_upload"].contains(&name);
+                let sends = ["gmail_send_file", "drive_upload"].contains(&name);
                 assert_eq!(tool["annotations"]["readOnlyHint"], !saves, "{name}");
-                assert_eq!(tool["annotations"]["destructiveHint"], false);
+                assert_eq!(tool["annotations"]["destructiveHint"], sends, "{name}");
                 assert!(tool["description"].as_str().unwrap_or_default().contains("<untrusted>"));
                 assert!(name.starts_with(app.key()), "{name}");
             }
@@ -915,7 +1160,7 @@ mod tests {
         assert_eq!(replies.len(), 4);
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(replies[0]["result"]["serverInfo"]["name"], "ragon-gmail");
-        assert_eq!(replies[1]["result"]["tools"].as_array().map(Vec::len), Some(3));
+        assert_eq!(replies[1]["result"]["tools"].as_array().map(Vec::len), Some(4));
         assert_eq!(replies[2]["result"], json!({}));
         assert_eq!(replies[3]["error"]["code"], -32601);
     }

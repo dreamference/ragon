@@ -51,6 +51,40 @@ pub fn get(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> R
     parse_response(&raw)
 }
 
+/// Sends `POST path` with a raw body (a file's bytes) and the description of the request in the
+/// `X-Ragon-Meta` header (percent-encoded JSON); returns the status code and the body.
+pub fn post(
+    addr: &str,
+    path: &str,
+    secret: Option<&str>,
+    meta: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let target = addr
+        .to_socket_addrs()
+        .map_err(|error| format!("bad address {addr}: {error}"))?
+        .next()
+        .ok_or_else(|| format!("bad address {addr}"))?;
+    let mut stream = TcpStream::connect_timeout(&target, timeout).map_err(|error| error.to_string())?;
+    stream.set_read_timeout(Some(timeout)).map_err(|error| error.to_string())?;
+    stream.set_write_timeout(Some(timeout)).map_err(|error| error.to_string())?;
+    let mut request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nX-Ragon-Meta: {}\r\n",
+        body.len(),
+        encode(meta)
+    );
+    if let Some(secret) = secret {
+        request.push_str(&format!("{AUTH_HEADER}: {secret}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).map_err(|error| error.to_string())?;
+    stream.write_all(body).map_err(|error| error.to_string())?;
+    let mut raw = Vec::new();
+    stream.take(MAX_RESPONSE_BYTES as u64).read_to_end(&mut raw).map_err(|error| error.to_string())?;
+    parse_response(&raw)
+}
+
 /// Like [`get`], for a file: the body stays bytes and at most [`MAX_DOWNLOAD_BYTES`] are read.
 pub fn download(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<Download, DownloadError> {
     let target = addr
