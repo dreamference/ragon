@@ -340,36 +340,105 @@ pub fn render(message: &FirstRun) -> String {
     text
 }
 
+/// Creates `dir` (and its parents) with mode 0700 and refuses a symlinked last component.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Err(std::io::Error::other("a symlinked folder"));
+    }
+    Ok(())
+}
+
+/// Opens `path` for a new file with mode 0600 that never follows a symlink.
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+/// Writes `contents` to `path` as a 0600 file: a new file next to it, renamed over it, so an
+/// existing symlink at `path` is replaced and never written through.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let staging = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&staging);
+    let written = private_file(&staging).and_then(|mut file| file.write_all(contents));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&staging);
+        return Err(error);
+    }
+    std::fs::rename(&staging, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staging);
+    })
+}
+
+/// Records that the terminal showed the message called `key`. Never follows a symlink.
+fn record_shown(codex_home: &Path, key: &str) {
+    let seen = marker(codex_home, key);
+    if let Some(parent) = seen.parent() {
+        if private_dir(parent).is_ok() {
+            let _ = private_file(&seen).and_then(|mut file| {
+                use std::io::Write;
+                file.write_all(b"shown\n")
+            });
+        }
+    }
+}
+
+/// The note that browser use is off only in the user's settings, so the desktop app may switch it
+/// on for one thread (`@Browser`, §10.3): written by the launcher, read by the app's host.
+fn switchable(codex_home: &Path) -> PathBuf {
+    codex_home.join("browser").join("switchable.json")
+}
+
+/// Records that browser use is switchable per thread.
+pub fn mark_switchable(codex_home: &Path) {
+    let dir = codex_home.join("browser");
+    if private_dir(&dir).is_ok() {
+        let _ = write_private(&switchable(codex_home), b"{\"switchable\":true}\n");
+    }
+}
+
+/// Removes the note again: browser use is on, or blocked, or not the desktop app's.
+pub fn unmark_switchable(codex_home: &Path) {
+    let _ = std::fs::remove_file(switchable(codex_home));
+}
+
 /// Removes the app's note when browser use is off, so the app does not offer what is not there.
 pub fn withdraw(codex_home: &Path) {
     let _ = std::fs::remove_file(codex_home.join("browser").join("first-run.json"));
 }
 
-/// Announces browser use for an attended session. The terminal prints the message once per
-/// situation (and records that it did); the desktop app gets `browser/first-run.json`, which it
-/// shows once and remembers itself. Returns what was printed, if anything.
-pub fn announce(codex_home: &Path, tui: bool, probe: &Probe) -> Option<String> {
+/// Announces browser use for an attended session. The terminal message is handed to `deliver`
+/// (the launcher's start-up notice, which the TUI shows inside the session) once per situation,
+/// and only after `deliver` returned is it recorded as seen; the desktop app gets
+/// `browser/first-run.json`, which it shows once and remembers itself. Returns what was
+/// delivered, if anything.
+pub fn announce(codex_home: &Path, tui: bool, probe: &Probe, deliver: &dyn Fn(&str)) -> Option<String> {
     let message = probe.first_run();
     if !tui {
         let dir = codex_home.join("browser");
-        if std::fs::create_dir_all(&dir).is_ok() {
+        if private_dir(&dir).is_ok() {
             if let Ok(json) = serde_json::to_string(&message) {
-                let _ = std::fs::write(dir.join("first-run.json"), json);
+                let _ = write_private(&dir.join("first-run.json"), json.as_bytes());
             }
         }
         return None;
     }
-    let seen = marker(codex_home, &message.key);
-    if seen.exists() {
+    // `symlink_metadata`: whatever sits at the marker's place, a symlink included, counts as seen
+    // and is never followed or written through.
+    if std::fs::symlink_metadata(marker(codex_home, &message.key)).is_ok() {
         return None;
     }
     let text = render(&message);
-    eprint!("{text}");
-    if let Some(parent) = seen.parent() {
-        if std::fs::create_dir_all(parent).is_ok() {
-            let _ = std::fs::write(&seen, "shown\n");
-        }
-    }
+    deliver(text.trim_end());
+    record_shown(codex_home, &message.key);
     Some(text)
 }
 
@@ -469,19 +538,62 @@ mod tests {
     fn the_terminal_shows_the_message_once_and_the_app_gets_a_file() {
         let home = tempfile::tempdir().unwrap();
         let probe = Probe { os: Os::Linux, airgapped: true, node: false, home: None, path: Default::default() };
-        let first = announce(home.path(), true, &probe).expect("shown the first time");
+        let first = announce(home.path(), true, &probe, &crate::notice::say).expect("shown the first time");
         assert!(first.contains("/airgapped is on"));
-        assert!(announce(home.path(), true, &probe).is_none(), "not shown twice");
+        assert!(announce(home.path(), true, &probe, &crate::notice::say).is_none(), "not shown twice");
         // Another situation is a first run of its own.
         let node = Probe { node: true, airgapped: false, ..probe };
-        assert!(announce(home.path(), true, &node).is_some());
+        assert!(announce(home.path(), true, &node, &crate::notice::say).is_some());
 
-        assert!(announce(home.path(), false, &node).is_none());
+        assert!(announce(home.path(), false, &node, &crate::notice::say).is_none());
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(home.path().join("browser/first-run.json")).unwrap()).unwrap();
         assert_eq!(json["key"], "clean-node-linux");
         withdraw(home.path());
         assert!(!home.path().join("browser/first-run.json").exists());
         assert!(json["lines"].as_array().is_some_and(|lines| !lines.is_empty()));
+    }
+
+    #[test]
+    fn the_terminal_message_goes_through_the_notice_and_the_marker_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let probe = Probe { os: Os::Linux, airgapped: true, node: false, home: None, path: Default::default() };
+        let key = probe.first_run().key;
+        let order = std::cell::RefCell::new(Vec::new());
+        let marker_path = marker(home.path(), &key);
+        let deliver = |line: &str| {
+            // The marker does not exist yet while the message is being delivered.
+            order.borrow_mut().push(marker_path.exists());
+            crate::notice::say(line);
+        };
+        let shown = announce(home.path(), true, &probe, &deliver).expect("shown");
+        assert_eq!(*order.borrow(), vec![false]);
+        assert!(crate::notice::said().iter().any(|line| line == shown.trim_end()));
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&marker_path), 0o600);
+        assert_eq!(mode(marker_path.parent().unwrap()), 0o700);
+        assert!(announce(home.path(), true, &probe, &deliver).is_none());
+        assert_eq!(order.borrow().len(), 1, "not delivered a second time");
+        // The app's note is private too.
+        announce(home.path(), false, &probe, &deliver);
+        assert_eq!(mode(&home.path().join("browser/first-run.json")), 0o600);
+    }
+
+    #[test]
+    fn a_symlinked_marker_or_note_is_never_followed() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        let probe = Probe { os: Os::Linux, airgapped: true, node: false, home: None, path: Default::default() };
+        let key = probe.first_run().key;
+        std::fs::create_dir_all(home.path().join("browser/first-run")).unwrap();
+        std::os::unix::fs::symlink(&target, marker(home.path(), &key)).unwrap();
+        std::os::unix::fs::symlink(&target, home.path().join("browser/first-run.json")).unwrap();
+        assert!(announce(home.path(), true, &probe, &|_| {}).is_none());
+        announce(home.path(), false, &probe, &|_| {});
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(home.path().join("browser/first-run.json")).unwrap().file_type().is_symlink());
     }
 }
