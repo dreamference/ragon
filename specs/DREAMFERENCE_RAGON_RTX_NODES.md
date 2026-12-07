@@ -1,6 +1,6 @@
 # Ragon on NVIDIA RTX nodes: Windows first, Linux beside it
 
-**Status:** proposed 2026-12-07 for 0.9.11; nothing built, no RTX box enrolled. The owner's answers of 2026-12-07 are in §0; every point still open carries "DEFAULT, question Qn" (the numbers of the 0.9.11 owner questions) or "DEFAULT, open point Pn" (§13) and is worked on with that default until the owner answers.
+**Status:** proposed 2026-12-07 for 0.9.11; nothing built, no RTX box enrolled. The owner's answers of 2026-12-07 are in §0 and folded into the text; no open point is left. Two points carry the lead's default, which the owner may veto: Q85 (one Windows CUDA build job), which had no answer in that round, and the Linux sidecars' speech-to-text on the CPU (§7), which applies the owner's Windows answer Q64 to Linux.
 **Builds on:** [DREAMFERENCE_WINDOWS_NODE](./DREAMFERENCE_WINDOWS_NODE.md) (the Windows node: supervisor service, Job Object, installer, gate G1 to G20; §12 "NVIDIA second"), [DREAMFERENCE_RAGON_WINDOWS_ARM](./DREAMFERENCE_RAGON_WINDOWS_ARM.md) (the Windows on Arm client, the RTX Spark machines, host safety on Windows §9), [DREAMFERENCE_PLATFORM_QUALITY](./DREAMFERENCE_PLATFORM_QUALITY.md) (same quality, not same results), [DREAMFERENCE_RAGON_NODE_SIDECARS](./DREAMFERENCE_RAGON_NODE_SIDECARS.md) (sidecars on Windows and macOS nodes), [DREAMFERENCE_RELEASE_0911_PLAN](./DREAMFERENCE_RELEASE_0911_PLAN.md) (where these rows sit in the release).
 
 Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from arithmetic, **[M]** measured (none yet: there is no box).
@@ -24,9 +24,10 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from a
 | Q76 | **The Arm laptop is supported at 128 GB and also at 64 GB; the 64 GB laptop runs the 32 GB card's packing.** | §4. |
 | Q77 | **The Google Cloud card is a supported Linux RTX platform too: a second card class with its own gate**, on a machine paid from the cloud credit included in the owner's Google subscription, no other rental. | §2 (class L-RTX-G), §10. |
 | Q81 | **The 5090 work waits for its box; no rented 5090.** CUDA work for the Google Cloud card may start now, within that credit. | §10, §12. |
+| Q122, Q100, Q98 | **The Google Cloud card is the RTX PRO 6000 of a G4 machine, serving the DGX Spark's default model; Linux RTX is tested on Ubuntu 24.04 and 26.04; the release notes carry the measured speeds of every platform.** | §2, §5.1, §8, §10. |
 | Q73, Q74, Q75, Q78 | **As recommended:** the existing 4-bit checkpoint with the drafter retrained for it; the DGX Spark quality bar (no drop of 3 points or more, p < 0.05); speed measured and published in 0.9.11, the bar set from the first measurement for 1.0; everything a Windows AMD node offers. | §4, §8, §6. |
 | Coordinator defaults, owner may veto | Q79: one Windows installer that detects the GPU. Q80: full support, no preview label; the release waits for the box. | §7, §10. |
-| Q3 | **If a feature is late, the date moves, the scope stays.** | RTX is not dropped to a later release if its box arrives late; 0.9.11 waits (§10; coordinator default, owner may veto, question Q80). |
+| Q3 | **If a feature is late, the date moves, the scope stays.** | RTX is not dropped to a later release if its box arrives late; 0.9.11 waits (§10; owner answer Q95 of 2026-12-07: a late platform never ships after the rest). |
 
 ### 0.2 Rules that bind from earlier decisions
 
@@ -66,9 +67,9 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from a
 | Class | Machine | GPU memory | Arch | CUDA target | State in 0.9.11 |
 |---|---|---|---|---|---|
 | **W-RTX-D** | Windows 11 Pro x64 desktop, one GeForce RTX 5090 | 32 GB GDDR7, about 1.8 TB/s **[P]** | Blackwell, compute capability 12.0 | `sm_120a`, `x86_64-pc-windows-msvc` | First target and release bar (RTX-e) |
-| **L-RTX-D** | Linux x64 desktop (DEFAULT, question Q100: Ubuntu 24.04 and 26.04 with the distribution's NVIDIA driver), one RTX 5090 | 32 GB GDDR7 | same | `sm_120a`, `x86_64-unknown-linux-gnu` | Same release (RTX-d) |
+| **L-RTX-D** | Linux x64 desktop (owner answer Q100 of 2026-12-07: tested on Ubuntu 24.04 and 26.04, with the distribution's NVIDIA driver), one RTX 5090 | 32 GB GDDR7 | same | `sm_120a`, `x86_64-unknown-linux-gnu` | Same release (RTX-d) |
 | **W-RTX-A** | Windows 11 on Arm laptop or small desktop on NVIDIA's Windows chip | shared LPDDR5X, up to 128 GB, about 300 GB/s **[P]** (WINDOWS_ARM §1.1) | Blackwell iGPU, the DGX Spark's die | `sm_121a`, `aarch64-pc-windows-msvc` | Second Windows RTX box (RTX-e) |
-| **L-RTX-G** | A Google Cloud machine with an RTX-class card, Linux x64 (DEFAULT, open point P1: the Blackwell RTX PRO 6000 of Google's G4 machines **[?]**) | the card's memory **[?]** | Blackwell, compute capability 12.0 **[?]** | `sm_120a`, `x86_64-unknown-linux-gnu` | Second Linux RTX card class with its own gate (owner answer Q77) |
+| **L-RTX-G** | A Google Cloud G4 machine with one RTX PRO 6000 (Blackwell) card, Linux x64 (owner answer Q122 of 2026-12-07) | 96 GB GDDR7, the card's published size, confirmed by RTX18's detection | Blackwell, compute capability 12.0, confirmed by RTX18 | `sm_120a`, `x86_64-unknown-linux-gnu` | Second Linux RTX card class with its own gate (owner answer Q77) |
 | Refused | Every other NVIDIA GPU, a 5090 with less than the minimum driver, a second GPU | – | – | – | Install and `server start` say why (R4) |
 
 **Requirements.**
@@ -91,7 +92,7 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from a
 | Windows Arm64, `sm_121a` | MSVC Arm64, the CUDA toolkit for Windows on Arm (WINDOWS_ARM §1.1) | `ragon-engine-<version>-windows-arm64-cuda.zip` |
 | Linux x64, `sm_120a` | the build host's GCC | the engine image for `linux/amd64` with the `sm_120a` kernels, beside the DGX Spark image |
 
-DEFAULT, question Q85: one source, both Windows targets built in the same CI job.
+Lead default, no answer in the 12-07 round, owner may veto (question Q85): one source, both Windows targets built in the same CI job.
 
 ### 3.2 What has to change in the engine
 
@@ -115,7 +116,7 @@ The Linux build runs as DGX Spark's does: the engine image started by `ragon-adm
 | W-RTX-A | 128 GB shared | The DGX Spark's default entry, unchanged | The DGX Spark's | The DGX Spark's |
 | W-RTX-A | 64 GB shared | The 32 GB card's packing (owner answer Q76 of 2026-12-07) | The 32 GB tier's, longer where the measurement allows (M3) | at least 2 |
 | W-RTX-A | under 64 GB | Refused | – | – |
-| L-RTX-G | the cloud card's memory | DEFAULT, open point P1: the DGX Spark's default entry when the card holds 48 GB or more, otherwise the 32 GB tier | Measured (M3) | Measured (M3) |
+| L-RTX-G | the cloud card's 96 GB | The DGX Spark's default model entry (owner answer Q122 of 2026-12-07) | Measured (M3) | Measured (M3) |
 | any | under 32 GB | Refused (R4) | – | – |
 
 **Requirements.**
@@ -157,7 +158,7 @@ Owner answer Q78 of 2026-12-07: the same as a Windows AMD node (Windows RTX) or 
 |---|---|---|
 | Model server | `ragon-serve.exe` native, supervised by the `RagonNode` service (WINDOWS_NODE §4.2) | the engine image, `ragon-admin server start` |
 | Advertisement, pairing, jobs, model sync | as Windows AMD (WINDOWS_NODE §4.1) | as Linux nodes |
-| Sidecars and forge | NODE_SIDECARS: in the Ragon WSL2 distribution as on Windows AMD; speech-to-text on the CPU, so the card's memory stays with the model (owner answer Q64 of 2026-12-07) | the Linux containers, speech-to-text on the CPU (DEFAULT, the Windows answer of question Q64 applied to Linux) |
+| Sidecars and forge | NODE_SIDECARS: in the Ragon WSL2 distribution as on Windows AMD; speech-to-text on the CPU, so the card's memory stays with the model (owner answer Q64 of 2026-12-07) | the Linux containers, speech-to-text on the CPU (lead default, owner may veto: owner answer Q64 for Windows applied to Linux) |
 | Remote sessions, cloud tasks | as every node (REMOTE_SESSIONS; owner answer Q49 of 2026-12-07) | same |
 | Automations, Night Shift | as every node (AUTOMATIONS; owner answer Q42 of 2026-12-07) | same |
 | Web UI | `ragon web --lan` | same |
@@ -197,7 +198,7 @@ Coordinator default, owner may veto, question Q79: the same installer as Windows
 
 ### 8.2 Speed
 
-- **S-1.** Measured on each class with the same method as the other platforms (one stream, four streams, prompt reading at 32K), published in the benchmark table and the release notes (DEFAULT, question Q98).
+- **S-1.** Measured on each class with the same method as the other platforms (one stream, four streams, prompt reading at 32K), published in the benchmark table and the release notes (owner answer Q98 of 2026-12-07: the release notes carry the measured speeds of every platform).
 - **S-2.** No speed gate in 0.9.11 (owner answer Q75 of 2026-12-07). For orientation only: decode on a 5090 is bandwidth-bound and the card has about six times the DGX Spark's bandwidth **[E]**, so it should be faster than DGX Spark at one stream; the Arm laptop has about the DGX Spark's bandwidth and should be close to it **[E]**.
 
 ---
@@ -240,7 +241,7 @@ Owner steps, in order:
 1. **Choose the Windows RTX 5090 gate box** from the coordinator's shortlist (RTX-b) and buy it: Windows 11 Pro x64, one RTX 5090, 128 GB host memory (the owner's purchase order of 2026-11-06), a wired network port. Nothing is bought without the owner's word.
 2. **Choose the Arm laptop** (RTX-e) from the same shortlist: 128 GB, and a 64 GB model if the owner wants that size gated on its own box (owner answer Q76 of 2026-12-07; the 64 GB laptop runs the 32 GB card's packing), Windows 11 on Arm, mains power with a wired adapter.
 3. **Linux RTX:** the 5090 work waits for its box; nothing is rented (owner answer Q81 of 2026-12-07). The CUDA rows that need no 5090 start on the Google Cloud machine (step 4). The Linux 5090 gate runs on the Windows gate box's second disk only if the owner allows a dual boot, otherwise on a second Linux RTX box from the shortlist.
-4. **The Google Cloud card (L-RTX-G)** is a supported Linux RTX platform with its own gate (owner answer Q77 of 2026-12-07). Its machine runs on the cloud credit included in the owner's Google subscription and nothing else is rented (owner, 2026-12-07). **Owner step:** give the fleet access to that Google Cloud account and its credit. The machine type is DEFAULT, open point P1 (question Q122); the machine runs only while a row needs it and is stopped after, so the credit lasts.
+4. **The Google Cloud card (L-RTX-G)** is a supported Linux RTX platform with its own gate (owner answer Q77 of 2026-12-07). Its machine runs on the cloud credit included in the owner's Google subscription and nothing else is rented (owner, 2026-12-07). **Owner step:** give the fleet access to that Google Cloud account and its credit. The machine is a G4 machine with one RTX PRO 6000 card serving the DGX Spark's default model (owner answer Q122 of 2026-12-07); the machine runs only while a row needs it and is stopped after, so the credit lasts.
 5. **Enrol each box** with the one ssh-enable script the coordinator hands over (the same script as for the Windows AMD boxes): about 30 minutes at the machine.
 6. Until a box passes its gate, RTX rows that need it wait; 0.9.11 waits with them (Q3; coordinator default, owner may veto, question Q80: full support, no preview label).
 
@@ -256,7 +257,7 @@ Owner steps, in order:
 | New in this spec | nothing | nothing | nothing | all of it | nothing | all of it |
 | Gate box in the fleet | yes | yes | yes | **no** (§10) | yes | **no** (§10) |
 
-The Google Cloud card class (L-RTX-G) is gated as a Linux RTX platform of its own: its model entry per open point P1, its context measured, its gate on the Google Cloud machine (§10 step 4, RTX19).
+The Google Cloud card class (L-RTX-G) is gated as a Linux RTX platform of its own: its model entry the DGX Spark's default (owner answer Q122), its context measured, its gate on the Google Cloud machine (§10 step 4, RTX19).
 
 This spec changes nothing on DGX Spark, Linux AMD, Windows AMD or macOS beyond the registry's new entries, which those platforms never select. A test checks that each existing platform's selected entry and launch arguments are byte-identical before and after.
 
@@ -284,11 +285,11 @@ Sizes are agent-days **[E]**. Box classes: *none* (no hardware), *Linux build ho
 | RTX14 | Quality nights: Windows RTX, Linux RTX, Arm laptop (Q-2) | RTX4, RTX5, RTX8, RTX11 | 2 box-days each | gate boxes served, DGX Spark night boxes as harness | – |
 | RTX15 | Soaks, 8 h each (RG17) | RTX14 | 1 night each | gate boxes | – |
 | RTX16 | Egress audit and security review: installer elevation, the service account, the driver check, the engine's listeners | RTX9, RTX10 | 1.5 | Windows RTX gate box | strongest |
-| RTX18 | The L-RTX-G class: detection (H1) and registry entry for the cloud card, its memory budget measured (§5.1), its model entry chosen by open point P1 | RTX3 | 2 | Google Cloud machine | strongest |
+| RTX18 | The L-RTX-G class: detection (H1) and registry entry for the cloud card, its memory budget measured (§5.1), the DGX Spark's default model entry (Q122) | RTX3 | 2 | Google Cloud machine | strongest |
 | RTX19 | The gate RG1 to RG20 on L-RTX-G, its quality night (Q-2) and its soak (RG17) | RTX18, RTX13 | 2 + 1 night | Google Cloud machine | mid |
 | RTX17 | Docs, the platforms page, the fit card entries (M2), release-notes lines | RTX13 | 1 | none | cheapest |
 
-About 40 agent-days plus box time **[E]**. The critical path is the gate box's arrival (§10), then RTX8, RTX14 and RTX15.
+About 36.5 agent-days, summed from the rows, plus box time **[E]**. The critical path is the gate box's arrival (§10), then RTX8, RTX14 and RTX15.
 
 ### 12.1 Acceptance per row
 
@@ -329,8 +330,8 @@ About 40 agent-days plus box time **[E]**. The critical path is the gate box's a
 | Q79 installer | Coordinator default (owner may veto): one installer that detects the GPU |
 | Q80 label if the box is late | Coordinator default (owner may veto): full support; 0.9.11 waits |
 | Q81 engine work before the box | ANSWERED: the 5090 work waits for its box; the Google Cloud card's work starts now |
-| P1 (Q122) the Google Cloud machine type and its model entry | The Blackwell RTX PRO 6000 machine **[?]**; the DGX Spark's default entry at 48 GB or more, otherwise the 32 GB tier |
-| Q85 Windows builds | One CI job for x64 and Arm64 |
+| P1 (Q122) the Google Cloud machine type and its model entry | ANSWERED: the RTX PRO 6000 (G4) machine, serving the DGX Spark's default model |
+| Q85 Windows builds | Lead default (no answer in the 12-07 round, owner may veto): one CI job for x64 and Arm64 |
 | Q64 speech-to-text | ANSWERED: on the CPU |
 | Q90 soak | ANSWERED: 8 hours, zero failures |
-| Q100 Linux distributions | Ubuntu 24.04 and 26.04 |
+| Q100 Linux distributions | ANSWERED: Ubuntu 24.04 and 26.04 |
