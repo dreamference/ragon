@@ -1,6 +1,6 @@
 # Sidecars and the forge on Windows and macOS nodes
 
-**Status:** proposed 2026-12-07 for 0.9.11; nothing built. The owner moved sidecars on Windows and Mac nodes from 1.0 into 0.9.11 on 2026-12-07. Open points carry "DEFAULT, question Qn" (the 0.9.11 owner questions) and are worked on with that default until the owner answers.
+**Status:** proposed 2026-12-07 for 0.9.11; nothing built. The owner moved sidecars on Windows and Mac nodes from 1.0 into 0.9.11 on 2026-12-07. The owner's answers of 2026-12-07 are folded in; no open point is left, and the coordinator defaults the owner may veto are labelled as such.
 **Builds on:** [DREAMFERENCE_WINDOWS_NODE](./DREAMFERENCE_WINDOWS_NODE.md) §4.3 (the routes compared), [DREAMFERENCE_MAC_NODE](./DREAMFERENCE_MAC_NODE.md) §4.5 and §4.7 (the supervisor's memory cap, the native routes), [DREAMFERENCE_RAGON_WINDOWS_ARM](./DREAMFERENCE_RAGON_WINDOWS_ARM.md) §8.3 and §9 (the distribution's costs, host safety on Windows), [DREAMFERENCE_RAGON_FORGEJO](./DREAMFERENCE_RAGON_FORGEJO.md), [DREAMFERENCE_RAGON_RTX_NODES](./DREAMFERENCE_RAGON_RTX_NODES.md), `docs/dev/windows-engine-phase1.md` (the owner's 2026-11-10 constraints), `docs/dev/cli.md` (the sidecars behind `ragon web` and the app).
 
 ---
@@ -13,7 +13,7 @@
 | S0.2 | **Windows: the sidecars and the forge run in a Ragon WSL2 distribution; the engine stays native.** This replaced WN2's "native per sidecar" (2026-11-06). | Owner Q117, 2026-11-10 |
 | S0.3 | **macOS: native per sidecar** (no Docker Desktop, no Linux VM), owned by the node's role account. | Owner MN2 (b), 2026-11-20 |
 | S0.4 | **Docker Desktop is never required.** Inside the WSL2 distribution Ragon runs Docker Engine, which has no subscription condition. | WINDOWS_NODE §4.3 |
-| S0.5 | **Not hosted on Windows or Mac nodes in 0.9.11:** the messenger bridges (they run on the primary only), the Google service, the remote-access control plane, the fleet hub. | WINDOWS_NODE §1.2, MAC_NODE §1.2, the bridges-on-primary spec |
+| S0.5 | **Not hosted on Windows or Mac nodes in 0.9.11:** the messenger bridges (they run on the primary only), the Google service, the remote-access control plane, the fleet hub. The public web page's outbound tunnel and its loopback listener are not in this list: every node platform serves the public page (owner answer Q113 of 2026-12-07; PUBLIC_WEB PW-65 and PW-66). | WINDOWS_NODE §1.2, MAC_NODE §1.2, the bridges-on-primary spec |
 | S0.6 | If a feature is late the date moves, the scope stays. | Owner Q3, 2026-12-07 |
 
 ---
@@ -98,7 +98,7 @@ DGX Spark and Linux AMD do not change: a test checks that the Linux sidecar laun
 ## 5. Out of scope for 0.9.11
 
 - The Google service, the bridges, the remote-access control plane and the fleet hub on Windows or Mac nodes (S0.5).
-- GPU use by any sidecar (Q63, Q64 defaults).
+- GPU use by any sidecar (owner answers Q63 and Q64 of 2026-12-07).
 - Image generation.
 - A sidecar on a client that is not a node (clients use their node's sidecars, as today).
 
@@ -145,7 +145,7 @@ Sizes are agent-days **[E]**. Box classes: *none*, *Windows AMD box*, *Windows R
 | SC14 | The gate on Windows RTX: the x64 tarball on the RTX 5090 box and the arm64 tarball on the Arm laptop, each with the W4 boot probe repeated there | SC13, the RTX boxes | 1.5 | Windows RTX gate box, Arm laptop | mid |
 | SC15 | Docs: node pages for Windows and macOS, the sidecar table, the one reboot | SC13 | 1 | none | cheapest |
 
-About 26.5 agent-days **[E]**. Windows (SC1 to SC5) and macOS (SC6 to SC10) run in parallel.
+About 24.5 agent-days, summed from the rows, plus one gate night **[E]**. Windows (SC1 to SC5) and macOS (SC6 to SC10) run in parallel.
 
 ### 7.1 Acceptance per row
 
