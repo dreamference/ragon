@@ -56,6 +56,12 @@ pub trait Machine {
     fn launch_blocker(&self, _file: &AutomationFile, _sidecar: &Sidecar) -> Option<String> {
         None
     }
+    /// Whether `requirements.toml` turns automations off (`[features] in_app_local_automation =
+    /// false`, spec §1 row 2). While it does, nothing is scheduled: no run starts and no record
+    /// is written, not even a skipped one. The default is "not disabled".
+    fn automations_disabled(&self) -> bool {
+        false
+    }
     /// Whether a run recorded in flight still has a live process (after a restart).
     fn run_alive(&self, _record: &RunRecord) -> bool {
         false
@@ -258,6 +264,22 @@ impl Scheduler {
         }
         let state = self.store.load_scheduler_state().unwrap_or_default();
         let prev_tick = self.last_tick_ms.or(state.last_tick_ms).unwrap_or(now_ms);
+        if machine.automations_disabled() {
+            // The requirement is a hard off (§1 row 2): fire nothing and write no record (a
+            // skipped one would feed the three-skips inbox item). Manual requests are dropped,
+            // the queue is emptied, and the tick time moves on so that lifting the requirement
+            // does not catch up the time spent off.
+            drop(control.take_requested());
+            self.queue.clear();
+            self.armed.clear();
+            self.deferred.clear();
+            self.save_queue();
+            let tick = prev_tick.max(now_ms);
+            self.last_tick_ms = Some(tick);
+            self.store.save_scheduler_state(&SchedulerState { last_tick_ms: Some(tick), next_due_ms: BTreeMap::new() })?;
+            report.next_wake_ms = now_ms + MAX_SLEEP_MS;
+            return Ok(report);
+        }
         let loaded = self.store.list()?;
         let by_id: HashMap<&str, &LoadedAutomation> = loaded.iter().map(|automation| (automation.id.as_str(), automation)).collect();
 

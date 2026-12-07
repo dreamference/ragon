@@ -147,6 +147,27 @@ struct Child_ {
     child: Child,
 }
 
+/// The system `requirements.toml` (`RAGON_REQUIREMENTS_TOML`, else the platform default; empty = none).
+fn system_requirements_path() -> Option<PathBuf> {
+    match std::env::var("RAGON_REQUIREMENTS_TOML") {
+        Ok(val) if val.trim().is_empty() => None,
+        Ok(val) => Some(PathBuf::from(val)),
+        Err(_) => Some(if cfg!(windows) { PathBuf::from(r"C:\requirements.toml") } else { PathBuf::from("/etc/codex/requirements.toml") }),
+    }
+}
+
+/// Whether one `requirements.toml` sets `[features] in_app_local_automation = false`.
+/// A missing, non-regular or unparsable file disables nothing.
+fn requirements_disable_automations(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else { return false };
+    let Ok(table) = raw.parse::<toml::Table>() else { return false };
+    table.get("features").and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).and_then(toml::Value::as_bool) == Some(false)
+}
+
 /// The machine the scheduler runs on.
 pub struct HostMachine {
     home: PathBuf,
@@ -160,6 +181,8 @@ pub struct HostMachine {
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
+    /// Extra `requirements.toml` files read besides `<codex_home>/requirements.toml`.
+    requirements_paths: Vec<PathBuf>,
     children: Vec<Child_>,
 }
 
@@ -177,6 +200,7 @@ impl HostMachine {
             night_admin: None,
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
+            requirements_paths: system_requirements_path().into_iter().collect(),
             children: Vec::new(),
         }
     }
@@ -186,6 +210,12 @@ impl HostMachine {
         if let Some(host) = host {
             self.model_host = host;
         }
+        self
+    }
+
+    /// Replaces the system `requirements.toml` paths (tests).
+    pub fn with_requirements_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.requirements_paths = paths;
         self
     }
 
@@ -465,6 +495,14 @@ impl HostMachine {
 impl Machine for HostMachine {
     fn refresh(&mut self) {
         self.reap();
+    }
+
+    fn automations_disabled(&self) -> bool {
+        self.requirements_paths
+            .iter()
+            .cloned()
+            .chain(std::iter::once(self.codex_home.join("requirements.toml")))
+            .any(|path| requirements_disable_automations(&path))
     }
 
     fn running(&self, night: bool) -> usize {
