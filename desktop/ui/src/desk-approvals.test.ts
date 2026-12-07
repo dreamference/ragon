@@ -226,4 +226,23 @@ describe("a command line cannot make the card say less than it does", () => {
     expect(plainApproval("item/commandExecution/requestApproval", { command: "ls", availableDecisions: [] }, ROOT)).toBeNull();
     expect(plainApproval("item/fileChange/requestApproval", { availableDecisions: ["bogus"] }, ROOT)).toBeNull();
   });
+  it("never reads a quoted redirect target or a brace expansion as inside the folder", () => {
+    expect(readCommand("echo hi > \"/etc/passwd\"")).toMatchObject({ kind: "overwrite", targets: ["/etc/passwd"] });
+    for (const line of ["echo hi > \"/etc/passwd\"", "echo hi > '/etc/x'", "echo x >\"~/.bashrc\""]) {
+      const view = cmd(line);
+      expect(view.undoNote).toBeNull();
+      expect(view.sentence).toContain("outside this folder");
+    }
+    for (const line of ["echo x > \"a b", "echo x > a\"b", "echo x > \"a\"\"b c\""]) {
+      expect(readCommand(line).kind).toBe("other");
+      expect(cmd(line).undoNote).toBeNull();
+    }
+    for (const line of ["rm {/etc/foo,a}", "rm -r {/etc/foo,a}", "cp a {/etc/b,c}"]) {
+      const view = cmd(line);
+      expect(view.undoNote).toBeNull();
+      expect(view.sentence).toContain("outside this folder");
+    }
+    for (const path of ["{a,b}", "a!b", "\"a", "'a"]) expect(isInside(ROOT, path)).toBe(false);
+    expect(cmd("echo hi > \"a.txt\"").undoNote).not.toBeNull();
+  });
 });

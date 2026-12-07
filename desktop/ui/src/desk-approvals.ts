@@ -119,12 +119,21 @@ export function readCommand(command: string): CommandReading {
   // A line that chains, pipes or substitutes commands is not read: naming its first part would say less than it does.
   if (COMPOUND.test(script)) return { kind: "other", program: "", targets: [], compound: true };
   const redirects: { op: string; target: string }[] = [];
+  let unreadable = false;
   const bare = script.replace(/\d*(>>?|<)\s*([^\s<>|&;]+)/g, (_all, op: string, target: string) => {
-    redirects.push({ op, target });
+    // A quoted target is unquoted the way the words are; one that keeps a quote or is not one word is not read.
+    let unquoted = target;
+    if (/["']/.test(target)) {
+      const parts = shellWords(target);
+      if (parts.length !== 1 || /["']/.test(parts[0]) || /["']/.test(target.replace(/"[^"]*"|'[^']*'/g, ""))) unreadable = true;
+      else unquoted = parts[0];
+    }
+    redirects.push({ op, target: unquoted });
     return " ";
   });
   // A stray redirection character left over (a `<<` here-document, a missing target) is not read either.
   if (/[<>]/.test(bare)) return { kind: "other", program: "", targets: [], compound: true };
+  if (unreadable) return { kind: "other", program: "", targets: [] };
   const words = shellWords(bare);
   let index = 0;
   while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || ["sudo", "env", "command", "nohup", "time"].includes(words[index]))) index += 1;
@@ -158,7 +167,7 @@ export function isInside(root: string, target: string): boolean {
   const norm = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
   const base = norm(root);
   const candidate = norm(target);
-  if (!candidate || candidate.startsWith("~") || /[$`*?[]/.test(candidate) || /^[A-Za-z]:(?!\/)/.test(candidate)) return false;
+  if (!candidate || candidate.startsWith("~") || /[$`*?[{}!"']/.test(candidate) || /^[A-Za-z]:(?!\/)/.test(candidate)) return false;
   const absolute = candidate.startsWith("/") || /^[A-Za-z]:\//.test(candidate);
   const joined = absolute ? candidate : `${base}/${candidate}`;
   const parts: string[] = [];
