@@ -96,6 +96,39 @@ checkout or worktree fills `.mypy_cache/` and takes about 14 s more.
 A branch opened earlier that adds Python files fails here after its rebase until those
 files are formatted and fixed as above.
 
+## Test coverage
+
+Every code base is measured and the figures are recorded in `tests/coverage_baseline.json`
+(generated tables: [coverage.md](coverage.md)). Total and per-unit line coverage (a Python
+package, a Rust crate, a TypeScript package) may not fall by more than 0.5 points against the
+baseline, a total's branch coverage likewise, and a module that is new since the baseline needs
+tests. Units under 50 lines count only in their code base's total.
+
+```bash
+# Python (pytest-cov, line and branch; the whole suite: nice, and under the machine's heavy-command lock where there is one)
+nice -n 10 .venv/bin/python scripts/coverage.py python
+# TypeScript (vitest v8; needs `npm ci` in both desktop packages, @vitest/coverage-v8 is pinned there)
+python scripts/coverage.py typescript
+# Rust (cargo-llvm-cov on the build host over ssh: exports the Codex tree, copies it, measures per crate)
+python scripts/coverage.py rust --host <build host>   # or COVERAGE_RUST_HOST
+python scripts/coverage.py gather      # raw reports in coverage/raw -> coverage/current.json
+python scripts/coverage.py check       # the ratchet; prints the table with the change per unit
+python scripts/coverage.py baseline    # record current.json as the baseline, re-render coverage.md
+python scripts/coverage.py trend       # add a dated row to the history (weekly)
+```
+
+`tests/test_coverage.py` runs in the ordinary suite and needs no measurement: it checks the
+baseline's shape, that `coverage.md` is the rendering of the baseline, that every Rust crate has a
+unit, that a Python module not in the baseline is named by some test, and that the comparison
+fails on a drop (and on a new module with no covered line). Set `RAGON_COVERAGE_CURRENT` to a
+gathered report to run the comparison with real numbers. The `coverage` workflow measures Python,
+both TypeScript packages and the three Rust crates with their own lockfiles on a hosted runner,
+posts the table on each pull request, fails on the ratchet, and on Mondays attaches the report
+with a new trend row. The Rust figures of the launcher and the leaf crates come from the build
+host only (the export needs the Codex tree and V8), so a pull request that changes them re-runs
+`scripts/coverage.py rust` and records the result with `baseline`. Cargo-llvm-cov and
+`llvm-tools-preview` are installed on the build host in the user's own `~/.cargo`.
+
 ## Daily QA on the idle machines
 
 Three machines run a QA pass every morning (owner's decision): the two idle ones and, lightly, the old Mac. None is part of the unit suite: they install real releases, talk to the real node and run on real hardware, which the rules above keep the suite from ever doing. All are started by user timers on the node, never by GitHub's `schedule` trigger, which does not fire in this repository; the timers' commands run in `ragon-batch.slice` at nice 10. The units, the machine names and any address stay on the node, outside the repository.
