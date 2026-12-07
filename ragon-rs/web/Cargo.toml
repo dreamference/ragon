@@ -18,6 +18,8 @@ path = "src/lib.rs"
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
 hmac = "0.12"
+# Port 80 for several names hands a request to the router of its own name (public_names.rs).
+tower = { version = "0.5", default-features = false, features = ["util"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The `/forge/` proxy's client to the node's forge on loopback (forge.rs); axum's own hyper.
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
@@ -63,5 +65,6 @@ ragon-node-monitor = { path = "../node-monitor" }
 ragon-supervisor = { path = "../supervisor" }
 
 [dev-dependencies]
-tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = "3"
+# A CA and a server certificate for the HTTPS test (tests/server.rs); the Codex workspace's version.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
