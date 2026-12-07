@@ -10,7 +10,7 @@
   "installIt": "Installiere es mit {command} aus dem Release.",
   "restart": "Neu starten",
   "reviewChanges": "Änderungen prüfen",
-  "undoTurn": "Änderungen des Zugs rückgängig",
+  "undoTurn": "Änderungen dieses Durchlaufs rückgängig",
   "undoCommand": "Ragon-Änderungen dieses Durchlaufs rückgängig machen",
   "undone": "Rückgängig gemacht: {files}. Mit Bearbeiten > Rückgängig nimmst du es zurück.",
   "notUndone": "Nicht rückgängig gemacht: {list}",

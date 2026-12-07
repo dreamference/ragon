@@ -12,7 +12,7 @@
   "reviewChanges": "Check di changes",
   "undoTurn": "Undo di turn changes",
   "undoCommand": "Undo Ragon turn changes",
-  "undone": "Don undo: {files}. Edit > Take Back fit reverse am.",
+  "undone": "Don undo: {files}. Edit > Undo fit reverse am.",
   "notUndone": "No undo: {list}",
   "accept": "Agree",
   "decline": "Refuse",

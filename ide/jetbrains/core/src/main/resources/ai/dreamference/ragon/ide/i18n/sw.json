@@ -12,7 +12,7 @@
   "reviewChanges": "Kagua mabadiliko",
   "undoTurn": "Tendua mabadiliko ya zamu hii",
   "undoCommand": "Tendua mabadiliko ya zamu ya Ragon",
-  "undone": "Imetenduliwa: {files}. Hariri > Tendua inaighairi hilo.",
+  "undone": "Imetenduliwa: {files}. Hariri > Tendua inairudisha.",
   "notUndone": "Haikutenduliwa: {list}",
   "accept": "Kubali",
   "decline": "Kataa",

@@ -15,6 +15,7 @@ object Messages {
     /** Keys whose text is the same in English and in a translation (none today: every string is translated). */
     val SHARED_WITH_ENGLISH: Set<String> = emptySet()
 
+    private val PLACEHOLDER = Regex("\\{([A-Za-z][A-Za-z0-9_]*)\\}")
     private val tables = HashMap<String, Map<String, String>>()
 
     /** The raw table of one language code; empty when the code is unknown. */
@@ -37,9 +38,9 @@ object Messages {
     /** The text of [key] in the language of [tag], `{name}` filled from [args]; the key itself if unknown. */
     fun get(tag: String?, key: String, vararg args: Pair<String, String>): String {
         val raw = table(languageOf(tag))[key] ?: table("en")[key] ?: return key
-        var out = raw
-        for ((name, value) in args) out = out.replace("{$name}", value)
-        return out
+        val values = args.toMap()
+        // One pass: a value that itself contains {name} is not substituted again.
+        return PLACEHOLDER.replace(raw) { m -> values[m.groupValues[1]] ?: m.value }
     }
 
     /** Same, in the JVM's default language (the IDE's UI language). */

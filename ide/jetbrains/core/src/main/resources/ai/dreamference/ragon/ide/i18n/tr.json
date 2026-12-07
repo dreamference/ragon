@@ -17,7 +17,7 @@
   "accept": "Kabul et",
   "decline": "Reddet",
   "openDiff": "Farkı aç",
-  "wantsChange": "Ragon {files} dosyalarını değiştirmek istiyor",
+  "wantsChange": "Ragon {files} üzerinde değişiklik yapmak istiyor",
   "wantsChangeFiles": "Ragon dosyaları değiştirmek istiyor",
   "wantsRun": "Ragon, {cwd} içinde {command} çalıştırmak istiyor",
   "diffNow": "Şimdi",

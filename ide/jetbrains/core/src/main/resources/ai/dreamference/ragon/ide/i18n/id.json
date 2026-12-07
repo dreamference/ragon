@@ -23,7 +23,7 @@
   "diffNow": "Sekarang",
   "diffBefore": "Sebelum",
   "diffProposed": "Usulan",
-  "settingsExecutable": "Executable Ragon:",
+  "settingsExecutable": "File eksekusi Ragon:",
   "settingsExecutableHelp": "Path absolut. Kosongkan untuk memakai ragon dari PATH atau folder installer.",
   "saveOrRevertFirst": "Simpan atau batalkan {file} terlebih dahulu",
   "noActiveThread": "Tidak ada thread yang terbuka",

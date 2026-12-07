@@ -74,5 +74,6 @@ class MessagesTest {
         assertEquals("Connected to /a (on the PATH): s", Messages.get("en-US", "connected", "path" to "/a", "via" to "on the PATH", "server" to "s"))
         assertTrue(Messages.get("de", "connected", "path" to "/a", "via" to "v", "server" to "s").contains("/a"))
         assertEquals("nope", Messages.get("de", "nope"))
+        assertEquals("Starting /a/{via} (on the PATH)", Messages.get("en", "starting", "path" to "/a/{via}", "via" to "on the PATH"))
     }
 }

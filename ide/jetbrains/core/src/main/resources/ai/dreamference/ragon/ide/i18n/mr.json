@@ -25,7 +25,7 @@
   "diffProposed": "प्रस्तावित",
   "settingsExecutable": "Ragon एक्झिक्युटेबल:",
   "settingsExecutableHelp": "पूर्ण पथ. PATH किंवा इंस्टॉलरच्या फोल्डरमधील ragon वापरण्यासाठी रिकामे ठेवा.",
-  "saveOrRevertFirst": "आधी {file} सेव्ह करा किंवा परत करा",
+  "saveOrRevertFirst": "आधी {file} सेव्ह करा किंवा त्यातील बदल रद्द करा",
   "noActiveThread": "कोणताही थ्रेड उघडलेला नाही",
   "noTurnToUndo": "फाइल बदल असलेला टर्न पूर्ववत करण्यासाठी नाही"
 }
