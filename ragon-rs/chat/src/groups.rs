@@ -4,6 +4,10 @@
 //! The state is `groups.json` beside `bindings.json`, read again for every message so a change
 //! (`group allow`, `group members remove`) holds from the next turn on. A user is only ever its
 //! messenger's stable id, never a display name. Every change is one line in `group-admin.log`.
+//!
+//! The owner is the identity a pairing bound on that messenger (the hub's `is_owner`); on a node
+//! without accounts every bound identity counts as the owner, which holds for 0.9.10's single-owner
+//! homes. A future multi-user pairing on such a node must not inherit that: it needs its own check.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
