@@ -18,6 +18,8 @@ skipped, so an interrupted run resumes. `list` prints the validated task names.
 
 import argparse
 import json
+import os
+import time
 import re
 import shutil
 import subprocess
@@ -78,7 +80,14 @@ class Container:
     """A throw-away container started from an image, removed on exit."""
 
     def __init__(
-        self, image: str, *, network: str, cpus: float, memory_mb: int, workdir: str | None = None
+        self,
+        image: str,
+        *,
+        network: str,
+        cpus: float,
+        memory_mb: int,
+        workdir: str | None = None,
+        run_args: list[str] | None = None,
     ) -> None:
         self.name = f"bt-{uuid.uuid4().hex[:10]}"
         self.image = image
@@ -86,6 +95,7 @@ class Container:
         self.cpus = cpus
         self.memory_mb = memory_mb
         self.workdir = workdir
+        self.run_args = run_args or []
 
     def __enter__(self) -> "Container":
         cmd = [
@@ -104,6 +114,7 @@ class Container:
             str(self.cpus),
             "--memory",
             f"{self.memory_mb}m",
+            *self.run_args,
             "--entrypoint",
             "sleep",
             self.image,
@@ -177,11 +188,143 @@ def docker_build(
     return run([*cmd, str(context)], BUILD_TIMEOUT)
 
 
+# ------------------------------------------------------------------ the model attempt
+
+DEFAULT_CAP = 1800  # seconds a model attempt may run per task
+MODEL_PORT = 8000
+SCRATCH = "/ragon-scratch"
+
+
+class RagonAgent:
+    """Runs `ragon exec` inside a task container, as the SWE-bench harness does (docs/dev/swe-bench.md).
+
+    The patchelf'd runtime is mounted read-only at /opt/ragon, the container is the sandbox (the
+    bypass flag), and its only route out is the harness's internal network, which reaches the model
+    server through the gateway address. Needs the node's `dreamference` package, imported here.
+    """
+
+    def __init__(self, scratch_root: Path, cap: int) -> None:
+        from dreamference.node.service_key import ServiceKey  # noqa: PLC0415
+        from dreamference.swe_bench import swe_bench_settings  # noqa: PLC0415
+        from dreamference.swe_bench.swe_bench_docker import SweBenchDocker  # noqa: PLC0415
+        from dreamference.swe_bench.swe_bench_runtime import CONTAINER_MOUNT, SweBenchRuntime  # noqa: PLC0415
+
+        self.network = swe_bench_settings.NETWORK_NAME
+        gateway = SweBenchDocker.ensure_network(self.network)
+        if not gateway:
+            raise RuntimeError("the internal network could not be created")
+        self.model_url = f"http://{gateway}:{MODEL_PORT}"
+        self.mount = CONTAINER_MOUNT
+        self.runtime = str(SweBenchRuntime.directory())
+        self.context = swe_bench_settings.SweBenchSettings().task_context
+        self.service_env = dict(ServiceKey.environment())
+        self.image_path = SweBenchDocker.image_path
+        self.scratch_root = scratch_root
+        self.cap = cap
+
+    def container_args(self, image: str, scratch: Path) -> tuple[list[str], dict[str, str]]:
+        """The `docker run` arguments (mounts, environment, user) that turn a task container into the agent's."""
+        from dreamference.config.proxy_bypass import ProxyBypass  # noqa: PLC0415
+
+        (scratch / "codex-home").mkdir(parents=True, exist_ok=True)
+        (scratch / "home").mkdir(parents=True, exist_ok=True)
+        path = (self.image_path(image) or "/usr/local/bin:/usr/bin:/bin") + f":{self.mount}/bin"
+        env = {
+            "PATH": path,
+            "HOME": f"{SCRATCH}/home",
+            "CODEX_HOME": f"{SCRATCH}/codex-home",
+            "DREAMFERENCE_VLLM_HOST": self.model_url,
+            "GIT_TERMINAL_PROMPT": "0",
+            "RAGON_BENCH_AGENT": "1",
+            **self.service_env,
+        }
+        env.update({key: os.environ[key] for key in ("NO_PROXY", "no_proxy") if key in os.environ})
+        ProxyBypass.apply(env, self.model_url)
+        args = [
+            "--init",
+            "--pids-limit",
+            "4096",
+            "--user",
+            "0",
+            "-v",
+            f"{self.runtime}:{self.mount}:ro",
+            "-v",
+            f"{scratch}:{SCRATCH}",
+        ]
+        for key, value in env.items():
+            args += ["-e", f"{key}={value}"]
+        return args, env
+
+    def run(
+        self, box: Container, prompt: str, workdir: str, log: Path, limit: float
+    ) -> dict[str, Any]:
+        """Runs one `ragon exec` turn; returns how it ended and how long it took."""
+        started = time.monotonic()
+        command = [
+            "docker", "exec", "-w", workdir, box.name, f"{self.mount}/bin/ragon", "exec",
+            "-c", "features.memories=false", "--json", "-o", f"{SCRATCH}/last.txt",
+            "--dangerously-bypass-approvals-and-sandbox", "-C", workdir,
+            "-c", f"model_auto_compact_token_limit={self.context}", prompt,
+        ]  # fmt: skip
+        with log.open("ab") as sink:
+            try:
+                done = subprocess.run(
+                    command,
+                    stdout=sink,
+                    stderr=subprocess.STDOUT,
+                    timeout=min(self.cap, limit),
+                    check=False,
+                )
+                outcome = "ok" if done.returncode == 0 else f"exit {done.returncode}"
+            except subprocess.TimeoutExpired:
+                outcome = "timeout"
+        # Whatever the agent left running must not touch the repository while it is graded: kill
+        # every process in the container but its init (kill -1 never signals pid 1).
+        run(["docker", "exec", box.name, "sh", "-c", "kill -9 -1"], 60)
+        return {"agent_outcome": outcome, "agent_seconds": round(time.monotonic() - started)}
+
+
+def agent_step(
+    box: Container,
+    attempt: str,
+    task_dir: Path,
+    prompt_workdir: str,
+    agent: RagonAgent | None,
+    timeout: float,
+    row: dict[str, Any],
+) -> None:
+    """The agent phase of one attempt: the reference solution, nothing, or ragon."""
+    if attempt == "reference":
+        box.put(task_dir / "solution", "/solution")
+        solved = box.exec("bash /solution/solve.sh", timeout)
+        if solved.returncode != 0:
+            row["reference_solve_rc"] = solved.returncode
+    elif attempt == "ragon" and agent is not None:
+        prompt = (task_dir / "instruction.md").read_text()
+        if (task_dir / "tests" / "grader.py").exists():
+            prompt += "\n\nWhen you are done, commit your work in the repository (only committed work is graded)."
+        agent.scratch_root.mkdir(parents=True, exist_ok=True)
+        log = agent.scratch_root / f"{task_dir.name}.log"
+        row.update(agent.run(box, prompt, prompt_workdir, log, timeout))
+
+
+def verdict(row: dict[str, Any], rewards: dict[str, float | None]) -> dict[str, Any]:
+    """Sets the task's status: validated needs reference passing and empty failing; a model run is just `ran`."""
+    row["rewards"] = rewards
+    if "reference" in rewards and "empty" in rewards:
+        ok = (rewards["reference"] or 0.0) >= 1 and rewards["empty"] == 0
+        row["status"] = "validated" if ok else "invalid"
+        row["why"] = "" if ok else "reference must pass and empty must fail"
+    else:
+        row["status"] = "ran"
+    return row
+
+
 # ------------------------------------------------------------------ Terminal-Bench 2.1
 
 
-def tb21_validate(task_dir: Path) -> dict[str, Any]:
-    """Builds one Terminal-Bench 2.1 task and runs its reference and empty attempts."""
+def tb21_validate(task_dir: Path, attempts: list[str], agent: RagonAgent | None) -> dict[str, Any]:
+    """Builds one Terminal-Bench 2.1 task and runs the requested attempts, each in a fresh container."""
     name = task_dir.name
     config = load_toml(task_dir / "task.toml")
     env = config.get("environment", {})
@@ -192,39 +335,42 @@ def tb21_validate(task_dir: Path) -> dict[str, Any]:
         return {**row, "status": "build_failed", "why": tail(built.stderr)}
     agent_timeout = float(config.get("agent", {}).get("timeout_sec", 900))
     verifier_timeout = float(config.get("verifier", {}).get("timeout_sec", 900))
+    workdir = (
+        run(["docker", "inspect", "-f", "{{.Config.WorkingDir}}", tag], 60).stdout.strip() or "/"
+    )
     rewards: dict[str, float | None] = {}
-    for attempt in ("reference", "empty"):
+    for attempt in attempts:
+        modelled = attempt == "ragon" and agent is not None
+        scratch = (agent.scratch_root / f"{name}-scratch") if modelled and agent else None
+        args, network = (
+            (agent.container_args(tag, scratch)[0], agent.network)
+            if modelled and agent and scratch
+            else ([], "bridge")
+        )
         try:
             with Container(
                 tag,
-                network="bridge",
+                network=network,
                 cpus=float(env.get("cpus", 1)),
                 memory_mb=int(env.get("memory_mb", 2048)),
+                run_args=args,
             ) as box:
-                if attempt == "reference":
-                    box.put(task_dir / "solution", "/solution")
-                    solved = box.exec("bash /solution/solve.sh", agent_timeout)
-                    if solved.returncode != 0:
-                        row["reference_solve_rc"] = solved.returncode
+                agent_step(box, attempt, task_dir, workdir, agent, agent_timeout, row)
+                if modelled:
+                    # The agent had no route out; only the grader's own downloads (uv, apt, PyPI) need one.
+                    run(["docker", "network", "connect", "bridge", box.name], 60)
+                    run(["docker", "network", "disconnect", network, box.name], 60)
                 box.put(task_dir / "tests", "/tests")
                 box.exec("mkdir -p /logs/verifier /logs/agent", 60)
                 graded = box.exec("bash /tests/test.sh", verifier_timeout)
                 rewards[attempt] = reward_of(box)
-                if (
-                    (rewards[attempt] or 0.0) < 1
-                    and attempt == "reference"
-                    or rewards[attempt] is None
+                if rewards[attempt] is None or (
+                    attempt == "reference" and (rewards[attempt] or 0.0) < 1
                 ):
                     row[f"{attempt}_tail"] = tail(graded.stdout + graded.stderr)
         except RuntimeError as err:
             return {**row, "status": "run_failed", "why": str(err)}
-    row["reference_reward"], row["empty_reward"] = rewards["reference"], rewards["empty"]
-    ok = (rewards["reference"] or 0.0) >= 1 and rewards["empty"] == 0
-    return {
-        **row,
-        "status": "validated" if ok else "invalid",
-        "why": "" if ok else "reference must pass and empty must fail",
-    }
+    return verdict(row, rewards)
 
 
 # ------------------------------------------------------------------ DeepSWE
@@ -257,31 +403,28 @@ def rewritten_dockerfile(source: Path, base: str, destination: Path) -> Path:
     return destination
 
 
-def deepswe_validate(task_dir: Path) -> dict[str, Any]:
-    """Builds one DeepSWE task and its verifier image on arm64, then runs the reference and empty attempts offline."""
+def deepswe_validate(
+    task_dir: Path, attempts: list[str], agent: RagonAgent | None
+) -> dict[str, Any]:
+    """Builds one DeepSWE task and its verifier image on arm64, then runs the attempts; both phases are offline."""
     name = task_dir.name
     config = load_toml(task_dir / "task.toml")
     env = config.get("environment", {})
     tag = f"{PREFIX}/deepswe-{name}:arm64"
     vtag = f"{PREFIX}/deepswe-{name}-verifier:arm64"
     row: dict[str, Any] = {"task": name}
-    with tempfile.TemporaryDirectory(prefix="bt-df-") as scratch:
-        built = docker_build(
-            tag,
-            task_dir / "environment",
-            rewritten_dockerfile(
-                task_dir / "environment" / "Dockerfile", BASE_TAG, Path(scratch) / "env.Dockerfile"
-            ),
+    with tempfile.TemporaryDirectory(prefix="bt-df-") as scratch_dir:
+        scratch_path = Path(scratch_dir)
+        env_df = rewritten_dockerfile(
+            task_dir / "environment" / "Dockerfile", BASE_TAG, scratch_path / "env.Dockerfile"
         )
+        built = docker_build(tag, task_dir / "environment", env_df)
         if built.returncode != 0:
             return {**row, "status": "build_failed", "why": tail(built.stderr)}
-        vbuilt = docker_build(
-            vtag,
-            task_dir / "tests",
-            rewritten_dockerfile(
-                task_dir / "tests" / "Dockerfile", tag, Path(scratch) / "tests.Dockerfile"
-            ),
+        tests_df = rewritten_dockerfile(
+            task_dir / "tests" / "Dockerfile", tag, scratch_path / "tests.Dockerfile"
         )
+        vbuilt = docker_build(vtag, task_dir / "tests", tests_df)
         if vbuilt.returncode != 0:
             return {**row, "status": "verifier_build_failed", "why": tail(vbuilt.stderr)}
     collect = [
@@ -291,15 +434,20 @@ def deepswe_validate(task_dir: Path) -> dict[str, Any]:
     verifier_timeout = float(config.get("verifier", {}).get("timeout_sec", 1800))
     cpus, memory_mb = float(env.get("cpus", 2)), int(env.get("memory_mb", 8192))
     rewards: dict[str, float | None] = {}
-    for attempt in ("reference", "empty"):
+    for attempt in attempts:
+        modelled = attempt == "ragon" and agent is not None
+        scratch = (agent.scratch_root / f"{name}-scratch") if modelled and agent else None
+        args, network = (
+            (agent.container_args(tag, scratch)[0], agent.network)
+            if modelled and agent and scratch
+            else ([], "none")
+        )
         try:
             patch_file = Path(tempfile.mkdtemp(prefix="bt-patch-")) / "model.patch"
-            with Container(tag, network="none", cpus=cpus, memory_mb=memory_mb) as agent_box:
-                if attempt == "reference":
-                    agent_box.put(task_dir / "solution", "/solution")
-                    solved = agent_box.exec("bash /solution/solve.sh", agent_timeout)
-                    if solved.returncode != 0:
-                        row["reference_solve_rc"] = solved.returncode
+            with Container(
+                tag, network=network, cpus=cpus, memory_mb=memory_mb, run_args=args
+            ) as agent_box:
+                agent_step(agent_box, attempt, task_dir, "/app", agent, agent_timeout, row)
                 for command in collect:
                     agent_box.exec(command, 300)
                 fetched = run(
@@ -320,22 +468,14 @@ def deepswe_validate(task_dir: Path) -> dict[str, Any]:
                     grader_box.put(patch_file, "/logs/artifacts")
                 graded = grader_box.exec("bash /tests/test.sh", verifier_timeout)
                 rewards[attempt] = reward_of(grader_box)
-                if (
-                    (rewards[attempt] or 0.0) < 1
-                    and attempt == "reference"
-                    or rewards[attempt] is None
+                if rewards[attempt] is None or (
+                    attempt == "reference" and (rewards[attempt] or 0.0) < 1
                 ):
                     row[f"{attempt}_tail"] = tail(graded.stdout + graded.stderr)
             shutil.rmtree(patch_file.parent, ignore_errors=True)
         except RuntimeError as err:
             return {**row, "status": "run_failed", "why": str(err)}
-    row["reference_reward"], row["empty_reward"] = rewards["reference"], rewards["empty"]
-    ok = (rewards["reference"] or 0.0) >= 1 and rewards["empty"] == 0
-    return {
-        **row,
-        "status": "validated" if ok else "invalid",
-        "why": "" if ok else "reference must pass and empty must fail",
-    }
+    return verdict(row, rewards)
 
 
 # ------------------------------------------------------------------ driver
@@ -354,12 +494,14 @@ def validate_all(function: Any, args: argparse.Namespace) -> int:
     names = args.task or sorted(
         path.name for path in tasks_dir.iterdir() if (path / "task.toml").exists()
     )
+    attempts = args.attempts.split(",")
+    agent = RagonAgent(Path(args.scratch).resolve(), args.cap) if "ragon" in attempts else None
     skip = done_tasks(Path(args.results))
     todo = [name for name in names if name not in skip]
 
     def one(name: str) -> dict[str, Any]:
         try:
-            row = function(tasks_dir / name)
+            row = function(tasks_dir / name, attempts, agent)
         except Exception as err:  # noqa: BLE001 - one task must never stop the sweep
             row = {"task": name, "status": "harness_error", "why": repr(err)[:300]}
         with Path(args.results).open("a") as handle:
@@ -406,6 +548,13 @@ def main() -> int:
         v.add_argument("--tasks-dir", required=True)
         v.add_argument("--task", action="append")
         v.add_argument("--jobs", type=int, default=2)
+        v.add_argument(
+            "--attempts", default="reference,empty", help="comma list of reference, empty, ragon"
+        )
+        v.add_argument("--cap", type=int, default=DEFAULT_CAP, help="seconds per model attempt")
+        v.add_argument(
+            "--scratch", default="scratch", help="where a model attempt keeps its home and log"
+        )
         v.add_argument("--results", required=True)
         v.add_argument(
             "--prune",

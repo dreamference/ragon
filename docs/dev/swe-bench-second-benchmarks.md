@@ -11,7 +11,20 @@ swe_bench_extra_bench.py deepswe validate --tasks-dir <deep-swe>/tasks --jobs 3 
 swe_bench_extra_bench.py <bench> list --results <file>      # the validated names
 ```
 
-The model attempt is the same swap as in SWE-bench: instead of the reference's `solve.sh`, `ragon` runs in the agent container (the patchelf'd copy mounted at `/opt/ragon`, the container as the sandbox, the model gate as the only route out); the collect step and the verifier below are unchanged. That wiring is the first baseline night's work item, not done here (no GPU was taken).
+## The model attempt
+
+`--attempts ragon` swaps the reference's `solve.sh` for `ragon exec`, wired as in [swe-bench.md](swe-bench.md): the patchelf'd runtime (`SweBenchRuntime`) mounted read-only at `/opt/ragon`, `CODEX_HOME` and `HOME` in a per-task scratch directory, the container as the sandbox (`--dangerously-bypass-approvals-and-sandbox`, memories off, the run's compaction limit), the agent as root because the tasks assume it, and the only route out the harness's internal network (`ragon-swe-bench`), which reaches the model server's port through the gateway address. The prompt is the task's `instruction.md` as written (DeepSWE gets one added line: commit the work, since only committed work is graded). It must be run with the node's own Python (`~/.local/share/dreamference/venv/bin/python`), which has `dreamference`; the reference and empty attempts need no package.
+
+```bash
+swe_bench_extra_bench.py tb21 validate --tasks-dir <tasks> --attempts ragon --cap 1800 --jobs 3 --scratch <dir> --results night.jsonl --task ... 
+swe_bench_extra_bench.py deepswe validate --tasks-dir <tasks> --attempts ragon --cap 1800 --jobs 3 --scratch <dir> --results night.jsonl --task ...
+```
+
+The cap is the lesser of `--cap` and the task's own agent timeout. When the agent ends or is cut off, every process in its container but the init is killed, so nothing runs while the task is graded. The result row carries `agent_outcome` (`ok`, `timeout`, `exit N`), `agent_seconds`, the verifier's reward under `rewards.ragon` and, for DeepSWE, the size of the collected patch. The agent's `--json` log is `<scratch>/<task>.log`.
+
+- **Terminal-Bench grading** happens in the agent's own container after the agent is stopped: it is moved from the internal network to the default bridge first, because the verifier downloads uv, apt and PyPI packages. The agent never had that route, so a task that expects to install packages during the attempt (every `task.toml` allows internet) is harder here than on the leaderboard: a policy that is to be kept in mind when comparing, and relaxed by the owner if wanted.
+- **DeepSWE grading** is offline throughout: the collected `model.patch` goes into a fresh verifier container with no network.
+- **Proof, 2026-12-07** (seventh-puffin, its production model server on the default port, a 600 s cap for Terminal-Bench and 900 s for DeepSWE, no exclusive GPU time taken): two tasks of each benchmark ran end to end through the model attempt, the agent worked the whole cap (about 50 to 170 commands per Terminal-Bench task), the container was cut off, graded and removed, and the verifier wrote a reward every time. All four rewards were 0: the caps are far below a real run's. This proves the wiring, not a score.
 
 ## Terminal-Bench 2.1
 
@@ -19,8 +32,8 @@ The model attempt is the same swap as in SWE-bench: instead of the reference's `
 - **Images**: none are published for arm64 and none are needed: all 89 Dockerfiles start from multi-architecture bases (`ubuntu:24.04`, `python:3.x-slim`, `debian`), so `docker build` on the arm64 host works. The prebuilt `docker_image` in `task.toml` is not used.
 - **Offline**: the *agent* phase can be offline, the *verifier* cannot. Every `tests/test.sh` (82 of 89 fetch it) installs `curl` with apt, then `uv 0.9.5` from astral.sh and runs `uvx pytest`; every `task.toml` has `allow_internet = true`. So a nightly needs the verifier container to reach the internet (or a pre-warmed mirror); the agent container goes on the model gate's network as in SWE-bench. Pre-baking the verifier's downloads would change the task files, so it is not done.
 - **Validated on arm64**: 77 of 89 (`swe-bench/terminal-bench-21-validated.txt`). Not validated: `build-cython-ext`, `break-filter-js-from-html`, `build-pov-ray`, `make-doom-for-mips`, `make-mips-interpreter`, `protein-assembly`, `portfolio-optimization` and the two tasks on a probabilistic-modelling language (the MCMC sampling one and the R-to-Python port) (the reference fails the task's own tests on arm64, or the verifier's tool download fails there; not investigated further), and `fix-git`, `qemu-alpine-ssh`, `qemu-startup` (the image does not build: `setup.sh` fails, and the Ubuntu arm64 mirror returns 404 for `qemu-system-x86`).
-- **Fixed subset for nightly tracking**: `terminal-bench-21-nightly-30.txt`, 30 of the 77 drawn with a fixed seed (20261207). Run cap per task: the task's own `agent.timeout_sec` (900 s for most, up to 3600 s).
-- **Hours per run, one DGX Spark**: unmeasured until the first baseline night. Bound: the 30 tasks' caps add up to 12.8 h; the study's estimate for a typical run is 3 to 5 h. The verifier adds about a minute per task.
+- **Fixed subset for nightly tracking**: `terminal-bench-21-nightly-30.txt`, 30 of the 77 drawn with a fixed seed (20261207). Run cap per task: `--cap 1800` or the task's own `agent.timeout_sec` if shorter (900 s for most, up to 3600 s).
+- **Hours per run, one DGX Spark**: unmeasured until the first baseline night. With the per-task cap at 1800 s the 30 tasks' caps add up to 9.8 h one after the other (the proof's agents used their whole cap, so expect the bound, divided by the parallelism that the model server sustains); the verifier adds one to three minutes per task. One night.
 - **Regression rule**: a night is compared with the baseline by the paired rule of the SWE-bench verdict (`scripts/swe_bench_verdict.py`, release scope D1): with 30 tasks a drop of 3 or more resolved is the threshold to report to the owner; smaller moves are noise. Never an automatic hold (owner Q126).
 
 ## DeepSWE (113 tasks, Apache-2.0 repository, upstream licences permissive)
