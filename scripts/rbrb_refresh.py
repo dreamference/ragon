@@ -20,7 +20,7 @@ from pathlib import Path
 import rbrb
 
 ROOT = rbrb.ROOT
-PATHS = ("docs/rbrb.json", "images/rbrb.svg", "images/rbrb-badge.svg", "README.md")
+PATHS = ("docs/rbrb.json", "images/rbrb.svg", "images/rbrb-badge.svg")
 SITE = "website"
 SITE_BUILDER = ROOT / "website" / "src" / "website_builder.py"
 TEAM = "docs"
