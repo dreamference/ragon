@@ -430,6 +430,15 @@ impl Shared {
 
     /// The listener's entry. Everything here is synchronous: it cannot wait on anything slow.
     fn handle(&self, body: &[u8]) -> Option<Vec<u8>> {
+        // KW-5: channel chatbots are one-to-one only. A group-shaped request is never passed on; to the
+        // configured bot it gets one fixed line, to anyone else nothing.
+        if crate::groups::body_is_group_shaped(body) {
+            if hooks::gate(body, Some(&self.bot_id), &|_| true) != Gate::Pass {
+                return None;
+            }
+            let utterance = Request::parse(body).map(|request| request.utterance).unwrap_or_default();
+            return serde_json::to_vec(&reply(&[lines::render(&Line::GroupsUnsupported, lines::pick(&utterance, None))], &[])).ok();
+        }
         let paired = |user: &str| self.is_paired(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),

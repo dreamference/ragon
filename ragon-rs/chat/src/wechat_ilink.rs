@@ -420,6 +420,10 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
         if message.get("message_type").and_then(Value::as_i64) != Some(1) {
             continue;
         }
+        // KW-5: iLink delivers direct messages only; anything that names a group is dropped unread.
+        if crate::groups::is_group_shaped(message) {
+            continue;
+        }
         let from = message.get("from_user_id").and_then(Value::as_str).unwrap_or_default();
         if !valid_user_id(from) || from == bot_id {
             continue;

@@ -612,6 +612,10 @@ pub struct Hub {
     refused: HashMap<String, Instant>,
     threads: Threads,
     adapters: HashMap<String, mpsc::UnboundedSender<Outbound>>,
+    /// The 30-day message log of the logged bridges (KW-6), when switched on.
+    message_log: Option<std::sync::Arc<crate::msglog::Log>>,
+    /// When the log was last purged (seconds); 0 until the first tick.
+    log_purged: u64,
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
@@ -702,6 +706,8 @@ impl Hub {
             refused: HashMap::new(),
             threads,
             adapters: HashMap::new(),
+            message_log: None,
+            log_purged: 0,
             turns: HashMap::new(),
             queued: HashMap::new(),
             approvals: HashMap::new(),
@@ -782,7 +788,54 @@ impl Hub {
         self.adapters.insert(prefix.to_string(), sender);
     }
 
+    /// Switches the 30-day message log (KW-6) on for the logged bridges (`msglog::LOGGED`).
+    pub fn enable_message_log(&mut self) {
+        self.message_log = Some(std::sync::Arc::new(crate::msglog::Log::open(&self.config.dir)));
+    }
+
+    fn log_message(&self, direction: crate::msglog::Direction, chat: &str, text: &str) {
+        let Some(log) = &self.message_log else { return };
+        if !crate::msglog::is_logged(chat) {
+            return;
+        }
+        let sender = match direction {
+            crate::msglog::Direction::In => chat.split_once(':').map_or(chat, |(_, rest)| rest.rsplit('/').next().unwrap_or(rest)),
+            crate::msglog::Direction::Out => "ragon",
+        };
+        let before = log.failures();
+        log.record(crate::store::now_secs(), direction, chat, sender, text);
+        // One line per failure, without the content.
+        if log.failures() > before {
+            eprintln!("ragon chat: the message log could not be written ({} failures so far)", log.failures());
+        }
+    }
+
+    fn log_inbound(&self, message: &Inbound) {
+        match message {
+            Inbound::Text { chat, text } => self.log_message(crate::msglog::Direction::In, chat, text),
+            Inbound::Media { chat, text, attachments, dropped } => {
+                let names: Vec<String> = attachments.iter().map(|m| format!("{} ({} bytes)", m.name, m.bytes.len())).collect();
+                let line = format!("{text}\n[attachments: {}; dropped: {}]", names.join(", "), dropped.join(", "));
+                self.log_message(crate::msglog::Direction::In, chat, &line);
+            }
+            Inbound::Stop { chat } => self.log_message(crate::msglog::Direction::In, chat, "[stop]"),
+            Inbound::Answer { chat, choice, .. } => self.log_message(crate::msglog::Direction::In, chat, &format!("[approval answer: option {}]", choice + 1)),
+        }
+    }
+
+    fn log_outbound(&self, out: &Outbound) {
+        let text = match out {
+            Outbound::Message { markdown, .. } => markdown.clone(),
+            Outbound::Notice { text, .. } => text.clone(),
+            Outbound::Approval { text, options, .. } => format!("{text}\n[options: {}]", options.join(" | ")),
+            Outbound::File { name, bytes, .. } => format!("[file: {name} ({} bytes)]", bytes.len()),
+            _ => return,
+        };
+        self.log_message(crate::msglog::Direction::Out, out.chat(), &text);
+    }
+
     fn send(&self, out: Outbound) {
+        self.log_outbound(&out);
         if let Some(adapter) = self.adapters.get(adapter_of(out.chat())) {
             let _ = adapter.send(out);
         }
@@ -853,6 +906,7 @@ impl Hub {
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
+        self.log_inbound(&message);
         match message {
             Inbound::Text { chat, text } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {
@@ -1007,7 +1061,15 @@ impl Hub {
                 let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
                 self.auto_command(chat, &rest).await;
             }
-            "/help" | "/start" => self.notice(chat, HELP),
+            "/help" | "/start" => {
+                // KW-5: where the vendor delivers no group chats, /help says so.
+                if matches!(adapter_of(chat), "kakao" | "wechat") {
+                    let line = crate::lines::render(&crate::lines::Line::GroupsUnsupported, crate::lines::pick(&text, None));
+                    self.notice(chat, format!("{HELP}\n\n{line}"));
+                } else {
+                    self.notice(chat, HELP);
+                }
+            }
             "/pair" => self.notice(chat, "This chat is already paired."),
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
@@ -2394,6 +2456,15 @@ impl Hub {
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
+        if let Some(log) = &self.message_log {
+            let seconds = crate::store::now_secs();
+            if seconds.saturating_sub(self.log_purged) >= crate::msglog::PURGE_EVERY_SECS {
+                self.log_purged = seconds;
+                if log.purge(seconds).is_err() {
+                    eprintln!("ragon chat: the message log could not be purged; expired records stay hidden");
+                }
+            }
+        }
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();

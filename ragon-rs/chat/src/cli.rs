@@ -285,7 +285,7 @@ pub async fn run_cli_with_browse(
                 1
             }
         },
-        Some("status") => status(&dir),
+        Some("status") => status(&dir, &environment.user_config()),
         Some("telegram") => match args.get(1).map(String::as_str) {
             Some("setup") => telegram_setup(&dir).await,
             Some("pair") => telegram_pair(&dir, environment.accounts_mode()),
@@ -372,6 +372,7 @@ async fn serve(environment: &Environment) -> i32 {
         config.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&text));
     }
     let mut hub = Hub::new(config, agent, Box::new(move || user_airgapped(&user_config)));
+    hub.enable_message_log();
     if accounts {
         let codex_home = environment.codex_home.clone();
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
@@ -506,7 +507,7 @@ pub fn mode_line(gate: Option<bool>, accounts: bool) -> String {
 
 /// Whether any messenger is set up in the chat folder (`start` refuses without one).
 fn a_messenger_is_set_up(dir: &Path) -> bool {
-    TelegramConfig::load(dir).is_some() || MatrixConfig::load(dir).is_some() || DiscordConfig::load(dir).is_some() || WechatConfig::load(dir).is_some()
+    TelegramConfig::load(dir).is_some() || MatrixConfig::load(dir).is_some() || DiscordConfig::load(dir).is_some() || WechatConfig::load(dir).is_some() || crate::kakao::KakaoConfig::load(dir).is_some()
 }
 
 fn start(environment: &Environment) -> i32 {
@@ -534,7 +535,7 @@ fn start(environment: &Environment) -> i32 {
     0
 }
 
-fn status(dir: &Path) -> i32 {
+fn status(dir: &Path, user_config: &Path) -> i32 {
     let running = std::process::Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", UNIT_NAME])
         .status()
@@ -562,16 +563,39 @@ fn status(dir: &Path) -> i32 {
         ),
         None => println!("Discord: off"),
     }
-    match WechatConfig::load(dir) {
-        Some(config) => {
-            println!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len());
-            if let Some(line) = wechat_ilink::health_line(dir, wechat_ilink::Lang::En) {
-                println!("WeChat: {line}");
-            }
-        }
-        None => println!("WeChat: off (`ragon chat wechat setup`)"),
+    let lang = std::fs::read_to_string(user_config).ok().and_then(|text| chat_language(&text)).unwrap_or(wechat_ilink::Lang::En);
+    for line in vendor_status_lines(dir, lang) {
+        println!("{line}");
     }
     0
+}
+
+/// The status page's lines for KakaoTalk and WeChat (KW-8). A bridge that is on carries the
+/// vendor-reads-your-messages warning on a line of its own, every time; one that is off says how to
+/// turn it on and carries no warning.
+pub fn vendor_status_lines(dir: &Path, lang: wechat_ilink::Lang) -> Vec<String> {
+    use crate::lines::{Line, render};
+    let mut out = Vec::new();
+    match crate::kakao::KakaoConfig::load(dir) {
+        Some(config) => {
+            out.push(format!("KakaoTalk: on (Kakao reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("KakaoTalk: {}", render(&Line::VendorReadsKakao, lang)));
+            out.push(format!("KakaoTalk: {}", render(&Line::GroupsUnsupported, lang)));
+        }
+        None => out.push("KakaoTalk: off".to_string()),
+    }
+    match WechatConfig::load(dir) {
+        Some(config) => {
+            out.push(format!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("WeChat: {}", render(&Line::VendorReadsWeChat, lang)));
+            out.push(format!("WeChat: {}", render(&Line::GroupsUnsupported, lang)));
+            if let Some(line) = wechat_ilink::health_line(dir, lang) {
+                out.push(format!("WeChat: {line}"));
+            }
+        }
+        None => out.push("WeChat: off (`ragon chat wechat setup`)".to_string()),
+    }
+    out
 }
 
 /// `[chat] language = "en" | "ko" | "zh"`: the language of the fixed lines, over the message's own.
@@ -1008,6 +1032,42 @@ async fn discord_off(dir: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-status-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn kw8_the_status_page_carries_the_vendor_warning_while_a_bridge_is_on_and_not_when_it_is_off() {
+        use wechat_ilink::Lang;
+        let dir = status_dir("kw8");
+        let off = vendor_status_lines(&dir, Lang::En).join("\n");
+        assert!(off.contains("KakaoTalk: off") && off.contains("WeChat: off"), "{off}");
+        assert!(!off.contains("reads every message"), "no warning for a bridge that is off: {off}");
+        assert!(!a_messenger_is_set_up(&dir));
+
+        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, users: Default::default(), callback_hosts: Vec::new() };
+        kakao.save(&dir).unwrap();
+        let wechat = WechatConfig { bot_token: "t".into(), ilink_bot_id: "i".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u".into(), consented: 5, users: vec!["u".into()] };
+        wechat.save(&dir).unwrap();
+        assert!(a_messenger_is_set_up(&dir));
+        let on = vendor_status_lines(&dir, Lang::En);
+        assert!(on.contains(&"KakaoTalk: Warning: KakaoTalk reads every message you and Ragon exchange.".to_string()), "{on:?}");
+        assert!(on.contains(&"WeChat: Warning: Tencent reads every message you and Ragon exchange.".to_string()), "{on:?}");
+        // Always on screen, in the three languages, and the missing-groups line beside it (KW-5).
+        for lang in [Lang::Ko, Lang::Zh] {
+            let text = vendor_status_lines(&dir, lang).join("\n");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::VendorReadsKakao, lang)), "{text}");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::VendorReadsWeChat, lang)), "{text}");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::GroupsUnsupported, lang)), "{text}");
+        }
+        // A consent of 0 is "not set up": no bridge, so no status of one that is on.
+        crate::kakao::KakaoConfig { consented: 0, ..kakao }.save(&dir).unwrap();
+        assert!(vendor_status_lines(&dir, Lang::En).join("\n").contains("KakaoTalk: off"));
+    }
 
     #[test]
     fn a_command_refuses_an_unknown_flag_and_a_stray_word() {

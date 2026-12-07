@@ -812,3 +812,15 @@ async fn the_morning_push_never_goes_to_wechat() {
     assert!(!ragon_chat::hub::pushable("wechat"));
     assert!(ragon_chat::hub::pushable("signal") && ragon_chat::hub::pushable("matrix") && ragon_chat::hub::pushable("telegram"));
 }
+
+#[test]
+fn kw5_a_message_that_names_a_group_is_dropped_before_anything_reads_it() {
+    let response = json!({ "msgs": [
+        { "message_id": 1, "message_type": 1, "from_user_id": "u1", "group_id": "g9", "item_list": [{ "type": 1, "text_item": { "text": "@bot do it" } }] },
+        { "message_id": 2, "message_type": 1, "from_user_id": "u1", "chat_type": "group", "item_list": [{ "type": 1, "text_item": { "text": "x" } }] },
+        { "message_id": 3, "message_type": 1, "from_user_id": "u1", "item_list": [{ "type": 1, "text_item": { "text": "direct" } }] },
+    ] });
+    let kept = wechat_ilink::parse_updates(&response, "bot");
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].text, "direct");
+}

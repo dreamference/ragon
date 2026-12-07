@@ -785,3 +785,32 @@ fn the_production_client_builds_from_the_one_function() {
     // The production client is built by one function: no redirects and a deadline.
     assert!(kakao::client_builder().build().is_ok());
 }
+
+#[tokio::test]
+async fn kw5_a_group_shaped_request_gets_one_fixed_line_and_reaches_nothing() {
+    let mut w = world().await;
+    let mut request = skill(BOT, "alice", "@Ragon do it", None);
+    request["userRequest"]["chat"] = json!({ "id": "c1", "group_id": "g1" });
+    let paired = w.send(&request).await;
+    assert_eq!(paired.status, 200);
+    assert_eq!(paired.texts(), ["Group chats do not work with this messenger: Ragon answers in one-to-one chats only."]);
+    assert_eq!(w.forwarded(), None, "nothing from a group reaches the hub");
+    // Not paired: the same fixed line, no pairing, no hub; a /pair from a group does not pair.
+    let mut stranger = skill(BOT, "mallory", "/pair 123456", None);
+    stranger["userRequest"]["chatType"] = json!("group");
+    let line = w.send(&stranger).await;
+    assert_eq!(line.texts().len(), 1);
+    assert_eq!(w.forwarded(), None);
+    // The wrong bot gets nothing at all, group or not.
+    let mut wrong = skill("bot-2", "alice", "hi", None);
+    wrong["userRequest"]["chat"] = json!({ "group_id": "g" });
+    assert_eq!(w.send(&wrong).await.status, 404);
+    // Korean in, Korean line out.
+    let mut korean = skill(BOT, "alice", "안녕하세요", None);
+    korean["userRequest"]["room_id"] = json!("r1");
+    assert_eq!(w.send(&korean).await.texts(), ["이 메신저에서는 단체 채팅을 사용할 수 없습니다. Ragon은 1:1 대화에서만 답합니다."]);
+    // A direct message still works afterwards.
+    let direct = w.say("alice", "hello", None).await;
+    assert_eq!(direct.status, 200);
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "hello".into() }));
+}
