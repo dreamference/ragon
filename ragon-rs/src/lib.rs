@@ -44,6 +44,7 @@ pub mod adapter;
 pub mod airgapped;
 #[cfg(unix)]
 mod browser_turns;
+pub mod browser_first_run;
 pub mod app;
 pub mod apps;
 pub mod audit;
@@ -1058,6 +1059,9 @@ async fn with_browser_server(
     }
     let Ok(binary) = std::env::current_exe() else { return args };
     let Some(binary) = binary.to_str() else { return args };
+    // The first-run message of an attended session: once per browser and system (BU28, §9.1).
+    let probe = browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
+    browser_first_run::announce(codex_home, tui, &probe);
     let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
     let forwarded: Vec<String> = BROWSER_FORWARDED_ENV.iter().map(|name| quoted(name)).collect();
     let mut settings = vec![
