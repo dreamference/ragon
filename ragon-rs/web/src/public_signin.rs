@@ -14,8 +14,8 @@
 //!    flight (so check, grant and record cannot be raced past a threshold by parallel guesses);
 //! 3. exactly one grant-shaped call: the real password grant when every check passed, otherwise the
 //!    dummy grant (a password check against a dummy record, discarded);
-//! 4. `record_failure` for every allowed attempt that did not succeed (a wrong, an unknown, a barred
-//!    and a short password count alike, so the onset of a refusal tells nothing about which);
+//! 4. `record_failure` for every allowed attempt that did not succeed (a wrong, an unknown, a barred,
+//!    a short password and an unanswered grant count alike, so the onset of a refusal tells nothing about which);
 //! 5. the answer is padded to a floor ([`Timing`]) and built by one function: status 401 and one body
 //!    for every failure, no `Retry-After`; the limiter's own refusals (429) are about the address,
 //!    not the account, and tell nothing of the name.
@@ -127,8 +127,9 @@ pub trait Accounts: Send + Sync + 'static {
     /// Changes the password after checking the old one; false when refused. The store enforces
     /// nothing about length: the listener does (PW-4).
     fn change_password<'a>(&'a self, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, bool>;
-    /// Revokes a refresh token at the primary (PW-30).
-    fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, ()>;
+    /// Revokes a refresh token at the primary (PW-30). False when it could not be done: the token
+    /// stays queued and is tried again (the primary being down must not leave it live unrecorded).
+    fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, bool>;
 }
 
 /// The pause that evens out answer times, and the monotonic clock it is measured on.
@@ -277,6 +278,26 @@ impl Drop for InFlight {
     }
 }
 
+/// Tokens taken from the queue for revocation. Whatever is not confirmed when this is dropped, by
+/// a failed revoke or a request that was cancelled mid-way, goes back to the queue.
+struct Batch<'a> {
+    store: &'a Mutex<Store>,
+    held: Vec<(Tokens, bool)>,
+}
+
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        let back: Vec<Tokens> = self.held.drain(..).filter(|(_, done)| !done).map(|(t, _)| t).collect();
+        if !back.is_empty() {
+            lock(self.store).requeue(back);
+        }
+    }
+}
+
+/// After a failed revoke, the queue is left alone this long (seconds), so a primary that is down
+/// is not asked again by every request.
+const REVOKE_RETRY_SECS: u64 = 30;
+
 pub struct Service {
     accounts: Arc<dyn Accounts>,
     limiter: Mutex<Limiter>,
@@ -285,6 +306,7 @@ pub struct Service {
     timing: Arc<dyn Timing>,
     cfg: Config,
     in_flight: Arc<Mutex<BTreeSet<String>>>,
+    revoke_not_before: Mutex<u64>,
 }
 
 impl Service {
@@ -305,6 +327,7 @@ impl Service {
             timing,
             cfg: cfg.validated()?,
             in_flight: Arc::new(Mutex::new(BTreeSet::new())),
+            revoke_not_before: Mutex::new(0),
         }))
     }
 
@@ -321,11 +344,23 @@ impl Service {
         (self.clock)()
     }
 
-    /// Revokes the refresh token of every session that ended since the last call.
+    /// Revokes the refresh token of every session that ended since the last call. A token whose
+    /// revoke fails (or whose request is cancelled before it is confirmed) stays queued and is tried
+    /// again after [`REVOKE_RETRY_SECS`]; none is dropped.
     pub async fn flush_revocations(&self) {
-        let ended = lock(&self.store).take_revocations();
-        for tokens in ended {
-            self.accounts.revoke(tokens).await;
+        let now = self.now();
+        if now < *lock(&self.revoke_not_before) {
+            return;
+        }
+        let mut batch = Batch { store: &self.store, held: lock(&self.store).take_revocations().into_iter().map(|t| (t, false)).collect() };
+        for i in 0..batch.held.len() {
+            let tokens = batch.held[i].0.clone();
+            if self.accounts.revoke(tokens).await {
+                batch.held[i].1 = true;
+            } else {
+                *lock(&self.revoke_not_before) = self.now().saturating_add(REVOKE_RETRY_SECS);
+                break;
+            }
         }
     }
 
@@ -372,18 +407,24 @@ impl Service {
 
         let key = name_key(name);
         let chars = password.chars().count();
-        let checked: Result<(Standing, InFlight), Why> = if name.chars().count() > NAME_CHARS || key.is_empty() {
+        // The guard is taken for every name alike, before the account store is asked, so a name
+        // that exists and one that does not behave the same under parallel attempts (PW-44).
+        // Held to the end of this function, so the failure below is recorded while it is held.
+        let _guard = InFlight::take(&self.in_flight, &key);
+        let checked: Result<Standing, Why> = if _guard.is_none() {
+            Err(Why::InFlight)
+        } else if name.chars().count() > NAME_CHARS || key.is_empty() {
             Err(Why::BadName)
         } else {
             match self.accounts.standing(&key) {
                 None => Err(Why::UnknownAccount),
                 Some(s) if s.barred => Err(Why::Barred),
                 Some(_) if chars < self.cfg.min_password_chars || chars > MAX_PASSWORD_CHARS => Err(Why::PasswordPolicy),
-                Some(s) => InFlight::take(&self.in_flight, &key).map(|g| (s, g)).ok_or(Why::InFlight),
+                Some(s) => Ok(s),
             }
         };
 
-        let (standing, _guard) = match checked {
+        let standing = match checked {
             Ok(ok) => ok,
             Err(why) => {
                 self.accounts.dummy_grant(password).await;
@@ -417,8 +458,13 @@ impl Service {
                 lock(&self.limiter).record_failure(addr, name, self.now());
                 (Reply::failure(401, None), Why::WrongPassword)
             }
-            // The primary was not asked or did not answer: not a guess, so not counted.
-            Grant::Unavailable => (Reply::failure(401, None), Why::Unavailable),
+            // The primary did not answer. Counted like a wrong password, though it was no guess:
+            // not counting it would tell a name that exists (no failures) from one that does not
+            // (failures) during every outage (PW-44).
+            Grant::Unavailable => {
+                lock(&self.limiter).record_failure(addr, name, self.now());
+                (Reply::failure(401, None), Why::Unavailable)
+            }
         }
     }
 
