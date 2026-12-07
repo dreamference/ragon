@@ -150,6 +150,8 @@ def test_the_account_key_is_kept_and_reused(rig: Rig) -> None:
         ("foreign_key", True),
         ("not_before_offset_s", 3600),
         ("fail_new_order", True),
+        ("redirect_account", True),
+        ("null_challenges", True),
         ("token", "../../etc/passwd"),
         ("token", "a/b"),
         ("token", ""),
@@ -371,3 +373,15 @@ def test_a_valid_certificate_clears_the_expired_notice(rig: Rig) -> None:
 
 def test_no_certificate_means_no_report(rig: Rig) -> None:
     assert rig.certificate.report(NAME) is None
+
+
+def test_a_store_that_refuses_is_a_failed_renewal_not_a_refusal(rig: Rig) -> None:
+    rig.certificate.obtain(NAME)
+    rig.now += 70 * DAY_S
+    kept = rig.store.serving(NAME, staging=False)
+    calls = len(rig.authority.log)
+    rig.store.root.chmod(0o755)
+    assert rig.certificate.renew_if_due(NAME) == "failed"
+    rig.store.root.chmod(0o700)
+    assert len(rig.authority.log) == calls
+    assert rig.store.serving(NAME, staging=False) == kept
