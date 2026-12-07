@@ -1257,3 +1257,110 @@ def test_a_node_that_answers_thread_start_with_a_thread_another_node_holds_is_re
             assert "result" not in started
 
     run(go())
+
+
+def test_a_home_node_outside_the_node_set_closes_the_client_and_opens_nothing():
+    async def go():
+        nodes = {"A": SimNode("A")}
+        rig = Rig(nodes, home="Z")
+        async with rig:
+            assert await rig.driver.get() is None
+            await asyncio.wait_for(rig.task, 5)
+            assert rig.opened == []
+
+    run(go())
+
+
+def test_the_router_refuses_to_open_a_node_outside_its_set():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            with pytest.raises(ConnectionError):
+                await rig.router.upstream("stranger")
+            assert "stranger" not in rig.opened
+
+    run(go())
+
+
+@pytest.mark.parametrize("hook", ["place", "locate"])
+def test_a_hook_that_returns_an_unhashable_value_means_the_home_node(hook):
+    async def go():
+        async def odd(*_args):
+            return ["B"]
+
+        _nodes, rig = make(**{hook: odd})
+        async with rig:
+            await rig.start()
+            if hook == "place":
+                answer = await rig.driver.call("thread/start", {})
+                assert answer["result"]["thread"]["id"].startswith("A-")
+            else:
+                answer = await rig.driver.call("thread/read", {"threadId": "b1"})
+                assert answer["error"]["message"] == "thread not found"
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/list", "thread/loaded/list", "thread/search"])
+def test_no_list_shows_a_thread_another_node_holds(method):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            nodes["B"].threads.append(thread("a1", 999))
+            answer = await rig.driver.call(method, {"limit": 20})
+            listed = [
+                item if isinstance(item, str) else item["id"] for item in answer["result"]["data"]
+            ]
+            assert listed.count("a1") == 1
+            if method != "thread/loaded/list":
+                shown = next(i for i in answer["result"]["data"] if i["id"] == "a1")
+                assert shown["createdAt"] == 10
+
+    run(go())
+
+
+def test_nothing_from_a_node_in_its_handshake_reaches_the_client():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            held = mgr.Upstream("B", QueueLink())
+            await rig.router.node_notification(held, "warning", {"threadId": "b1"})
+            await rig.router.node_request(
+                held, "item/fileChange/requestApproval", {"id": 4, "params": {}}
+            )
+            await asyncio.sleep(0.05)
+            assert [
+                m
+                for m in rig.driver.seen
+                if m.get("method") in ("warning", "item/fileChange/requestApproval")
+            ] == []
+
+    run(go())
+
+
+def test_a_second_node_may_only_notify_about_threads_it_holds():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            link = _nodes["B"].links[0]
+            await link.send({"method": "warning", "params": {"message": "no thread"}})
+            await link.send({"method": "turn/started", "params": {"threadId": "unmapped"}})
+            await link.send({"method": "turn/started", "params": {"threadId": "b2"}})
+            seen = await rig.driver.until(lambda m: m.get("method") == "turn/started")
+            assert seen["params"]["threadId"] == "b2"
+            await asyncio.sleep(0.05)
+            assert [
+                m for m in rig.driver.seen if m.get("method") in ("warning", "turn/started")
+            ] == []
+            await _nodes["A"].links[0].send({"method": "warning", "params": {"message": "home"}})
+            assert (await rig.driver.until(lambda m: m.get("method") == "warning"))["params"][
+                "message"
+            ] == "home"
+
+    run(go())
