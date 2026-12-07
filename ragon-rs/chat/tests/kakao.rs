@@ -1137,7 +1137,7 @@ async fn a_failed_callback_revokes_the_url_and_the_answer_reply_makes_a_new_one(
 
 #[tokio::test]
 async fn text_and_an_image_share_a_page_and_the_last_text_carries_the_more_ending() {
-    let mut w = world().await;
+    let w = world().await;
     w.say("alice", "draw", None).await;
     w.hub_says(message("Here it is"));
     w.hub_says(image_message(png(100)));

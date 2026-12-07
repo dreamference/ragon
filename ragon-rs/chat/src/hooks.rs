@@ -85,6 +85,9 @@ pub struct HooksConfig {
     pub port: u16,
     pub cert: PathBuf,
     pub key: PathBuf,
+    /// The public name `ragon-admin remote hooks on` made (`hooks.<domain>`), when it is a bare DNS
+    /// name; image URLs are built on it (KW8).
+    pub name: Option<String>,
     secret: String,
 }
 
@@ -98,7 +101,7 @@ impl std::fmt::Debug for HooksConfig {
 impl HooksConfig {
     /// A config with an explicit secret (tests; the loader checks the file's mode).
     pub fn new(port: u16, cert: PathBuf, key: PathBuf, secret: &str) -> Option<Self> {
-        valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
+        valid_secret(secret).then(|| Self { port, cert, key, name: None, secret: secret.to_string() })
     }
 
     /// The listener's configuration under `home`, or None unless everything is present and well
@@ -121,7 +124,9 @@ impl HooksConfig {
             return None;
         }
         let secret = fs::read_to_string(secret_path).ok()?;
-        Self::new(port, cert, key, secret.trim())
+        let mut config = Self::new(port, cert, key, secret.trim())?;
+        config.name = settings.get("name").and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase).filter(|name| crate::kakao::valid_public_host(name));
+        Some(config)
     }
 }
 
@@ -304,7 +309,11 @@ pub async fn start_with_media(config: HooksConfig, handler: Handler, media: Opti
 async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, handler: Handler, media: Option<MediaTake>, deadline: Instant) {
     let left = || deadline.saturating_duration_since(Instant::now());
     let Ok(Ok(mut tls)) = tokio::time::timeout(left(), acceptor.accept(stream)).await else { return };
-    let Ok(Ok(parsed)) = tokio::time::timeout(left(), request(&mut tls, expected, media.is_some())).await else { return };
+    let parsed = match tokio::time::timeout(left(), request(&mut tls, expected, media.is_some())).await {
+        Ok(Ok(parsed)) => parsed,
+        Ok(Err(_)) => Parsed::Refuse,
+        Err(_) => return,
+    };
     let reply = match parsed {
         Parsed::Body(body) => match tokio::time::timeout(left().saturating_sub(WRITE_MARGIN), handler(body)).await {
             Ok(Some(answer)) => ok_response(&answer),
@@ -325,8 +334,13 @@ async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, ha
         Parsed::TooLarge => TOO_LARGE.to_vec(),
         Parsed::Refuse => NOT_FOUND.to_vec(),
     };
-    let _ = tls.write_all(&reply).await;
-    let _ = tls.shutdown().await;
+    // Only a valid image token gets the longer write bound above; every other reply is inside the
+    // four seconds.
+    let _ = tokio::time::timeout(left(), async {
+        let _ = tls.write_all(&reply).await;
+        let _ = tls.shutdown().await;
+    })
+    .await;
 }
 
 fn media_response(image: &MediaBody) -> Vec<u8> {

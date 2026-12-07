@@ -425,7 +425,9 @@ async fn serve(environment: &Environment) -> i32 {
             eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
         } else {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
-            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            // Image URLs are built on the name `kakao.json` gives, else the one the hooks setup made.
+            let media_base = config.public_host.clone().or_else(|| hooks_config.as_ref().and_then(|hooks| hooks.name.clone())).map(|host| format!("https://{host}"));
+            let options = crate::kakao::Options { accounts, media_base, ..crate::kakao::Options::new(&config) };
             let adapter = crate::kakao::Kakao::new(dir.clone(), &config, inbound_tx.clone(), options);
             hooks_handler = adapter.handler();
             hooks_media = Some(adapter.media());

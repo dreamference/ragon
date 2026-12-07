@@ -440,6 +440,7 @@ impl Kakao {
         {
             let mut guard = self.shared.lock();
             let State { chats, media, .. } = &mut *guard;
+            media.purge();
             let options = &self.shared.options;
             for (user, chat) in chats.iter_mut() {
                 let Some(age) = chat.callback.as_ref().map(|c| c.at.elapsed()) else { continue };

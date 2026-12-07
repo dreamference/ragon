@@ -269,6 +269,14 @@ fn the_listener_is_configured_only_by_a_complete_private_setup() {
     assert!(HooksConfig::load(&home.0).is_none(), "a secret others can read");
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(HooksConfig::load(&home.0).is_some(), "complete");
+    assert_eq!(HooksConfig::load(&home.0).unwrap().name, None, "no name written");
+    settings(r#"{"enabled":true,"port":3110,"name":"Hooks.Example.org"}"#);
+    assert_eq!(HooksConfig::load(&home.0).unwrap().name.as_deref(), Some("hooks.example.org"));
+    for bad in ["https://x.test/", "x.test:8443", "a b.test", "nodot"] {
+        settings(&format!(r#"{{"enabled":true,"port":3110,"name":"{bad}"}}"#));
+        assert_eq!(HooksConfig::load(&home.0).unwrap().name, None, "{bad}: an odd name is dropped, the listener still runs");
+    }
+    settings(r#"{"enabled":true,"port":3110}"#);
     for bad in [r#"{"enabled":false,"port":3110}"#, r#"{"port":3110}"#, r#"{"enabled":true}"#, r#"{"enabled":true,"port":80}"#, r#"{"enabled":true,"port":70000}"#, "not json"] {
         settings(bad);
         assert!(HooksConfig::load(&home.0).is_none(), "{bad}");
