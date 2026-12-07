@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.remote import RemoteBox, RemotePublicRoute
+from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel
 from dreamference.remote.remote_public_route import (
     PROXY_V2_SIGNATURE,
     PUBLIC_READY_MARK,
@@ -225,14 +225,14 @@ def test_the_setup_script_checks_the_new_configuration_before_it_replaces_the_ol
     assert "grep -q 'ragon-public-route'" in text, "a rerun keeps the first backup"
     assert "the previous one is back" in text, "a failed restart puts the old file back"
     assert text.rstrip().endswith(f"echo {PUBLIC_READY_MARK}")
-    assert "remote setup" in text, "refuses a box without remote access, saying what to run"
 
 
-def test_the_setup_script_opens_only_port_80_and_never_443_or_the_tunnel_ports():
+def test_the_setup_script_opens_port_80_and_only_on_a_fresh_box_443_never_the_tunnel_ports():
     text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
-    assert "ufw allow 80/tcp" in text and "--add-port=80/tcp" in text
-    for port in ("443", "8443", "8444", "8480", "3443", "3480"):
-        assert f"allow {port}" not in text and f"add-port={port}" not in text
+    assert 'ports="80/tcp"; [ "$fresh" = no ] || ports="80/tcp 443/tcp"' in text
+    assert 'ufw allow "$rule"' in text and '--add-port="$rule"' in text
+    for port in ("8443", "8444", "8480", "3443", "3480"):
+        assert f"{port}/tcp" not in text, "the tunnel ports are loopback only; no rule opens them"
 
 
 def test_the_remove_script_restores_the_previous_configuration_and_closes_port_80():
@@ -240,7 +240,6 @@ def test_the_remove_script_restores_the_previous_configuration_and_closes_port_8
     assert "mv -f /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg" in text
     assert "ufw delete allow 80/tcp" in text and "--remove-port=80/tcp" in text
     assert text.rstrip().endswith(f"echo {PUBLIC_REMOVED_MARK}")
-    assert "userdel" not in text and "rm -rf" not in text, "the control plane's half stays"
 
 
 # -- setup and remove over the SSH seam -------------------------------------------------------------------------
@@ -395,3 +394,98 @@ def test_a_proxy_header_cannot_be_made_for_mixed_families_or_bad_ports():
 def test_the_stand_in_finds_the_name_in_a_real_hello():
     assert server_name_of(client_hello("a.example.org")) == "a.example.org"
     assert server_name_of(client_hello(None)) is None and server_name_of(b"") is None
+
+
+# -- a box with no remote access (PW-11), the order of the box's steps, the narrowing sed ------------------------------
+
+
+def _lines(text):
+    return text.splitlines()
+
+
+def _at(lines, needle):
+    return next(i for i, line in enumerate(lines) if needle in line)
+
+
+def test_a_box_without_remote_access_gets_haproxy_the_tunnel_account_and_the_drop_in():
+    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
+    assert "fresh=yes" in text and "public_only=yes" in text
+    assert "apt-get install -y -q haproxy" in text and "dnf install -y -q haproxy" in text
+    assert "useradd --system --create-home --home-dir /var/lib/ragon-tunnel" in text
+    assert "/etc/ssh/sshd_config.d/ragon-tunnel.conf" in text and "sshd -t" in text
+    assert 'if [ "$before" != "$after" ]' in text, "the drop-in must change nothing for other users"
+    assert 'ports="80/tcp 443/tcp"' in text, "a fresh box also opens 443"
+    assert (
+        "netbird" not in text
+        and "relay" not in text.replace("ragon-relay", "")
+        and "useradd --system --no-create-home" not in text
+    )
+    assert "dreamference" not in text
+
+
+def test_the_box_is_changed_in_a_safe_order():
+    lines = _lines(RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x"))
+    check = _at(lines, 'haproxy -c -q -f "$stage"')
+    backup = _at(lines, "cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-prev")
+    replace = _at(lines, '"$stage"/haproxy.cfg /etc/haproxy/haproxy.cfg')
+    restart = _at(lines, "if ! systemctl restart haproxy")
+    keys = _at(lines, "authorized_keys /var/lib/ragon-tunnel/.ssh/authorized_keys")
+    firewall = _at(lines, "ufw status")
+    assert check < backup < replace < restart < keys < firewall, (
+        "the tunnel account is widened only after haproxy runs with the route"
+    )
+
+
+def _narrowed(tmp_path):
+    keys = tmp_path / "authorized_keys"
+    keys.write_text(RemotePublicRoute.authorized_line(KEY) + "\n")
+    script = RemotePublicRoute.remove_script()
+    sed = next(line for line in _lines(script) if "sed -i -E" in line)
+    command = sed.replace("/var/lib/ragon-tunnel/.ssh/authorized_keys", str(keys))
+    subprocess.run(["bash", "-c", command], check=True)
+    return keys.read_text()
+
+
+def test_the_removal_narrows_the_tunnel_line_to_the_control_plane_port_exactly(tmp_path):
+    assert _narrowed(tmp_path) == RemoteTunnel.authorized_line(KEY) + "\n"
+
+
+def test_the_removal_of_a_public_only_box_cleans_it_whole_but_never_touches_a_full_one():
+    lines = _lines(RemotePublicRoute.remove_script())
+    start = _at(lines, "if has public_only=yes")
+    end = lines.index("else")
+    block = lines[start:end]
+    assert any("userdel" in line for line in block) and any("purge" in line for line in block)
+    assert any("remove-port=443/tcp" in line for line in block)
+    outside = lines[:start] + lines[end:]
+    assert not any("userdel" in line or "443/tcp" in line or "purge" in line for line in outside)
+
+
+def test_setup_command_asks_prints_the_box_log_sentence_and_sends_nothing_when_declined(
+    monkeypatch, capsys
+):
+    calls = _seam(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    assert RemotePublicRoute.setup_command(BOX, PUBLIC) == 1
+    out = capsys.readouterr().out
+    assert "7 days" in out and "--no-box-log" in out and "Nothing changed." in out
+    assert calls == []
+    assert RemotePublicRoute.setup_command(BOX, PUBLIC, box_log=False, yes=True) in (0, 1)
+    assert "keeps no connection log" in capsys.readouterr().out
+
+
+def test_setup_command_refuses_a_bad_name_or_an_ssh_address_before_anything(monkeypatch, capsys):
+    calls = _seam(monkeypatch)
+    assert RemotePublicRoute.setup_command(BOX, "bad name", yes=True) == 1
+    assert RemotePublicRoute.setup_command(BOX, PUBLIC, ssh_to="203.0.113.7", yes=True) == 1
+    assert RemotePublicRoute.setup_command(BOX, PUBLIC, ssh_to="-oProxyCommand=x", yes=True) == 1
+    assert calls == []
+
+
+def test_setup_command_sets_up_with_the_nodes_tunnel_key(monkeypatch):
+    calls = _seam(monkeypatch)
+    monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: KEY))
+    assert RemotePublicRoute.setup_command(BOX, PUBLIC, yes=True) == 0
+    assert len(calls) == 2
+    monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: None))
+    assert RemotePublicRoute.setup_command(BOX, PUBLIC, yes=True) == 1

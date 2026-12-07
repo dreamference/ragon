@@ -30,6 +30,7 @@ from typing import Final
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
+    SSHD_DROP_IN,
     RemoteBox,
 )
 from dreamference.remote.remote_proxy_header import ProxyHeader
@@ -58,6 +59,8 @@ PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
 ROUTE_MARK: Final[str] = "ragon-public-route"
 PREVIOUS_SUFFIX: Final[str] = ".ragon-prev"
 MAX_PORT: Final[int] = 0xFFFF
+# What the setup notice says about the box's log (PW-48).
+LOG_DAYS: Final[int] = 7
 
 _LABEL: Final[str] = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _NAME: Final[re.Pattern[str]] = re.compile(rf"{_LABEL}(?:\.{_LABEL})+")
@@ -143,6 +146,9 @@ class RemotePublicRoute:
             PublicRouteError: A name is invalid or the names are equal.
         """
         control, public = cls.names(control_name, public_name)
+        # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
+        # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
+        # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
         logging_lines = ["    log global", "    option tcplog"] if box_log else ["    no log"]
         return "\n".join(
             [
@@ -228,40 +234,62 @@ class RemotePublicRoute:
 
     @classmethod
     def setup_script(cls, folder: str) -> str:
-        """The root script that installs the second route on a box `remote setup` already made.
+        """The root script that installs the second route on the box.
+
+        A box `remote setup` already made keeps its tunnel account, drop-in and firewall; a box
+        without remote access gets the box half of `remote setup` that the route needs: haproxy,
+        the tunnel account, its SSH drop-in and the firewall (PW-11), and nothing of the relay.
 
         Args:
             folder: Where the archive was staged (`RemoteBox.upload_command`).
 
         Returns:
             str: The script. It stops at the first error; a new configuration that `haproxy -c`
-            refuses is never installed, and one that haproxy cannot restart on is replaced by the
-            previous file.
+            refuses is never installed, one that haproxy cannot restart on is replaced by the
+            previous file, and the tunnel account is widened only after haproxy runs.
         """
         cfg = HAPROXY_CONFIG
+        user = BOX_TUNNEL_USER
+        sshd_state = "sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | sort"
         return "\n".join(
             [
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'if [ ! -f "$manifest" ] || ! command -v haproxy >/dev/null; then',
-                "  echo 'no remote access on this box: run `ragon-admin remote setup` first' >&2; exit 1; fi",
+                'if [ -f "$manifest" ]; then fresh=no; else',
+                f"  fresh=yes; install -d -m 0755 {BOX_RELAY_DIR}; echo 'public_only=yes' > \"$manifest\"; fi",
+                "if ! command -v haproxy >/dev/null; then",
+                "  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
+                "DEBIAN_FRONTEND=noninteractive apt-get install -y -q haproxy; else dnf install -y -q haproxy; fi",
+                "  echo 'haproxy=installed' >> \"$manifest\"",
+                'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
                 'haproxy -c -q -f "$stage"/haproxy.cfg',
+                f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
                 f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
-                f"id -u {BOX_TUNNEL_USER} >/dev/null 2>&1 || "
-                f"{{ echo 'the tunnel account is missing: run `ragon-admin remote setup` first' >&2; exit 1; }}",
-                f'install -m 0600 -o {BOX_TUNNEL_USER} "$stage"/authorized_keys '
-                f"/var/lib/{BOX_TUNNEL_USER}/.ssh/authorized_keys",
+                f"id -u {user} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/{user} "
+                f"--shell /usr/sbin/nologin {user}",
+                f"install -d -m 0700 -o {user} /var/lib/{user}/.ssh",
+                # The drop-in's Match block must change nothing for anyone else (as `remote setup`).
+                f"before=$({sshd_state})",
+                f'install -m 0644 "$stage"/sshd-tunnel.conf {SSHD_DROP_IN}',
+                "sshd -t",
+                f"after=$({sshd_state})",
+                f'if [ "$before" != "$after" ]; then rm -f {SSHD_DROP_IN}; '
+                "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
+                "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
                 f'install -m 0644 "$stage"/haproxy.cfg {cfg}',
+                "systemctl enable haproxy",
                 "if ! systemctl restart haproxy; then",
                 f"  cp -p {cfg}{PREVIOUS_SUFFIX} {cfg}; systemctl restart haproxy || true",
                 "  echo 'haproxy did not start with the public route; the previous one is back' >&2; exit 1; fi",
+                f'install -m 0600 -o {user} "$stage"/authorized_keys /var/lib/{user}/.ssh/authorized_keys',
+                f'ports="{BOX_HTTP_PORT}/tcp"; [ "$fresh" = no ] || ports="{BOX_HTTP_PORT}/tcp {BOX_PUBLIC_PORT}/tcp"',
                 "if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then",
-                f"  ufw allow {BOX_HTTP_PORT}/tcp >/dev/null",
+                '  for rule in $ports; do ufw allow "$rule" >/dev/null; done',
                 "  echo 'public_firewall=ufw' >> \"$manifest\"",
                 "elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then",
-                f"  firewall-cmd --quiet --permanent --add-port={BOX_HTTP_PORT}/tcp",
+                '  for rule in $ports; do firewall-cmd --quiet --permanent --add-port="$rule"; done',
                 "  firewall-cmd --quiet --reload",
                 "  echo 'public_firewall=firewalld' >> \"$manifest\"",
                 "fi",
@@ -278,26 +306,47 @@ class RemotePublicRoute:
         Returns:
             str: The script: the previous haproxy configuration back, the tunnel account's line
             narrowed to the control plane's port, port 80 closed where `setup_script` opened it.
-            It carries on past a missing piece.
+            A box that `setup_script` made without remote access (`public_only`) is cleaned
+            whole, as `remote remove` cleans one. It carries on past a missing piece.
         """
         cfg = HAPROXY_CONFIG
-        keys = f"/var/lib/{BOX_TUNNEL_USER}/.ssh/authorized_keys"
+        user = BOX_TUNNEL_USER
+        keys = f"/var/lib/{user}/.ssh/authorized_keys"
+        ports = f"{BOX_HTTP_PORT}/tcp"
         return "\n".join(
             [
                 "set -u",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
                 f"if [ -f {cfg}{PREVIOUS_SUFFIX} ]; then mv -f {cfg}{PREVIOUS_SUFFIX} {cfg}; fi",
-                "systemctl restart haproxy 2>/dev/null",
-                f'if [ -f {keys} ]; then sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"'
-                f'|,permitlisten="127\\.0\\.0\\.1:{PUBLIC_HTTP_TUNNEL_PORT}"//g\' {keys}; fi',
+                f'if [ -f {keys} ]; then sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"|'
+                f',permitlisten="127\\.0\\.0\\.1:{PUBLIC_HTTP_TUNNEL_PORT}"//g\' {keys}; fi',
                 "if has public_firewall=ufw; then",
-                f"  ufw delete allow {BOX_HTTP_PORT}/tcp >/dev/null 2>&1",
+                f"  ufw delete allow {ports} >/dev/null 2>&1",
                 "elif has public_firewall=firewalld; then",
-                f"  firewall-cmd --quiet --permanent --remove-port={BOX_HTTP_PORT}/tcp",
+                f"  firewall-cmd --quiet --permanent --remove-port={ports}",
                 "  firewall-cmd --quiet --reload",
                 "fi",
-                'if [ -f "$manifest" ]; then sed -i \'/^public_firewall=/d\' "$manifest"; fi',
+                "if has public_only=yes; then",
+                "  if has public_firewall=ufw; then ufw delete allow "
+                f"{BOX_PUBLIC_PORT}/tcp >/dev/null 2>&1; fi",
+                "  if has public_firewall=firewalld; then firewall-cmd --quiet --permanent --remove-port="
+                f"{BOX_PUBLIC_PORT}/tcp; firewall-cmd --quiet --reload; fi",
+                "  if has haproxy=installed; then",
+                "    systemctl disable --now haproxy 2>/dev/null",
+                "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
+                "haproxy >/dev/null; else dnf remove -y -q haproxy >/dev/null; fi",
+                "  fi",
+                f"  if [ -f {cfg}.ragon-orig ]; then mv -f {cfg}.ragon-orig {cfg}; fi",
+                f"  rm -f {SSHD_DROP_IN}",
+                "  sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }",
+                f"  pkill -u {user} 2>/dev/null; userdel -r {user} 2>/dev/null",
+                f"  rm -rf {BOX_RELAY_DIR}",
+                "  systemctl restart haproxy 2>/dev/null",
+                "else",
+                '  if [ -f "$manifest" ]; then sed -i \'/^public_firewall=/d\' "$manifest"; fi',
+                "  systemctl restart haproxy 2>/dev/null",
+                "fi",
                 f"echo {PUBLIC_REMOVED_MARK}",
                 "",
             ]
@@ -335,7 +384,11 @@ class RemotePublicRoute:
             return False
         destination = ssh_to or control_name
         archive = RemoteBox.stage(
-            {"haproxy.cfg": config.encode(), "authorized_keys": (line + "\n").encode()}
+            {
+                "haproxy.cfg": config.encode(),
+                "authorized_keys": (line + "\n").encode(),
+                "sshd-tunnel.conf": RemoteBox.sshd_drop_in().encode(),
+            }
         )
         folder = RemoteBox.stage_folder()
         copied = RemoteBox._run(
@@ -356,6 +409,69 @@ class RemotePublicRoute:
             )
             return False
         return True
+
+    @classmethod
+    def setup_command(
+        cls,
+        control_name: str,
+        public_name: str,
+        ssh_to: str | None = None,
+        box_log: bool = True,
+        yes: bool = False,
+    ) -> int:
+        """`ragon-admin web public setup`: the box half of the second route (PW-11).
+
+        Works on a box `remote setup` made and on a box without remote access (PW-11); run again
+        with a new public name, it replaces the route. Nothing is sent before the user confirms.
+
+        Args:
+            control_name: The box's own name; `ssh <name>` (or `ssh_to`) must log in.
+            public_name: The public page's name.
+            ssh_to: The user's SSH destination for the box, when not its name.
+            box_log: False for `--no-box-log` (PW-48).
+            yes: Do not ask before starting.
+
+        Returns:
+            int: The exit status: 0 when the box reported the route ready.
+        """
+        from dreamference.remote.remote_access import RemoteAccess
+        from dreamference.remote.remote_tunnel import RemoteTunnel
+
+        try:
+            control, public = cls.names(control_name, public_name)
+        except PublicRouteError as error:
+            print(f"❌ {error}")
+            return 1
+        problem = RemoteAccess.ssh_destination_problem(ssh_to) if ssh_to else None
+        if problem:
+            print(f"❌ {problem}")
+            return 1
+        log_line = (
+            f"The box keeps haproxy's connection log (time, source address, bytes, duration and the "
+            f"server name) for {LOG_DAYS} days by default; `--no-box-log` turns it off."
+            if box_log
+            else "The box keeps no connection log (`--no-box-log`)."
+        )
+        for line in (
+            f"The public route on {control}: 443 for {public} goes to this node's loopback with the "
+            f"client's address in a PROXY header; 80 passes through for the certificate's challenge; "
+            f"every other name is refused. TLS ends on this node, the box sees only the server name "
+            f"and the byte counts. {log_line}",
+        ):
+            print(line)
+        if not yes and not RemoteAccess._confirm("Go ahead?"):
+            print("Nothing changed.")
+            return 1
+        key = RemoteTunnel.public_key()
+        if key is None:
+            print("❌ Could not make the tunnel key.")
+            return 1
+        if not cls.setup(control, public, key, ssh_to, box_log):
+            return 1
+        print(
+            f"✅ The public route for {public} is set up on {control}; nothing listens on this node yet."
+        )
+        return 0
 
     @classmethod
     def remove(cls, control_name: str, ssh_to: str | None = None) -> bool:
@@ -426,10 +542,8 @@ class RemotePublicRoute:
             peer = ipaddress.ip_address(peer_host)
         except ValueError as error:
             raise PublicRouteError("the peer is not an address") from error
-        if not (
-            peer.is_loopback
-            or (getattr(peer, "ipv4_mapped", None) and peer.ipv4_mapped.is_loopback)
-        ):
+        mapped = peer.ipv4_mapped if isinstance(peer, ipaddress.IPv6Address) else None
+        if not (peer.is_loopback or (mapped is not None and mapped.is_loopback)):
             raise PublicRouteError("a PROXY header is accepted only from the tunnel's loopback")
         if len(data) < _PROXY_V2_FIXED or data[:12] != PROXY_V2_SIGNATURE:
             raise PublicRouteError("no PROXY v2 header")
