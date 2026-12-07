@@ -19,6 +19,12 @@
 //! - an account name is counted as typed (trimmed, lowercased, cut at 64 characters) whether or not
 //!   the account exists, so lockout and delay never tell a real name from an invented one (PW-44).
 //!
+//! Account names: the wiring (PW6) must use [`name_key`] for BOTH the account lookup and these
+//! counters, or the account store must reject any name for which [`name_is_canonical`] is false;
+//! a name that the store matches under a different rule would count under another key and slip the
+//! per-account counter. Counters are in memory: a restart clears lockouts (the wiring row says so).
+//! Strikes and the owner's notice are forgotten after twice the longest lockout with no activity.
+//!
 //! Contract for the sign-in handler: call [`Limiter::check_signin`] first; on a refusal still do
 //! the password check against a dummy record and discard it, answer with [`Refused::public_status`]
 //! and [`public_body`], and pad the answer with [`pad_remaining_ms`]; never accept a password that
@@ -30,6 +36,8 @@ use std::net::IpAddr;
 
 /// Hard ceilings a configuration may not exceed.
 pub const MAX_COUNT: u32 = 100_000;
+/// Ceiling of the per-minute request rates (each key keeps up to that many timestamps).
+pub const MAX_RATE: u32 = 10_000;
 pub const MAX_SECS: u64 = 7 * 86_400;
 /// Entries one table may hold (addresses, pairs, accounts, sessions).
 pub const MAX_TRACKED: usize = 100_000;
@@ -115,8 +123,9 @@ impl Config {
             ("turns_per_account", self.turns_per_account),
         ];
         for (n, v) in counts {
-            if v == 0 || v > MAX_COUNT {
-                return Err(format!("{n} must be between 1 and {MAX_COUNT}"));
+            let ceiling = if n.ends_with("_per_min") { MAX_RATE } else { MAX_COUNT };
+            if v == 0 || v > ceiling {
+                return Err(format!("{n} must be between 1 and {ceiling}"));
             }
         }
         let secs = [
@@ -256,6 +265,11 @@ pub fn name_key(name: &str) -> String {
     name.trim().to_lowercase().chars().take(NAME_CHARS).collect()
 }
 
+/// True when `name` is already the key it counts under (not empty, not changed by [`name_key`]).
+pub fn name_is_canonical(name: &str) -> bool {
+    !name.is_empty() && name_key(name) == name
+}
+
 /// Milliseconds still to wait so that an answer takes at least `floor_ms` (PW-44).
 pub fn pad_remaining_ms(elapsed_ms: u64, floor_ms: u64) -> u64 {
     floor_ms.saturating_sub(elapsed_ms)
@@ -326,6 +340,8 @@ struct Day {
 /// All counters of the public listener.
 pub struct Limiter {
     cfg: Config,
+    /// Entries a failure table may hold; [`MAX_TRACKED`] outside the tests.
+    cap: usize,
     high: u64,
     addrs: BTreeMap<IpAddr, AddrState>,
     pairs: BTreeMap<(IpAddr, String), PairState>,
@@ -337,6 +353,13 @@ pub struct Limiter {
     sockets: BTreeMap<String, VecDeque<u64>>,
     turns: BTreeMap<String, u32>,
     uploads: BTreeMap<String, Day>,
+}
+
+fn evict_min<K: Ord + Clone, V>(m: &mut BTreeMap<K, V>, score: impl Fn(&V) -> (bool, u64)) {
+    let k = m.iter().min_by_key(|(_, v)| score(v)).map(|(k, _)| k.clone());
+    if let Some(k) = k {
+        m.remove(&k);
+    }
 }
 
 fn retain_pruned<K: Ord + Clone, V>(
@@ -351,6 +374,7 @@ impl Limiter {
         let cfg = cfg.validated()?;
         Ok(Limiter {
             cfg,
+            cap: MAX_TRACKED,
             high: 0,
             addrs: BTreeMap::new(),
             pairs: BTreeMap::new(),
@@ -377,6 +401,36 @@ impl Limiter {
         self.high
     }
 
+    /// How long strikes and the notice outlive a lockout with no success: twice the longest lockout.
+    fn strike_memory(&self) -> u64 {
+        self.cfg.lockout_max_secs.saturating_mul(2)
+    }
+
+    /// Make room for a new key in each failure table: prune, then, if still full, evict the
+    /// entry of least value (not locked or refused, then oldest), so a failure is never dropped.
+    fn make_room(&mut self, a: IpAddr, n: &str, now: u64) {
+        let cap = self.cap;
+        if (!self.addrs.contains_key(&a) && self.addrs.len() >= cap)
+            || (!self.accts.contains_key(n) && self.accts.len() >= cap)
+            || (!self.pairs.contains_key(&(a, n.to_string())) && self.pairs.len() >= cap)
+        {
+            self.prune(now);
+        }
+        if !self.addrs.contains_key(&a) && self.addrs.len() >= cap {
+            evict_min(&mut self.addrs, |v| {
+                (v.refused_until > now, v.fails.last().copied().unwrap_or(v.refused_until))
+            });
+        }
+        if !self.pairs.contains_key(&(a, n.to_string())) && self.pairs.len() >= cap {
+            evict_min(&mut self.pairs, |v| (false, v.fails.last().copied().unwrap_or(0)));
+        }
+        if !self.accts.contains_key(n) && self.accts.len() >= cap {
+            evict_min(&mut self.accts, |v| {
+                (v.locked_until > now, v.fails.last().copied().unwrap_or(v.locked_until))
+            });
+        }
+    }
+
     fn prune(&mut self, now: u64) {
         let w = self.cfg.window_secs;
         retain_pruned(&mut self.addrs, |a| {
@@ -385,11 +439,13 @@ impl Limiter {
         retain_pruned(&mut self.pairs, |p| {
             p.fails.iter().any(|t| now.saturating_sub(*t) < w)
         });
-        // An account with strikes stays until a success or an unlock (§8: reset by one success).
+        // Strikes and the notice are held until a success or an unlock (§8), and are forgotten
+        // after `strike_memory` of quiet since the lockout ended, so invented names cannot pin
+        // the table until a restart.
+        let mem = self.strike_memory();
         retain_pruned(&mut self.accts, |a| {
-            a.strikes > 0
-                || a.locked_until > now
-                || a.notice.is_some()
+            a.locked_until > now
+                || (a.locked_until > 0 && now < a.locked_until.saturating_add(mem))
                 || a.fails.iter().any(|t| now.saturating_sub(*t) < w)
         });
         retain_pruned(&mut self.signin_rate, |l| {
@@ -454,10 +510,25 @@ impl Limiter {
                 });
             }
         }
-        if let Some(p) = self.pairs.get(&(a, n)) {
+        let pk = (a, n);
+        if let Some(p) = self.pairs.get(&pk) {
             let until = self.pair_wait_until(&p.fails, now);
             if until > now {
                 return Decision::Refuse(Refused { reason: Reason::Waiting, retry_after_secs: until - now });
+            }
+        }
+        // Fail closed: an attempt whose failure could not be tracked is not allowed (the address
+        // and pair tables hold the guess counters; the account table evicts instead, so a table
+        // pinned by invented names cannot turn into a refusal for every new account).
+        let cap = self.cap;
+        if (!self.addrs.contains_key(&a) && self.addrs.len() >= cap)
+            || !self.pairs.contains_key(&pk) && self.pairs.len() >= cap
+        {
+            self.prune(now);
+            if (!self.addrs.contains_key(&a) && self.addrs.len() >= cap)
+                || !self.pairs.contains_key(&pk) && self.pairs.len() >= cap
+            {
+                return busy();
             }
         }
         Decision::Allow
@@ -478,14 +549,7 @@ impl Limiter {
             out.ignored = true;
             return out;
         }
-        let full = (!self.addrs.contains_key(&a) && self.addrs.len() >= MAX_TRACKED)
-            || (!self.accts.contains_key(&n) && self.accts.len() >= MAX_TRACKED)
-            || (!self.pairs.contains_key(&(a, n.clone())) && self.pairs.len() >= MAX_TRACKED);
-        if full {
-            self.prune(now);
-            out.ignored = true;
-            return out;
-        }
+        self.make_room(a, &n, now);
 
         let st = self.addrs.entry(a).or_default();
         st.fails.retain(|t| now.saturating_sub(*t) < w);
@@ -506,7 +570,12 @@ impl Limiter {
 
         let limit = self.cfg.account_failures;
         let (start, max) = (self.cfg.lockout_start_secs, self.cfg.lockout_max_secs);
+        let mem = self.strike_memory();
         let s = self.accts.entry(n).or_default();
+        if s.locked_until > 0 && now >= s.locked_until.saturating_add(mem) {
+            s.strikes = 0;
+            s.notice = None;
+        }
         s.fails.retain(|t| now.saturating_sub(*t) < w);
         s.fails.push(now);
         if s.fails.len() as u32 >= limit {
@@ -991,8 +1060,8 @@ mod tests {
         lock_once(&mut l, 0, "ann");
         let d = lock_once(&mut l, 2_000, "ann");
         assert_eq!(d, 1800);
-        // far later, prune runs and the strikes are still held
-        l.prune(10_000_000);
+        // a day later, prune runs and the strikes are still held
+        l.prune(100_000);
         assert_eq!(l.accts.get("ann").unwrap().strikes, 2);
     }
 
@@ -1282,16 +1351,117 @@ mod tests {
         assert!(allowed(&mut l, "198.51.100.1", "n", 1100));
     }
 
-    #[test]
-    fn a_full_failure_table_ignores_new_failures_rather_than_allowing() {
+    fn small(cap: usize) -> Limiter {
         let mut l = lim();
-        for i in 0..MAX_TRACKED as u32 {
-            let a = IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000u32 + i));
-            l.addrs.insert(a, AddrState { fails: vec![500], refused_until: 0 });
+        l.cap = cap;
+        l
+    }
+
+    #[test]
+    fn full_address_table_refuses_a_new_address_before_the_password_is_looked_at() {
+        let mut l = small(3);
+        for i in 1..=3 {
+            fail(&mut l, &format!("198.51.100.{i}"), &format!("u{i}"), 100);
         }
-        let o = l.record_failure(ip("198.51.100.1"), "ann", 600);
-        assert!(o.ignored);
-        assert!(l.accts.get("ann").is_none());
+        assert_eq!(reason(&mut l, "198.51.100.50", "ann", 101), Some(Reason::Busy));
+        // a tracked address is still served and counted
+        assert!(allowed(&mut l, "198.51.100.1", "u1", 101));
+        // once the entries age out the new address is allowed and counted
+        assert!(allowed(&mut l, "198.51.100.50", "ann", 100 + 900));
+        l.record_failure(ip("198.51.100.50"), "ann", 100 + 900);
+        assert_eq!(l.addrs.get(&ip("198.51.100.50")).unwrap().fails.len(), 1);
+    }
+
+    #[test]
+    fn full_pair_table_refuses_a_new_pair() {
+        let mut l = small(3);
+        for i in 1..=3 {
+            fail(&mut l, "198.51.100.1", &format!("u{i}"), 100);
+        }
+        // the address is tracked, the pair (address, ann) is new and the pair table is full
+        assert_eq!(reason(&mut l, "198.51.100.1", "ann", 101), Some(Reason::Busy));
+    }
+
+    #[test]
+    fn a_failure_is_never_dropped_even_when_a_table_is_full() {
+        // Calling record_failure with no check in between (concurrent attempts) still counts.
+        let mut l = small(3);
+        for i in 1..=3 {
+            l.record_failure(ip(&format!("198.51.100.{i}")), &format!("u{i}"), 100 + i as u64);
+        }
+        let o = l.record_failure(ip("198.51.100.50"), "ann", 200);
+        assert!(!o.ignored);
+        assert_eq!(l.addrs.get(&ip("198.51.100.50")).unwrap().fails.len(), 1);
+        assert_eq!(l.accts.get("ann").unwrap().fails.len(), 1);
+        assert_eq!(l.pairs.get(&(ip("198.51.100.50"), "ann".to_string())).unwrap().fails.len(), 1);
+        assert!(l.addrs.len() <= 3 && l.accts.len() <= 3 && l.pairs.len() <= 3);
+    }
+
+    #[test]
+    fn a_full_account_table_evicts_instead_of_refusing_new_names_and_keeps_locks() {
+        let mut l = small(3);
+        // one locked account, two stale ones, all from one address
+        l.accts.insert(
+            "locked".into(),
+            AcctState { locked_until: 1_000, strikes: 1, ..AcctState::default() },
+        );
+        l.record_failure(ip("198.51.100.101"), "old1", 20);
+        l.record_failure(ip("198.51.100.101"), "old2", 21);
+        assert_eq!(l.accts.len(), 3);
+        // a new name is allowed (not Busy) and counted; the locked account is not the one evicted
+        assert!(allowed(&mut l, "198.51.100.101", "fresh", 30));
+        l.record_failure(ip("198.51.100.101"), "fresh", 30);
+        assert!(l.accts.contains_key("fresh"));
+        assert!(l.accts.contains_key("locked"));
+        assert!(!l.accts.contains_key("old1"));
+        assert_eq!(reason(&mut l, "192.0.2.1", "locked", 31), Some(Reason::Locked));
+    }
+
+    #[test]
+    fn a_pinned_table_of_invented_locked_names_expires() {
+        let mut l = lim();
+        for i in 0..5 {
+            lock_once(&mut l, i * 20, &format!("ghost{i}"));
+        }
+        assert_eq!(l.accts.len(), 5);
+        // past twice the longest lockout with no activity, prune forgets strikes and notices
+        l.prune(200_000 + 86_400);
+        assert!(l.accts.is_empty());
+    }
+
+    #[test]
+    fn strikes_decay_after_twice_the_longest_lockout_of_quiet() {
+        let mut l = lim();
+        let d1 = lock_once(&mut l, 0, "ann");
+        assert_eq!(d1, 900);
+        // long quiet: the next lockout starts again at 15 minutes, with no success in between
+        let d2 = lock_once(&mut l, 1_000 + 172_800, "ann");
+        assert_eq!(d2, 900);
+        // but within the memory the doubling continues
+        let d3 = lock_once(&mut l, 1_000 + 172_800 + 2_000, "ann");
+        assert_eq!(d3, 1800);
+    }
+
+    #[test]
+    fn names_the_store_could_match_differently_are_detected() {
+        // Kelvin sign folds to ASCII k: it counts under the same key as "kevin"
+        assert_eq!(name_key("\u{212A}evin"), "kevin");
+        assert!(!name_is_canonical("\u{212A}evin"));
+        // full-width letters do not fold to ASCII: a different key, so the store must refuse them
+        assert_ne!(name_key("\u{FF21}\u{FF2E}\u{FF2E}"), "ann");
+        assert!(!name_is_canonical("\u{FF21}\u{FF2E}\u{FF2E}"));
+        assert!(!name_is_canonical(" ann"));
+        assert!(!name_is_canonical("Ann"));
+        assert!(!name_is_canonical(""));
+        assert!(name_is_canonical("ann"));
+    }
+
+    #[test]
+    fn per_minute_rates_have_a_ceiling() {
+        let c = Config { signin_per_addr_per_min: MAX_RATE + 1, ..Config::default() };
+        assert!(c.validated().is_err());
+        let c = Config { api_per_session_per_min: MAX_RATE, ..Config::default() };
+        assert!(c.validated().is_ok());
     }
 
     #[test]
