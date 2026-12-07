@@ -14,6 +14,7 @@ URL_RE: Final[re.Pattern[str]] = re.compile(
 )
 KEPT_ENV: Final[tuple[str, ...]] = ("PATH", "LANG", "LC_ALL", "TZ")
 IMAGE: Final[str] = "ragon-task-base"
+TASK_HOME: Final[str] = "/task"  # the task's home inside the container
 STEP_TIMEOUT_S: Final[float] = 1800.0
 SETUP_LIMIT: Final[int] = 16 * 1024
 PROMPT_LIMIT: Final[int] = 64 * 1024

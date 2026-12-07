@@ -3,7 +3,7 @@
 import os
 import sys
 
-from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV
+from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, TASK_HOME
 from dreamference.remote.cloud_task_space import Space
 
 
@@ -44,9 +44,9 @@ class Sandbox:
             "--pids-limit=512",
             "--userns=auto",
             "--volume", f"{space.work}:/work:rw",
-            "--volume", f"{space.home}:/home/task:rw",
+            "--volume", f"{space.home}:{TASK_HOME}:rw",
             "--workdir", "/work",
-            "--env", "HOME=/home/task",
+            "--env", f"HOME={TASK_HOME}",
             *env_flags,
             IMAGE,
             *command,

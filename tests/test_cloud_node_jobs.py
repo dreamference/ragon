@@ -162,11 +162,18 @@ def test_the_environment_is_scrubbed_and_homes_differ(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("platform", ["darwin", "win32"])
-def test_mac_and_windows_use_the_nodes_own_sandbox_with_the_same_folders(tmp_path, platform):
-    jobs, runner, _ = node(tmp_path, platform=platform)
+def test_mac_and_windows_refuse_the_job_until_their_sandboxes_exist(tmp_path, platform):
+    jobs, runner, spaces = node(tmp_path, platform=platform)
+    sent = []
+    outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
+    assert outcome.status == "failed" and sent[0]["status"] == "failed"
+    assert runner.calls == [] and spaces.made == []  # nothing ran, no space was made
+
+
+def test_the_container_home_is_not_a_home_path(tmp_path):
+    jobs, runner, _ = node(tmp_path)
     jobs.run(job(), lambda doc: True)
-    assert all(c["argv"][0] != "podman" for c in runner.calls)
-    assert {c["cwd"] for c in runner.calls} == {str(jobs.isolation.root / "task_a" / "work")}
+    assert not any("/home/" in a for c in runner.calls for a in c["argv"])
 
 
 # -- the job ----------------------------------------------------------------------------------
@@ -523,9 +530,36 @@ def test_a_job_past_its_limit_ends_as_an_error_and_a_late_report_is_refused(tmp_
     now = [1000.0]
     tasks, task_id, secret, _ = started(tmp_path, lambda: now[0])
     now[0] += 3601
+    assert tasks.report("node-2", task_id, secret, GOOD)[0] == 409  # no read ran first
     detail = tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[1]
     assert detail["current_assistant_turn"]["turn_status"] == "failed"
-    assert tasks.report("node-2", task_id, secret, GOOD)[0] == 409
+    assert detail["current_diff_task_turn"] is None
+
+
+def test_a_create_saved_while_dispatch_waits_is_not_lost(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    first = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+    made = []
+
+    async def place(user):
+        made.append(tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"])
+        return "node-2"
+
+    async def launch(node_id, document):
+        # the node reports at once, before dispatch returns
+        assert tasks.report(node_id, first, document["report_secret"], GOOD)[0] == 200
+        return True
+
+    assert asyncio.run(tasks.dispatch("alice", first, place, launch))
+    items = tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")[1]["items"]
+    assert {i["id"] for i in items} == {first, made[0]}
+    detail = tasks.answer("alice", "GET", f"wham/tasks/{first}", {}, b"")[1]
+    assert detail["current_assistant_turn"]["turn_status"] == "completed"  # not reset to running
+    assert (
+        "secret" not in tasks.load()["tasks"][first]
+        or tasks.load()["tasks"][first]["secret"] is None
+    )
 
 
 def test_the_secret_is_never_served_and_dropped_after_hand_over(tmp_path):
