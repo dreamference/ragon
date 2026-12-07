@@ -306,6 +306,8 @@
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
 /ragon-rs/src/remote_join.rs                     @dreamference/nodes
+/ragon-rs/src/remote_attach.rs                   @dreamference/nodes @dreamference/security
+/ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
