@@ -74,7 +74,11 @@ def job(task_id="task_a", **over):
 def node(tmp_path, platform="linux", runner=None, namespaces=None):
     spaces = namespaces or Namespaces()
     runner = runner or Runner()
-    sandbox = Sandbox(platform, {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"})
+    sandbox = Sandbox(
+        platform,
+        {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"},
+        exists=lambda path: True,
+    )
     return (
         NodeJob(Isolation(str(tmp_path / "jobs"), spaces.create, spaces.remove), sandbox, runner),
         runner,

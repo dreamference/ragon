@@ -2,8 +2,10 @@
 
 import os
 import sys
+from collections.abc import Callable
 
-from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV
+from dreamference.remote import cloud_task_platform as plat
+from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, WINDOWS
 from dreamference.remote.cloud_task_space import Space
 
 
@@ -11,16 +13,31 @@ class Sandbox:
     """Builds the command line and the environment a task's process runs with."""
 
     def __init__(
-        self, platform: str = sys.platform, model_env: dict[str, str] | None = None
+        self,
+        platform: str = sys.platform,
+        model_env: dict[str, str] | None = None,
+        ragon: str = "ragon",
+        profile: str = plat.DEFAULT_PROFILE,
+        exists: Callable[[str], bool] = os.path.exists,
     ) -> None:
         """Set up.
 
         Args:
-            platform: `sys.platform`; Linux gets a container, the others the node's own sandbox.
+            platform: `sys.platform`; Linux gets a container, macOS a Seatbelt profile, Windows
+                Ragon's Windows sandbox; any other platform is refused when a command is wrapped.
             model_env: The model endpoint settings a task needs (`RAGON_*` names only); never a token
                 of the node's own.
+            ragon: The `ragon` binary the Windows sandbox is started with (and the task runs).
+            profile: The Windows sandbox's permission profile.
+            exists: Whether a file is there (the macOS sandbox tool is checked with it).
         """
+        self.platform = platform
         self.linux = platform.startswith("linux")
+        self.mac = platform == plat.DARWIN
+        self.windows = platform == WINDOWS
+        self.ragon = ragon
+        self.exists = exists
+        self.profile = profile
         self.model_env = {k: v for k, v in (model_env or {}).items() if k.startswith("RAGON_")}
 
     def environment(self, space: Space) -> dict[str, str]:
@@ -29,12 +46,26 @@ class Sandbox:
         env.update(self.model_env)
         env["HOME"] = str(space.home)
         env["USERPROFILE"] = str(space.home)
+        if not self.linux:
+            env.update(plat.own_tmp(space))
+        if self.windows:
+            env.update(plat.kept_windows(dict(os.environ)))
         return env
 
     def wrap(self, space: Space, command: list[str]) -> list[str]:
-        """The command, inside a fresh container on Linux, as it is elsewhere."""
+        """The command inside the platform's sandbox; SandboxUnavailableError where there is none."""
+        if self.mac:
+            return plat.seatbelt_argv(
+                space,
+                command,
+                port=plat.model_port(self.model_env.get("RAGON_API_BASE")),
+                tools=plat.tools_root(self.ragon),
+                exists=self.exists,
+            )
+        if self.windows:
+            return plat.windows_argv(space, command, ragon=self.ragon, profile=self.profile)
         if not self.linux:
-            return command
+            raise plat.SandboxUnavailableError("This platform has no task sandbox.")
         env_flags = [flag for name in sorted(self.model_env) for flag in ("--env", name)]
         return [
             "podman", "run", "--rm", "--interactive",
@@ -44,9 +75,9 @@ class Sandbox:
             "--pids-limit=512",
             "--userns=auto",
             "--volume", f"{space.work}:/work:rw",
-            "--volume", f"{space.home}:/home/task:rw",
+            "--volume", f"{space.home}:/home/user:rw",
             "--workdir", "/work",
-            "--env", "HOME=/home/task",
+            "--env", "HOME=/home/user",
             *env_flags,
             IMAGE,
             *command,

@@ -72,8 +72,9 @@ class NodeJob:
         self, space: Space, command: list[str], stdin: str = "", *, sandboxed: bool = True
     ) -> Result:
         """Run one command with the scrubbed environment; a crash of the runner is a failed step."""
-        argv = self.sandbox.wrap(space, command) if sandboxed else command
         try:
+            # Wrapping is inside the try: a platform with no sandbox fails the step, it never runs bare.
+            argv = self.sandbox.wrap(space, command) if sandboxed else command
             return self.runner(
                 argv,
                 cwd=str(space.work),
