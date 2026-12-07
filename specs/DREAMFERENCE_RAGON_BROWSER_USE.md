@@ -461,7 +461,7 @@ Not in 0.9.11 (§12.3 cut): Ask (the app's Ask and `ragon web`) and the live pan
 **Not in the first version:**
 - the extension into the user's browser (route c) for browsers that cannot be attached;
 - the Windows client; Ask and `ragon web`; the live panel of a headless browser on a node;
-- browser use in unattended runs (read-only in the clean browser is version 1.0);
+- browser use in unattended runs (read-only in the clean browser was version 1.0; now in 0.9.11 by the owner's answer of 2026-12-07, §15);
 - reaching the client's own browser from a session that runs on a node;
 - desktop computer use (route d), and coordinate clicks;
 - uploads; developer mode, free-form scripts, full DevTools access; cookie and storage tools;
@@ -538,6 +538,8 @@ Ten live-internet tasks are run once by hand before the release as a smoke test 
 - **The desktop app's end-to-end suite:** the cards, the Settings choice and an approval card on a loopback page.
 
 ### 12.3 Does 12-18 hold? (G2: browser use is fourth and slips first)
+
+*Superseded for 0.9.11 by owner answer Q29 of 2026-12-07 (BR-6): below its bar the date moves and browser use is fixed; it never ships switched off. The checkpoints below are kept as history.*
 
 - **The order (G2).** 0.9.11's items rank: automations, the IDE extension, desk work, browser use. Browser use takes a lane only when the three ahead of it have what they need, and it gives a lane back first when one of them is short. Capacity is the one account (G3); there are no lanes of its own.
 - **The critical path, redone:** P0 → P1 → P2 → P7.4 (the gate run) → fixes. With a second lane taking P1.6 and P2.8 beside P1 and P2: 3 days + 5.5 days + 4.5 days + 0.5 day (joining the attach and its rules) + 2 days + 1 day = **16.5 days**, plus review on that path, about **18 calendar days**. Starting Monday 2026-11-30 that ends on **Friday 2026-12-18, with no slack**. The second lane carries about 17 days (P1.6, P2.8, P3, P4, P5, P6, the fixture and harness part of P7, P8).
@@ -655,7 +657,7 @@ B1 settled the earlier questions on the profile (now the clean browser, persiste
 
 | | DGX Spark | Linux AMD | Windows AMD | Windows RTX | macOS |
 |---|---|---|---|---|---|
-| As a client: the user's browser (attach, Chromium-based) | Linux: yes | Linux: yes | Windows: yes (DEFAULT, question Q30) | Windows: yes | yes, without confinement |
+| As a client: the user's browser (attach, Chromium-based) | Linux: yes | Linux: yes | Windows: yes (lead default, no answer in the 12-07 round, owner may veto, question Q30) | Windows: yes | yes, without confinement |
 | As a client: the extension route (Firefox, Safari) | Linux Firefox | Linux Firefox | Windows Firefox | Windows Firefox | Firefox, Safari |
 | As a node: the clean browser for unattended runs | yes | yes | yes | yes, once its box exists | yes |
 | As a node: the client's browser via the reverse channel | yes | yes | yes | yes | yes |
@@ -671,7 +673,7 @@ B1 settled the earlier questions on the profile (now the clean browser, persiste
 | BX5 | The browser side of the reverse channel (BR-4) | REMOTE_SESSIONS RS2, BU12 | 3 | DGX Spark node and a client | strongest |
 | BX6 | macOS wording (BR-5) | – | 0.5 | none | cheapest |
 | BX8 | Browser use for bridge tasks (BR-8): the clean browser on the primary, approvals on the phone | BU13, the bridge hub's approval path | 2 | DGX Spark primary | mid, hard security review |
-| BX7 | Windows clients: Edge and Chrome attach on Windows x64 and the Arm laptop (DEFAULT, question Q30) | BU13 | 3 | Windows AMD box; the Arm laptop when it exists | mid |
+| BX7 | Windows clients: Edge and Chrome attach on Windows x64 and the Arm laptop (lead default, no answer in the 12-07 round, owner may veto, question Q30) | BU13 | 3 | Windows AMD box; the Arm laptop when it exists | mid |
 
 **Acceptance.** BX1, BX2: the extension passes the attach route's tool suite and the injection suite in Firefox and Safari; the security review's findings are fixed or ruled out in writing. BX3: an automation that tries each gated action gets a denial for each, listed in its report, and never touches the user's browser. BX4: the gated-action test of BR-3 passes; reading a new site raises no prompt. BX5: RS11's acceptance passes. BX6: the docs build with the sentence. BX7: the tool suite passes on Windows x64 and, when it exists, the Arm laptop.
 
@@ -686,7 +688,7 @@ B1 settled the earlier questions on the profile (now the clean browser, persiste
 | Q27 downloads | Coordinator default (owner may veto): `~/Downloads/Ragon/`, each asked |
 | Q28 BU20's patch | ANSWERED: allowed, its bytes from the release's patch-cap budget (BR-9) |
 | Q29 below the bar | ANSWERED: The date moves |
-| Q30 Windows clients | Tested on Windows x64 and the Arm laptop |
+| Q30 Windows clients | Lead default (no answer in the 12-07 round, owner may veto): tested on Windows x64 and the Arm laptop |
 | Q31 browser for bridge tasks | ANSWERED: The clean browser on the primary, gated actions asked on the phone |
 | Q32 sites never acted on | ANSWERED: No list; the approvals decide (BR-7) |
 | Q33 screenshots | Coordinator default (owner may veto): Only when the agent asks (as §13 Q8) |
