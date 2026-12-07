@@ -1,0 +1,33 @@
+# The shared KakaoTalk relay (spec §16.5, SR-7): its own unit, its own system user, its own ports
+# (set in relay.conf), its own state folder. It reads and restarts nothing else on the box.
+# Created by the owner's deployment step (a later row); never installed by a build.
+[Unit]
+Description=Ragon shared KakaoTalk relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ragon-kakao-relay
+Group=ragon-kakao-relay
+ExecStart=/usr/local/bin/ragon-kakao-relay /etc/ragon-kakao-relay/relay.conf
+Restart=on-failure
+RestartSec=5
+StateDirectory=ragon-kakao-relay
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryMax=512M
+TasksMax=512
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
