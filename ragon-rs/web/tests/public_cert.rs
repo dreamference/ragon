@@ -2,6 +2,8 @@
 //! without dropping a connection, an expired certificate that keeps serving, a bad file that is
 //! ignored, and the port-80 responder. Loopback only; test certificates; no network.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -349,6 +351,16 @@ async fn the_challenge_is_answered_from_the_folder_and_nothing_else_is() {
         let answer = run.ask(true, &request("GET", &format!("/.well-known/acme-challenge/{refused}"), NAME)).await.unwrap();
         assert!(status(&answer).contains("404"), "{refused}: {answer}");
     }
+    // A path that climbs out of the challenge folder to a file beside it is not a token.
+    let secret = format!("ragon-pw3-secret-{}", std::process::id());
+    let outside = run.folder.path().parent().unwrap().join(&secret);
+    std::fs::write(&outside, "short secret").unwrap();
+    for climb in [format!("../{secret}"), format!("%2e%2e/{secret}"), format!("..%2f{secret}"), format!("./{secret}")] {
+        let answer = run.ask(true, &request("GET", &format!("/.well-known/acme-challenge/{climb}"), NAME)).await.unwrap();
+        assert!(!answer.contains("short secret"), "{climb}: {answer}");
+        assert!(status(&answer).contains("404"), "{climb}: {answer}");
+    }
+    std::fs::remove_file(&outside).unwrap();
     run.stop().await;
 }
 
