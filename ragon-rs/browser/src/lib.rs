@@ -25,6 +25,7 @@ pub mod policy;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod read_tools;
 pub mod reverse;
+pub mod reverse_node;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod scope;
 pub mod snapshot;
