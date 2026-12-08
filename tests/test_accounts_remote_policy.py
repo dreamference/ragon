@@ -140,3 +140,19 @@ def test_rs10_a_second_site_joins_as_secondaries_over_the_overlay(tmp_path):
     with pytest.raises(AccountsError):
         sites.set_primary("acct", "node-c")  # a secondary never becomes a second primary
     assert sites.primary_of("acct") == "node-a"
+
+
+def test_rs9_client_sentences_are_the_nodes_sentences():
+    """The Rust client (ragon-rs/src/remote_wait.rs) says what the node side says."""
+    from dreamference.accounts.accounts_attach_route import WAITING
+
+    source = (
+        Path(__file__).resolve().parents[1] / "ragon-rs" / "src" / "remote_wait.rs"
+    ).read_text()
+    assert f'pub const WAITING: &str = "{WAITING}";' in source
+    assert 'pub const UNREACHABLE: &str = "authentication server unreachable";' in source
+    assert AttachRoute.decide(None, False, True).message == WAITING
+    assert (
+        AttachRoute.decide("wss://second.local:8000/", False, False).message
+        == "authentication server unreachable"
+    )
