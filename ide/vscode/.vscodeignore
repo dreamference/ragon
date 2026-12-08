@@ -1,12 +1,9 @@
-src/**
-test/**
-node_modules/**
-tsconfig.json
-vitest.config.mts
-package-lock.json
-**/*.map
-scripts/**
-*.vsix
-.gitignore
-.vscode-test/**
-.vscode-test-web/**
+# An allowlist: everything is left out, then the files the extension ships are put back. A stray
+# .env, key, credentials file, coverage folder or symlink in the folder can never reach the .vsix.
+**
+!dist/extension.js
+!media/**
+!package.json
+!README*
+!LICENSE*
+!CHANGELOG*
