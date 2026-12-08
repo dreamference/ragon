@@ -150,11 +150,12 @@ def error_of(request_id: Any, code: int, message: str) -> dict[str, Any]:  # noq
 
 
 def thread_id_of(params: Any) -> str | None:  # noqa: ANN401
-    """The `threadId` of a message's params, None when there is none."""
+    """The `threadId` of a message's params (or the legacy `conversationId`), None when none."""
     if isinstance(params, dict):
-        value = params.get("threadId")
-        if isinstance(value, str) and value:
-            return value
+        for name in ("threadId", "conversationId"):
+            value = params.get(name)
+            if isinstance(value, str) and value:
+                return value
     return None
 
 
@@ -198,7 +199,7 @@ class Cursor:
             if not hmac.compare_digest(blob[:16], self.tag(raw)):
                 return None
             body = json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if (
             not isinstance(body, dict)
@@ -798,10 +799,11 @@ class Router:
             return
         thread = thread_id_of(message.get("params"))
         home = held.node_id == self.settings.home
-        if (
-            thread is not None
-            and self.threads.get(thread, self.settings.home if home else None) != held.node_id
-        ):
+        # The same rule as `may_notify`: a request with no thread comes only from the home node.
+        if thread is None:
+            if not home:
+                return
+        elif self.threads.get(thread, self.settings.home if home else None) != held.node_id:
             return
         if self.reverse_ids.get((held.node_id, key)) in self.server_ids:
             return
@@ -1108,7 +1110,16 @@ class WsLink:
                 raise ValueError(msg)
             if final:
                 break
-        message = json.loads(text.decode("utf-8"))
+        return self.object_of(text)
+
+    @classmethod
+    def object_of(cls, text: bytes) -> dict[str, Any]:
+        """The JSON object in a client message; ValueError for anything else, however nested."""
+        try:
+            message = json.loads(text.decode("utf-8"))
+        except RecursionError as err:  # nested too deep: a parse error like any bad JSON
+            msg = "nested too deep"
+            raise ValueError(msg) from err
         if not isinstance(message, dict):
             msg = "not an object"
             raise ValueError(msg)

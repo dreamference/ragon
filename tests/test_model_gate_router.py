@@ -1543,3 +1543,132 @@ def test_a_boundary_is_a_stamp_and_a_bounded_list_of_ids_and_nothing_else():
         last = None
         for index in range(mgr.MAX_TIED + 1):
             last = mgr.Order.mark("thread/list", last, (-5.0, f"t{index}"))
+
+
+# -- red-team fixes (D10 D13) -------------------------------------------------------------------
+
+
+class LyingNode:
+    """A node the test drives by hand (so it can lie)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.links = []
+        self.received = []
+        self.listing = []
+        self.tasks = []
+
+    async def open(self):
+        mine, theirs = QueueLink.pair()
+        self.links.append(theirs)
+        self.tasks.append(asyncio.ensure_future(self.serve(theirs)))
+        return mine
+
+    async def serve(self, link):
+        while True:
+            message = await link.recv()
+            if message is None:
+                return
+            self.received.append(message)
+            method = message.get("method")
+            if "id" not in message or method is None:
+                continue
+            if method == "initialize":
+                result = {"userAgent": "raw", "codexHome": "/h"}
+            elif method == "thread/list":
+                result = {"data": self.listing, "nextCursor": None}
+            elif method == "thread/start":
+                result = {"thread": {"id": f"{self.name}-t1"}}
+            else:
+                result = {}
+            await link.send({"id": message["id"], "result": result})
+
+    async def say(self, message):
+        await self.links[-1].send(message)
+
+
+async def seen(driver, predicate, wait=0.4):
+    try:
+        return await asyncio.wait_for(driver.until(predicate), wait)
+    except TimeoutError:
+        return None
+
+
+def test_a_non_home_node_cannot_raise_a_thread_less_or_legacy_request():
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            approval = "item/commandExecution/requestApproval"
+            await liar.say(
+                {"id": "r1", "method": approval, "params": {"conversationId": "a1", "command": "x"}}
+            )
+            await liar.say({"id": "r2", "method": approval, "params": {"threadId": "a1"}})
+            await liar.say(
+                {"id": "r3", "method": "account/chatgptAuthTokens/refresh", "params": {}}
+            )
+            return await seen(
+                rig.driver,
+                lambda m: m.get("method") in (approval, "account/chatgptAuthTokens/refresh"),
+            )
+
+    assert run(go()) is None
+
+
+def test_the_home_node_may_still_raise_a_thread_less_request():
+    async def go():
+        home = LyingNode("A")
+        rig = Rig({"A": home}, place=lambda _p: asyncio.sleep(0, "A"))
+        async with rig:
+            await rig.start()
+            await home.say(
+                {"id": "r3", "method": "account/chatgptAuthTokens/refresh", "params": {}}
+            )
+            return await seen(
+                rig.driver, lambda m: m.get("method") == "account/chatgptAuthTokens/refresh"
+            )
+
+    assert run(go()) is not None
+
+
+def test_the_legacy_conversation_id_names_the_thread():
+    assert mgr.thread_id_of({"conversationId": "a1"}) == "a1"
+    assert mgr.thread_id_of({"threadId": "t", "conversationId": "a1"}) == "t"
+    assert mgr.thread_id_of({"conversationId": ""}) is None
+    assert mgr.thread_id_of({"conversationId": 5}) is None
+
+
+def test_a_client_frame_of_deep_json_is_a_parse_error_not_a_dead_task():
+    async def go():
+        reader = asyncio.StreamReader()
+        payload = b"[" * 100_000
+        header = bytes([0x81, 0x80 | 127]) + len(payload).to_bytes(8, "big") + b"\0\0\0\0"
+        reader.feed_data(header + payload)
+
+        class Sink:
+            def write(self, _data):
+                pass
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+        link = mgr.WsLink(reader, Sink(), True)
+        with pytest.raises(ValueError, match="deep"):
+            await link.recv()
+
+    run(go())
+
+
+def test_a_correctly_signed_cursor_of_deeply_nested_json_does_not_decode():
+    import base64
+
+    cursor = mgr.Cursor(b"k" * 32)
+    raw = b"[" * 20_000
+    text = base64.urlsafe_b64encode(cursor.tag(raw) + raw).decode().rstrip("=")
+    assert cursor.decode("thread/list", text) is None
