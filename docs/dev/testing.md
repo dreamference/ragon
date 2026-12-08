@@ -87,6 +87,19 @@ same commit:
 .venv/bin/python tests/test_typing.py --update-baseline
 ```
 
+What the tools do not fix, and how the held branches cleared it without changing behaviour:
+
+- `PQ001` (a second class in a file): each extra class moves to its own module and the original
+  module imports it and lists it in `__all__`, so every existing import path keeps working. Shared
+  constants move with the class that needs them, never the other way round (no import cycle).
+- `PLR2004` (a magic value in a comparison): a named `Final` constant at module level.
+- `PLR0911`, `C901`: pull a block into a small helper that returns the same values in the same order.
+- `ANN401` (`Any` in a signature): `object`, or a small `Protocol` of the methods the code calls.
+- `T201` (`print`): `sys.stdout.write(text + "\n")` or `sys.stderr.write(...)`, byte for byte the same output.
+- mypy `Any | None` indexing after a validity check: a `cast` at the point the check has passed.
+
+Run the focused tests of every file you touched after such a change, not only the two ratchet tests.
+
 `--update-baseline` refuses to raise a count. `--allow-raise` writes anyway, for a reviewed
 exception or a re-recording over others' merges, and the commit says why. Both tests fail (they
 never skip) when ruff 0.16.10 or mypy 2.4.0 is missing or another version: the message gives
