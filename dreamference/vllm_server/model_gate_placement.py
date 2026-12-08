@@ -20,7 +20,14 @@ refuses; the one fallback is to serve on this node when the primary cannot be re
     {"node_id": "...", "role": "primary" | "secondary", "capacity": 12, "models": ["m"],
      "key": "<hex>",                                                  # secondary: its own key
      "primary": {"node_id", "host", "port", "ca_file", "server_name"}, # secondary
-     "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models"}]}  # primary
+     "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models", "repos",
+                "accounts"}],                                             # primary
+     "repos": ["..."],            # this node's repositories (a node reports them itself)
+     "allow_placed_runs": false,  # placed automation runs are given and taken only when true
+     "scheduler_port": 0}         # this node's scheduler on loopback, where a placed run goes
+
+`accounts` is the list of accounts a secondary may place runs for without a user bearer (none =
+none); with a bearer the run is for the bearer's own account.
 """
 
 import asyncio
@@ -99,6 +106,7 @@ class Peer:
     key: bytes
     models: list[str] | None = None
     repos: list[str] | None = None
+    accounts: list[str] | None = None
 
 
 @dataclass
@@ -113,6 +121,8 @@ class Config:
     primary: Target | None = None
     peers: dict[str, Peer] = field(default_factory=dict)
     repos: list[str] | None = None
+    allow_placed_runs: bool = False
+    scheduler_port: int | None = None
 
 
 @dataclass
@@ -375,6 +385,11 @@ class GatePlacement:
             return None
         config = Config(node_id, role, capacity, cls.models_of(data.get("models")))
         config.repos = cls.models_of(data.get("repos"))
+        # Off unless the file says exactly true: placed runs are given and taken only then.
+        config.allow_placed_runs = data.get("allow_placed_runs") is True
+        port = data.get("scheduler_port")
+        if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:  # noqa: PLR2004
+            config.scheduler_port = port
         if role == SECONDARY:
             key = cls.key_of(data.get("key"))
             primary = cls.target_of(data.get("primary"))
@@ -388,7 +403,11 @@ class GatePlacement:
             if target is None or key is None or target.node_id == node_id:
                 return None
             config.peers[target.node_id] = Peer(
-                target, key, cls.models_of(record.get("models")), cls.models_of(record.get("repos"))
+                target,
+                key,
+                cls.models_of(record.get("models")),
+                cls.models_of(record.get("repos")),
+                cls.models_of(record.get("accounts")),
             )
         return config
 
@@ -455,6 +474,7 @@ class GatePlacement:
             "sessions": sessions,
             "capacity": capacity,
             "models": cls.models_of(document.get("models")),
+            "repos": cls.inventory_of(document.get("repos")),
         }
 
     async def views(self, config: Config) -> list[View]:
@@ -485,7 +505,7 @@ class GatePlacement:
                     held < report["capacity"],
                     held / report["capacity"],
                     peer.models if peer.models is not None else report["models"],
-                    peer.repos,
+                    peer.repos if peer.repos is not None else report["repos"],
                 )
             )
         return nodes
@@ -705,7 +725,43 @@ class GatePlacement:
         document: dict[str, Any] = {"sessions": self.sessions, "capacity": config.capacity}
         if config.models is not None:
             document["models"] = config.models
+        if config.repos is not None:
+            document["repos"] = config.repos
         return document
+
+    @classmethod
+    def inventory_of(cls, value: Any) -> list[str] | None:  # noqa: ANN401
+        """A repository inventory a node reports; None (holds none) unless a sane list of names."""
+        if not isinstance(value, list) or len(value) > INVENTORY_LIMIT:
+            return None
+        if not all(
+            isinstance(r, str) and 0 < len(r) <= REPO_NAME_LIMIT and r.isprintable() for r in value
+        ):
+            return None
+        return sorted(set(value))
+
+    def record_inventory(self, repos: Any) -> bool:  # noqa: ANN401
+        """Writes this node's repository inventory into `placement.json` (atomic, mode 0600).
+
+        Returns False and writes nothing when there is no usable file or the list is not sane.
+        The node's own key and every other setting stay as they were.
+        """
+        inventory = self.inventory_of(repos)
+        path = self.state_dir / PLACEMENT_FILE
+        if inventory is None or self.config() is None:
+            return False
+        try:
+            data = json.loads(path.read_text())
+            data["repos"] = inventory
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(json.dumps(data))
+            staging.replace(path)
+        except (OSError, ValueError):
+            return False
+        self.parsed = None
+        return True
 
     @classmethod
     def refusal(cls, status: int, message: str, code: str) -> Decision:
@@ -760,12 +816,20 @@ class GatePlacement:
 
 
 RUN_PATH: Final[str] = "/ragon/v1/automations/run"
+ASK_PATH: Final[str] = "/ragon/v1/automations/ask"
+INVENTORY_PATH: Final[str] = "/ragon/v1/automations/inventory"
+INVENTORY_LIMIT: Final[int] = 256
 AUTOMATION_PLACE_PATH: Final[str] = "/ragon/v1/automations/place"
 ID_LIMIT: Final[int] = 128
 REPO_LIMIT: Final[int] = 16
 REPO_NAME_LIMIT: Final[int] = 512
 PAYLOAD_LIMIT: Final[int] = 32 * 1024
 HTTP_BAD_REQUEST: Final[int] = 400
+HTTP_FORBIDDEN: Final[int] = 403
+NO_NODE: Final[str] = "no_node"
+AUTOMATION_ROUTES: Final[frozenset[str]] = frozenset(
+    {AUTOMATION_PLACE_PATH, RUN_PATH, ASK_PATH, INVENTORY_PATH}
+)
 PATH_SEPARATORS: Final[frozenset[str]] = frozenset("/\\")
 
 
@@ -800,6 +864,12 @@ class AutomationPlacement:
             and value.isprintable()
             and not set(value) & PATH_SEPARATORS
         )
+
+    @classmethod
+    def payload_hash(cls, payload: Any) -> str:  # noqa: ANN401
+        """The SHA-256 of a payload in canonical JSON: the digest a ticket binds the run to."""
+        text = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(text.encode()).hexdigest()
 
     @classmethod
     def read_request(cls, document: Any) -> dict[str, Any] | None:  # noqa: ANN401
@@ -856,13 +926,14 @@ class AutomationPlacement:
                     "code": "refused",
                 }
         else:
-            outcome = await self.hand_on(config, user, request, config.peers[chosen.node_id])
+            owner = via if via is not None else config.node_id
+            outcome = await self.hand_on(config, user, request, config.peers[chosen.node_id], owner)
             if outcome is not None:
                 return outcome
         return HTTP_OK, {"node": chosen.node_id, "local": False}
 
     async def hand_on(
-        self, config: Config, user: str, request: dict[str, Any], peer: Peer
+        self, config: Config, user: str, request: dict[str, Any], peer: Peer, owner: str
     ) -> tuple[int, dict[str, Any]] | None:
         """Hands the run to a secondary under a ticket; None when it took it, else the refusal."""
         ticket = self.gate.issue(
@@ -872,6 +943,8 @@ class AutomationPlacement:
                 "sub": user,
                 "aut": request["automation"],
                 "run": request["run"],
+                "own": owner,
+                "ph": self.payload_hash(request.get("payload")),
             },
         )
         body = json.dumps(
@@ -909,11 +982,16 @@ class AutomationPlacement:
         named = (document.get("automation"), document.get("run"))
         if valid is None or (valid.get("aut"), valid.get("run")) != named:
             return None
-        if not all(self.name_ok(name) for name in named) or not self.gate.spend(
-            config, valid, None
-        ):
+        owner = valid.get("own")
+        # The payload the ticket was minted for, byte for byte: a different prompt or folder list
+        # under the same ticket is refused (review N1).
+        bound = isinstance(owner, str) and owner and valid.get("ph") == self.payload_hash(payload)
+        if not bound or not all(self.name_ok(name) for name in named):
+            return None
+        if not self.gate.spend(config, valid, None):
             return None
         return {
+            "owner": owner,
             "automation": valid["aut"],
             "run": valid["run"],
             "account": valid["sub"],
@@ -939,3 +1017,114 @@ class AutomationPlacement:
         except (OSError, TimeoutError, ssl.SSLError):
             return 0, None
         return status, document if isinstance(document, dict) else None
+
+    # -- the gate routes (AX1 follow-up) -------------------------------------------------
+
+    def account_for(self, peer: Peer, asker: str | None, named: Any) -> str | None:  # noqa: ANN401
+        """The account a place request is for, or None.
+
+        The authenticated asker's own account when there is a bearer (a different `account` in the
+        body refuses); with none, the account the body names, only when the calling node's entry in
+        `placement.json` lists it.
+        """
+        if asker is not None:
+            return asker if named in (None, asker) else None
+        if self.name_ok(named) and peer.accounts is not None and named in peer.accounts:
+            return str(named)
+        return None
+
+    async def answer_place(
+        self,
+        config: Config | None,
+        caller: str,
+        asker: str | None,
+        document: Any,  # noqa: ANN401
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /ragon/v1/automations/place` on the primary: (status, document).
+
+        `caller` is the node whose signature held (so the owner is from its key, never from the
+        body). `asker` is the account the request's bearer authenticated, or None when there was
+        no bearer. The account the run is for is the asker's; without a bearer it is the account
+        the body names, and only when the calling node's entry in `placement.json` lists it. The
+        body's `from` must be the caller. Everything else refuses; nothing is guessed.
+        """
+        if config is None or config.role != PRIMARY or not config.allow_placed_runs:
+            return HTTP_FORBIDDEN, {"error": "placed runs are off here", "code": "off"}
+        peer = config.peers.get(caller)
+        request = self.read_request(document)
+        if peer is None or request is None or not isinstance(request.get("payload"), dict):
+            return HTTP_BAD_REQUEST, {"error": "bad place request"}
+        user = self.account_for(peer, asker, document.get("account"))
+        if user is None:
+            return HTTP_FORBIDDEN, {"error": "this node may not place runs for that account"}
+        if (
+            request["payload"].get("from") != caller
+            or request["payload"].get("run_id") != request["run"]
+        ):
+            return HTTP_FORBIDDEN, {"error": "the run is not the caller's"}
+        return await self.place(config, user, request, caller)
+
+    async def answer_run(
+        self,
+        config: Config | None,
+        caller: str,
+        document: Any,  # noqa: ANN401
+    ) -> tuple[int, dict[str, Any]]:
+        """`POST /ragon/v1/automations/run` on a secondary: the primary hands a run on.
+
+        `caller` must be the primary (the signature check on a secondary admits no one else). The
+        ticket, its payload hash and its owner are checked by `accept`; the payload's origin must
+        be the owner the ticket names; the run then goes to this node's own scheduler.
+        """
+        if config is None or config.role != SECONDARY or not config.allow_placed_runs:
+            return HTTP_FORBIDDEN, {"error": "placed runs are off here", "code": "off"}
+        if config.primary is None or caller != config.primary.node_id:
+            return HTTP_FORBIDDEN, {"error": "only the primary hands on a run"}
+        accepted = self.accept(config, document)
+        if accepted is None:
+            return HTTP_UNAUTHORIZED, {"error": "the ticket does not hold"}
+        payload = accepted["payload"]
+        if payload.get("from") != accepted["owner"] or payload.get("run_id") != accepted["run"]:
+            return HTTP_FORBIDDEN, {"error": "the run is not the owner's"}
+        if self.deliver is None or not await self.deliver(payload):
+            return HTTP_BAD_GATEWAY, {"error": "the scheduler did not take the run"}
+        return HTTP_OK, {"ok": True}
+
+    async def answer_ask(
+        self,
+        config: Config | None,
+        document: Any,  # noqa: ANN401
+    ) -> tuple[int, dict[str, Any]]:
+        """The scheduler's own question (loopback only): where does this run go?
+
+        The answer is `{"outcome": "local"}`, `{"outcome": "placed", "node": n}`,
+        `{"outcome": "refused", "reason": r}` or `{"outcome": "unreachable"}`; the last is also
+        what any doubt turns into, so the scheduler never runs a run that was not placed.
+        """
+        down: dict[str, Any] = {"outcome": "unreachable"}
+        if config is None or not config.allow_placed_runs:
+            return HTTP_OK, down
+        request = self.read_request(document)
+        account = document.get("account") if isinstance(document, dict) else None
+        if request is None or not self.name_ok(account):
+            return HTTP_BAD_REQUEST, {"error": "bad ask"}
+        if config.role == PRIMARY:
+            placed = await self.place(config, str(account), request, None)
+            return HTTP_OK, self.outcome_of(placed[0], placed[1])
+        status, answer = await self.ask_primary(config, {**request, "account": account})
+        return HTTP_OK, self.outcome_of(status, answer)
+
+    @classmethod
+    def outcome_of(cls, status: int, answer: dict[str, Any] | None) -> dict[str, Any]:
+        """The scheduler's reading of the primary's answer; any doubt is `unreachable`."""
+        if answer is None:
+            return {"outcome": "unreachable"}
+        if status == HTTP_OK and answer.get("local") is True:
+            return {"outcome": "local"}
+        if status == HTTP_OK and isinstance(answer.get("node"), str):
+            return {"outcome": "placed", "node": answer["node"]}
+        if status == HTTP_UNAVAILABLE and answer.get("code") == NO_NODE:
+            return {"outcome": "refused", "reason": "no node holds the repository"}
+        if status in (HTTP_BAD_GATEWAY, HTTP_FORBIDDEN, HTTP_BAD_REQUEST, HTTP_UNAUTHORIZED):
+            return {"outcome": "refused", "reason": "the primary refused the run"}
+        return {"outcome": "unreachable"}

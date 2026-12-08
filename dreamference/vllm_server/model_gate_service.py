@@ -107,6 +107,7 @@ METRICS_PATH: Final[str] = "/metrics"
 # Methods, framings and status values the code compares against.
 METHOD_GET: Final[str] = "GET"
 METHOD_HEAD: Final[str] = "HEAD"
+METHOD_POST: Final[str] = "POST"
 METHOD_OPTIONS: Final[str] = "OPTIONS"
 RESPONSES_PATH: Final[str] = "/v1/responses"
 STATE_CLOSED: Final[str] = "closed"
@@ -316,6 +317,7 @@ class ModelGateService:
         self.plain_peers: set[str] = set()
         self.auth = GateAuth(state_dir, accounts)
         self.placement = GatePlacement(state_dir)
+        self.automations = gate_placement.AutomationPlacement(self.placement, self.deliver_run)
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1101,6 +1103,9 @@ class ModelGateService:
             return True
         if await self.answer_placement_route(reader, writer, request, peer_address):
             return True
+        if request[1].split("?", 1)[0] in gate_placement.AUTOMATION_ROUTES:
+            await self.answer_automation_route(reader, writer, request, peer_address)
+            return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1377,18 +1382,144 @@ class ModelGateService:
             },
         )
 
+    async def deliver_run(self, payload: Any) -> bool:  # noqa: ANN401
+        """Gives a placed run to this node's own scheduler over loopback; False on any doubt."""
+        config = self.placement.config()
+        if config is None or config.scheduler_port is None:
+            return False
+        body = json.dumps(payload).encode()
+        head = (
+            f"POST /api/automations/placed HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode()
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", config.scheduler_port),
+                gate_placement.CALL_TIMEOUT_S,
+            )
+            writer.write(head + body)
+            await writer.drain()
+            line = await asyncio.wait_for(reader.readline(), gate_placement.CALL_TIMEOUT_S)
+            writer.close()
+        except (OSError, TimeoutError):
+            return False
+        parts = line.split()
+        return len(parts) >= 2 and parts[1] == b"202"  # noqa: PLR2004
+
+    async def answer_automation_route(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        peer_address: str,
+    ) -> None:
+        """The automation routes (AX1).
+
+        `place` and `run` go between nodes; `ask` and `inventory` come from this node's own
+        scheduler. `place` and `run` need TLS and a node signature; `place` also reads the user's bearer
+        when there is one, and takes the user from it. `ask` and `inventory` answer loopback
+        peers only. A node without `placement.json`, or with placed runs off, answers 404/403.
+        """
+        method, path, headers = request
+        route = path.split("?", 1)[0]
+        config = self.placement.config()
+        local = route in (gate_placement.ASK_PATH, gate_placement.INVENTORY_PATH)
+        if config is None:
+            await self.respond(
+                writer, NOT_FOUND, "Not Found", {"error": {"message": "Not found.", "code": "x"}}
+            )
+            return
+        if method != METHOD_POST:
+            await self.respond_empty(
+                writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"), [("Allow", "POST")]
+            )
+            return
+        body = await self.read_node_body(reader, headers, gate_placement.PAYLOAD_LIMIT + 4096)
+        if local:
+            if body is None or not self.is_loopback(peer_address):
+                await self.respond(writer, FORBIDDEN, "Forbidden", gate_auth.INVALID_BODY)
+                return
+            caller, asker = None, None
+        else:
+            caller = (
+                self.placement.verify_call(config, (method, route, body), dict(headers))
+                if body is not None and writer.get_extra_info("ssl_object") is not None
+                else None
+            )
+            if body is None or caller is None:
+                self.log(f"node call refused from {peer_address}")
+                await self.respond(
+                    writer,
+                    UNAUTHORIZED,
+                    "Unauthorized",
+                    gate_auth.INVALID_BODY,
+                    [("WWW-Authenticate", gate_auth.BEARER_REALM)],
+                )
+                return
+            go_on, asker = await self.read_asker(writer, headers, route)
+            if not go_on:
+                return
+        try:
+            document = json.loads(body or b"{}")
+        except ValueError:
+            document = None
+        status, answer = await self.run_automation_route(config, route, caller, asker, document)
+        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden"}
+        await self.respond(writer, status, reason.get(status, "Bad Gateway"), answer)
+
+    async def read_asker(
+        self, writer: asyncio.StreamWriter, headers: list[tuple[bytes, bytes]], route: str
+    ) -> tuple[bool, str | None]:
+        """(whether to go on, the account a `place` call's bearer authenticated).
+
+        No bearer is (True, None); a bearer that failed is (False, None) and the refusal is
+        already written.
+        """
+        bearer = self.auth.credential(headers)
+        if route != gate_placement.AUTOMATION_PLACE_PATH or bearer is None:
+            return True, None
+        outcome = await self.auth.check_credential(bearer, headers)
+        if outcome["verdict"] != gate_auth.SERVE:
+            await self.respond(writer, int(outcome["status"]), "Unauthorized", outcome["body"])
+            return False, None
+        return True, str(outcome["user"])
+
+    async def run_automation_route(
+        self,
+        config: "Config",
+        route: str,
+        caller: str | None,
+        asker: str | None,
+        document: Any,  # noqa: ANN401
+    ) -> tuple[int, dict[str, Any]]:
+        """Runs one automation route's logic: (status, document)."""
+        auto = self.automations
+        if route == gate_placement.ASK_PATH:
+            return await auto.answer_ask(config, document)
+        if route == gate_placement.INVENTORY_PATH:
+            repos = document.get("repos") if isinstance(document, dict) else None
+            ok = self.placement.record_inventory(repos)
+            return (200, {"ok": True}) if ok else (400, {"error": "bad inventory"})
+        if route == gate_placement.AUTOMATION_PLACE_PATH and caller is not None:
+            return await auto.answer_place(config, caller, asker, document)
+        if route == gate_placement.RUN_PATH and caller is not None:
+            return await auto.answer_run(config, caller, document)
+        return 401, {"error": "unsigned"}
+
     async def read_node_body(
-        self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]]
+        self,
+        reader: asyncio.StreamReader,
+        headers: list[tuple[bytes, bytes]],
+        limit: int = gate_placement.BODY_LIMIT,
     ) -> bytes | None:
-        """The body of a node call (Content-Length only, at most `BODY_LIMIT`); None when bad."""
+        """The body of a node call (Content-Length only, at most `limit`); None when bad."""
         length = dict(headers).get(b"content-length", b"0")
         try:
             size = int(length)
         except ValueError:
             return None
-        if not 0 <= size <= gate_placement.BODY_LIMIT or gate_placement.CHUNKED_HEADER in dict(
-            headers
-        ):
+        if not 0 <= size <= limit or gate_placement.CHUNKED_HEADER in dict(headers):
             return None
         try:
             return await asyncio.wait_for(reader.readexactly(size), UPSTREAM_CONNECT_TIMEOUT_S)

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use ragon_automations::{AutomationFile, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
+use crate::engine::{Machine, PlaceOutcome, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -161,6 +161,8 @@ pub struct HostMachine {
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
     children: Vec<Child_>,
+    /// The link to the primary through this node's gate; none = a standalone node (placed runs off).
+    link: Option<crate::placing::PrimaryLink>,
 }
 
 impl HostMachine {
@@ -178,6 +180,7 @@ impl HostMachine {
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
+            link: None,
         }
     }
 
@@ -186,6 +189,13 @@ impl HostMachine {
         if let Some(host) = host {
             self.model_host = host;
         }
+        self
+    }
+
+    /// Turns placed runs on: node-placed runs are asked of the primary through this link. Without
+    /// it (the default) a node-placed run stays on this machine, as on a standalone node.
+    pub fn with_primary_link(mut self, link: crate::placing::PrimaryLink) -> Self {
+        self.link = Some(link);
         self
     }
 
@@ -463,6 +473,10 @@ impl HostMachine {
 }
 
 impl Machine for HostMachine {
+    fn place(&self, file: &AutomationFile, sidecar: &Sidecar, run_id: &str) -> PlaceOutcome {
+        self.link.as_ref().map_or(PlaceOutcome::Local, |link| link.place(file, sidecar, run_id))
+    }
+
     fn refresh(&mut self) {
         self.reap();
     }

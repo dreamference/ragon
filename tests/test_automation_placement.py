@@ -204,7 +204,16 @@ def test_a_ticket_works_once_and_only_for_its_run(tmp_path):
     cluster = Cluster(tmp_path, {})
     placement = mgp.AutomationPlacement(cluster.gates[ONE])
     ticket, _ = mgp.Ticket.mint(
-        KEYS[ONE], {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+        KEYS[ONE],
+        {
+            "aud": ONE,
+            "sub": "alice",
+            "aut": "daily",
+            "run": "run-1",
+            "own": PRIMARY,
+            "ph": mgp.AutomationPlacement.payload_hash({}),
+        },
+        cluster.now,
     )
     document = {"ticket": ticket, "automation": "daily", "run": "run-1", "payload": {}}
     assert placement.accept(cluster.configs[ONE], {**document, "run": "run-2"}) is None
