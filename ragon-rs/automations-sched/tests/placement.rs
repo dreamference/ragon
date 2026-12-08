@@ -389,3 +389,22 @@ fn a_copy_of_one_origin_is_not_overwritten_by_another_origin() {
     assert_eq!(post(&api, "/api/automations/placed", &placed_body("r2", "box-c", Some("node"))).0, 409);
     assert_eq!(store.load("placed-5-box-c-watch").unwrap().sidecar.placed_from.as_deref(), Some("box-a"));
 }
+
+#[test]
+fn a_placed_run_names_only_plain_absolute_folders() {
+    // Red-team F7 (placed): the folder list comes from the primary's payload; folders that escape
+    // (relative, `..`, empty, control characters, the root) are refused here, not left to the runner.
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let control = Arc::new(Control::default());
+    let api = api_for(&store, "box-b", &control);
+    for (n, cwd) in ["../../etc", "relative/path", "", "/srv/a\nb", "/srv/../etc", "/", "//", "C:", "/a/..", "D:\\..\\x"].iter().enumerate() {
+        let mut body: Value = serde_json::from_slice(&placed_body(&format!("r{n}"), "box-a", Some("node"))).unwrap();
+        body["cwds"] = json!([cwd]);
+        assert_eq!(post(&api, "/api/automations/placed", &serde_json::to_vec(&body).unwrap()).0, 400, "accepted {cwd:?}");
+    }
+    assert!(store.list().unwrap().is_empty(), "nothing was kept");
+    let mut body: Value = serde_json::from_slice(&placed_body("ok", "box-a", Some("node"))).unwrap();
+    body["cwds"] = json!(["/srv/app", "C:\\work\\app"]);
+    assert_eq!(post(&api, "/api/automations/placed", &serde_json::to_vec(&body).unwrap()).0, 202);
+}

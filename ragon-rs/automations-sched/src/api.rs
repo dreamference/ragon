@@ -43,6 +43,19 @@ fn reply(status: u16, body: Value) -> ApiResponse {
     ApiResponse { status, body }
 }
 
+/// One absolute project folder: from the root or a drive, no `..` step, no control character, not
+/// the root itself.
+fn plain_project_folder(dir: &str) -> bool {
+    let rest = match dir.strip_prefix('/') {
+        Some(rest) => rest,
+        None => match dir.as_bytes() {
+            [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic() => &dir[3..],
+            _ => return false,
+        },
+    };
+    dir.len() <= 1024 && !dir.chars().any(char::is_control) && !rest.trim_matches(['/', '\\']).is_empty() && !rest.split(['/', '\\']).any(|part| part == "..")
+}
+
 fn error(status: u16, message: impl Into<String>) -> ApiResponse {
     reply(status, json!({ "error": message.into() }))
 }
@@ -598,6 +611,12 @@ impl Api {
         let Some(origin_id) = create.id.clone().filter(|id| safe(id)) else { return error(400, "the automation needs a plain id") };
         if let Some(refused) = Self::check_sizes(create.kind, &create.prompt, &create.cwds) {
             return refused;
+        }
+        // The folder list comes from another node: each folder must be one absolute path, with no
+        // `..` step and no control character, and not the root itself (a placed run never leaves
+        // the folders it names).
+        if let Some(stray) = create.cwds.iter().find(|dir| !plain_project_folder(dir)) {
+            return error(400, format!("a placed run names a folder that is not a plain absolute path: {}", stray.chars().filter(|c| !c.is_control()).take(80).collect::<String>()));
         }
         let mut create = create;
         // The origin's length comes first, so no two (origin, id) pairs share a name.
