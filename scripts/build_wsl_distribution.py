@@ -32,8 +32,8 @@ from pathlib import Path
 from typing import Any
 
 ARCHES = ("amd64", "arm64")
-DIGEST_RE = re.compile(r"^[^\s@]+@sha256:[0-9a-f]{64}$")
-SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+DIGEST_RE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+SHA_RE = re.compile(r"[0-9a-f]{64}")
 DEBS_DIR = "opt/ragon/debs"
 IMAGES_LOCK = "usr/share/ragon/images.lock"
 INFO_FILE = "usr/share/ragon/distribution.json"
@@ -56,7 +56,7 @@ def load_lock(path: Path) -> dict[str, Any]:
 def check_images(lock: dict[str, Any]) -> list[tuple[str, str]]:
     out = []
     for name, ref in sorted(lock["images"].items()):
-        if not isinstance(ref, str) or not DIGEST_RE.match(ref):
+        if not isinstance(ref, str) or not DIGEST_RE.fullmatch(ref):
             raise Refused(f"image {name} is not pinned by @sha256:<64 hex>: {ref!r}")
         out.append((name, ref))
     return out
@@ -70,7 +70,7 @@ def arch_inputs(lock: dict[str, Any], arch: str) -> dict[str, Any]:
     if not spec.get("base") or not spec.get("debs"):
         raise Refused(f"{arch}: base or Docker Engine packages missing")
     for kind, f in files:
-        if not f or not f.get("file") or "/" in f["file"] or not SHA_RE.match(str(f.get("sha256"))):
+        if not f or not f.get("file") or "/" in f["file"] or not SHA_RE.fullmatch(str(f.get("sha256"))):
             raise Refused(f"{arch}: {kind} {f and f.get('file')} has no pinned sha256")
     return spec
 
@@ -143,6 +143,13 @@ def _file_member(name: str, data: bytes, epoch: int, mode: int = 0o644) -> tuple
     return _norm(ti, epoch), data
 
 
+def _strip_dot_slash(name: str) -> str:
+    """Drop leading "./" and "/" only: a dot-file such as ./.dockerenv keeps its dot."""
+    while name.startswith(("./", "/")):
+        name = name[1:]
+    return name
+
+
 def pack(lock: dict[str, Any], arch: str, inputs: Path, out: Path) -> dict[str, Any]:
     p = plan(lock, arch)
     spec = arch_inputs(lock, arch)
@@ -151,7 +158,7 @@ def pack(lock: dict[str, Any], arch: str, inputs: Path, out: Path) -> dict[str, 
     entries: dict[str, tuple[tarfile.TarInfo, bytes | None]] = {}
     with tarfile.open(inputs / spec["base"]["file"], "r:*") as base:
         for m in base:
-            name = m.name.lstrip("./") or "."
+            name = _strip_dot_slash(m.name) or "."
             if name in (".", "") or name.startswith("/") or ".." in Path(name).parts:
                 continue
             data = base.extractfile(m).read() if m.isfile() else None

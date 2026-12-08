@@ -1,7 +1,6 @@
 """SC2: the WSL2 distribution tarball builder, against stand-in inputs (no network, no Docker)."""
 
 import copy
-import gzip
 import hashlib
 import importlib.util
 import io
@@ -26,7 +25,14 @@ def _base(path: Path, order, mtime: int, uid: int) -> None:
         for name in order:
             data = b"x" * len(name)
             ti = tarfile.TarInfo(name)
-            ti.size, ti.mtime, ti.uid, ti.gid, ti.uname, ti.mode = len(data), mtime, uid, uid, "u", 0o755
+            ti.size, ti.mtime, ti.uid, ti.gid, ti.uname, ti.mode = (
+                len(data),
+                mtime,
+                uid,
+                uid,
+                "u",
+                0o755,
+            )
             tf.addfile(ti, io.BytesIO(data))
 
 
@@ -37,12 +43,17 @@ def _inputs(tmp: Path, tag: str, order, mtime: int, uid: int) -> tuple[Path, dic
     (d / "docker.deb").write_bytes(b"deb-bytes")
     h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()  # noqa: E731
     arches = {
-        a: {"base": {"file": "base.tar.gz", "sha256": h(d / "base.tar.gz")},
-            "debs": [{"file": "docker.deb", "sha256": h(d / "docker.deb")}]}
+        a: {
+            "base": {"file": "base.tar.gz", "sha256": h(d / "base.tar.gz")},
+            "debs": [{"file": "docker.deb", "sha256": h(d / "docker.deb")}],
+        }
         for a in ("amd64", "arm64")
     }
-    lock = {"source_date_epoch": 1796601600, "arches": arches,
-            "images": {n: f"img/{n}:1{DIG}" for n in ("forge", "image_search", "search", "speech")}}
+    lock = {
+        "source_date_epoch": 1796601600,
+        "arches": arches,
+        "images": {n: f"img/{n}:1{DIG}" for n in ("forge", "image_search", "search", "speech")},
+    }
     return d, lock
 
 
@@ -74,8 +85,11 @@ def test_two_builds_are_byte_identical_whatever_the_file_times_and_directory(tmp
 
 def _content(tar: Path) -> list:
     with tarfile.open(tar) as tf:
-        return [(m.name, m.mode, tf.extractfile(m).read() if m.isfile() else None)
-                for m in tf if m.name != "usr/share/ragon/distribution.json"]
+        return [
+            (m.name, m.mode, tf.extractfile(m).read() if m.isfile() else None)
+            for m in tf
+            if m.name != "usr/share/ragon/distribution.json"
+        ]
 
 
 def test_a_base_with_shuffled_order_owner_and_times_packs_to_the_same_entries(tmp_path):
@@ -100,7 +114,9 @@ def test_a_different_input_changes_the_tarball(tmp_path):
     assert bwd.pack(lock, "amd64", d, tmp_path / "b")["sha256"] != a
 
 
-@pytest.mark.parametrize("bad", ["", "python:3-slim", "python:3-slim@sha256:abc", "x@sha256:" + "G" * 64])
+@pytest.mark.parametrize(
+    "bad", ["", "python:3-slim", "python:3-slim@sha256:abc", "x@sha256:" + "G" * 64]
+)
 def test_an_image_without_a_full_digest_is_refused(tmp_path, bad):
     d, lock = _inputs(tmp_path, "i", NAMES, 1, 0)
     lock["images"]["search"] = bad
@@ -118,7 +134,7 @@ def test_an_input_whose_hash_differs_is_refused(tmp_path):
 
 
 def test_a_missing_arch_or_empty_pin_is_refused(tmp_path):
-    d, lock = _inputs(tmp_path, "i", NAMES, 1, 0)
+    _d, lock = _inputs(tmp_path, "i", NAMES, 1, 0)
     del lock["arches"]["arm64"]
     with pytest.raises(bwd.Refused):
         bwd.plan(lock, "arm64")
@@ -143,19 +159,34 @@ def test_the_cli_plan_is_a_dry_run_that_writes_nothing(tmp_path, capsys):
     d, lock = _inputs(tmp_path, "i", NAMES, 1, 0)
     lf = tmp_path / "lock.json"
     lf.write_text(json.dumps(lock))
-    before = sorted(os.listdir(tmp_path))
+    before = sorted(p.name for p in tmp_path.iterdir())
     assert bwd.main(["plan", "--lock", str(lf), "--arch", "amd64", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["output"] == "ragon-wsl-amd64.tar.gz"
-    assert sorted(os.listdir(tmp_path)) == before
-    assert bwd.main(["build", "--lock", str(LOCK_FILE), "--arch", "amd64", "--inputs", str(d), "--out", str(tmp_path / "x")]) == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+    argv = [
+        "build",
+        "--lock",
+        str(LOCK_FILE),
+        "--arch",
+        "amd64",
+        "--inputs",
+        str(d),
+        "--out",
+        str(tmp_path / "x"),
+    ]
+    assert bwd.main(argv) == 2
 
 
 def test_the_committed_lock_agrees_with_the_code_that_runs_the_images():
     lock = json.loads(LOCK_FILE.read_text())
     code = lambda p: (ROOT / p).read_text()  # noqa: E731
-    forge = re.search(r'"(codeberg\.org/forgejo/forgejo:[^"]+)"\s*"(@sha256:[0-9a-f]{64})"', code("dreamference/forge/forge_settings.py"))
+    pattern = r'"(codeberg\.org/forgejo/forgejo:[^"]+)"\s*"(@sha256:[0-9a-f]{64})"'
+    forge = re.search(pattern, code("dreamference/forge/forge_settings.py"))
     assert lock["images"]["forge"] == forge.group(1) + forge.group(2)
-    py = re.search(r'IMAGE_SEARCH_SERVICE_IMAGE[^\n]*\n\s*"([^"]+)"', code("dreamference/chat/image_search_sidecar.py"))
+    py = re.search(
+        r'IMAGE_SEARCH_SERVICE_IMAGE[^\n]*\n\s*"([^"]+)"',
+        code("dreamference/chat/image_search_sidecar.py"),
+    )
     assert lock["images"]["image_search"] == py.group(1)
     assert set(lock["images"]) == {"forge", "image_search", "search", "speech"}
     assert set(lock["arches"]) == {"amd64", "arm64"}
@@ -163,7 +194,36 @@ def test_the_committed_lock_agrees_with_the_code_that_runs_the_images():
 
 def test_the_workflow_is_manual_hosted_pinned_and_compares_two_builds():
     text = (ROOT / ".github" / "workflows" / "wsl-distribution.yml").read_text()
-    assert re.search(r"^on:\n  workflow_dispatch:\n", text, re.M) and "self-hosted" not in text.replace("Never self-hosted", "")
+    assert re.search(r"^on:\n  workflow_dispatch:\n", text, re.M)
+    assert "self-hosted" not in text.replace("Never self-hosted", "")
     assert "ubuntu-24.04-arm" in text and text.count("cmp ") >= 2
     for use in re.findall(r"uses: (\S+)", text):
         assert re.search(r"@[0-9a-f]{40}$", use), use
+
+
+# --- red-team pass 2 fixes (D10, D11) ---------------------------------------------------------
+def test_d10_dot_files_in_the_base_keep_their_dot(tmp_path):
+    d, lock = _inputs(
+        tmp_path, "dots", ["./.dockerenv", "./.config/x", "./etc/os-release", "././y"], 1, 0
+    )
+    bwd.pack(lock, "amd64", d, tmp_path / "o")
+    with tarfile.open(tmp_path / "o" / "ragon-wsl-amd64.tar.gz") as tf:
+        names = [m.name for m in tf.getmembers()]
+    assert ".dockerenv" in names and ".config/x" in names and "y" in names, names
+    assert "dockerenv" not in names and "config/x" not in names
+
+
+@pytest.mark.parametrize("suffix", ["\n", "\r\n", " ", "\t"])
+def test_d11_a_digest_with_trailing_whitespace_is_refused(tmp_path, suffix):
+    d, lock = _inputs(tmp_path, "nl", NAMES, 1, 0)
+    lock["images"]["search"] = "a/b@sha256:" + "a" * 64 + suffix
+    with pytest.raises(bwd.Refused):
+        bwd.pack(lock, "amd64", d, tmp_path / "o")
+    assert not (tmp_path / "o").exists()
+
+
+def test_d11_a_base_hash_with_a_trailing_newline_is_refused(tmp_path):
+    d, lock = _inputs(tmp_path, "nl2", NAMES, 1, 0)
+    lock["arches"]["amd64"]["base"]["sha256"] += "\n"
+    with pytest.raises(bwd.Refused):
+        bwd.pack(lock, "amd64", d, tmp_path / "o")
