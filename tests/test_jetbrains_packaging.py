@@ -250,46 +250,36 @@ def test_only_the_real_upload_enters_the_release_environment_and_the_dry_run_has
     )
     assert "environment" not in jobs["publish-dry-run"]
     assert "--upload" not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("publish:")[0]
-<<<<<<< HEAD
-    assert "secrets." not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("# Only a real")[0]
-    assert set(jobs["publish"]["needs"]) == {"package", "smoke"} == set(jobs["publish-dry-run"]["needs"])
-=======
     assert (
         "secrets."
         not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("# Only a real")[0]
     )
     assert (
-        set(jobs["publish"]["needs"]) == {"build", "smoke"} == set(jobs["publish-dry-run"]["needs"])
+        set(jobs["publish"]["needs"])
+        == {"package", "smoke"}
+        == set(jobs["publish-dry-run"]["needs"])
     )
->>>>>>> 74d33f786 (style: format and lint the JetBrains packaging tests for the ratchet)
 
 
 def test_no_input_is_interpolated_into_a_shell_line():
     for number, line in enumerate(WORKFLOW.read_text().splitlines(), 1):
         if "${{ inputs." in line:
-<<<<<<< HEAD
-            assert re.match(r"\s+(VERSION|UPLOAD): \$\{\{ inputs\.\w+", line) or line.lstrip().startswith(("group:", "if:", "environment:", "#", "description")), number
-=======
             assert re.match(
                 r"\s+(VERSION|UPLOAD): \$\{\{ inputs\.\w+", line
-            ) or line.lstrip().startswith(("group:", "if:", "#", "description")), number
->>>>>>> 74d33f786 (style: format and lint the JetBrains packaging tests for the ratchet)
+            ) or line.lstrip().startswith(("group:", "if:", "environment:", "#", "description")), (
+                number
+            )
 
 
 def test_the_gradle_build_never_sees_the_signing_secrets():
     """Red-team D2: the signing key belongs to the signing job alone (see test_ide_red_team_fixes.py)."""
     gradle = (ROOT / "ide/jetbrains/plugin/build.gradle.kts").read_text()
-<<<<<<< HEAD
-    for name in ("JETBRAINS_CERTIFICATE_CHAIN", "JETBRAINS_PRIVATE_KEY", "JETBRAINS_PRIVATE_KEY_PASSWORD"):
-        assert name not in gradle
-=======
     for name in (
         "JETBRAINS_CERTIFICATE_CHAIN",
         "JETBRAINS_PRIVATE_KEY",
         "JETBRAINS_PRIVATE_KEY_PASSWORD",
     ):
-        assert f'environmentVariable("{name}")' in gradle
->>>>>>> 74d33f786 (style: format and lint the JetBrains packaging tests for the ratchet)
+        assert name not in gradle
     assert "BEGIN" not in gradle
     assert 'id = "ai.dreamference.ragon"' in gradle and jp.PLUGIN_ID == "ai.dreamference.ragon"
     assert "untilBuild = provider { null }" in gradle
