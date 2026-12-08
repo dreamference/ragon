@@ -6,7 +6,13 @@ import json
 from dreamference.chat.gmail_search_service import GMAIL_SCOPE, GmailSearchService
 from dreamference.chat.google_workspace_reader import DRIVE_SCOPE, GoogleWorkspaceReader
 
-MAIL = {"to": ["a@b.co"], "subject": "Letter", "body": "Hi", "name": "l.pdf", "type": "application/pdf"}
+MAIL = {
+    "to": ["a@b.co"],
+    "subject": "Letter",
+    "body": "Hi",
+    "name": "l.pdf",
+    "type": "application/pdf",
+}
 
 
 class Response(io.BytesIO):
@@ -19,7 +25,9 @@ class Response(io.BytesIO):
 
 def connect(monkeypatch, scopes):
     account = {"email": "me@x.co", "access_token": "t", "scopes": scopes}
-    monkeypatch.setattr(GmailSearchService, "credentials", classmethod(lambda cls, d=None: [account]))
+    monkeypatch.setattr(
+        GmailSearchService, "credentials", classmethod(lambda cls, d=None: [account])
+    )
     sent = []
 
     def fake_open(request, timeout):
@@ -102,7 +110,15 @@ def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(mon
     assert _post(port, "/gmail/send", browser)[0] == 403
     assert _post(port, "/drive/upload", browser)[0] == 403
     assert "error" in _post(port, "/gmail/send", {"X-Ragon-Gmail-Token": "s3"})[1]
-    assert _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3", "Content-Length": str(26 * 1024 * 1024)}, b"")[0] == 413
+    assert (
+        _post(
+            port,
+            "/gmail/send",
+            {**meta, "X-Ragon-Gmail-Token": "s3", "Content-Length": str(26 * 1024 * 1024)},
+            b"",
+        )[0]
+        == 413
+    )
     assert not sent
     status, answer = _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3"})
     assert status == 200 and answer["sent"] is True and len(sent) == 1

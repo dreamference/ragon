@@ -346,7 +346,11 @@ class GoogleWorkspaceReader:
                 if code
                 else "Drive could not be reached."
             }
-        return {"id": answer.get("id", ""), "name": answer.get("name", name), "account": account["email"]}
+        return {
+            "id": answer.get("id", ""),
+            "name": answer.get("name", name),
+            "account": account["email"],
+        }
 
     @classmethod
     def drive_save(
