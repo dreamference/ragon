@@ -1002,3 +1002,8 @@ def test_the_parser_refuses_duplicate_peer_ids_shared_keys_and_odd_node_ids():
     for bad in ("s1\n", "s\r\nx: y", "", "-a", "a b", "a" * 65, "a/b"):
         assert parse([rec(bad, KEY)]) is None
         assert parse([rec("a", KEY)], node_id=bad) is None
+
+
+def test_a_ticket_of_deeply_nested_json_is_refused_not_raised():
+    deep = mgp.b64(b"[" * 100_000) + ".x"
+    assert mgp.Ticket.claims_of(deep) is None

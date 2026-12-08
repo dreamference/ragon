@@ -186,7 +186,7 @@ class Ticket:
         """The claims inside a ticket, unchecked (only to find which key to check it with)."""
         try:
             payload = json.loads(unb64(token.split(".", 1)[0]))
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             return None
         return payload if isinstance(payload, dict) else None
 
@@ -691,7 +691,7 @@ class GatePlacement:
             raise OSError("node answered nothing usable") from error
         try:
             return status, json.loads(answer)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     @classmethod
