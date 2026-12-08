@@ -22,6 +22,8 @@ export function statusLines(input: {
   airgap: { level: string; source: string } | null;
   usage: { used: number; window: number; percent: number } | null;
   onCompress: (() => void) | null;
+  /** The next-prompt estimate (contextRing.nextPromptDetail), shown under the context line. */
+  nextPrompt?: string | null;
 }): StatusLine[] {
   const lines: StatusLine[] = [];
   if (input.working > 1) lines.push({ key: "working", label: `${input.working} working`, detail: "Chats and subagents working at once share the one model server." });
@@ -30,7 +32,7 @@ export function statusLines(input: {
   }
   if (input.airgap) lines.push({ key: "airgap", label: `Air-gapped ${input.airgap.level}`, detail: input.airgap.source, tone: "ok" });
   if (input.usage) {
-    lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens`, tone: input.usage.percent >= 90 ? "warn" : "ok",
+    lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens${input.nextPrompt ? `\n${input.nextPrompt}` : ""}`, tone: input.usage.percent >= 90 ? "warn" : "ok",
       ...(input.onCompress ? { action: { label: "Compress", run: input.onCompress } } : {}) });
   }
   return lines;

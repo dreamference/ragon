@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextRing } from "./ComposerView";
-import { countContext, debounce, draftTokens, effortReserve, IMAGE_TOKENS, ringTooltip } from "./contextRing";
+import { countContext, nextPromptDetail, debounce, draftTokens, effortReserve, IMAGE_TOKENS, ringTooltip } from "./contextRing";
 import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
 
 const breakdown = (totalTokens: number) => ({ totalTokens, inputTokens: totalTokens, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0 });
@@ -79,5 +79,15 @@ describe("ContextRing", () => {
   });
   it("draws nothing when the window is unknown", () => {
     expect(html({ usage: usage(1, null) })).toBe("");
+  });
+});
+
+describe("R4/R5 follow-up: estimates are labelled", () => {
+  it("the tooltip says the draft, images and reserve are estimates", () => {
+    expect(ringTooltip(countContext(usage(10, 8192), "x", 0, "low")!)).toContain("estimates");
+  });
+  it("the popover detail is history plus reserve, labelled, and absent without a window", () => {
+    expect(nextPromptDetail(usage(1000, 8192), "low")).toBe("Next prompt about 1,512 of 8,192 tokens (estimate: history 1,000 + effort reserve 512).");
+    expect(nextPromptDetail(null, "low")).toBeNull();
   });
 });
