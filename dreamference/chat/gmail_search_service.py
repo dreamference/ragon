@@ -206,7 +206,10 @@ MAX_UPLOAD_BYTES: Final[int] = 50 * 1024 * 1024
 MAX_RECIPIENTS: Final[int] = 10
 SEND_TIMEOUT_SECONDS: Final[int] = 120
 MAX_SEND_TEXT: Final[int] = 20_000
-ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\@]+\.[^\s<>,;\"'()\\@]+$")
+MAX_SEND_SUBJECT: Final[int] = 500
+ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\@]+\.[^\s<>,;\"'()\\@]+$"
+)
 NOT_CONNECTED_MESSAGE: Final[str] = (
     "Gmail is not connected. Connect it with /apps in ragon, which opens this machine's Google sign-in."
 )
@@ -1283,11 +1286,16 @@ class GmailSearchService:
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
         if any(c in subject + name for c in "\r\n") or not name:
-            return {"error": "The subject and the file name must be one line, and the file needs a name."}
-        if len(subject) > 500 or len(body) > MAX_SEND_TEXT:
-            return {"error": "The subject or the text is too long."}
-        if len(data) > MAX_SEND_BYTES:
-            return {"error": "The file is larger than 25 MiB."}
+            return {
+                "error": "The subject and the file name must be one line, and the file needs a name."
+            }
+        too_big = None
+        if len(subject) > MAX_SEND_SUBJECT or len(body) > MAX_SEND_TEXT:
+            too_big = "The subject or the text is too long."
+        elif len(data) > MAX_SEND_BYTES:
+            too_big = "The file is larger than 25 MiB."
+        if too_big:
+            return {"error": too_big}
         holders = [a for a in cls.credentials() if GMAIL_SCOPE in (a.get("scopes") or [])]
         if not holders:
             return {"error": NOT_CONNECTED_MESSAGE}
@@ -1316,7 +1324,11 @@ class GmailSearchService:
                 response.read(1_000_000)
         except (urllib.error.URLError, OSError) as error:
             code = getattr(error, "code", None)
-            return {"error": f"Gmail refused the mail (HTTP {code})." if code else "Gmail could not be reached."}
+            return {
+                "error": f"Gmail refused the mail (HTTP {code})."
+                if code
+                else "Gmail could not be reached."
+            }
         return {"sent": True, "to": recipients, "from": account["email"], "file": name}
 
     @classmethod
@@ -1837,7 +1849,8 @@ class GmailSearchService:
                     return
                 data = self.rfile.read(length)
                 self._reply(
-                    200, cls.send_file(meta, data) if path == SEND_PATH else cls.upload_file(meta, data)
+                    200,
+                    cls.send_file(meta, data) if path == SEND_PATH else cls.upload_file(meta, data),
                 )
 
             def do_POST(self) -> None:
