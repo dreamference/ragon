@@ -378,6 +378,21 @@ mod tests {
     }
 
     #[test]
+    fn a_node_session_takes_the_first_attach_of_a_restarted_client() {
+        let r = rig(Outcome::Approved(Grant::Once), false);
+        for _ in 0..3 {
+            let e = r.wire.client.attach("s1").unwrap();
+            assert!(r.node.on_attached("s1", e));
+            r.node.on_detached();
+            r.wire.client.detach();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let restarted = ReverseHost::new(Browser { acted: Arc::new(AtomicUsize::new(0)) }, Person { asked: Arc::new(AtomicUsize::new(0)), outcome: Outcome::Approved(Grant::Once) });
+        let e = restarted.attach("s1").unwrap();
+        assert!(r.node.on_attached("s1", e), "the node refused a restarted client for ever");
+    }
+
+    #[test]
     fn an_epoch_never_goes_back_even_after_a_detach() {
         let r = rig(Outcome::Approved(Grant::Once), false);
         let e = attach(&r);

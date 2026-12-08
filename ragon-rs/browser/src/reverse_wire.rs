@@ -510,7 +510,7 @@ mod tests {
     ) -> Rig {
         let acted = Arc::new(AtomicUsize::new(0));
         let asked = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(ReverseHost::new(
+        let host = Arc::new(ReverseHost::starting_at(
             Browser {
                 acted: acted.clone(),
             },
@@ -519,6 +519,7 @@ mod tests {
                 outcome,
                 gate: Mutex::new(gate),
             },
+            0, // fixed epochs: the frames below carry epoch 1
         ));
         let (to_client, to_node) = (Pipe::<ClientEnd>::new(), Pipe::<NodeEnd>::new());
         let node = Arc::new(NodeEnd(NodeSession::new(

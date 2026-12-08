@@ -64,6 +64,12 @@ struct State {
     seen: HashSet<String>,
 }
 
+fn epoch_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
 /// The client's attachment to one node session, and its browser end of the channel.
 pub struct ReverseHost<B: LocalBrowser, A: Approver> {
     state: Mutex<State>,
@@ -91,8 +97,18 @@ impl<B: LocalBrowser, A: Approver> CallContext for Ctx<'_, B, A> {
 }
 
 impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
+    /// A host whose attachment epochs start from the clock (milliseconds since the Unix epoch).
+    ///
+    /// The node refuses any attach whose epoch is not above the highest it has seen on its
+    /// session, so a client that restarts must not count from zero again: its first epoch is above
+    /// every epoch of the earlier process (which attached far less often than once a millisecond).
     pub fn new(browser: B, approver: A) -> Self {
-        Self { state: Mutex::new(State::default()), browser, approver }
+        Self::starting_at(browser, approver, epoch_seed())
+    }
+
+    /// A host whose first attach carries `epoch + 1` (tests that need fixed numbers).
+    pub fn starting_at(browser: B, approver: A, epoch: u64) -> Self {
+        Self { state: Mutex::new(State { epoch, ..State::default() }), browser, approver }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -289,6 +305,30 @@ mod tests {
 
     fn req(epoch: u64, id: &str, tool: &str) -> Value {
         json!({"session_id": "s1", "epoch": epoch, "call_id": id, "tool": tool, "arguments": {"url": "https://example.com"}})
+    }
+
+    #[test]
+    fn a_restarted_client_attaches_above_every_epoch_of_the_earlier_process() {
+        let (first, ..) = host(Outcome::Approved(Grant::Once));
+        let mut last = 0;
+        for _ in 0..3 {
+            last = first.attach("s1").unwrap();
+            first.detach();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (second, ..) = host(Outcome::Approved(Grant::Once));
+        let restarted = second.attach("s1").unwrap();
+        assert!(restarted > last, "{restarted} must be above {last}");
+    }
+
+    #[test]
+    fn a_fixed_start_gives_fixed_epochs() {
+        let h = ReverseHost::starting_at(
+            Fake { acted: Arc::new(AtomicUsize::new(0)), host: Mutex::new(None) },
+            Answer { asked: Arc::new(AtomicUsize::new(0)), outcome: Outcome::Approved(Grant::Once), on_ask: Mutex::new(None) },
+            0,
+        );
+        assert_eq!(h.attach("s1"), Some(1));
     }
 
     #[test]
