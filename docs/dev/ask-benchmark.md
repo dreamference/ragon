@@ -21,9 +21,14 @@ SimpleQA Verified (Google DeepMind and Google Research, arXiv 2509.07968): the c
 
 Gemini 2.5 Pro 55.6 / 55.9; GPT-5 52.3 / 53.8; o3 51.9 / 52.0; GPT-4.1 39.9 / 40.1; GPT-4o 34.9 / 35.5; DeepSeek R1 (0528) 33.3 / 33.9; Claude Opus 4 28.3 / 54.1; Gemini 2.5 Flash 28.2 / 28.7; Claude Sonnet 4 18.7 / 36.9. Newer models appear on the Kaggle leaderboard.
 
+## The local store and the grading cache
+
+The question set with its right answers is stored **once** in `~/.local/share/dreamference/ask-benchmark/simpleqa-verified/` (`--store` changes it): `simpleqa_verified.csv`, `grader_prompt.txt` (both read-only) and `checksums.json`. `--install-data [CSV]` is the only command that can touch the network (it downloads the pinned commit, or copies a local CSV offline); either way the bytes must match the pinned SHA-256. Every run reads only the store, checks the checksums and is fully offline. Gradings are cached in `grades.jsonl` in the store, keyed by the grader model and the full filled prompt (question, right answer, given answer), so an identical answer is never graded twice, within a run or across runs and columns.
+
 ## Running it
 
 ```bash
+.venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --install-data      # once
 .venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column airgapped --out RUN_DIR      # all 1000
 .venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column web --out RUN_DIR
 .venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column web --limit 200 --out RUN_DIR   # 200-question smoke test, not a score

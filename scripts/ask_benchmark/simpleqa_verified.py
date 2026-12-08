@@ -30,6 +30,7 @@ DATA_URL = (
     "simpleqa_verified.csv"
 )
 DATA_SHA256 = "b5db21155444763543fe31b67e7cf28ce2bb225742a5b889421c5f182e2f92f5"
+DATA_NAME, PROMPT_NAME, SUMS_NAME = "simpleqa_verified.csv", "grader_prompt.txt", "checksums.json"
 PROMPT_FILE = Path(__file__).with_name("simpleqa_verified_grader_prompt.txt")
 SERVED, WEB, OFF = "served", "web", "off"
 AGREE_SAMPLE = 100
@@ -37,25 +38,49 @@ LETTERS = {"A": "correct", "B": "incorrect", "C": "not_attempted"}
 LEAK_MARKS = ("simpleqa", "simple-evals", "huggingface.co/datasets", "kaggle.com/benchmarks")
 
 
-def fetch(url: str, cache: Path) -> bytes:
-    """Return the file at `url`, from the cache when present."""
-    if not cache.exists():
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(url, timeout=120) as response:
-            cache.write_bytes(response.read())
-    return cache.read_bytes()
+def sha256(data: bytes) -> str:
+    """Hex SHA-256 of `data`."""
+    return hashlib.sha256(data).hexdigest()
 
 
-def load_official(root: Path) -> tuple[list[dict], str, dict]:
-    """Return (questions, grader template, sha256s); the data hash must match the pinned one."""
-    data = fetch(DATA_URL, root / "simpleqa_verified.csv")
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != DATA_SHA256:
-        raise SystemExit(f"simpleqa_verified.csv differs from the pinned file: {digest}")
-    template = PROMPT_FILE.read_text(encoding="utf-8").strip()
+def install_data(store: Path, source: Path | None) -> None:
+    """The one place that may touch the network: store the question set once, with checksums.
+
+    `source` is a local copy of the CSV (offline install); without it the pinned Hugging Face
+    commit is downloaded. Either way the bytes must match the pinned SHA-256.
+    """
+    if source:
+        data = source.read_bytes()
+    else:
+        with urllib.request.urlopen(DATA_URL, timeout=120) as response:
+            data = response.read()
+    if sha256(data) != DATA_SHA256:
+        raise SystemExit(f"the question set differs from the pinned file: {sha256(data)}")
+    store.mkdir(parents=True, exist_ok=True)
+    prompt = PROMPT_FILE.read_bytes()
+    files = {DATA_NAME: data, PROMPT_NAME: prompt}
+    for name, blob in files.items():
+        (store / name).write_bytes(blob)
+        (store / name).chmod(0o444)
+    sums = {name: sha256(blob) for name, blob in files.items()} | {"data_commit": DATA_COMMIT}
+    (store / SUMS_NAME).write_text(json.dumps(sums, indent=1))
+
+
+def load_official(store: Path) -> tuple[list[dict], str, dict]:
+    """Return (questions, grader template, sha256s) from the local store; never the network."""
+    try:
+        sums = json.loads((store / SUMS_NAME).read_text())
+        data = (store / DATA_NAME).read_bytes()
+        template_bytes = (store / PROMPT_NAME).read_bytes()
+    except FileNotFoundError:
+        raise SystemExit(f"no question set in {store}: run once with --install-data") from None
+    if sha256(data) != sums[DATA_NAME] or sha256(template_bytes) != sums[PROMPT_NAME]:
+        raise SystemExit(f"the files in {store} do not match their checksums")
+    if sums[DATA_NAME] != DATA_SHA256:
+        raise SystemExit("the stored question set is not the pinned SimpleQA Verified file")
     rows = list(csv.DictReader(io.StringIO(data.decode("utf-8"))))
-    hashes = {"data": digest, "prompt": hashlib.sha256(template.encode()).hexdigest()}
-    return rows, template, hashes
+    template = template_bytes.decode("utf-8").strip()
+    return rows, template, {"data": sums[DATA_NAME], "prompt": sums[PROMPT_NAME]}
 
 
 def pick(rows: list[dict], limit: int | None) -> list[tuple[int, dict]]:
@@ -104,20 +129,41 @@ def letter(text: str) -> str:
     return found.group(0) if found else "C"
 
 
-def grade(template: str, row: dict, answer: str, model_port: int) -> str:
-    """Grade one answer with the served model and the official prompt, unchanged."""
+class GradeCache:
+    """Gradings by (grader model, filled prompt): an identical question, target and answer is graded once."""
+
+    def __init__(self, path: Path) -> None:
+        """Load the JSON-lines file at `path` if it exists."""
+        self.path = path
+        self.items: dict[str, str] = {}
+        if path.exists():
+            self.items = {r["key"]: r["letter"] for r in load(path)}
+
+    def get(self, key: str) -> str | None:
+        """The stored letter, or None."""
+        return self.items.get(key)
+
+    def put(self, key: str, value: str) -> None:
+        """Remember and append one grading."""
+        self.items[key] = value
+        with self.path.open("a") as handle:
+            handle.write(json.dumps({"key": key, "letter": value}) + "\n")
+
+
+def grade(template: str, row: dict, answer: str, model_port: int, cache: GradeCache) -> str:
+    """Grade one answer with the served model and the official prompt, unchanged; cached."""
     prompt = grade_prompt(template, row["problem"], row["answer"], answer)
     models = json.load(
         urllib.request.urlopen(f"http://127.0.0.1:{model_port}/v1/models", timeout=30)
     )
-    return letter(
-        chat(
-            f"http://127.0.0.1:{model_port}/v1/chat/completions",
-            models["data"][0]["id"],
-            None,
-            prompt,
-        )
-    )
+    model = models["data"][0]["id"]
+    key = sha256(json.dumps([model, prompt]).encode())
+    found = cache.get(key)
+    if found:
+        return found
+    reply = letter(chat(f"http://127.0.0.1:{model_port}/v1/chat/completions", model, None, prompt))
+    cache.put(key, reply)
+    return reply
 
 
 def airgapped_level() -> str:
@@ -210,7 +256,8 @@ def run(args: argparse.Namespace) -> int:
     """Ask, grade and record every picked question; resumable."""
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    rows, template, hashes = load_official(Path(args.cache))
+    rows, template, hashes = load_official(Path(args.store))
+    grades = GradeCache(Path(args.store) / "grades.jsonl")
     level = airgapped_level()
     if (args.column == WEB) == (level != OFF):
         raise SystemExit(
@@ -242,7 +289,7 @@ def run(args: argparse.Namespace) -> int:
             "leak": any(m in answer.lower() for m in LEAK_MARKS),
             "cites_golden": any(u and u in answer for u in row["urls"].split(",")),
         }
-        record[SERVED] = LETTERS[grade(template, row, answer, args.model_port)]
+        record[SERVED] = LETTERS[grade(template, row, answer, args.model_port, grades)]
         with results.open("a") as handle:
             handle.write(json.dumps(record) + "\n")
     sys.stdout.write(table(out) + "\n" + agreement(out) + "\n")
@@ -256,7 +303,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", default="ask-benchmark-run", help="results folder")
     parser.add_argument(
-        "--cache", default=str(Path.home() / ".cache/dreamference/ask-benchmark/simpleqa")
+        "--store",
+        default=str(Path.home() / ".local/share/dreamference/ask-benchmark/simpleqa-verified"),
+        help="the local copy of the question set, its checksums and the grading cache",
+    )
+    parser.add_argument(
+        "--install-data",
+        nargs="?",
+        const="",
+        metavar="CSV",
+        help="store the question set once (downloads the pinned file unless a local CSV is given)",
     )
     parser.add_argument("--column", choices=["web", "airgapped"], default="web")
     parser.add_argument(
@@ -280,8 +336,12 @@ def main(argv: list[str] | None = None) -> int:
         "--summary", metavar="DIR", help="print the table of a results folder and stop"
     )
     args = parser.parse_args(argv)
+    if args.install_data is not None:
+        install_data(Path(args.store), Path(args.install_data) if args.install_data else None)
+        sys.stdout.write(f"stored in {args.store}\n")
+        return 0
     if args.agree_export:
-        rows, template, _ = load_official(Path(args.cache))
+        rows, template, _ = load_official(Path(args.store))
         count = agree_export(Path(args.agree_export), template, rows)
         sys.stdout.write(f"{count} prompts in {args.agree_export}/agree-prompts.jsonl\n")
         return 0
