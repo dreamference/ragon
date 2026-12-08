@@ -996,29 +996,56 @@ class Relay:
 
     # -- the controller bridge -------------------------------------------------------------------------
 
-    def choose(self, user: str) -> tuple[str, Host | None]:
-        """Where a controller's attach goes: ("host", host), ("none", None) or ("down", host).
+    def load_of(self, link: HostLink, user: str) -> float:
+        """The share of the account's stream allowance on this host that is in use."""
+        mine = sum(1 for s in link.streams.values() if s.user == user)
+        return mine / STREAMS_PER_HOST_USER_MAX
 
-        A user with a dropped stream is sent back to that stream's host, and refused while the host
-        is down, not served on another machine behind their back. Otherwise the account's paired
-        host that is linked is the first choice (the most recently linked one).
+    def candidates(self, user: str) -> tuple[str, list[tuple[Host, float]]]:
+        """The hosts an attach may go to: (HOST, [(host, load)...]), (NONE, []) or (DOWN, [host]).
+
+        A user with a dropped stream is sent back to that stream's host alone, and refused while
+        the host is down, not served on another machine behind their back. Otherwise every paired
+        host of the account that is linked now, the least loaded first and the most recently linked
+        among equals.
         """
         hosts = self.load()
         if hosts is None:
-            return DOWN, None
+            return DOWN, []
         for link in self.links.values():
             if link.host.user == user and any(
                 s.user == user and s.detached for s in link.streams.values()
             ):
-                return (HOST if link.live() else DOWN), link.host
-        linked = [
-            link
-            for link in self.links.values()
-            if link.live() and link.host.user == user and link.host.paired
-        ]
+                return (HOST if link.live() else DOWN), [(link.host, self.load_of(link, user))]
+        linked = sorted(
+            (
+                link
+                for link in self.links.values()
+                if link.live() and link.host.user == user and link.host.paired
+            ),
+            key=lambda link: (self.load_of(link, user), -link.connected_at),
+        )
         if not linked:
-            return NONE, None
-        return HOST, max(linked, key=lambda link: link.connected_at).host
+            return NONE, []
+        return HOST, [(link.host, self.load_of(link, user)) for link in linked]
+
+    def choose(self, user: str) -> tuple[str, Host | None]:
+        """Where a controller's attach goes: ("host", host), ("none", None) or ("down", host)."""
+        kind, found = self.candidates(user)
+        return kind, found[0][0] if found else None
+
+    def target(self, user: str, server_id: str) -> tuple[str, Host | None]:
+        """The host a ticket names, for this account: (HOST, host) or (DOWN, None).
+
+        The ticket was minted for the account by the primary, and it is checked again here: the
+        host must still be enrolled to that account, paired, and linked now. Nothing else serves.
+        """
+        hosts = self.load()
+        host = hosts.get(server_id) if hosts is not None else None
+        link = self.links.get(server_id)
+        if host is None or host.user != user or not host.paired or link is None or not link.live():
+            return DOWN, None
+        return HOST, host
 
     def stream_for(self, link: HostLink, user: str) -> Stream | None:
         """The user's dropped stream to resume, else a new one; None when they have too many."""

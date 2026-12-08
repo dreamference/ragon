@@ -61,6 +61,9 @@ SECONDARY: Final[str] = "secondary"
 LOCAL: Final[str] = "local"
 FORWARD: Final[str] = "forward"
 REFUSE: Final[str] = "refuse"
+RELAY: Final[str] = "relay"
+# A relayed host is one more place target; its id in a view or a ticket starts with this.
+RELAY_PREFIX: Final[str] = "relay:"
 HTTP_OK: Final[int] = 200
 HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_BAD_GATEWAY: Final[int] = 502
@@ -123,6 +126,7 @@ class View:
     room: bool
     load: float
     models: list[str] | None
+    relay: bool = False
 
     def serves(self, model: str | None) -> bool:
         """True when the node serves the model (no model asked, or none listed, serves all)."""
@@ -136,6 +140,7 @@ class Decision:
     kind: str
     target: Target | None = None
     ticket: str | None = None
+    host: str | None = None
     status: int = 0
     message: str = ""
     code: str = ""
@@ -257,13 +262,22 @@ class Rule:
     def choose(cls, last: str | None, nodes: list[View], model: str | None = None) -> View | None:
         """The node an attach goes to; None when no node can take it.
 
-        In order: (1) the node where the account last attached, if it is up and serves the model;
+        Before these, a relayed host of the account that is up and serves the model wins (the
+        least loaded one). Then, in order: (1) the node where the account last attached, if it is
+        up and serves the model;
         (2) the primary, if it is up, has room and serves the model; (3) the least-loaded
         secondary that is up and serves the model (a full one still counts: the app-server then
         answers with Codex's own overload error). "Room" is fewer sessions than the node's
         capacity; "load" is sessions over capacity; "serves the model" is the model in the node's
         list, or no list.
         """
+        relayed = [(i, n) for i, n in enumerate(nodes) if n.relay and n.up and n.serves(model)]
+        if relayed:
+            # A paired, linked host of the account comes first (§7.4); the least loaded of them,
+            # then the order given. It is never mixed into the ordinary steps below, and a relayed
+            # host is not a node: it never counts as "last attached".
+            return min(relayed, key=lambda pair: (pair[1].load, pair[0]))[1]
+        nodes = [node for node in nodes if not node.relay]
         by_id = {node.node_id: node for node in nodes}
         previous = by_id.get(last or "")
         if previous is not None and previous.up and previous.serves(model):
@@ -503,7 +517,12 @@ class GatePlacement:
         return len(table) < TABLE_LIMIT
 
     async def place(
-        self, config: Config, user: str, hint: dict[str, Any], via: str | None
+        self,
+        config: Config,
+        user: str,
+        hint: dict[str, Any],
+        via: str | None,
+        relays: list[View] | None = None,
     ) -> Decision:
         """The primary's choice for an account: serve here, or forward to a secondary.
 
@@ -512,13 +531,17 @@ class GatePlacement:
             user: The account, taken from a bearer the primary verified.
             hint: What the client or secondary asked for; only `model` is read.
             via: The secondary that asked, or None for an attach at the primary.
+            relays: The account's relayed hosts as views (paired and linked), if the relay is on.
         """
         model = hint.get("model") if isinstance(hint.get("model"), str) else None
-        chosen = Rule.choose(self.last_table().get(user), await self.views(config), model)
+        views = [*(relays or []), *await self.views(config)]
+        chosen = Rule.choose(self.last_table().get(user), views, model)
         if chosen is None or not self.room(self.issued):
             return Decision(
                 REFUSE, status=503, message="No node can take the session now.", code="no_node"
             )
+        if chosen.relay:
+            return self.place_relayed(config, user, chosen, via)
         self.remember_last(user, chosen.node_id)
         if via is None:
             if chosen.primary:
@@ -531,6 +554,24 @@ class GatePlacement:
         # The secondary that asked reaches only the primary: the ticket is for the primary, which
         # hands the attach on to the chosen node.
         asker = config.peers[via]
+        ticket = self.issue(
+            asker.key,
+            {"aud": config.node_id, "sub": user, "iss": via, "to": chosen.node_id},
+        )
+        return Decision(FORWARD, None, ticket)
+
+    def place_relayed(self, config: Config, user: str, chosen: View, via: str | None) -> Decision:
+        """An attach for a relayed host: served by the primary's bridge, never by a secondary.
+
+        An attach at the primary is bridged there. A secondary's attach gets a ticket that names
+        the host; the secondary hands it to the primary, which checks the host's owner again.
+        """
+        server_id = chosen.node_id[len(RELAY_PREFIX) :]
+        if via is None:
+            return Decision(RELAY, host=server_id)
+        asker = config.peers.get(via)
+        if asker is None:
+            return self.refusal(503, "No node can take the session now.", "no_node")
         ticket = self.issue(
             asker.key,
             {"aud": config.node_id, "sub": user, "iss": via, "to": chosen.node_id},
