@@ -3,6 +3,10 @@
 # counters and the reserved list, plus the node's `name claim|update|release` client. A crate of its
 # own with no path dependency, so its tests run without the Codex workspace and no other crate
 # builds against it. Tested with an in-memory DNS stand-in; no network beyond loopback.
+# Its own workspace root: the launcher's manifest one folder up inherits from the Codex workspace and
+# cargo would otherwise try to read it for this crate (the CI step runs in this folder).
+[workspace]
+
 [package]
 name = "ragon-names"
 version = "0.1.0"

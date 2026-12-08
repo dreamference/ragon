@@ -239,3 +239,31 @@ fn the_name_binary_has_no_default_service_address() {
     assert_eq!(code, 1);
     assert!(err.contains("no name service address"), "{err}");
 }
+
+#[test]
+fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
+    // `ragon-admin web public name` runs: ragon-name --airgapped off <verb> ... --service URL.
+    let (svc, zone) = service();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || http::serve(l, svc));
+    let home = tmp("home");
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
+        .args(["--airgapped", "off", "claim", "alice", "--address", "198.51.100.7", "--service", &base])
+        .env("HOME", &home)
+        .env_remove("RAGON_NAME_SERVICE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(zone.lookup("alice").is_some());
+    assert!(home.join(".config/dreamference/name/name-key").exists());
+    // A second `--airgapped` that is not `off`, even after the verb, wins.
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
+        .args(["--airgapped", "off", "release", "--airgapped", "on", "--service", &base])
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("/airgapped is on"));
+    assert!(zone.lookup("alice").is_some(), "nothing was released");
+}
