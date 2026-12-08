@@ -105,7 +105,8 @@ GOOGLE_OAUTH_SCOPES: Final[str] = EMAIL_SCOPE + " " + GMAIL_SCOPE
 
 # What each of Ragon's apps asks Google for (specs/DREAMFERENCE_RAGON_APPS.md §5.2). The full Drive
 # and Calendar scopes: GNOME's client is refused the read-only ones ("This app is blocked"),
-# so read-only is enforced here, where no write request exists.
+# so read-only is enforced here, where no write request exists but the two send verbs (a mail with
+# one file attached, a Drive upload), which need the user's approval card (DESK_WORK §8.1a).
 APP_SCOPES: Final[dict[str, str]] = {
     "gmail": GMAIL_SCOPE,
     "drive": DRIVE_SCOPE,
