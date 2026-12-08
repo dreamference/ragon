@@ -521,3 +521,55 @@ async fn the_service_stops_cleanly_on_sigterm() {
     };
     assert_eq!(status.code(), Some(0), "stopped by the signal instead of ending on its own: no final write");
 }
+
+// -- review 1 of the fixes ------------------------------------------------------------------------
+
+/// Opens `count` plain TCP connections and says nothing: each holds one connection permit of that side
+/// until its TLS deadline.
+async fn hold(address: std::net::SocketAddr, count: usize) -> Vec<TcpStream> {
+    let mut held = Vec::new();
+    for _ in 0..count {
+        held.push(TcpStream::connect(address).await.unwrap());
+    }
+    held
+}
+
+#[tokio::test]
+async fn a_full_tunnel_side_does_not_stop_kakao_requests_and_a_full_public_side_does_not_stop_nodes() {
+    let root = scratch("pools");
+    let w = world(&root.0, None).await;
+    let config = opt_in(&w).await;
+    let (handler, _, _) = counting(br#"{"version":"2.0"}"#);
+    let _tunnel = relay_client::run(config.clone(), handler, w.client_tls.clone());
+    wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
+    // Every tunnel permit taken (one is the live tunnel): Kakao's request still gets an answer.
+    let idle = hold(w.relay.tunnel_address, relay::MAX_CONNECTIONS).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let reply = kakao(&w, &format!("{}.{DOMAIN}", config.name), &post("/kakao/wrong", b"{}")).await;
+    assert!(status_line(&reply).contains("404"), "{}", status_line(&reply));
+    drop(idle);
+    // Every public permit taken: a node can still register.
+    let idle = hold(w.relay.public_address, relay::MAX_CONNECTIONS).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let dir = root.0.join("another");
+    std::fs::create_dir_all(&dir).unwrap();
+    let result = relay_client::setup(&dir, Some(&w.endpoint), false, &w.client_tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
+    assert!(result.is_ok(), "{result:?}");
+    drop(idle);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn no_name_is_issued_when_the_table_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("flush-fails");
+    let state_dir = root.0.join("server").join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let w = world(&root.0, Some(&state_dir.join("names.json"))).await;
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = relay_client::setup(&w.dir, Some(&w.endpoint), false, &w.client_tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(result, Err(SetupError::Refused(_))), "{result:?}");
+    assert!(ClientConfig::load(&w.dir).is_none());
+    assert_eq!(w.relay.names(), 0, "the unsaved name is not kept");
+}

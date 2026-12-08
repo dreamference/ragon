@@ -53,7 +53,7 @@ pub const KIND_ANSWER: u8 = 2;
 pub const KIND_REFUSE: u8 = 3;
 const MAX_FRAME: usize = MAX_BODY + 1024;
 const MAX_PENDING: usize = 64;
-const MAX_CONNECTIONS: usize = 256;
+pub const MAX_CONNECTIONS: usize = 256;
 /// How long the websocket upgrade may take after the TLS handshake.
 pub const UPGRADE_WAIT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
@@ -646,9 +646,22 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
         Route::Register => {
             let source = source_key(source);
             let allowed = shared.per_source.lock().is_ok_and(|mut w| w.allow(&source, Instant::now(), REGISTER_PER_HOUR, Duration::from_secs(3600), 10_000));
-            // A new name is written to the table at once (not at the next 30 s tick): a stop or a crash
-            // right after must not leave a node holding a token for a name the relay forgot.
-            let issued = if allowed { shared.registry.lock().ok().and_then(|mut r| r.register(now_secs()).inspect(|_| { let _ = r.flush(); })) } else { None };
+            // A new name is written to the table at once (not at the next 30 s tick), and none is issued
+            // unless the write worked: a stop or a crash right after must not leave a node holding a token
+            // for a name the relay forgot.
+            let issued = if allowed {
+                shared.registry.lock().ok().and_then(|mut r| {
+                    let (name, token) = r.register(now_secs())?;
+                    if r.flush().is_ok() {
+                        Some((name, token))
+                    } else {
+                        r.release(&name);
+                        None
+                    }
+                })
+            } else {
+                None
+            };
             let text = match issued {
                 Some((name, token)) => json!({"name": name, "token": token}).to_string(),
                 None => json!({"error": "refused"}).to_string(),
