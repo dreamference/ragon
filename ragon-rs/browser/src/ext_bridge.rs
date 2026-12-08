@@ -226,9 +226,9 @@ impl ExtensionServer {
     /// Waits for one connection, checks it and runs the handshake. A failure counts toward the
     /// lock; the listener stays open for the next attempt until the lock is reached.
     pub fn accept(&mut self, deadline: Instant) -> Result<ExtensionLink, LinkError> {
-        if self.failures >= MAX_FAILED_HANDSHAKES {
-            return Err(LinkError::Locked);
-        }
+        // The lock never turns away a peer that holds the secret (RT-12): any local process can
+        // send wrong proofs, so a lock that also refused the right one would let a stranger
+        // block the genuine extension. It only changes what a WRONG proof is told.
         self.listener.set_nonblocking(true).map_err(|_| LinkError::Closed("listener"))?;
         let stream = loop {
             match self.listener.accept() {
@@ -255,6 +255,9 @@ impl ExtensionServer {
         // loopback connection (wrong Origin, Host or path) fails before any secret is involved
         // and must not be able to lock the pairing.
         if matches!(result, Err(LinkError::BadProof)) {
+            if self.failures >= MAX_FAILED_HANDSHAKES {
+                return Err(LinkError::Locked);
+            }
             self.failures += 1;
         }
         result
@@ -852,9 +855,38 @@ pub(crate) mod tests {
             let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
             e.handshake(TOKEN)
         });
+        // the right secret still pairs once the limit is reached (RT-12) ...
+        assert!(srv.accept(soon()).is_ok());
+        assert!(t.join().unwrap());
+        // ... and a wrong one is told it is locked
+        let t = thread::spawn(move || {
+            let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+            e.handshake(&"00".repeat(32))
+        });
         assert!(matches!(srv.accept(soon()), Err(LinkError::Locked)));
         drop(srv);
         let _ = t.join();
+    }
+
+    #[test]
+    fn rt12_forged_origin_wrong_proofs_cannot_block_the_genuine_extension() {
+        let mut srv = ExtensionServer::bind_with(TOKEN.to_owned()).unwrap();
+        let port = srv.port();
+        for _ in 0..(MAX_FAILED_HANDSHAKES * 2) {
+            let t = thread::spawn(move || {
+                let mut e = Ext::connect(port, Some("moz-extension://forged"), None, WS_PATH).unwrap();
+                e.handshake(&"00".repeat(32))
+            });
+            assert!(matches!(srv.accept(soon()), Err(LinkError::BadProof | LinkError::Locked)));
+            assert!(!t.join().unwrap());
+        }
+        let t = thread::spawn(move || {
+            let mut e = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+            assert!(e.handshake(TOKEN));
+            e
+        });
+        assert!(srv.accept(soon()).is_ok());
+        t.join().unwrap();
     }
 
     #[test]
