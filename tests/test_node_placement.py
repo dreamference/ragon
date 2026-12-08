@@ -396,3 +396,17 @@ def test_the_gate_starts_with_the_placement_files_it_provisioned(tmp_path):
     NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), tmp_path)
     ca = json.loads((tmp_path / mgp.PLACEMENT_FILE).read_text())["peers"][0]["ca_file"]
     assert (tmp_path / ca.removeprefix(CONTAINER_STATE_DIR + "/")).is_file()
+
+
+def test_a_node_id_with_a_trailing_newline_is_refused(tmp_path):
+    from dreamference.node.node_placement import NODE_ID
+
+    assert NODE_ID.fullmatch("s1\n") is None
+    assert NODE_ID.match("s1\n") is None
+    for name in ("s1\n", "s1\r\n"):
+        with pytest.raises(PlacementRefusedError):
+            NodePlacement.provision(
+                Provision("a", "primary", others=[bad(tmp_path, node_id=name)]), tmp_path
+            )
+        with pytest.raises(PlacementRefusedError):
+            NodePlacement.provision(Provision(name, "primary", others=[bad(tmp_path)]), tmp_path)
