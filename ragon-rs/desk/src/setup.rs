@@ -18,7 +18,7 @@ const MIN_CAP_BYTES: u64 = 64 * 1024 * 1024;
 const LINUX_MAX_CAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The usage line of `ragon desk setup`.
-pub const USAGE: &str = "Usage: ragon desk setup [--from <bundle file or folder>] [--sha256 <hex>] [--office] [--memory-cap <size>]";
+pub const USAGE: &str = "Usage: ragon desk setup [--from <bundle file or folder>] [--sha256 <hex>] [--office [--yes]] [--memory-cap <size>]";
 
 /// Parsed `ragon desk setup` arguments.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub struct SetupArgs {
     pub from: Option<PathBuf>,
     pub sha256: Option<String>,
     pub office: bool,
+    /// `--yes`: the user already agreed to the office download (only with `--office`).
+    pub yes: bool,
     pub memory_cap: Option<String>,
 }
 
@@ -55,8 +57,12 @@ pub fn parse_args(args: &[String]) -> Result<SetupArgs, String> {
             }
             "--memory-cap" => parsed.memory_cap = Some(parse_memory_cap(&value("--memory-cap")?, cfg!(target_os = "linux"))?),
             "--office" if inline.is_none() => parsed.office = true,
+            "--yes" if inline.is_none() => parsed.yes = true,
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    if parsed.yes && !parsed.office {
+        return Err("--yes goes with --office".to_string());
     }
     if parsed.sha256.is_some() && parsed.from.is_none() {
         return Err("--sha256 goes with --from".to_string());
@@ -373,6 +379,9 @@ mod tests {
         assert!(parse_args(&args(&["--sha256", "abc", "--from", "x"])).is_err());
         assert!(parse_args(&args(&["--sha256", &"a".repeat(64)])).is_err());
         assert!(parse_args(&args(&["--office=1"])).is_err());
+        assert!(parse_args(&args(&["--office", "--yes"])).unwrap().yes);
+        assert!(parse_args(&args(&["--yes"])).is_err(), "--yes alone has nothing to agree to");
+        assert!(parse_args(&args(&["--office", "--yes=1"])).is_err());
     }
 
     #[test]

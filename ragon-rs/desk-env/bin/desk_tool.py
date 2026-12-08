@@ -175,20 +175,15 @@ def docs_command() -> Path | None:
 
 def office_command() -> Path | None:
     """Resolve the installed office suite for the current host."""
-    candidates = [ROOT / "office" / ("soffice.exe" if WINDOWS else "soffice")]
+    from desk_office import candidates
+
+    home = Path.home() if sys.platform == "darwin" else None
+    platform = "win32" if WINDOWS else sys.platform
+    found = candidates(ROOT, platform, dict(os.environ), home)
     if sys.platform == "linux":
-        candidates.append(ROOT / "office" / "LibreOffice.AppImage")
-    elif sys.platform == "darwin":
-        candidates.extend(
-            directory / "LibreOffice.app" / "Contents" / "MacOS" / "soffice"
-            for directory in (Path.home() / "Applications", Path("/Applications"))
-        )
-    elif WINDOWS:
-        for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-            if base := os.environ.get(folder):
-                candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
+        found.append(ROOT / "office" / "LibreOffice.AppImage")
     return next(
-        (path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None
+        (path for path in found if path.is_file() and os.access(path, os.X_OK)), None
     ) or native_command("soffice", "libreoffice")
 
 
@@ -325,6 +320,43 @@ def _apply_limit(cap: int) -> None:
         apply_address_limit(cap)
 
 
+def office_consent() -> int:
+    """Print the sentence the front end asks the user, with the size and source of the pins."""
+    from desk_office import CONSENT
+    from desk_office_pins import OFFICE_PINS
+
+    print(CONSENT.format(size=OFFICE_PINS.get("approx_size_mb", 300), source=OFFICE_PINS.get("source")))
+    return 0
+
+
+def office_setup(args: list[str]) -> int:
+    """`ragon desk setup --office`: install the suite per user, only with consent."""
+    from desk_office import install
+    from desk_office_pins import OFFICE_PINS
+    import platform as host
+    import urllib.request
+
+    flags = {arg for arg in args if arg.startswith("--")}
+    local = next((Path(a) for a in args if not a.startswith("--")), None)
+
+    def fetch(url: str, path: Path) -> None:
+        if not url.startswith("https://"):
+            raise ValueError("The installer address must be https.")
+        urllib.request.urlretrieve(url, path)
+
+    return install(
+        OFFICE_PINS,
+        platform="win32" if WINDOWS else sys.platform,
+        machine=host.machine(),
+        home=Path.home(),
+        env=dict(os.environ),
+        consent="--yes" in flags,
+        airgapped="--airgapped" in flags,
+        installer=local,
+        fetch=fetch,
+    )
+
+
 def main(name: str, args: list[str]) -> int:
     """Dispatch a known alias or the private bounded worker."""
     if name in {"_exec", "_pdf", "_inspect", "_preview"}:
@@ -342,6 +374,10 @@ def main(name: str, args: list[str]) -> int:
         from desk_check import check
 
         return check(args, root=ROOT, worker_command=_worker, docs_command=docs_command())
+    if name == "_office_setup":
+        return office_setup(args)
+    if name == "_office_consent":
+        return office_consent()
     if name == "_check_office":
         return convert("soffice", args[1:], recalculate=args[0] == "xlsx")
     if name in {"python", "python3"}:
