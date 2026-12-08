@@ -1,4 +1,6 @@
-"""The sidecar conformance suite (NODE_SIDECARS SC11): C1 same interface, C2 loopback only,
+"""The sidecar conformance suite (NODE_SIDECARS SC11).
+
+C1 same interface, C2 loopback only,
 C3 bounded memory, C4 a failed sidecar leaves the node ready, C5 models on first use.
 
 Every check runs against a platform adapter. The stand-in node always runs (Linux, no docker);
@@ -42,6 +44,7 @@ def platform(request):
 
 # C1 ---------------------------------------------------------------------------------------
 
+
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
     status, body = sc.request(platform.base(sidecar), case)
@@ -57,7 +60,10 @@ def test_c1_the_shape_checker_catches_a_drifted_answer():
         "$.results[0].url: expected str, got int",
         "$.n: expected int, got bool",
     ]
-    assert sc.shape_errors({"results": [{}]}, shape) == ["$.results[0].url: missing", "$.n: missing"]
+    assert sc.shape_errors({"results": [{}]}, shape) == [
+        "$.results[0].url: missing",
+        "$.n: missing",
+    ]
 
 
 def test_c1_recorded_ports_are_the_linux_sidecars_ports():
@@ -70,6 +76,7 @@ def test_c1_recorded_ports_are_the_linux_sidecars_ports():
 
 # C2 ---------------------------------------------------------------------------------------
 
+
 def test_c2_stand_in_sidecars_listen_on_loopback_only(node):
     sockets = node.listening()
     assert len(sockets) == len(sc.SIDECARS)
@@ -77,7 +84,7 @@ def test_c2_stand_in_sidecars_listen_on_loopback_only(node):
 
 
 def test_c2_the_scan_fails_on_a_sidecar_bound_to_every_interface():
-    wide = sc.StandInPlatform(bind="0.0.0.0")  # noqa: S104 - the broken case on purpose
+    wide = sc.StandInPlatform(bind="0.0.0.0")
     wide.start()
     try:
         assert len(sc.non_loopback(wide.listening())) == len(sc.SIDECARS)
@@ -87,7 +94,7 @@ def test_c2_the_scan_fails_on_a_sidecar_bound_to_every_interface():
 
 def test_c2_the_scan_sees_a_plain_extra_listener(node):
     extra = socket.socket()
-    extra.bind(("0.0.0.0", 0))  # noqa: S104
+    extra.bind(("0.0.0.0", 0))
     extra.listen()
     try:
         port = extra.getsockname()[1]
@@ -101,14 +108,22 @@ def test_c2_live_node_listens_on_loopback_only_bar_declared_ports():
     if not LIVE:
         pytest.skip("RAGON_SIDECAR_LIVE not set: runs on each new platform's gate box")
     live = sc.LivePlatform(LIVE)
-    ours = {s["port"] for s in DATA["sidecars"].values()} | {p for s in DATA["sidecars"].values() for p in s.get("extra_ports", [])}
-    bad = [(a, p) for a, p in live.listening() if p in ours and a not in (sc.LOOPBACK, "::1") and p not in {SSH_PORT, HTTP_PORT}]
+    ours = {s["port"] for s in DATA["sidecars"].values()} | {
+        p for s in DATA["sidecars"].values() for p in s.get("extra_ports", [])
+    }
+    bad = [
+        (a, p)
+        for a, p in live.listening()
+        if p in ours and a not in (sc.LOOPBACK, "::1") and p not in {SSH_PORT, HTTP_PORT}
+    ]
     assert bad == []
 
 
 @pytest.mark.parametrize("module_command", ["image", "speech"])
 def test_c2_linux_docker_publish_is_loopback(monkeypatch, module_command):
-    monkeypatch.setattr(image_search_sidecar.ImageSearchSidecar, "secret", classmethod(lambda cls: "s"))
+    monkeypatch.setattr(
+        image_search_sidecar.ImageSearchSidecar, "secret", classmethod(lambda cls: "s")
+    )
     argv = (
         image_search_sidecar.ImageSearchSidecar.run_command("http://v", "m", False)
         if module_command == "image"
@@ -127,6 +142,7 @@ def test_c2_linux_search_publishes_on_loopback_when_not_advertised(monkeypatch):
 
 
 # C3 ---------------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("name", ["linux", "windows", "macos"])
 def test_c3_every_platform_entry_caps_every_sidecar(node, name):
@@ -148,6 +164,7 @@ def test_c3_a_sidecar_command_carries_no_cap_of_its_own_on_the_new_platforms():
 
 
 # C4 ---------------------------------------------------------------------------------------
+
 
 @pytest.mark.parametrize("broken", sc.SIDECARS)
 def test_c4_a_broken_sidecar_leaves_the_node_ready_and_the_others_serving(broken):
@@ -172,6 +189,7 @@ def test_c4_every_sidecar_has_a_state_line_in_node_status(node):
 
 
 # C5 ---------------------------------------------------------------------------------------
+
 
 def test_c5_models_download_on_first_use_after_consent_once(node):
     assert node.first_use("speech") == "ok"

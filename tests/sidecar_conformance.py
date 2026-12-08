@@ -16,14 +16,13 @@ Support code only: pytest collects `test_sidecar_conformance.py`.
 from __future__ import annotations
 
 import json
-import os
 import socket
 import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 DATA = Path(__file__).parent / "data" / "sidecar_conformance" / "cases.json"
 LOOPBACK = "127.0.0.1"
@@ -35,6 +34,17 @@ _TYPES = {"str": str, "int": int, "float": (int, float), "bool": bool, "list": l
 def load() -> dict[str, Any]:
     """Reads the recorded cases and the registry's caps."""
     return json.loads(DATA.read_text(encoding="utf-8"))
+
+
+def _list_shape_errors(value: Any, shape: list[Any], where: str) -> list[str]:
+    """Compares an answer that must be a non-empty list with the recorded one-element shape."""
+    if not isinstance(value, list):
+        return [f"{where}: expected a list, got {type(value).__name__}"]
+    if not value:
+        return [f"{where}: empty list"]
+    return [
+        e for i, item in enumerate(value) for e in shape_errors(item, shape[0], f"{where}[{i}]")
+    ]
 
 
 def shape_errors(value: Any, shape: Any, where: str = "$") -> list[str]:
@@ -60,15 +70,15 @@ def shape_errors(value: Any, shape: Any, where: str = "$") -> list[str]:
                 errors += shape_errors(value[key], sub, f"{where}.{key}")
         return errors
     if isinstance(shape, list):
-        if not isinstance(value, list):
-            return [f"{where}: expected a list, got {type(value).__name__}"]
-        if not value:
-            return [f"{where}: empty list"]
-        return [e for i, item in enumerate(value) for e in shape_errors(item, shape[0], f"{where}[{i}]")]
+        return _list_shape_errors(value, shape, where)
     expected = _TYPES[shape]
     if isinstance(value, bool) and shape != "bool":
         return [f"{where}: expected {shape}, got bool"]
-    return [] if isinstance(value, expected) else [f"{where}: expected {shape}, got {type(value).__name__}"]
+    return (
+        []
+        if isinstance(value, expected)
+        else [f"{where}: expected {shape}, got {type(value).__name__}"]
+    )
 
 
 def request(base: str, case: dict[str, Any]) -> tuple[int, Any]:
@@ -84,9 +94,11 @@ def request(base: str, case: dict[str, Any]) -> tuple[int, Any]:
         headers["Content-Type"] = "application/json"
     elif "raw_body" in case:
         data = case["raw_body"].encode()
-    req = urllib.request.Request(base + case["path"], data=data, headers=headers, method=case["method"])
+    req = urllib.request.Request(
+        base + case["path"], data=data, headers=headers, method=case["method"]
+    )
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - loopback only
+        with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as err:
         return err.code, json.loads(err.read() or b"{}")
@@ -101,7 +113,7 @@ def listening_here() -> list[tuple[str, int]]:
     inodes = set()
     for fd in Path("/proc/self/fd").iterdir():
         try:
-            target = os.readlink(fd)
+            target = str(fd.readlink())
         except OSError:
             continue
         if target.startswith("socket:["):
@@ -118,14 +130,20 @@ def listening_here() -> list[tuple[str, int]]:
                 continue
             host, port = fields[1].split(":")
             raw = bytes.fromhex(host)
-            addr = socket.inet_ntop(socket.AF_INET, raw[::-1]) if width == 8 else socket.inet_ntop(
-                socket.AF_INET6, b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4))
+            addr = (
+                socket.inet_ntop(socket.AF_INET, raw[::-1])
+                if width == 8
+                else socket.inet_ntop(
+                    socket.AF_INET6, b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4))
+                )
             )
             found.append((addr, int(port, 16)))
     return found
 
 
-def non_loopback(sockets: list[tuple[str, int]], declared: set[int] = frozenset()) -> list[tuple[str, int]]:
+def non_loopback(
+    sockets: list[tuple[str, int]], declared: set[int] = frozenset()
+) -> list[tuple[str, int]]:
     """Returns the listening sockets C2 forbids: any address but loopback, bar declared ports."""
     return [(a, p) for a, p in sockets if a not in (LOOPBACK, "::1") and p not in declared]
 
@@ -148,10 +166,16 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         kind = self.server.kind  # type: ignore[attr-defined]
         if kind == "search" and self.path.startswith("/search"):
-            self._reply(200, {"query": "conformance", "results": [{"url": "https://example.test/", "title": "t", "content": "c"}]})
+            self._reply(
+                200,
+                {
+                    "query": "conformance",
+                    "results": [{"url": "https://example.test/", "title": "t", "content": "c"}],
+                },
+            )
         elif kind == "image" and self.path == "/health":
             self._reply(200, {"status": "ok"})
         elif kind == "forge" and self.path == "/api/v1/version":
@@ -159,7 +183,7 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._reply(404, {"error": "not found"})
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         kind = self.server.kind  # type: ignore[attr-defined]
         body = self._body()
         if kind == "image" and self.path == "/search":
@@ -168,7 +192,13 @@ class _Handler(BaseHTTPRequestHandler):
             elif not body.get("queries"):
                 self._reply(400, {"error": "queries required"})
             else:
-                self._reply(200, {"response": "![a](/images/0123456789abcdef.jpg)", "instructions": "include the lines"})
+                self._reply(
+                    200,
+                    {
+                        "response": "![a](/images/0123456789abcdef.jpg)",
+                        "instructions": "include the lines",
+                    },
+                )
         elif kind == "speech" and self.path == "/v1/audio/transcriptions":
             self._reply(200, {"text": "conformance clip"})
         else:
@@ -183,7 +213,7 @@ class StandInPlatform:
 
     name = "stand-in"
     # Models downloaded on first use, per sidecar (C5).
-    MODELS = {"image": "image-embedder", "speech": "speech-model"}
+    MODELS: ClassVar[dict[str, str]] = {"image": "image-embedder", "speech": "speech-model"}
 
     def __init__(self, bind: str = LOOPBACK) -> None:
         self.data = load()
@@ -219,7 +249,11 @@ class StandInPlatform:
 
     def listening(self) -> list[tuple[str, int]]:
         """The sockets the node's sidecars listen on."""
-        return [s for s in listening_here() if s[1] in {srv.server_address[1] for srv in self.servers.values()}]
+        return [
+            s
+            for s in listening_here()
+            if s[1] in {srv.server_address[1] for srv in self.servers.values()}
+        ]
 
     # C3: the caps come from the registry's platform entry.
     def caps(self, platform: str) -> dict[str, int]:
