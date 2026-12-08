@@ -617,6 +617,8 @@
 /scripts/remote_control_box_proof.py              @dreamference/nodes @dreamference/security
 /scripts/cloud_proof/                           @dreamference/nodes @dreamference/security
 /scripts/router_proof/                          @dreamference/nodes
+/scripts/remote_conformance.py                   @dreamference/nodes @dreamference/security
+/tests/test_remote_conformance.py               @dreamference/nodes @dreamference/security
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
 /SECURITY.md                                    @dreamference/security
