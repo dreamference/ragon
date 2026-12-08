@@ -83,6 +83,18 @@ async def settle():
     await asyncio.sleep(0.15)
 
 
+async def drain(rig, quiet=0.3):
+    """Reads everything the client is sent until it has been quiet for `quiet` seconds."""
+    while True:
+        try:
+            item = await asyncio.wait_for(rig.driver.get(), quiet)
+        except TimeoutError:
+            return
+        if item is None:
+            return
+        rig.driver.seen.append(item)
+
+
 def calls_seen(rig):
     return [m for m in rig.driver.seen if m.get("method") == mgr.BROWSER_CALL]
 
@@ -163,7 +175,7 @@ def test_every_tool_fails_with_the_one_sentence_before_attach_and_after_detach()
                     "text": rev.DETACHED_SENTENCE,
                     "untrusted": True,
                 }
-            await settle()
+            await drain(rig)
             assert calls_seen(rig) == []
 
     run(go())
@@ -259,14 +271,18 @@ def test_a_forged_call_with_an_old_epoch_extra_member_or_foreign_session_reaches
             ]
             for case in cases:
                 await link.send(case)
-            await settle()
+            await drain(rig)
             assert calls_seen(rig) == []
-            answers = {m["id"]: m for m in nodes["A"].answers}
-            assert answers == {} or all("error" in m for m in answers.values())
+            answers = nodes["A"].answers
+            assert len(answers) == len(cases)
+            assert all("error" in m and "result" not in m for m in answers)
             # a forged call that is exactly right does go through, so the refusals above mean something
             await link.send(forged(907, session, 9))
-            frame = await rig.driver.until(lambda m: m.get("method") == mgr.BROWSER_CALL)
-            assert frame["params"]["call_id"] == "forged"
+            await drain(rig)
+            frames = calls_seen(rig)
+            assert len(frames) == 1
+            assert frames[0]["params"]["epoch"] == 9
+            assert frames[0]["params"]["call_id"] == "forged"
 
     run(go())
 
@@ -285,9 +301,34 @@ def test_a_node_cannot_use_an_attachment_made_for_a_thread_of_another_node():
             link_b = nodes["B"].links_seen[0]
             await link_b.send(forged(11, session, 5))
             await link_b.send(forged(12, other, 5))
-            await settle()
+            await drain(rig)
             assert calls_seen(rig) == []
+            assert len(nodes["B"].answers) == 2
+            assert all("error" in m for m in nodes["B"].answers)
             assert rig.router.browser == {session: ("A", 5)}
+            # the same frame from the node that holds the thread does go through
+            await nodes["A"].links_seen[0].send(forged(13, session, 5))
+            await drain(rig)
+            assert len(calls_seen(rig)) == 1
+
+    run(go())
+
+
+def test_a_call_is_refused_when_the_thread_map_no_longer_names_the_attached_node():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            session = await started(rig)
+            await attach(rig, session, 5)
+            link = nodes["A"].links_seen[0]
+            await link.send(forged(21, session, 5))
+            await drain(rig)
+            assert len(calls_seen(rig)) == 1
+            rig.driver.seen.clear()
+            rig.router.threads[session] = "B"  # the map is the router's own; the gate checks it too
+            await link.send(forged(22, session, 5))
+            await drain(rig)
+            assert calls_seen(rig) == []
 
     run(go())
 
@@ -447,7 +488,7 @@ def test_a_malformed_call_or_oversize_arguments_never_leave_the_node():
             ] == "malformed browser call"
             assert (await shim.call(session, "browser_open", [1]))["is_error"]
             assert (await shim.call("other", "browser_open", {}))["text"] == rev.DETACHED_SENTENCE
-            await settle()
+            await drain(rig)
             assert calls_seen(rig) == []
 
     run(go())
