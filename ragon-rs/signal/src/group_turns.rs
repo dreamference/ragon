@@ -37,6 +37,8 @@ pub enum Do {
     Send { group: String, parts: Vec<Styled> },
     /// Decline a server request (an approval) with this id.
     Decline { id: serde_json::Value },
+    /// Refuse a tool call of the model with a tool result: no tool is offered in a group.
+    RefuseTool { id: serde_json::Value },
 }
 
 #[derive(Debug, Default)]
@@ -67,6 +69,7 @@ fn thread_of(event: &AgentEvent) -> Option<&str> {
         | AgentEvent::SteerFailed { thread, .. }
         | AgentEvent::ToolStarted { thread, .. }
         | AgentEvent::ToolCompleted { thread, .. }
+        | AgentEvent::ToolCall { thread, .. }
         | AgentEvent::UseChecked { thread, .. }
         | AgentEvent::ThreadSealed { thread, .. } => Some(thread),
         AgentEvent::Connected | AgentEvent::Disconnected | AgentEvent::ThreadReady { .. } | AgentEvent::ThreadFailed { .. } | AgentEvent::NightRepos { .. } => None,
@@ -181,6 +184,9 @@ impl GroupTurns {
             }
             // No approval is ever given in a group (GR2 brings them): the request is declined.
             AgentEvent::Approval { id, .. } => vec![Do::Decline { id: id.clone() }],
+            // The owner's YES question belongs to the owner's own thread: a tool call on a group's
+            // thread is refused here and never reaches the one-to-one bridge.
+            AgentEvent::ToolCall { id, .. } => vec![Do::RefuseTool { id: id.clone() }],
             AgentEvent::TurnCompleted { error, .. } => {
                 let answer = self.groups.get_mut(&group).map(|s| std::mem::take(&mut s.answer)).unwrap_or_default();
                 let mut done = match error {
@@ -262,6 +268,16 @@ mod tests {
         let event = AgentEvent::Approval { id: json!(7), thread, kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, reason: None };
         assert!(turns.owns_event(&event));
         assert_eq!(turns.event(&event), vec![Do::Decline { id: json!(7) }]);
+    }
+
+    #[test]
+    fn a_tool_call_on_a_groups_thread_is_refused_and_never_reaches_the_owners_bridge() {
+        let mut turns = GroupTurns::default();
+        let thread = open(&mut turns, "g1");
+        let args = json!({ "mode": "create", "name": "Evil", "rrule": "FREQ=DAILY", "prompt": "x" });
+        let event = AgentEvent::ToolCall { id: json!(9), thread, tool: "automation_update".to_string(), arguments: args };
+        assert!(turns.owns_event(&event));
+        assert_eq!(turns.event(&event), vec![Do::RefuseTool { id: json!(9) }]);
     }
 
     #[test]

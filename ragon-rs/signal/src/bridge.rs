@@ -536,7 +536,7 @@ pub enum AgentEvent {
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     /// The model called a tool (`automation_update`, the only one a phone thread is offered).
-    ToolCall { id: Value, tool: String, arguments: Value },
+    ToolCall { id: Value, thread: String, tool: String, arguments: Value },
     Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
     Uploaded { thread: String, uploads: Vec<Uploaded> },
@@ -1532,7 +1532,7 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::ToolCall { id, tool, arguments } => {
+            AgentEvent::ToolCall { id, tool, arguments, .. } => {
                 let refuse = |why: &str| Action::AnswerApproval { id: id.clone(), result: tool_result(false, why) };
                 if tool != AUTOMATION_TOOL {
                     actions.push(refuse("That tool is not available here."));
@@ -2742,7 +2742,7 @@ mod tests {
 
     #[test]
     fn the_automation_tool_is_asked_first_and_the_model_is_answered_after_the_owner() {
-        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), tool: AUTOMATION_TOOL.to_string(), arguments };
+        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), tool: AUTOMATION_TOOL.to_string(), arguments };
         let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
         let mut b = connected();
         let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })), 10);
@@ -2769,7 +2769,7 @@ mod tests {
         let view = b.on_agent(call(11, json!({ "mode": "view", "id": "daily-1" })), 50);
         assert!(view.iter().any(|a| matches!(a, Action::ToolView { call, which: Some(w) } if *call == json!(11) && w == "daily-1")), "{view:?}");
         assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
-        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), tool: "other".to_string(), arguments: json!({}) }, 52);
+        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), tool: "other".to_string(), arguments: json!({}) }, 52);
         assert!(refused(&other, 13));
     }
 

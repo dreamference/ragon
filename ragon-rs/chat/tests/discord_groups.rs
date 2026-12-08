@@ -338,6 +338,7 @@ async fn the_shared_group_suite_runs_through_the_discord_adapter() {
     assert!(rig.requests.lock().unwrap().is_empty());
     // Allowed, with one named member: the owner and the member run turns; an untagged message does not.
     assert!(Groups::apply(&rig.dir, &Change::Allow { chat: &chat, name: "Server room" }).unwrap());
+    assert!(Groups::apply(&rig.dir, &Change::SetFolder { chat: &chat, folder: "/srv/project" }).unwrap()); // a task needs the group's folder (GR-6)
     assert!(Groups::apply(&rig.dir, &Change::AddMember { chat: &chat, user: "43" }).unwrap());
     feed(&mut rig, &mut events, &mut rx, post(OWNER, "untagged between", &[])).await;
     feed(&mut rig, &mut events, &mut rx, tag(OWNER, "owner asks")).await;

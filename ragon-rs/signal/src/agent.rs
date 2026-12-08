@@ -119,6 +119,7 @@ impl Translator {
                 if method == "item/tool/call" {
                     return vec![Translated::Event(AgentEvent::ToolCall {
                         id: id.clone(),
+                        thread: thread_of(&params).unwrap_or_default(),
                         tool: params.get("tool").and_then(Value::as_str).unwrap_or_default().to_string(),
                         arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
                     })];

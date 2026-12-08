@@ -638,6 +638,14 @@ impl Daemon {
                         }
                     }
                 }
+                Do::RefuseTool { id } => {
+                    let result = crate::bridge::tool_result(false, "That tool is not available in a group.");
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
+                    {
+                        self.disconnect().await;
+                    }
+                }
                 Do::Decline { id } => {
                     if let Some(agent) = self.agent.as_mut()
                         && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()

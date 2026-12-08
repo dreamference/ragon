@@ -562,6 +562,7 @@ async fn the_group_suite_runs_through_the_hub() {
 
     // The owner allows the room and names one member by id.
     assert!(ragon_chat::groups::Groups::apply(&dir, &Change::Allow { chat: "matrix:!g:x", name: "Project room" }).unwrap());
+    assert!(ragon_chat::groups::Groups::apply(&dir, &Change::SetFolder { chat: "matrix:!g:x", folder: "/srv/project" }).unwrap()); // a task needs the group's folder (GR-6)
     assert!(ragon_chat::groups::Groups::apply(&dir, &Change::AddMember { chat: "matrix:!g:x", user: named }).unwrap());
     let events = vec![
         group_event(named, "untagged from a named member", json!({}), "$a"),

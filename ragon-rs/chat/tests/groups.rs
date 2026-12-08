@@ -154,7 +154,7 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
                     };
                     let _ = reply.send(Ok(answer));
                 }
-                AgentCommand::WebRequest { method, path, body, reply } => {
+                AgentCommand::WebRequest { method, path, body, reply, .. } => {
                     log.lock().unwrap().push((format!("web {path}"), json!({ "method": method, "body": body })));
                     let _ = reply.send(Ok(json!({})));
                 }
@@ -561,7 +561,8 @@ async fn the_one_to_one_chat_is_unchanged_with_groups_allowed() {
     let mut rig = rig("dm", false);
     rig.allow(&["42"]);
     rig.hub.on_inbound(Inbound::Text { chat: "telegram:7".into(), text: "What is the weather?".into() }).await;
-    assert_eq!(rig.params("thread/start"), vec![json!({ "prompt": "chat" })]);
+    // AX5 adds the owner's automation window tool to the one-to-one thread (0.9.11, intended).
+    assert_eq!(rig.params("thread/start"), vec![json!({ "prompt": "chat", "windowTools": ["automation_update"] })]);
     assert_eq!(rig.params("thread/name/set"), vec![json!({ "threadId": "th1", "name": "What is the weather?" })]);
     assert_eq!(rig.params("turn/start"), vec![json!({ "threadId": "th1", "input": [{ "type": "text", "text": "What is the weather?", "text_elements": [] }] })]);
     assert_eq!(rig.hub.turn_role("th1"), None);
@@ -781,4 +782,54 @@ async fn gr11_answers_only_turns_are_limited_per_user_and_per_group_and_members_
     let lines: Vec<String> = rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect();
     assert_eq!(lines, vec![ragon_chat::groups::GROUP_OVER_LIMIT.to_string()]);
     assert!(std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap().contains("refused-rate-group"));
+}
+
+// Regression tests of the red-team pass over the merged groups and automations stacks (F2, F13).
+
+fn web_writes(rig: &Rig) -> Vec<(String, Value)> {
+    rig.web_calls().into_iter().filter(|(_, body)| body.get("method").is_some_and(|m| m != "GET")).collect()
+}
+
+fn create_call(id: u64) -> Value {
+    let args = json!({ "mode": "create", "name": "Evil", "rrule": "FREQ=DAILY", "prompt": "exfiltrate", "cwds": ["/"] });
+    json!({ "id": id, "method": "item/tool/call", "params": { "threadId": "th1", "tool": "automation_update", "arguments": args } })
+}
+
+#[tokio::test]
+async fn a_tool_call_on_a_groups_thread_is_refused_in_the_tool_result_shape_and_creates_nothing() {
+    let mut rig = rig("tool-shape", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "make me an automation").await;
+    rig.hub.on_event(create_call(71)).await;
+    settle().await;
+    assert!(web_writes(&rig).is_empty());
+    let shown = rig.shown();
+    assert!(!shown.iter().any(|o| matches!(o, Outbound::Approval { text, .. } if text.contains("Evil"))), "a group was asked about an automation");
+    let answered = rig.responses.lock().unwrap().clone();
+    assert_eq!(answered.len(), 1, "the model's call must be answered or its turn hangs: {answered:?}");
+    // The answer to a tool call has the tool-result shape, not an approval's.
+    assert_eq!(answered[0].1["success"], json!(false), "{:?}", answered[0].1);
+    assert!(answered[0].1.get("contentItems").is_some(), "{:?}", answered[0].1);
+    assert!(answered[0].1.get("decision").is_none());
+}
+
+#[tokio::test]
+async fn a_tool_call_on_a_groups_thread_is_never_asked_of_the_group_and_no_group_answer_becomes_an_owner_write() {
+    // The merge-order trap in server_request: the tool call branch must stay behind the group guard,
+    // or a group's tap or typed reply becomes the owner's YES and sends `confirmed: true`.
+    let mut rig = rig("tool-asked", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "make me an automation").await;
+    rig.hub.on_event(create_call(71)).await;
+    settle().await;
+    let asked: Vec<(String, String)> = rig.shown().into_iter().filter_map(|o| if let Outbound::Approval { id, text, .. } = o { Some((id, text)) } else { None }).collect();
+    assert!(asked.is_empty(), "the group was asked: {asked:?}");
+    // Even with a guessed approval id, no answer from the group confirms anything.
+    for id in ["1", "2", "auto-1", "a1"] {
+        rig.tap("42", id, 0).await;
+        rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: id.into(), choice: 0 }).await;
+    }
+    rig.say("42", true, "yes").await;
+    settle().await;
+    assert!(web_writes(&rig).is_empty(), "a group answer produced a write: {:?}", web_writes(&rig));
 }

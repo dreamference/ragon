@@ -2215,7 +2215,9 @@ async fn run_auto_write(agent: AgentHandle, op: AutoOp) -> String {
             },
             Err(err) => format!("Could not run {id}: {err}"),
         },
-        AutoOp::List | AutoOp::Show(_) => String::new(),
+        // A create, edit or delete is the owner's YES (AX5) and never goes through here: a group
+        // never reaches them (`group_command` refuses them), so this fails closed.
+        AutoOp::List | AutoOp::Show(_) | AutoOp::Add { .. } | AutoOp::Edit { .. } | AutoOp::Delete(_) => String::new(),
     }
 }
 
@@ -2853,8 +2855,6 @@ impl Hub {
         }
         if method == "item/tool/call" {
             self.tool_call(id, &chat, &params);
-            return;
-        }
             return;
         }
         let (text, options, replies, free_text) = match method {
