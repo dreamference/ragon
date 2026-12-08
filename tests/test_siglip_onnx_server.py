@@ -59,14 +59,23 @@ def test_response_shape_and_order():
 
 def test_image_modality_needs_data_uris():
     with pytest.raises(EmbedderError):
-        embeddings_response(StubSiglipBackend(), {"input": ["http://example.invalid/a.jpg"], "modality": "image"})
+        embeddings_response(
+            StubSiglipBackend(), {"input": ["http://example.invalid/a.jpg"], "modality": "image"}
+        )
     with pytest.raises(EmbedderError):
         decode_data_uri("data:image/png;base64,@@@")
 
 
 @pytest.mark.parametrize(
     "payload",
-    [[], {}, {"input": []}, {"input": [1]}, {"input": ["a"], "modality": "audio"}, {"input": ["a"] * 65}],
+    [
+        [],
+        {},
+        {"input": []},
+        {"input": [1]},
+        {"input": ["a"], "modality": "audio"},
+        {"input": ["a"] * 65},
+    ],
 )
 def test_bad_requests_are_refused(payload):
     with pytest.raises(EmbedderError):
@@ -140,7 +149,9 @@ def test_load_pins_the_cpu_provider(monkeypatch):
 
     seen: list = []
     fake_ort = types.ModuleType("onnxruntime")
-    fake_ort.InferenceSession = lambda path, providers: seen.append((path, providers)) or FakeSession(2)
+    fake_ort.InferenceSession = lambda path, providers: (
+        seen.append((path, providers)) or FakeSession(2)
+    )
     fake_tok = types.ModuleType("tokenizers")
 
     class Tok:
