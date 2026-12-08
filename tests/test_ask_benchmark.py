@@ -27,3 +27,23 @@ def test_the_metrics_follow_the_official_formulas():
     s = module.summarize(records, "g")
     assert s["correct"] == 3 / 8 and s["accuracy_given_attempted"] == 0.75
     assert abs(s["f1"] - 2 * 0.75 * 0.375 / (0.75 + 0.375)) < 1e-9
+
+
+def test_the_store_is_installed_once_and_read_offline(tmp_path):
+    csv_path = tmp_path / "bad.csv"
+    csv_path.write_text("original_index,problem,answer\n1,q,a\n")
+    try:
+        module.install_data(tmp_path / "store", csv_path)
+    except SystemExit as error:
+        assert "pinned" in str(error)
+    try:
+        module.load_official(tmp_path / "missing")
+    except SystemExit as error:
+        assert "--install-data" in str(error)
+
+
+def test_a_grading_is_cached_by_its_key(tmp_path):
+    cache = module.GradeCache(tmp_path / "grades.jsonl")
+    assert cache.get("k") is None
+    cache.put("k", "A")
+    assert module.GradeCache(tmp_path / "grades.jsonl").get("k") == "A"
