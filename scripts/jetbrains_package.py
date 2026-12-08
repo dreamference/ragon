@@ -2,7 +2,7 @@
 """Packaging, verification and marketplace upload of the JetBrains plugin (row IX4d).
 
 specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §14. The Gradle build makes the plugin zip
-(`./gradlew :plugin:buildPlugin`, and `:plugin:signPlugin` when the signing secrets exist); this
+(`./gradlew :plugin:buildPlugin`, unsigned; the workflow's signing job signs it); this
 script is everything around it, in plain Python so that the same code runs on the three
 operating systems and in the unit tests:
 

@@ -1,0 +1,136 @@
+"""Regression tests for the IDE, sidecar and packaging red-team pass 2 (fix round w2-x-ide).
+
+Static checks of workflows and packaging files; nothing is built, downloaded or signed here.
+"""
+
+import hashlib
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+JETBRAINS = ROOT / ".github" / "workflows" / "jetbrains-plugin.yml"
+BUILD_TOOLS = re.compile(
+    r"gradlew|gradle |npm (ci|install|run)|pip install|cargo (build|test)|mvn "
+)
+
+
+def load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text())
+
+
+def all_steps():
+    for path in WORKFLOWS:
+        for name, job in (load(path).get("jobs") or {}).items():
+            for index, step in enumerate(job.get("steps") or []):
+                yield path.name, name, index, step
+
+
+def secret_steps():
+    """Every (workflow, job, step index, step) that puts a signing-class secret in its environment."""
+    for workflow, job, index, step in all_steps():
+        env = " ".join(str(v) for v in (step.get("env") or {}).values())
+        if re.search(r"secrets\.\w*(PRIVATE_KEY|P12|P8|SIGN)", env):
+            yield workflow, job, index, step
+
+
+def test_d2_no_step_holding_a_signing_secret_runs_a_dependency_resolving_build():
+    bad = [
+        (w, j, i) for w, j, i, step in secret_steps() if BUILD_TOOLS.search(step.get("run") or "")
+    ]
+    assert not bad, bad
+    assert any(w == "jetbrains-plugin.yml" for w, _j, _i, _s in secret_steps())
+
+
+def test_d2_the_jetbrains_build_job_has_no_secret_and_no_environment():
+    build = load(JETBRAINS)["jobs"]["build"]
+    assert "environment" not in build
+    assert "secrets." not in yaml.safe_dump(build)
+    assert any("gradlew" in (s.get("run") or "") for s in build["steps"])
+
+
+def test_d2_the_signing_job_holds_the_key_and_runs_no_build_tool():
+    jobs = load(JETBRAINS)["jobs"]
+    sign = jobs["sign"]
+    # always runs (a skipped ancestor would skip smoke and the dry run); the key's environment only for an upload
+    assert "if" not in sign and sign["environment"] == "${{ inputs.upload && 'release' || '' }}"
+    assert sign["needs"] == "build"
+    text = yaml.safe_dump(sign)
+    assert "JETBRAINS_PRIVATE_KEY" in text
+    assert not BUILD_TOOLS.search("\n".join(s.get("run") or "" for s in sign["steps"]))
+    # the only secret-holding step is the signer, and nothing else in the workflow names the key
+    holders = [n for n, j in jobs.items() if "JETBRAINS_PRIVATE_KEY" in yaml.safe_dump(j)]
+    assert holders == ["sign"]
+    # the package, smoke and publish jobs take the unsigned and signed zips from artifacts
+    assert set(jobs["package"]["needs"]) == {"build", "sign"} and "if" not in jobs["package"]
+    assert "if" not in jobs["smoke"]
+    sign_run = "\n".join(s.get("run") or "" for s in sign["steps"])
+    assert 'if [ "$UPLOAD" != "true" ]' in sign_run  # a dry run never signs, whatever secrets exist
+    assert jobs["smoke"]["needs"] == "package"
+
+
+def test_d2_the_signer_jar_is_pinned_by_address_and_sha256():
+    lock = (ROOT / "ide" / "jetbrains" / "signer.lock").read_text()
+    url = re.search(r"^SIGNER_URL=(\S+)$", lock, re.M)
+    digest = re.search(r"^SIGNER_SHA256=([0-9a-f]{64})$", lock, re.M)
+    assert (
+        url
+        and digest
+        and url.group(1).startswith(
+            "https://github.com/JetBrains/marketplace-zip-signer/releases/download/"
+        )
+    )
+    steps = "\n".join(s.get("run") or "" for s in load(JETBRAINS)["jobs"]["sign"]["steps"])
+    assert "sha256sum -c" in steps and '"$SIGNER_URL"' in steps
+    assert steps.index("sha256sum -c") < steps.index("java -jar")
+
+
+def test_d2_the_gradle_wrapper_jar_matches_its_pin_and_the_build_checks_it_first():
+    wrapper = ROOT / "ide" / "jetbrains" / "gradle" / "wrapper"
+    want = (wrapper / "gradle-wrapper.jar.sha256").read_text().split()[0]
+    assert hashlib.sha256((wrapper / "gradle-wrapper.jar").read_bytes()).hexdigest() == want
+    steps = load(JETBRAINS)["jobs"]["build"]["steps"]
+    runs = [s.get("run") or "" for s in steps]
+    check = next(
+        i
+        for i, r in enumerate(runs)
+        if "sha256sum -c gradle/wrapper/gradle-wrapper.jar.sha256" in r
+    )
+    first_gradle = next(i for i, r in enumerate(runs) if "gradlew" in r)
+    assert check < first_gradle
+    assert "distributionSha256Sum=" in (wrapper / "gradle-wrapper.properties").read_text()
+
+
+REQUIREMENT_FILES = {
+    "build-clients.yml": "build-clients.txt",
+    "adapter-sign.yml": "adapter-sign.txt",
+}
+
+
+@pytest.mark.parametrize(("workflow", "requirements"), REQUIREMENT_FILES.items())
+def test_d13_the_job_installs_from_a_hashed_requirements_file_only(workflow, requirements):
+    text = (ROOT / ".github" / "workflows" / workflow).read_text()
+    installs = [line.strip() for line in text.splitlines() if re.search(r"\bpip install\b", line)]
+    assert installs
+    for line in installs:
+        if "-e ." in line:
+            assert "--no-deps" in line
+            continue
+        assert "--require-hashes" in line and "only-binary=:all:" in line and "--no-deps" in line, (
+            line
+        )
+        assert f"-r .github/ci-requirements/{requirements}" in line, line
+    assert not re.search(r"pip install \"?(rich|requests|toml|pyyaml|huggingface_hub|ruff)", text)
+
+
+@pytest.mark.parametrize("requirements", REQUIREMENT_FILES.values())
+def test_d13_every_requirement_is_exact_and_hashed(requirements):
+    body = (ROOT / ".github" / "ci-requirements" / requirements).read_text()
+    entries = re.findall(r"^(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", body, re.M)
+    names = re.findall(r"^[A-Za-z][^\s#=]*==\S+", body, re.M)
+    assert entries and len(entries) == len(names)
+    for spec, _hashes in entries:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9.!+_-]+", spec), spec
