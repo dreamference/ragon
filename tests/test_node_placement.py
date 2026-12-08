@@ -1,0 +1,397 @@
+"""RS1 follow-ups (REMOTE_SESSIONS §7.2).
+
+The account-to-model hint, the declared exception for
+node-to-node dials, and the provisioning of `placement.json`, pair keys and the node CAs.
+
+Stand-ins only: scratch folders, test certificates, two gates on loopback, no network, no account.
+"""
+
+import json
+import stat
+
+import pytest
+from test_model_gate_placement import (
+    ALICE,
+    KEY_HEX,
+    Cluster,
+    attach_at,
+    quiet,  # noqa: F401 - the fixture
+    refused_at,
+    run,
+    say,
+)
+from test_model_gate_session_ws import TEXT
+
+from dreamference.audit.egress_audit import EgressAudit
+from dreamference.node.node_placement import NodePlacement
+from dreamference.node.node_placement_error import PlacementRefusedError
+from dreamference.node.node_placement_plan import Provision
+from dreamference.node.node_placement_record import NodeRecord
+from dreamference.vllm_server import model_gate_placement as mgp
+from dreamference.vllm_server.model_gate_auth import MODELS_FILE, ModelGateAuth
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+OTHER_HEX = bytes(range(7, 39)).hex()
+
+
+def ca_pem(tmp_path, name="ca"):
+    folder = ModelGateTls.ensure(tmp_path / f"tls-{name}", ["localhost"])
+    return (folder / "ca.pem").read_bytes()
+
+
+# -- the account-to-model hint ----------------------------------------------------------------
+
+
+def auth(tmp_path):
+    return ModelGateAuth(str(tmp_path), ("127.0.0.1", 9))
+
+
+def test_the_accounts_own_model_wins_then_the_operators_file_and_junk_gives_no_hint(tmp_path):
+    gate = auth(tmp_path)
+    (tmp_path / MODELS_FILE).write_text(json.dumps({"alice": "from-file", "bob": 7}))
+    assert gate.account_model({"name": "alice", "model": "from-accounts"}) == "from-accounts"
+    assert gate.account_model({"name": "alice", "model": None}) == "from-file"
+    assert gate.account_model({"name": "bob"}) is None
+    assert gate.account_model({"name": "carol"}) is None
+    for junk in ("", " x", "x\n", "a" * 201, 5, ["m"], {"m": 1}):
+        assert gate.model_id(junk) is None
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '"x"', "null"])
+def test_an_unusable_models_file_is_no_hint_not_an_error(tmp_path, content):
+    (tmp_path / MODELS_FILE).write_text(content)
+    assert auth(tmp_path).account_model({"name": "alice"}) is None
+
+
+def models_cluster(tmp_path, primary_models, secondary_models, wanted):
+    """Primary P serves `primary_models`, secondary S serves `secondary_models`; alice wants `wanted`."""
+
+    async def go(attach_to):
+        c = await Cluster(tmp_path).start()
+        try:
+            c.write_config(models=secondary_models)
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            data = json.loads(path.read_text())
+            data["models"] = primary_models
+            path.write_text(json.dumps(data))
+            for name in ("P", "S"):
+                (c.nodes[name]["state"] / MODELS_FILE).write_text(json.dumps({"alice": wanted}))
+            reader, writer, head = await attach_at(c.nodes[attach_to], ALICE)
+            await say(reader, writer, b"hello")
+            writer.close()
+            return head, c.frames("P"), c.frames("S")
+        finally:
+            await c.stop()
+
+    return go
+
+
+def test_an_account_whose_model_only_the_secondary_serves_is_placed_there_though_the_primary_has_room(
+    tmp_path,
+):
+    head, primary, secondary = run(models_cluster(tmp_path, ["small"], ["big"], "big")("P"))
+    assert head.startswith(b"HTTP/1.1 101 ")
+    assert primary == [] and secondary == [(TEXT, b"hello")]
+
+
+def test_the_same_account_without_a_model_is_served_by_the_primary(tmp_path):
+    async def go():
+        c = await Cluster(tmp_path).start()
+        try:
+            c.write_config(models=["big"])
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            data = json.loads(path.read_text())
+            data["models"] = ["small"]
+            path.write_text(json.dumps(data))
+            reader, writer, _ = await attach_at(c.nodes["P"], ALICE)
+            await say(reader, writer, b"hello")
+            writer.close()
+            return c.frames("P"), c.frames("S")
+        finally:
+            await c.stop()
+
+    primary, secondary = run(go())
+    assert primary == [(TEXT, b"hello")] and secondary == []
+
+
+def test_the_hint_travels_from_a_secondary_to_the_primary_which_places_the_account_there(tmp_path):
+    head, primary, secondary = run(models_cluster(tmp_path, ["small"], ["big"], "small")("S"))
+    assert head.startswith(b"HTTP/1.1 101 ")
+    assert primary == [(TEXT, b"hello")] and secondary == []
+
+
+def test_a_model_no_node_serves_is_a_refusal_not_a_silent_fallback(tmp_path):
+    async def go():
+        c = await Cluster(tmp_path).start()
+        try:
+            c.write_config(models=["big"])
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            data = json.loads(path.read_text())
+            data["models"] = ["small"]
+            path.write_text(json.dumps(data))
+            (c.nodes["P"]["state"] / MODELS_FILE).write_text(json.dumps({"alice": "ghost"}))
+            return await refused_at(c.nodes["P"], ALICE)
+        finally:
+            await c.stop()
+
+    answer = run(go())
+    assert answer.startswith(b"HTTP/1.1 503 ") and b"no_node" in answer
+
+
+def test_the_primarys_own_knowledge_of_the_account_beats_a_secondarys_hint(tmp_path):
+    # S says alice wants "small" (P serves it); P's own file says "big" (only S serves it).
+    async def go():
+        c = await Cluster(tmp_path).start()
+        try:
+            c.write_config(models=["big"])
+            path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
+            data = json.loads(path.read_text())
+            data["models"] = ["small"]
+            path.write_text(json.dumps(data))
+            (c.nodes["S"]["state"] / MODELS_FILE).write_text(json.dumps({"alice": "small"}))
+            (c.nodes["P"]["state"] / MODELS_FILE).write_text(json.dumps({"alice": "big"}))
+            reader, writer, _ = await attach_at(c.nodes["S"], ALICE)
+            await say(reader, writer, b"hello")
+            writer.close()
+            return c.frames("P"), c.frames("S")
+        finally:
+            await c.stop()
+
+    primary, secondary = run(go())
+    assert primary == [] and secondary == [(TEXT, b"hello")]
+
+
+# -- the egress exception ---------------------------------------------------------------------
+
+
+def record(node_id, host, tmp_path, **more):
+    return NodeRecord(
+        node_id, host, ca_pem(tmp_path, node_id), OTHER_HEX if node_id == "b" else KEY_HEX, **more
+    )
+
+
+def test_no_placement_declares_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    assert EgressAudit.placement_lines() == []
+
+
+def test_a_primary_declares_one_local_only_exception_per_secondary(tmp_path, monkeypatch):
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    NodePlacement.provision(
+        Provision(
+            "a",
+            "primary",
+            others=[record("b", "spark-b.local", tmp_path), record("c", "100.64.1.2", tmp_path)],
+        ),
+        tmp_path,
+    )
+    lines = EgressAudit.placement_lines()
+    assert len(lines) == 2
+    assert (
+        "node b at spark-b.local:8000" in lines[0] and "local network or overlay only" in lines[0]
+    )
+    assert "100.64.1.2:8000" in lines[1]
+
+
+def test_a_secondary_declares_its_primary(tmp_path, monkeypatch):
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    NodePlacement.provision(
+        Provision("b", "secondary", others=[record("a", "10.0.0.5", tmp_path)]), tmp_path
+    )
+    assert [line.split(" at ")[0] for line in EgressAudit.placement_lines()] == [
+        "Placed sessions: the gate dials node a"
+    ]
+
+
+def test_a_destination_outside_the_local_network_is_named_as_not_allowed(tmp_path, monkeypatch):
+    # A file written by hand (provisioning would refuse it) is still audited, and fails closed.
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    NodePlacement.provision(
+        Provision("b", "secondary", others=[record("a", "10.0.0.5", tmp_path)]), tmp_path
+    )
+    path = tmp_path / mgp.PLACEMENT_FILE
+    data = json.loads(path.read_text())
+    data["primary"]["host"] = "primary.example.com"
+    path.write_text(json.dumps(data))
+    (line,) = EgressAudit.placement_lines()
+    assert "NOT on the local network" in line and "not an allowed exception" in line
+
+
+def test_an_unusable_file_declares_nothing_because_the_gate_dials_nobody(tmp_path, monkeypatch):
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    (tmp_path / mgp.PLACEMENT_FILE).write_text("{broken")
+    assert EgressAudit.placement_lines() == []
+
+
+def test_declared_exceptions_carry_the_placement_lines_even_without_systemctl(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    NodePlacement.provision(
+        Provision("b", "secondary", others=[record("a", "10.0.0.5", tmp_path)]), tmp_path
+    )
+    assert len(EgressAudit.declared_exceptions()) == 1
+
+
+@pytest.mark.parametrize(
+    ("host", "local"),
+    [
+        ("spark-b.local", True), ("spark", True), ("host.lan", True), ("127.0.0.1", True),
+        ("192.168.1.4", True), ("10.1.2.3", True), ("100.100.1.1", True), ("169.254.1.1", True),
+        ("fe80::1", True), ("8.8.8.8", False), ("100.128.0.1", False), ("example.com", False),
+        ("evil.local.example.com", False), ("2606:4700::1", False),
+    ],
+)  # fmt: skip
+def test_what_counts_as_local(host, local):
+    assert NodePlacement.local_host(host) is local
+
+
+# -- provisioning -----------------------------------------------------------------------------
+
+
+def test_a_provisioned_pair_is_accepted_by_the_gates_own_parser_and_mode_is_private(tmp_path):
+    other = record("b", "spark-b.local", tmp_path, models=["m"])
+    path = NodePlacement.provision(
+        Provision("a", "primary", capacity=4, others=[other]), tmp_path / "gate"
+    )
+    config = mgp.GatePlacement(str(tmp_path / "gate")).config()
+    assert config is not None and config.role == "primary" and config.capacity == 4
+    peer = config.peers["b"]
+    assert peer.key == bytes.fromhex(OTHER_HEX) and peer.models == ["m"]
+    # The gate sees the CA at its container path; on the host that file is in the mounted folder.
+    assert peer.target.ca_file == "/ragon-gate/placement/b.pem"
+    assert (tmp_path / "gate/placement/b.pem").read_bytes() == other.ca_pem
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_secondarys_file_holds_the_one_key_and_the_primary(tmp_path):
+    NodePlacement.provision(
+        Provision("b", "secondary", others=[record("a", "10.0.0.5", tmp_path)]), tmp_path
+    )
+    config = mgp.GatePlacement(str(tmp_path)).config()
+    assert (
+        config.role == "secondary"
+        and config.primary.node_id == "a"
+        and config.key == bytes.fromhex(KEY_HEX)
+    )
+    assert "key" not in json.loads((tmp_path / mgp.PLACEMENT_FILE).read_text())["primary"]
+
+
+def test_a_new_pair_key_is_random_long_hex_the_gate_accepts():
+    keys = {NodePlacement.new_pair_key() for _ in range(5)}
+    assert len(keys) == 5
+    assert all(mgp.GatePlacement.key_of(k) is not None and len(k) == 64 for k in keys)
+
+
+def bad(tmp_path, **change):
+    base = {
+        "node_id": "b",
+        "host": "10.0.0.5",
+        "ca_pem": ca_pem(tmp_path),
+        "key": KEY_HEX,
+        "port": 8000,
+    }
+    return NodeRecord(**{**base, **change})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"node_id": "../x"}, {"node_id": "B"}, {"node_id": ""}, {"node_id": "a"},
+        {"host": ""}, {"host": "evil.example.com"}, {"port": 0}, {"port": 70000}, {"port": True},
+        {"key": "abcd"}, {"key": "zz" * 16}, {"ca_pem": b"junk"}, {"ca_pem": b""},
+    ],
+)  # fmt: skip
+def test_what_the_gate_would_refuse_is_never_written(tmp_path, change):
+    gate = tmp_path / "gate"
+    with pytest.raises(PlacementRefusedError):
+        NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path, **change)]), gate)
+    assert not (gate / mgp.PLACEMENT_FILE).exists()
+    assert not list((gate / "placement").glob("*")) if (gate / "placement").exists() else True
+
+
+def test_a_ca_file_holding_a_private_key_or_two_certificates_is_refused(tmp_path):
+    pem = ca_pem(tmp_path)
+    for blob in (
+        pem + b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        pem + pem,
+    ):
+        with pytest.raises(PlacementRefusedError):
+            NodePlacement.check_ca(blob)
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        lambda t: Provision("a", "weird", others=[bad(t)]),
+        lambda t: Provision("a", "secondary", others=[]),
+        lambda t: Provision("a", "secondary", others=[bad(t), bad(t, node_id="c", key=OTHER_HEX)]),
+        lambda t: Provision("b", "primary", others=[bad(t)]),
+        lambda t: Provision("a", "primary", others=[bad(t), bad(t, node_id="c")]),
+        lambda t: Provision("a", "primary", others=[bad(t), bad(t, key=OTHER_HEX)]),
+        lambda t: Provision("a", "primary", capacity=0, others=[bad(t)]),
+        lambda t: Provision("A", "primary", others=[bad(t)]),
+    ],
+)
+def test_a_plan_that_does_not_hold_together_is_refused(tmp_path, plan):
+    with pytest.raises(PlacementRefusedError):
+        NodePlacement.provision(plan(tmp_path), tmp_path / "gate")
+    assert not (tmp_path / "gate" / mgp.PLACEMENT_FILE).exists()
+
+
+def test_a_refused_change_leaves_the_working_file_and_its_cas_as_they_were(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    before = ((gate / mgp.PLACEMENT_FILE).read_bytes(), (gate / "placement/b.pem").read_bytes())
+    with pytest.raises(PlacementRefusedError):
+        NodePlacement.provision(
+            Provision(
+                "a",
+                "primary",
+                others=[
+                    bad(tmp_path, ca_pem=ca_pem(tmp_path, "new")),
+                    bad(tmp_path, node_id="c", key=KEY_HEX),
+                ],
+            ),
+            gate,
+        )
+    assert (
+        (gate / mgp.PLACEMENT_FILE).read_bytes(),
+        (gate / "placement/b.pem").read_bytes(),
+    ) == before
+    assert sorted(p.name for p in (gate / "placement").iterdir()) == ["b.pem"]
+
+
+def test_a_new_plan_replaces_the_old_and_drops_the_cas_it_no_longer_names(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(
+        Provision(
+            "a", "primary", others=[bad(tmp_path), bad(tmp_path, node_id="c", key=OTHER_HEX)]
+        ),
+        gate,
+    )
+    NodePlacement.provision(
+        Provision("a", "primary", others=[bad(tmp_path, node_id="c", key=OTHER_HEX)]), gate
+    )
+    assert sorted(p.name for p in (gate / "placement").iterdir()) == ["c.pem"]
+    assert list(mgp.GatePlacement(str(gate)).config().peers) == ["c"]
+
+
+def test_remove_returns_the_node_to_single_node_behaviour(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    (gate / "placement-last.json").write_text("{}")
+    assert NodePlacement.remove(gate) is True
+    assert sorted(p.name for p in gate.iterdir()) == []
+    assert NodePlacement.remove(gate) is False
+    assert mgp.GatePlacement(str(gate)).config() is None
+
+
+def test_the_gate_starts_with_the_placement_files_it_provisioned(tmp_path):
+    """The container's mount is the host folder: what is written there is what the gate reads."""
+    from dreamference.vllm_server.model_gate import CONTAINER_STATE_DIR
+
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), tmp_path)
+    ca = json.loads((tmp_path / mgp.PLACEMENT_FILE).read_text())["peers"][0]["ca_file"]
+    assert (tmp_path / ca.removeprefix(CONTAINER_STATE_DIR + "/")).is_file()
