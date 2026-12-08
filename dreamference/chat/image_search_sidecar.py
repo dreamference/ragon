@@ -33,6 +33,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 
 IMAGE_SEARCH_CONTAINER_NAME: Final[str] = "dreamference-image-search"
 IMAGE_SEARCH_HOST_PORT: Final[int] = 8768
+MACOS_PLATFORM: Final[str] = "darwin"
 # Python 3.14.7 slim, the multi-architecture index, pinned by digest: the Google service holds
 # the user's OAuth tokens. Bump it for a Python security release.
 IMAGE_SEARCH_SERVICE_IMAGE: Final[str] = (
@@ -426,7 +427,7 @@ class ImageSearchSidecar:
         Returns:
             List[str]: One line per fact: each container, its network, the store and the setup.
         """
-        if sys.platform == "darwin":
+        if sys.platform == MACOS_PLATFORM:
             from dreamference.chat.mac_sidecars import IMAGES, MacSidecars
             from dreamference.chat.searxng_macos import _run
 

@@ -9,13 +9,14 @@ runner, so the tests use fake bundle folders and a fake `launchctl`.
 
 import os
 import plistlib
-import re
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from dreamference.chat.searxng_macos_layout import Layout
+from dreamference.chat.searxng_macos_layout_error import LayoutError
+from dreamference.chat.searxng_macos_state import DaemonState
 from dreamference.chat.searxng_settings import SearxngSettings
 
 LABEL: Final[str] = "ai.dreamference.ragon-searxng"
@@ -29,56 +30,14 @@ LOOPBACK: Final[str] = "127.0.0.1"
 MEMORY_LIMIT_BYTES: Final[int] = 1024**3
 # Seconds launchd waits between restarts, so a crash loop does not spin.
 THROTTLE_SECONDS: Final[int] = 10
-# Where the packed runtime keeps its interpreter, relative to the bundle root (desk-env README).
-PYTHON_RELATIVE: Final[str] = "python/bin/python3"
-SEARX_PACKAGE: Final[str] = "searx"
-RUNNING: Final[str] = "running"
+
+__all__ = ["LABEL", "DaemonState", "Layout", "LayoutError", "SearxngMacDaemon"]
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 
-class LayoutError(Exception):
-    """The packed runtime is missing, is not the bundle's own, or has no SearXNG."""
-
-
 def _run(argv: list[str]) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(argv, capture_output=True, text=True, check=False)
-
-
-@dataclass(frozen=True)
-class Layout:
-    """A packed bundle root and where SearXNG sits in it."""
-
-    root: Path
-
-    @property
-    def python(self) -> Path:
-        """The packed interpreter's path inside the bundle."""
-        return self.root / PYTHON_RELATIVE
-
-    def site_packages(self) -> list[Path]:
-        """Lists the runtime's `lib/python3.X/site-packages` folders."""
-        return sorted((self.root / "python" / "lib").glob("python3.*/site-packages"))
-
-    def check(self) -> Path:
-        """Checks the interpreter is the bundle's own and SearXNG is installed in it (M4).
-
-        Returns:
-            Path: The interpreter's path inside the bundle.
-
-        Raises:
-            LayoutError: The interpreter is absent, resolves outside the bundle (a link to the
-                system's Python), or `searx` is in none of the runtime's site-packages.
-        """
-        root = self.root.resolve()
-        if not self.python.is_file():
-            raise LayoutError(f"no packed interpreter at {self.python}")
-        real = self.python.resolve()
-        if not real.is_relative_to(root):
-            raise LayoutError(f"{self.python} resolves outside the bundle: {real}")
-        if not any((site / SEARX_PACKAGE / "webapp.py").is_file() for site in self.site_packages()):
-            raise LayoutError("SearXNG is not installed in the packed runtime")
-        return self.python
 
 
 class SearxngMacDaemon:
@@ -191,26 +150,3 @@ class SearxngMacDaemon:
         if result.returncode != 0:
             return DaemonState(loaded=False)
         return DaemonState.parse(result.stdout)
-
-
-@dataclass(frozen=True)
-class DaemonState:
-    """What `launchctl print system/<label>` says."""
-
-    loaded: bool
-    running: bool = False
-    pid: int | None = None
-    last_exit: int | None = None
-
-    @classmethod
-    def parse(cls, text: str) -> "DaemonState":
-        """Reads `state`, `pid` and `last exit code` out of `launchctl print` output."""
-        state = re.search(r"^\s*state = (\S+)", text, re.M)
-        pid = re.search(r"^\s*pid = (\d+)", text, re.M)
-        exit_code = re.search(r"^\s*last exit code = (-?\d+)", text, re.M)
-        return cls(
-            loaded=True,
-            running=bool(state and state.group(1) == RUNNING),
-            pid=int(pid.group(1)) if pid else None,
-            last_exit=int(exit_code.group(1)) if exit_code else None,
-        )

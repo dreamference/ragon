@@ -11,35 +11,49 @@ import json
 import os
 import plistlib
 import sys
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 from dreamference.chat import searxng_macos, speech_native
+from dreamference.chat.mac_cap_error import CapError
+from dreamference.chat.mac_platform_caps import (
+    DARWIN,
+    DEFAULT_CAPS,
+    GIB,
+    IMAGES,
+    MAX_CAP_BYTES,
+    SEARXNG,
+    SIDECAR_NAMES,
+    SPEECH,
+    PlatformCaps,
+)
 from dreamference.chat.searxng_macos import DaemonState, Layout, Runner, SearxngMacDaemon
+
+__all__ = [
+    "DARWIN",
+    "DEFAULT_CAPS",
+    "GIB",
+    "IMAGES",
+    "MAX_CAP_BYTES",
+    "SEARXNG",
+    "SIDECAR_NAMES",
+    "SPEECH",
+    "CapError",
+    "MacSidecars",
+    "PlatformCaps",
+    "main",
+]
 
 IMAGES_LABEL: Final[str] = "ai.dreamference.ragon.images"
 IMAGES_PORT: Final[int] = 9100
-SEARXNG: Final[str] = "searxng"
-IMAGES: Final[str] = "images"
-SPEECH: Final[str] = "speech"
-SIDECAR_NAMES: Final[tuple[str, ...]] = (SEARXNG, IMAGES, SPEECH)
-GIB: Final[int] = 1024**3
-DEFAULT_CAPS: Final[dict[str, int]] = {
-    SEARXNG: searxng_macos.MEMORY_LIMIT_BYTES,
-    IMAGES: 2 * GIB,
-    SPEECH: speech_native.DEFAULT_MEMORY_LIMIT_BYTES,
-}
-# A registry entry above this is refused: a cap that large is no cap on a 16 GB node.
-MAX_CAP_BYTES: Final[int] = 16 * GIB
 LAUNCH_DAEMONS: Final[Path] = Path("/Library/LaunchDaemons")
 DATA_ROOT: Final[Path] = Path("/Library/Application Support/Ragon")
 LOG_DIR: Final[Path] = Path("/Library/Logs/Ragon")
-DARWIN: Final[str] = "darwin"
-
-
-class CapError(ValueError):
-    """The registry's platform entry carries a cap that cannot be trusted."""
+STATUS_COMMAND: Final[str] = "status"
+UNINSTALL_COMMAND: Final[str] = "uninstall"
+COMMANDS: Final[tuple[str, ...]] = ("install", UNINSTALL_COMMAND, STATUS_COMMAND)
+ENTRY_OPTION: Final[str] = "--entry"
+RUNNING_MARKER: Final[str] = "running"
 
 
 def _label(name: str) -> str:
@@ -52,57 +66,6 @@ def _label(name: str) -> str:
 
 def _title(name: str) -> str:
     return {SEARXNG: "Web search", IMAGES: "Image search", SPEECH: "Speech-to-text"}[name]
-
-
-@dataclass(frozen=True)
-class PlatformCaps:
-    """The memory caps of one platform entry of the model registry (C3)."""
-
-    limits: dict[str, int]
-
-    @classmethod
-    def parse(cls, entry: Any) -> "PlatformCaps":
-        """Reads `{"platform": "darwin", "sidecar_memory_bytes": {name: bytes}}`.
-
-        Args:
-            entry (Any): The decoded registry entry; `None` or an entry without caps gives the
-                built-in defaults (the registry may be older than this node).
-
-        Returns:
-            PlatformCaps: A cap for each of the three sidecars.
-
-        Raises:
-            CapError: The entry is for another platform, is not an object, names an unknown
-                sidecar, or a cap is not an integer in (0, 16 GiB] (booleans included).
-        """
-        limits = dict(DEFAULT_CAPS)
-        if entry is None:
-            return cls(limits)
-        if not isinstance(entry, dict):
-            raise CapError("the platform entry is not an object")
-        if entry.get("platform", DARWIN) != DARWIN:
-            raise CapError(f"the platform entry is for {entry.get('platform')!r}, not {DARWIN}")
-        caps = entry.get("sidecar_memory_bytes")
-        if caps is None:
-            return cls(limits)
-        if not isinstance(caps, dict):
-            raise CapError("sidecar_memory_bytes is not an object")
-        for name, value in caps.items():
-            if name not in SIDECAR_NAMES:
-                raise CapError(f"unknown sidecar {name!r}")
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, int)
-                or not 0 < value <= MAX_CAP_BYTES
-            ):
-                raise CapError(f"the cap of {name} must be an integer in (0, {MAX_CAP_BYTES}]")
-            limits[name] = value
-        return cls(limits)
-
-    @property
-    def total(self) -> int:
-        """The sum the engine's budget gives up at `server start` (C3)."""
-        return sum(self.limits.values())
 
 
 def images_plist(python: str, model_dir: str, log_dir: str, memory_limit_bytes: int) -> bytes:
@@ -170,7 +133,7 @@ class MacSidecars:
         }
 
     @classmethod
-    def install(
+    def install(  # noqa: PLR0913 - the folders are injectable so the tests stay in a tmp path
         cls,
         layout: Layout,
         caps: PlatformCaps,
@@ -180,8 +143,9 @@ class MacSidecars:
         log_dir: Path = LOG_DIR,
         names: tuple[str, ...] = SIDECAR_NAMES,
     ) -> dict[str, bool]:
-        """Writes and bootstraps the named daemons (needs root). All plists are rendered first,
-        so a bad layout or cap installs nothing.
+        """Writes and bootstraps the named daemons (needs root).
+
+        All plists are rendered first, so a bad layout or cap installs nothing.
 
         Returns:
             dict[str, bool]: Per sidecar, whether `launchctl bootstrap` succeeded.
@@ -254,6 +218,32 @@ class MacSidecars:
         return lines
 
 
+def _out(line: str) -> None:
+    """Writes one line to standard output."""
+    sys.stdout.write(line + "\n")
+
+
+def _err(line: str) -> None:
+    """Writes one line to standard error."""
+    sys.stderr.write(line + "\n")
+
+
+def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
+    """The installer's `install` command; see `main` for the exit statuses."""
+    bundle = options.get("--bundle", "")
+    if not bundle.startswith("/"):
+        _err("--bundle must be an absolute path")
+        return 2
+    try:
+        results = MacSidecars.install(Layout(Path(bundle)), caps, run)
+    except (searxng_macos.LayoutError, ValueError, OSError) as exc:
+        _err(f"refused: {exc}")
+        return 2
+    for name, ok in results.items():
+        _out(f"{_title(name)}: {'bootstrapped' if ok else 'FAILED to bootstrap'}")
+    return 0 if all(results.values()) else 1
+
+
 def main(argv: list[str], run: Runner = searxng_macos._run) -> int:
     """The installer's entry: `install --bundle DIR [--entry FILE]`, `uninstall`, `status`.
 
@@ -261,42 +251,28 @@ def main(argv: list[str], run: Runner = searxng_macos._run) -> int:
         int: 0 on success; 1 when a daemon did not bootstrap or a state is not running; 2 for bad
         arguments, a refused layout or a refused registry entry (nothing is installed then).
     """
-    if not argv or argv[0] not in ("install", "uninstall", "status"):
-        print(
-            "usage: mac_sidecars {install --bundle DIR [--entry FILE]|uninstall|status}",
-            file=sys.stderr,
-        )
+    if not argv or argv[0] not in COMMANDS:
+        _err("usage: mac_sidecars {install --bundle DIR [--entry FILE]|uninstall|status}")
         return 2
     options = dict(zip(argv[1::2], argv[2::2], strict=False))
     try:
         entry = (
-            json.loads(Path(options["--entry"]).read_text("utf-8"))
-            if "--entry" in options
+            json.loads(Path(options[ENTRY_OPTION]).read_text("utf-8"))
+            if ENTRY_OPTION in options
             else None
         )
         caps = PlatformCaps.parse(entry)
     except (OSError, ValueError) as exc:
-        print(f"refused: {exc}", file=sys.stderr)
+        _err(f"refused: {exc}")
         return 2
-    if argv[0] == "status":
+    if argv[0] == STATUS_COMMAND:
         lines = MacSidecars.status_lines(run, caps)
-        print("\n".join(lines))
-        return 0 if all("running" in line for line in lines[:-1]) else 1
-    if argv[0] == "uninstall":
+        _out("\n".join(lines))
+        return 0 if all(RUNNING_MARKER in line for line in lines[:-1]) else 1
+    if argv[0] == UNINSTALL_COMMAND:
         MacSidecars.uninstall(run)
         return 0
-    bundle = options.get("--bundle", "")
-    if not bundle.startswith("/"):
-        print("--bundle must be an absolute path", file=sys.stderr)
-        return 2
-    try:
-        results = MacSidecars.install(Layout(Path(bundle)), caps, run)
-    except (searxng_macos.LayoutError, ValueError, OSError) as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return 2
-    for name, ok in results.items():
-        print(f"{_title(name)}: {'bootstrapped' if ok else 'FAILED to bootstrap'}")
-    return 0 if all(results.values()) else 1
+    return _install(options, caps, run)
 
 
 if __name__ == "__main__":

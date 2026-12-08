@@ -24,6 +24,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 STT_CONTAINER_NAME: Final[str] = "dreamference-stt"
 STT_IMAGE: Final[str] = "ghcr.io/speaches-ai/speaches:latest-cpu"
 STT_HOST_PORT: Final[int] = 8100
+MACOS_PLATFORM: Final[str] = "darwin"
 STT_MODEL: Final[str] = "Systran/faster-whisper-small"
 # The model downloads into this volume once (~500 MB), not on every boot.
 STT_CACHE_VOLUME: Final[str] = f"{STT_CONTAINER_NAME}-cache"
@@ -175,7 +176,7 @@ class SpeechSidecar:
         Returns:
             List[str]: The container's state and network, and where the audio goes.
         """
-        if sys.platform == "darwin":
+        if sys.platform == MACOS_PLATFORM:
             from dreamference.chat.mac_sidecars import SPEECH, MacSidecars
             from dreamference.chat.searxng_macos import _run
 

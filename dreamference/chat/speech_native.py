@@ -17,16 +17,30 @@ server. The server refuses to bind anything but loopback (C2).
 import json
 import plistlib
 import sys
-import tempfile
 from email.parser import BytesParser
 from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final
+
+from dreamference.chat.speech_faster_whisper import MODEL, FasterWhisper
+from dreamference.chat.speech_stand_in import StandInTranscriber
+from dreamference.chat.speech_transcriber import Transcriber
+from dreamference.chat.speech_unavailable import SpeechUnavailable
+
+__all__ = [
+    "FasterWhisper",
+    "SpeechHandler",
+    "SpeechUnavailable",
+    "StandInTranscriber",
+    "Transcriber",
+    "launchd_plist",
+    "make_server",
+    "parse_multipart",
+]
 
 LOOPBACK: Final[str] = "127.0.0.1"
 PORT: Final[int] = 8100
-MODEL: Final[str] = "Systran/faster-whisper-small"
 LAUNCHD_LABEL: Final[str] = "ai.dreamference.ragon.speech"
 ROLE_ACCOUNT: Final[str] = "_ragon"
 # The memory cap (C3, M1): faster-whisper small on the CPU needs about 1 GiB; the registry's
@@ -34,84 +48,11 @@ ROLE_ACCOUNT: Final[str] = "_ragon"
 DEFAULT_MEMORY_LIMIT_BYTES: Final[int] = 2 * 1024**3
 MAX_UPLOAD_BYTES: Final[int] = 100 * 1024 * 1024
 SIDECAR_UNAVAILABLE: Final[str] = "not available on this node"
-
-
-class SpeechUnavailable(RuntimeError):
-    """The speech model cannot run here; the message says why."""
-
-
-class Transcriber(Protocol):
-    """Turns recorded audio into text."""
-
-    def transcribe(self, audio: bytes, media: str) -> str:
-        """Transcribes one recording.
-
-        Args:
-            audio (bytes): The recording as sent.
-            media (str): Its media type.
-
-        Returns:
-            str: The text.
-        """
-        ...
-
-
-class StandInTranscriber:
-    """Answers a fixed sentence, or the recording's size; for tests and conformance runs."""
-
-    def __init__(self, text: str | None = None) -> None:
-        self.text = text
-
-    def transcribe(self, audio: bytes, media: str) -> str:
-        """Returns the fixed text, or a description of the recording when none was set.
-
-        Args:
-            audio (bytes): The recording.
-            media (str): Its media type.
-
-        Returns:
-            str: The text.
-        """
-        return self.text if self.text is not None else f"stand-in {media} {len(audio)}"
-
-
-class FasterWhisper:
-    """faster-whisper on the CPU (int8), loaded on first use so the server starts at once."""
-
-    def __init__(self, model: str = MODEL, model_dir: str | None = None) -> None:
-        self.model_name = model
-        self.model_dir = model_dir
-        self._model: object | None = None
-
-    def transcribe(self, audio: bytes, media: str) -> str:
-        """Transcribes on the CPU.
-
-        Args:
-            audio (bytes): The recording.
-            media (str): Its media type (the decoder sniffs the container, so it is unused).
-
-        Returns:
-            str: The text.
-
-        Raises:
-            SpeechUnavailable: faster-whisper is not in the runtime, or the model is absent.
-        """
-        if self._model is None:
-            try:
-                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-            except ImportError as exc:
-                raise SpeechUnavailable("faster-whisper is not installed in the node runtime") from exc
-            try:
-                self._model = WhisperModel(
-                    self.model_name, device="cpu", compute_type="int8", download_root=self.model_dir
-                )
-            except Exception as exc:  # the library raises its own types for a missing model
-                raise SpeechUnavailable(f"the speech model could not be loaded: {exc}") from exc
-        with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
-            handle.write(audio)
-            handle.flush()
-            segments, _ = self._model.transcribe(handle.name)  # type: ignore[attr-defined]
-            return " ".join(segment.text.strip() for segment in segments).strip()
+BOUNDARY_MARKER: Final[str] = "boundary="
+HEALTH_PATH: Final[str] = "/health"
+TRANSCRIPTIONS_PATH: Final[str] = "/v1/audio/transcriptions"
+FILE_FIELD: Final[str] = "file"
+THROTTLE_SECONDS: Final[int] = 10
 
 
 def parse_multipart(content_type: str, body: bytes) -> dict[str, tuple[str, bytes]]:
@@ -127,7 +68,10 @@ def parse_multipart(content_type: str, body: bytes) -> dict[str, tuple[str, byte
     Raises:
         ValueError: The body is not multipart form data.
     """
-    if not content_type.lower().startswith("multipart/form-data") or "boundary=" not in content_type:
+    if (
+        not content_type.lower().startswith("multipart/form-data")
+        or BOUNDARY_MARKER not in content_type
+    ):
         raise ValueError("expected multipart/form-data")
     message = BytesParser(policy=HTTP).parsebytes(
         b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body
@@ -138,7 +82,11 @@ def parse_multipart(content_type: str, body: bytes) -> dict[str, tuple[str, byte
     for part in message.iter_parts():
         name = part.get_param("name", header="content-disposition")
         if name:
-            fields[str(name)] = (part.get_content_type(), part.get_payload(decode=True) or b"")
+            payload = part.get_payload(decode=True)
+            fields[str(name)] = (
+                part.get_content_type(),
+                payload if isinstance(payload, bytes) else b"",
+            )
     return fields
 
 
@@ -161,45 +109,53 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
         self.close_connection = True
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         """Answers the health check."""
-        if self.path == "/health":
+        if self.path == HEALTH_PATH:
             self._send(200, {"status": "ok", "model": MODEL, "device": "cpu"})
         else:
             self._send(404, {"error": "not found"})
 
-    def do_POST(self) -> None:  # noqa: N802
-        """Transcribes one recording."""
-        if self.path != "/v1/audio/transcriptions":
-            self._send(404, {"error": "not found"})
-            return
+    def _recording(self) -> tuple[str, bytes] | None:
+        """Reads and checks the upload; answers the refusal itself and returns None when refused."""
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             self._send(411, {"error": "Content-Length is required"})
-            return
+            return None
         if length < 0 or length > MAX_UPLOAD_BYTES:
             self._send(413, {"error": "recording too large"})
-            return
+            return None
         body = self.rfile.read(length)
         try:
             fields = parse_multipart(self.headers.get("Content-Type", ""), body)
         except ValueError as exc:
             self._send(400, {"error": str(exc)})
-            return
-        if "file" not in fields:
+            return None
+        if FILE_FIELD not in fields:
             self._send(400, {"error": "no file part"})
-            return
-        media, audio = fields["file"]
+            return None
+        media, audio = fields[FILE_FIELD]
         if not audio:
             self._send(400, {"error": "empty recording"})
+            return None
+        return media, audio
+
+    def do_POST(self) -> None:
+        """Transcribes one recording."""
+        if self.path != TRANSCRIPTIONS_PATH:
+            self._send(404, {"error": "not found"})
             return
+        recording = self._recording()
+        if recording is None:
+            return
+        media, audio = recording
         try:
             text = self.transcriber.transcribe(audio, media)
         except SpeechUnavailable as exc:
             self._send(503, {"error": f"{SIDECAR_UNAVAILABLE}: {exc}"})
             return
-        except Exception as exc:  # a decoder failure must not take the daemon down (C4)
+        except Exception as exc:  # noqa: BLE001 - a decoder failure must not take the daemon down (C4)
             self._send(503, {"error": f"{SIDECAR_UNAVAILABLE}: transcription failed: {exc}"})
             return
         self._send(200, {"text": text})
@@ -258,10 +214,17 @@ def launchd_plist(
         {
             "Label": LAUNCHD_LABEL,
             "UserName": ROLE_ACCOUNT,
-            "ProgramArguments": [python, "-I", "-m", "dreamference.chat.speech_native", "--model-dir", model_dir],
+            "ProgramArguments": [
+                python,
+                "-I",
+                "-m",
+                "dreamference.chat.speech_native",
+                "--model-dir",
+                model_dir,
+            ],
             "RunAtLoad": True,
             "KeepAlive": True,
-            "ThrottleInterval": 10,
+            "ThrottleInterval": THROTTLE_SECONDS,
             "ProcessType": "Background",
             "HardResourceLimits": {"ResidentSetSize": memory_limit_bytes},
             "SoftResourceLimits": {"ResidentSetSize": memory_limit_bytes},
@@ -280,11 +243,11 @@ def main(argv: list[str]) -> int:
     Returns:
         int: The exit status.
     """
-    options = dict(zip(argv[::2], argv[1::2]))
+    options = dict(zip(argv[::2], argv[1::2], strict=False))
     port = int(options.get("--port", PORT))
     model_dir = options.get("--model-dir")
     if model_dir and not Path(model_dir).is_absolute():
-        print("--model-dir must be an absolute path", file=sys.stderr)
+        sys.stderr.write("--model-dir must be an absolute path\n")
         return 2
     server = make_server(FasterWhisper(model_dir=model_dir), port=port)
     try:
