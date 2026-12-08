@@ -223,8 +223,9 @@ impl ExtensionServer {
         format!("rgx1.{}.{}", self.port, self.token)
     }
 
-    /// Waits for one connection, checks it and runs the handshake. A failure counts toward the
-    /// lock; the listener stays open for the next attempt until the lock is reached.
+    /// Waits for one connection, checks it and runs the handshake. A wrong proof counts toward the
+    /// limit; the listener stays open, and a peer with the right proof pairs even after the limit
+    /// (a wrong one is then told `Locked`).
     pub fn accept(&mut self, deadline: Instant) -> Result<ExtensionLink, LinkError> {
         // The lock never turns away a peer that holds the secret (RT-12): any local process can
         // send wrong proofs, so a lock that also refused the right one would let a stranger
