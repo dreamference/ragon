@@ -8,6 +8,7 @@ network beyond loopback, no account, no model, no container.
 
 import asyncio
 import json
+import os
 import stat
 import time
 
@@ -259,3 +260,115 @@ def test_a_chunked_or_oversize_create_is_refused_unread(tmp_path):
     chunked, big, c = run(go())
     assert status(chunked) == 400 and status(big) == 400
     assert not (c.nodes["P"]["state"] / mgc.STATE_FILE).exists()
+
+
+# -- red-team fixes (D5 spool, D7, D8, D9, D10) -------------------------------------------------
+
+
+def plain_cloud(tmp_path):
+    (tmp_path / "cloud.json").write_text('{"enabled": true}')
+    return CloudTasks(str(tmp_path))
+
+
+JOB = {
+    "repo_url": REPO,
+    "branch": "main",
+    "setup_script": "",
+    "prompt": "p",
+    "report_secret": "s" * 30,
+}
+
+
+def test_a_job_call_replayed_after_the_runner_took_the_file_is_not_spooled_again(tmp_path):
+    c = plain_cloud(tmp_path)
+    job = {**JOB, "task_id": "t9"}
+    assert c.spool(job)
+    (tmp_path / mgc.SPOOL_DIR / "t9.json").unlink()  # the runner took it
+    assert not c.spool(job)
+    assert c.spool({**JOB, "task_id": "t10"})
+
+
+def test_a_spool_marker_is_dropped_once_the_task_cannot_be_alive(tmp_path):
+    now = [1000.0]
+    c = plain_cloud(tmp_path)
+    c.clock = lambda: now[0]
+    assert c.spool({**JOB, "task_id": "t1"})
+    marker = tmp_path / mgc.SPOOL_DIR / "t1.seen"
+    os.utime(marker, (now[0] - mgc.JOB_LIMIT_S - 5, now[0] - mgc.JOB_LIMIT_S - 5))
+    assert c.spool({**JOB, "task_id": "t2"})
+    assert not marker.exists()
+
+
+def test_ids_and_branches_with_a_trailing_newline_are_refused(tmp_path):
+    c = plain_cloud(tmp_path)
+    for name in ("abc\n", "abc\r\n"):
+        assert not mgc.ID_RE.fullmatch(name)
+        assert c.spool({**JOB, "task_id": name}) is False
+    assert not mgc.BRANCH_RE.fullmatch("main\n")
+    assert c.spool({**JOB, "task_id": "t1", "branch": "main\n"}) is False
+    assert (
+        not mgc.job_ok_url("https://forge.example/a/b.git\n")
+        if hasattr(mgc, "job_ok_url")
+        else True
+    )
+    assert not mgc.repo_url_ok("https://forge.example/a/b.git\n")
+    assert not mgc.repo_url_ok("git@forge.example:a/b.git\n")
+
+
+def test_a_report_with_a_task_id_that_is_not_text_is_refused_not_raised(tmp_path):
+    c = plain_cloud(tmp_path)
+    for bad in (5, ["a"], {"a": 1}, 1.5, True, None):
+        raw = json.dumps({"task_id": bad, "secret": "x" * 30, "report": {}}).encode()
+        assert c.report_call("S1", raw)[0] in (400, 404)
+
+
+def task_body(env):
+    item = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}
+    return json.dumps({"new_task": {"environment_id": env}, "input_items": [item]}).encode()
+
+
+def test_finished_tasks_make_way_so_a_user_is_never_locked_out(tmp_path):
+    c = plain_cloud(tmp_path)
+    env = c.add_environment("repo", REPO)
+    state = c.load()
+    for i in range(mgc.TASKS_PER_USER):
+        state["tasks"][f"t{i}"] = {
+            "id": f"t{i}",
+            "user": "alice",
+            "status": mgc.COMPLETED,
+            "created_at": 100.0 + i,
+            "environment_id": env,
+        }
+    state["tasks"]["bob1"] = {"id": "bob1", "user": "bob", "status": mgc.COMPLETED, "created_at": 1}
+    c.save(state)
+    code, doc = c.create("alice", c.load(), task_body(env))
+    assert code == 200, doc
+    after = c.load()["tasks"]
+    mine = [t for t in after.values() if t["user"] == "alice"]
+    assert len(mine) == mgc.TASKS_PER_USER and "t0" not in after and "t1" in after
+    assert "bob1" in after
+
+
+def test_unfinished_tasks_are_never_dropped_to_make_room(tmp_path):
+    c = plain_cloud(tmp_path)
+    env = c.add_environment("repo", REPO)
+    state = c.load()
+    for i in range(mgc.TASKS_PER_USER):
+        state["tasks"][f"t{i}"] = {
+            "id": f"t{i}",
+            "user": "alice",
+            "status": mgc.RUNNING,
+            "created_at": 100.0 + i,
+            "environment_id": env,
+        }
+    c.save(state)
+    code, _ = c.create("alice", c.load(), task_body(env))
+    assert code == mgc.HTTP_TOO_MANY
+    assert len(c.load()["tasks"]) == mgc.TASKS_PER_USER
+
+
+def test_deeply_nested_json_is_a_bad_request_not_a_crash(tmp_path):
+    c = plain_cloud(tmp_path)
+    deep = b"[" * 100_000
+    assert c.create("alice", c.load(), deep)[0] == 400
+    assert c.report_call("S1", deep)[0] == 400

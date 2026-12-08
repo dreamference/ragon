@@ -28,6 +28,7 @@ COMMAND_TIMEOUT_S: Final[float] = 30.0
 TABLE: Final[str] = "ragon_task"
 INSIDE_POLICY: Final[str] = "policy drop"
 ACCEPT_POLICY: Final[str] = "policy accept"
+INPUT_HOOK: Final[str] = "hook input"
 FORWARD_ON: Final[str] = "1"
 FORWARD_FILE: Final[str] = "/proc/sys/net/ipv4/ip_forward"  # the node install turns it on
 
@@ -72,6 +73,7 @@ class TaskEgress:
             or address.is_multicast
             or address.is_link_local
             or address.is_reserved
+            or address in ipaddress.ip_network(f"{BASE}.0.0/16")
         ):
             raise ValueError("The primary must be one routable IPv4 address.")
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:  # noqa: PLR2004
@@ -109,11 +111,19 @@ class TaskEgress:
         )
 
     def host_rules(self, slot: int) -> str:
-        """The host's rules for this task's veth: the primary, then drop; masquerade for it only."""
+        """The host's rules for this task's veth: the primary, then drop, on forward and input too.
+
+        The input chain keeps a task off the node's own listeners (gate, ssh, model server) when the
+        namespace's own output drop is bypassed; masquerade is for the primary only.
+        """
         host_dev, _ = self.devices(slot)
         network = self.addresses(slot)[0]
         return (
             f"table ip {TABLE}_{slot} {{\n"
+            f"  chain input {{ type filter {INPUT_HOOK} priority -10; policy accept;\n"
+            f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept\n'
+            f'    iifname "{host_dev}" drop\n'
+            "  }\n"
             "  chain forward { type filter hook forward priority -10; policy accept;\n"
             f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept\n'
             f'    iifname "{host_dev}" drop\n'
@@ -164,7 +174,7 @@ class TaskEgress:
 
     def make(self, name: str) -> bool:
         """Make the namespace and prove its rules; False (and nothing left behind) on any failure."""
-        if not isinstance(name, str) or not NAME_RE.match(name) or name in self.slots:
+        if not isinstance(name, str) or not NAME_RE.fullmatch(name) or name in self.slots:
             return False
         free = next((n for n in range(SLOTS) if n not in self.slots.values()), None)
         if free is None:
@@ -197,6 +207,7 @@ class TaskEgress:
             and ACCEPT_POLICY not in inside
             and allowed in inside
             and allowed in host
+            and INPUT_HOOK in host  # the veth cannot reach the node's own listeners
         )
 
     def drop(self, name: str) -> None:

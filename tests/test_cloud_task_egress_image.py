@@ -293,3 +293,38 @@ def test_the_build_command_is_one_argv_for_the_image_with_no_shell():
 def test_a_bad_build_folder_or_base_is_refused(context, base):
     with pytest.raises(ValueError):
         image.build_command(context, base)
+
+
+# -- red-team fixes (D7 D11 D12) --------------------------------------------------------------------
+
+
+def test_a_name_with_a_trailing_newline_runs_nothing():
+    from dreamference.remote.cloud_task_egress import NAME_RE
+
+    node, kernel = egress()
+    assert NAME_RE.fullmatch("ragon-task-abc\n") is None
+    assert node.make("ragon-task-abc\n") is False
+    assert kernel.log == []
+
+
+@pytest.mark.parametrize("primary", ["10.200.0.1", "10.200.255.254", "10.200.1.5"])
+def test_the_primary_may_not_sit_in_the_tasks_own_range(primary):
+    with pytest.raises(ValueError):
+        TaskEgress(primary, 443)
+
+
+def test_the_host_rules_filter_the_veth_on_input_too():
+    node, _ = egress()
+    rules = node.host_rules(7)
+    assert "hook input" in rules
+    assert rules.index('iifname "rth7" ip daddr') < rules.index("chain forward")
+    head = rules[: rules.index("chain forward")]
+    assert 'iifname "rth7" drop' in head
+
+
+def test_a_host_table_without_the_input_chain_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    node.host_rules = lambda slot: original(slot).replace("hook input", "hook prerouting")
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots

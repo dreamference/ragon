@@ -47,4 +47,4 @@ def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
         or any(c.isspace() or ord(c) < CONTROL for c in url)
     ):
         return False
-    return bool(URL_RE.match(url) or SCP_RE.match(url))
+    return bool(URL_RE.fullmatch(url) or SCP_RE.fullmatch(url))

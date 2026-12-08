@@ -18,6 +18,7 @@ Every refusal is closed:
 * sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -102,7 +103,7 @@ def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
         or any(c.isspace() or ord(c) < CONTROL for c in url)
     ):
         return False
-    return bool(URL_RE.match(url) or SCP_RE.match(url))
+    return bool(URL_RE.fullmatch(url) or SCP_RE.fullmatch(url))
 
 
 def digest(secret: str) -> str:
@@ -255,7 +256,7 @@ class CloudTasks:
     @classmethod
     def owned(cls, user: str, state: dict[str, Any], identifier: str) -> dict[str, Any] | None:
         """The task when it is this user's; None for unknown, malformed and foreign ids alike."""
-        if not ID_RE.match(identifier):
+        if not ID_RE.fullmatch(identifier):
             return None
         task = state["tasks"].get(identifier)
         return task if isinstance(task, dict) and task.get("user") == user else None
@@ -288,7 +289,7 @@ class CloudTasks:
         """`POST /wham/tasks`: validate and store a pending task; `dispatch` places it."""
         try:
             document = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return self.bad("The body is not JSON.")
         new_task = document.get("new_task") if isinstance(document, dict) else None
         items = document.get("input_items") if isinstance(document, dict) else None
@@ -299,14 +300,14 @@ class CloudTasks:
         if (
             environment is None
             or not isinstance(branch, str)
-            or not BRANCH_RE.match(branch)
+            or not BRANCH_RE.fullmatch(branch)
             or PARENT in branch
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
         if not prompt or len(prompt) > PROMPT_LIMIT:
             return self.bad("The prompt is missing or too long.")
-        mine = [t for t in state["tasks"].values() if t.get("user") == user]
+        mine = self.make_room(user, state)
         if (
             len(mine) >= TASKS_PER_USER
             or sum(t["status"] in (PENDING, RUNNING) for t in mine) >= ACTIVE_PER_USER
@@ -337,6 +338,23 @@ class CloudTasks:
         }
         self.save(state)
         return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
+
+    @classmethod
+    def make_room(cls, user: str, state: dict[str, Any]) -> list[dict[str, Any]]:
+        """The user's tasks after the oldest finished ones make way for a new one.
+
+        The cap counted finished tasks for ever, so after `TASKS_PER_USER` a user could never
+        create another. A task that is still pending or running is never dropped.
+        """
+        tasks = state["tasks"]
+        mine = [(k, t) for k, t in tasks.items() if t.get("user") == user]
+        finished = sorted(
+            (kt for kt in mine if kt[1].get("status") not in (PENDING, RUNNING)),
+            key=lambda kt: kt[1].get("created_at", 0),
+        )
+        for key, _ in finished[: max(0, len(mine) - TASKS_PER_USER + 1)]:
+            tasks.pop(key, None)
+        return [t for t in tasks.values() if t.get("user") == user]
 
     @classmethod
     def prompt_of(cls, items: list[Any]) -> str:
@@ -507,7 +525,7 @@ class CloudTasks:
         if task is None or task["status"] != PENDING or not environment:
             return False
         secret = task.get("secret")
-        if not (node and secret and isinstance(node, str) and ID_RE.match(node)):
+        if not (node and secret and isinstance(node, str) and ID_RE.fullmatch(node)):
             self.settle(user, identifier, FAILED)
             return False
         job = {
@@ -541,7 +559,10 @@ class CloudTasks:
     ) -> tuple[int, dict[str, Any]]:
         """A node's result for a task: accepted once, from the placed node, with the task's secret."""
         if not (
-            isinstance(node_id, str) and isinstance(secret, str) and ID_RE.match(identifier or "")
+            isinstance(node_id, str)
+            and isinstance(secret, str)
+            and isinstance(identifier, str)
+            and ID_RE.fullmatch(identifier)
         ):
             return self.not_found("report")
         try:
@@ -574,7 +595,7 @@ class CloudTasks:
         """A node's signed report call: `{"task_id", "secret", "report"}`; `caller` is verified."""
         try:
             document = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return self.bad("The body is not JSON.")
         if not isinstance(document, dict) or set(document) != {"task_id", "secret", "report"}:
             return self.bad("Bad report call.")
@@ -589,10 +610,10 @@ class CloudTasks:
         branch = job["branch"]
         return (
             isinstance(job["task_id"], str)
-            and bool(ID_RE.match(job["task_id"]))
+            and bool(ID_RE.fullmatch(job["task_id"]))
             and repo_url_ok(job["repo_url"])
             and isinstance(branch, str)
-            and bool(BRANCH_RE.match(branch))
+            and bool(BRANCH_RE.fullmatch(branch))
             and PARENT not in branch
             and isinstance(prompt, str)
             and 0 < len(prompt) <= PROMPT_LIMIT
@@ -622,6 +643,8 @@ class CloudTasks:
                 return False
             final = folder / (job["task_id"] + ".json")
             temp = folder / (job["task_id"] + ".tmp")
+            if not self.mark_spooled(folder, job["task_id"]):
+                return False
             descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -629,6 +652,25 @@ class CloudTasks:
                 os.link(temp, final)  # never replaces: a task id is used once
             finally:
                 temp.unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+    def mark_spooled(self, folder: Path, task_id: str) -> bool:
+        """Records that a task id was spooled, for as long as the task can live; False on a repeat.
+
+        The runner removes the job file when it takes the job, so the file alone cannot tell a
+        replayed signed call from a first one. Markers older than the job limit are dropped.
+        """
+        now = self.clock()
+        for marker in folder.glob("*.seen"):
+            with contextlib.suppress(OSError):
+                if now - marker.stat().st_mtime > JOB_LIMIT_S:
+                    marker.unlink()
+        try:
+            os.close(
+                os.open(folder / (task_id + ".seen"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            )
         except OSError:
             return False
         return True
