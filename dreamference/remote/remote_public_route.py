@@ -67,8 +67,6 @@ _ROUTE_TLV_KIND: Final[int] = 0xE0
 ROUTE_SECRET_HEX: Final[int] = 64
 ROUTE_SECRET_FILE: Final[str] = "route-secret"
 ROUTE_SECRET_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
-# The first haproxy release with `set-proxy-v2-tlv-fmt`.
-HAPROXY_TLV_MIN: Final[str] = "2.7"
 # What the box's scripts print last.
 PUBLIC_READY_MARK: Final[str] = "ragon-public-route-ready"
 PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
@@ -225,7 +223,8 @@ class RemotePublicRoute:
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
             refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
             add the route secret as PROXY v2 TLV 0xE0 (`tcp-request connection set-proxy-v2-tlv-fmt`
-            in both frontends, haproxy 2.7 or newer; only a server with `send-proxy-v2` gets it): the node's listener refuses a header without it (PW-10).
+            in both frontends, haproxy 2.7 or newer; only a server with `send-proxy-v2` gets
+            it): the node's listener refuses a header without it (PW-10).
 
         Raises:
             PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
