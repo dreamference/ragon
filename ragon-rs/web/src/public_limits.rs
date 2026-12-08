@@ -262,7 +262,9 @@ pub fn addr_key(ip: IpAddr) -> IpAddr {
 
 /// The name a counter is kept for: trimmed, lowercased, cut at [`NAME_CHARS`] characters.
 pub fn name_key(name: &str) -> String {
-    name.trim().to_lowercase().chars().take(NAME_CHARS).collect()
+    // Cut first, then trim again: the cut can end on a space, and the key of a key is itself.
+    let cut: String = name.trim().to_lowercase().chars().take(NAME_CHARS).collect();
+    cut.trim().to_string()
 }
 
 /// True when `name` is already the key it counts under (not empty, not changed by [`name_key`]).
@@ -477,6 +479,15 @@ impl Limiter {
         last.saturating_add(delay)
     }
 
+    fn evict_oldest_rates(&mut self) {
+        let mut by_age: Vec<(u64, IpAddr)> =
+            self.signin_rate.iter().map(|(k, l)| (l.times.back().copied().unwrap_or(0), *k)).collect();
+        by_age.sort_unstable();
+        for (_, k) in by_age.into_iter().take((MAX_TRACKED / 16).max(1)) {
+            self.signin_rate.remove(&k);
+        }
+    }
+
     /// May a sign-in attempt from `addr` for `name` look at its password now? Counts the request
     /// against the per-address request rate whatever the answer.
     pub fn check_signin(&mut self, addr: IpAddr, name: &str, now: u64) -> Decision {
@@ -487,7 +498,10 @@ impl Limiter {
         if !self.signin_rate.contains_key(&a) && self.signin_rate.len() >= MAX_TRACKED {
             self.prune(now);
             if self.signin_rate.len() >= MAX_TRACKED {
-                return busy();
+                // The rate log is a throttle, not a record of failures (those live in `addrs` and
+                // `pairs`, which stay fail-closed): a flood of invented sources evicts the oldest
+                // sixteenth instead of turning into "busy" for every other address.
+                self.evict_oldest_rates();
             }
         }
         let max = self.cfg.signin_per_addr_per_min;
@@ -1337,7 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_table_refuses_new_addresses_and_still_serves_known_ones() {
+    fn a_full_rate_table_evicts_the_oldest_and_still_serves_known_ones() {
         let mut l = lim();
         for i in 0..MAX_TRACKED as u32 {
             let a = IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000u32 + i));
@@ -1345,10 +1359,19 @@ mod tests {
         }
         // known key still served
         assert!(l.check_signin(ip("10.0.0.1"), "n", 1000) == Decision::Allow);
-        // new key refused while every entry is fresh
-        assert_eq!(reason(&mut l, "198.51.100.1", "n", 1001), Some(Reason::Busy));
+        // new key served while every entry is fresh: the oldest sixteenth is evicted (D4)
+        assert!(allowed(&mut l, "198.51.100.1", "n", 1001));
+        assert!(l.signin_rate.len() < MAX_TRACKED);
         // after the entries age out, pruning frees the table
-        assert!(allowed(&mut l, "198.51.100.1", "n", 1100));
+        assert!(allowed(&mut l, "198.51.100.2", "n", 1100));
+    }
+
+    #[test]
+    fn name_key_of_a_key_is_itself() {
+        for c in [format!("{} b", "a".repeat(63)), format!("{}\u{a0}b", "a".repeat(63)), "\u{130}".repeat(40), "  A  ".into()] {
+            let k = name_key(&c);
+            assert_eq!(name_key(&k), k, "{c:?}");
+        }
     }
 
     fn small(cap: usize) -> Limiter {

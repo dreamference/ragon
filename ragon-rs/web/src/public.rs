@@ -297,7 +297,28 @@ pub fn origin_ok(config: &PublicConfig, headers: &HeaderMap) -> bool {
     single(headers, header::ORIGIN).is_some_and(|origin| origin.eq_ignore_ascii_case(&format!("https://{}", config.name)))
 }
 
-const FORWARDING: [&str; 5] = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"];
+/// Headers a client could use to name its own address or route; `x-forwarded-*` and `x-original-*` are dropped by prefix.
+const FORWARDING: [&str; 15] = [
+    "forwarded",
+    "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "cf-connecting-ip",
+    "fastly-client-ip",
+    "x-cluster-client-ip",
+    "x-http-method-override",
+    "x-method-override",
+    "x-rewrite-url",
+    "via",
+    "x-originating-ip",
+    "x-remote-addr",
+    "x-remote-ip",
+    "x-envoy-external-address",
+];
+
+fn is_forwarding(name: &str) -> bool {
+    FORWARDING.contains(&name) || name.starts_with("x-forwarded-") || name.starts_with("x-original-")
+}
 
 async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> Response {
     let mut response = if !host_ok(&config, request.headers()) {
@@ -306,7 +327,8 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
         refuse()
     } else {
         // The client's own forwarding headers are never believed: the address is the PROXY header's.
-        for name in FORWARDING {
+        let doomed: Vec<_> = request.headers().keys().filter(|k| is_forwarding(k.as_str())).cloned().collect();
+        for name in doomed {
             request.headers_mut().remove(name);
         }
         next.run(request).await
