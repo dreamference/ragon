@@ -1813,13 +1813,13 @@ fn the_tool_folder_and_schedule_are_bounded() {
     for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
         assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
     }
-    for good in ["/srv/p", "/srv/p/", "/home/u/my project", "C:\\work\\app", "D:/work/app"] {
+    for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
         assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
     }
-    for bad in ["FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=1", "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999", "x FREQ=", "FREQ=", "FREQ=DAILY;FREQ=SECONDLY", "BYHOUR=9", "FREQ=DAILY;;", "FREQ=DAILY;X", "FREQ=DAILY junk"] {
+    for bad in ["FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=1", "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999", "x FREQ=", "FREQ=", "FREQ=DAILY;FREQ=SECONDLY", "BYHOUR=9", "FREQ=DAILY;;", "FREQ=DAILY;X", "FREQ=DAILY junk", "FREQ=HOURLY;BYSECOND=0,30", "FREQ=HOURLY;BYSECOND=5", "FREQ=DAILY;BYMINUTE=0,5,10,15", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1"] {
         assert!(create(bad, None).is_err(), "schedule {bad:?} accepted");
     }
-    for good in ["FREQ=DAILY", "freq=weekly;byday=mo,we", "FREQ=HOURLY;INTERVAL=2", "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9"] {
+    for good in ["FREQ=DAILY", "freq=weekly;byday=mo,we", "FREQ=HOURLY;INTERVAL=2", "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9", "FREQ=DAILY;BYHOUR=9;BYMINUTE=30"] {
         assert!(create(good, None).is_ok(), "schedule {good:?} refused");
     }
 }

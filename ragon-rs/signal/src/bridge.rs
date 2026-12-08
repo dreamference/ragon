@@ -184,7 +184,8 @@ fn plain_folder(dir: &str) -> bool {
 
 /// An RFC 5545 rule the store reads: `KEY=VALUE` parts joined by `;`, one `FREQ=` among them
 /// with a frequency of an hour or longer: a phone-confirmed rule never runs more often than hourly
-/// (the safer reading; a faster rule is made in Work).
+/// (the safer reading; a faster rule is made in Work). Seconds and several minutes of the hour are
+/// finer than that, so they are refused too.
 fn plain_rrule(rule: &str) -> bool {
     if !plain_line(rule, 500) {
         return false;
@@ -193,6 +194,10 @@ fn plain_rrule(rule: &str) -> bool {
     for part in rule.trim().split(';') {
         let Some((key, value)) = part.split_once('=') else { return false };
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic()) || value.is_empty() || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'+' | b'-' | b':' | b'/')) {
+            return false;
+        }
+        // Finer than an hour by another route: seconds, or several minutes of the hour.
+        if key.eq_ignore_ascii_case("BYSECOND") || (key.eq_ignore_ascii_case("BYMINUTE") && value.contains(',')) {
             return false;
         }
         if key.eq_ignore_ascii_case("FREQ") {
@@ -2847,13 +2852,13 @@ mod tests {
         for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
             assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
         }
-        for good in ["/srv/p", "/srv/p/", "/home/u/my project", "C:\\work\\app", "D:/work/app"] {
+        for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
             assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
         }
-        for bad in ["FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=1", "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999", "x FREQ=", "FREQ=", "FREQ=DAILY;FREQ=SECONDLY", "BYHOUR=9", "FREQ=DAILY;;", "FREQ=DAILY;X", "FREQ=DAILY junk"] {
+        for bad in ["FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=1", "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999", "x FREQ=", "FREQ=", "FREQ=DAILY;FREQ=SECONDLY", "BYHOUR=9", "FREQ=DAILY;;", "FREQ=DAILY;X", "FREQ=DAILY junk", "FREQ=HOURLY;BYSECOND=0,30", "FREQ=HOURLY;BYSECOND=5", "FREQ=DAILY;BYMINUTE=0,5,10,15"] {
             assert!(create(bad, None).is_err(), "schedule {bad:?} accepted");
         }
-        for good in ["FREQ=DAILY", "freq=weekly;byday=mo,we", "FREQ=HOURLY;INTERVAL=2", "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9"] {
+        for good in ["FREQ=DAILY", "freq=weekly;byday=mo,we", "FREQ=HOURLY;INTERVAL=2", "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9", "FREQ=DAILY;BYHOUR=9;BYMINUTE=30"] {
             assert!(create(good, None).is_ok(), "schedule {good:?} refused");
         }
     }

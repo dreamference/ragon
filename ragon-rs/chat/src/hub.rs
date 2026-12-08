@@ -446,7 +446,8 @@ fn plain_folder(dir: &str) -> bool {
 
 /// An RFC 5545 rule the store reads: `KEY=VALUE` parts joined by `;`, one `FREQ=` among them
 /// with a frequency of an hour or longer: a phone-confirmed rule never runs more often than hourly
-/// (the safer reading; a faster rule is made in Work).
+/// (the safer reading; a faster rule is made in Work). Seconds and several minutes of the hour are
+/// finer than that, so they are refused too.
 fn plain_rrule(rule: &str) -> bool {
     if !plain_line(rule, 500) {
         return false;
@@ -455,6 +456,10 @@ fn plain_rrule(rule: &str) -> bool {
     for part in rule.trim().split(';') {
         let Some((key, value)) = part.split_once('=') else { return false };
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic()) || value.is_empty() || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'+' | b'-' | b':' | b'/')) {
+            return false;
+        }
+        // Finer than an hour by another route: seconds, or several minutes of the hour.
+        if key.eq_ignore_ascii_case("BYSECOND") || (key.eq_ignore_ascii_case("BYMINUTE") && value.contains(',')) {
             return false;
         }
         if key.eq_ignore_ascii_case("FREQ") {
