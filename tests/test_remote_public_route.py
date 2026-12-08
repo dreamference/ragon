@@ -520,10 +520,14 @@ def test_both_public_frontends_add_the_secret_as_tlv_0xe0_and_nothing_else_does(
     for n in tlv:
         assert lines[n] == f"    tcp-request connection set-proxy-v2-tlv-fmt(0xE0) {SECRET}"
         front = max(i for i in range(n) if lines[i].startswith(("frontend", "backend")))
-        assert lines[front].startswith("frontend"), "a tcp-request connection rule belongs in a frontend"
+        assert lines[front].startswith("frontend"), (
+            "a tcp-request connection rule belongs in a frontend"
+        )
     assert RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET).count(SECRET) == 2
     # The control route's server line has no PROXY header: the secret is never sent to it.
-    assert "server tunnel 127.0.0.1:8443" in "\n".join(lines) and "8443 send-proxy" not in "\n".join(lines)
+    assert "server tunnel 127.0.0.1:8443" in "\n".join(
+        lines
+    ) and "8443 send-proxy" not in "\n".join(lines)
 
 
 def test_a_config_without_a_given_secret_gets_a_fresh_one_not_a_constant():
@@ -533,7 +537,18 @@ def test_a_config_without_a_given_secret_gets_a_fresh_one_not_a_constant():
 
 
 @pytest.mark.parametrize(
-    "bad", ["", "short", "G" * 64, SECRET.upper(), SECRET + "0", SECRET[:-1], SECRET[:-1] + "\n", " " + SECRET[1:], 5]
+    "bad",
+    [
+        "",
+        "short",
+        "G" * 64,
+        SECRET.upper(),
+        SECRET + "0",
+        SECRET[:-1],
+        SECRET[:-1] + "\n",
+        " " + SECRET[1:],
+        5,
+    ],
 )
 def test_a_malformed_secret_makes_no_config(bad):
     with pytest.raises(PublicRouteError):
@@ -549,7 +564,9 @@ def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
     other = "f" * 64
     assert RemotePublicRoute.write_route_secret(other)
     assert _secret_file.read_text() == other + "\n"
-    assert [p.name for p in _secret_file.parent.iterdir()] == ["route-secret"], "no temporary file is left"
+    assert [p.name for p in _secret_file.parent.iterdir()] == ["route-secret"], (
+        "no temporary file is left"
+    )
 
 
 def test_setup_puts_the_same_secret_on_the_box_and_in_the_node_file(monkeypatch, _secret_file):
@@ -578,7 +595,9 @@ def test_setup_leaves_the_node_file_alone_when_the_box_fails(monkeypatch, _secre
 
 def test_setup_is_false_when_the_secret_cannot_be_saved_on_the_node(monkeypatch):
     _seam(monkeypatch)
-    monkeypatch.setattr(RemotePublicRoute, "write_route_secret", classmethod(lambda cls, secret: False))
+    monkeypatch.setattr(
+        RemotePublicRoute, "write_route_secret", classmethod(lambda cls, secret: False)
+    )
     assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
 
 
@@ -593,7 +612,7 @@ def test_each_setup_makes_a_new_secret(monkeypatch, _secret_file):
 def test_the_box_installs_the_configuration_for_root_only():
     text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
     assert 'install -m 0600 -o root "$stage"/haproxy.cfg /etc/haproxy/haproxy.cfg' in text
-    assert "0644 \"$stage\"/haproxy.cfg" not in text
+    assert '0644 "$stage"/haproxy.cfg' not in text
 
 
 def test_the_reader_with_a_secret_takes_only_the_header_the_box_writes(box):
@@ -609,12 +628,20 @@ def test_the_reader_with_a_secret_takes_only_the_header_the_box_writes(box):
         with pytest.raises(PublicRouteError):
             RemotePublicRoute.read_proxy_v2(prefix[:cut], "127.0.0.1", SECRET)
 
+            RemotePublicRoute.read_proxy_v2(prefix[:cut], "127.0.0.1", SECRET)
+
 
 def test_the_node_reads_the_secret_from_the_path_the_writer_uses(monkeypatch, tmp_path):
     """The Rust reader's path and form are the writer's: one source of truth (the Python path)."""
     monkeypatch.undo()  # the autouse fixture's stand-in path: this test needs the real one
     monkeypatch.setenv("HOME", str(tmp_path))
-    source = Path(__file__).resolve().parents[1].joinpath("ragon-rs", "web", "src", "public.rs").read_text()
+    source = (
+        Path(__file__)
+        .resolve()
+        .parents[1]
+        .joinpath("ragon-rs", "web", "src", "public.rs")
+        .read_text()
+    )
     reader_path = re.search(r'pub const ROUTE_SECRET_PATH: &str = "([^"]+)";', source)
     reader_hex = re.search(r"pub const ROUTE_SECRET_HEX: usize = (\d+);", source)
     assert reader_path and reader_hex
@@ -624,5 +651,9 @@ def test_the_node_reads_the_secret_from_the_path_the_writer_uses(monkeypatch, tm
     secret = RemotePublicRoute.new_route_secret()
     assert RemotePublicRoute.write_route_secret(secret)
     text = written.read_text()
-    assert text == secret + "\n" and len(secret) == ROUTE_SECRET_HEX and re.fullmatch("[0-9a-f]+", secret)
+    assert (
+        text == secret + "\n"
+        and len(secret) == ROUTE_SECRET_HEX
+        and re.fullmatch("[0-9a-f]+", secret)
+    )
     assert written.stat().st_mode & 0o777 == 0o600

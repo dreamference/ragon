@@ -41,11 +41,11 @@ from dreamference.remote.remote_box import (
 from dreamference.remote.remote_proxy_header import ProxyHeader
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import (
-    RemoteSettings,
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
     BOX_TUNNEL_USER,
+    RemoteSettings,
 )
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -186,13 +186,13 @@ class RemotePublicRoute:
         path = cls.route_secret_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            os.chmod(path.parent, 0o700)
+            Path(path.parent).chmod(0o700)
             descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
             try:
                 with os.fdopen(descriptor, "w") as handle:
                     handle.write(secret + "\n")
-                os.chmod(name, 0o600)
-                os.replace(name, path)
+                Path(name).chmod(0o600)
+                Path(name).replace(path)
             except OSError:
                 Path(name).unlink(missing_ok=True)
                 raise
@@ -628,6 +628,29 @@ class RemotePublicRoute:
             body += struct.pack("!BH", _ROUTE_TLV_KIND, len(value)) + value
         return PROXY_V2_SIGNATURE + struct.pack("!BBH", _PROXY_V2_PROXY, family, len(body)) + body
 
+    @staticmethod
+    def _require_loopback_peer(peer_host: str) -> None:
+        """Refuses a TCP peer that is not the tunnel's loopback end."""
+        try:
+            peer = ipaddress.ip_address(peer_host)
+        except ValueError as error:
+            raise PublicRouteError("the peer is not an address") from error
+        mapped = peer.ipv4_mapped if isinstance(peer, ipaddress.IPv6Address) else None
+        if not (peer.is_loopback or (mapped is not None and mapped.is_loopback)):
+            raise PublicRouteError("a PROXY header is accepted only from the tunnel's loopback")
+
+    @staticmethod
+    def _require_route_secret(body: bytes, address_length: int, route_secret: str) -> None:
+        """Refuses a header whose 0xE0 TLV is not exactly the route secret."""
+        kind, size_tlv = struct.unpack("!BH", body[address_length : address_length + 3])
+        value = body[address_length + 3 :]
+        if (
+            kind != _ROUTE_TLV_KIND
+            or size_tlv != len(value)
+            or not hmac.compare_digest(value, route_secret.encode("ascii"))
+        ):
+            raise PublicRouteError("the route secret is missing or wrong")
+
     @classmethod
     def read_proxy_v2(
         cls, data: bytes, peer_host: str, route_secret: str | None = None
@@ -649,13 +672,7 @@ class RemotePublicRoute:
                 that is not exactly the address block (no extension is accepted), or an
                 unspecified, multicast or broadcast client address.
         """
-        try:
-            peer = ipaddress.ip_address(peer_host)
-        except ValueError as error:
-            raise PublicRouteError("the peer is not an address") from error
-        mapped = peer.ipv4_mapped if isinstance(peer, ipaddress.IPv6Address) else None
-        if not (peer.is_loopback or (mapped is not None and mapped.is_loopback)):
-            raise PublicRouteError("a PROXY header is accepted only from the tunnel's loopback")
+        cls._require_loopback_peer(peer_host)
         if len(data) < _PROXY_V2_FIXED or data[:12] != PROXY_V2_SIGNATURE:
             raise PublicRouteError("no PROXY v2 header")
         command, family, length = struct.unpack("!BBH", data[12:16])
@@ -675,14 +692,7 @@ class RemotePublicRoute:
             raise PublicRouteError("the PROXY header is cut short")
         body = data[_PROXY_V2_FIXED : _PROXY_V2_FIXED + length]
         if route_secret is not None:
-            kind, size_tlv = struct.unpack("!BH", body[address_length : address_length + 3])
-            value = body[address_length + 3 :]
-            if (
-                kind != _ROUTE_TLV_KIND
-                or size_tlv != len(value)
-                or not hmac.compare_digest(value, route_secret.encode("ascii"))
-            ):
-                raise PublicRouteError("the route secret is missing or wrong")
+            cls._require_route_secret(body, address_length, route_secret)
             body = body[:address_length]
         size = 4 if family == _PROXY_V2_TCP4 else 16
         src = ipaddress.ip_address(body[:size])
