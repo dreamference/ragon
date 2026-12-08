@@ -643,10 +643,19 @@ class CloudTasks:
                 return False
             if sum(1 for _ in folder.glob("*.json")) >= SPOOL_MAX:
                 return False
-            final = folder / (job["task_id"] + ".json")
-            temp = folder / (job["task_id"] + ".tmp")
             if not self.mark_spooled(folder, job["task_id"]):
                 return False
+            self.write_job(folder, job)
+        except OSError:
+            return False
+        return True
+
+    @classmethod
+    def write_job(cls, folder: Path, job: dict[str, Any]) -> None:
+        """Writes the job file (0600, never replacing); on failure removes the replay marker."""
+        final = folder / (job["task_id"] + ".json")
+        temp = folder / (job["task_id"] + ".tmp")
+        try:
             descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -655,8 +664,9 @@ class CloudTasks:
             finally:
                 temp.unlink(missing_ok=True)
         except OSError:
-            return False
-        return True
+            # nothing was spooled: the marker must not turn the honest retry away
+            (folder / (job["task_id"] + ".seen")).unlink(missing_ok=True)
+            raise
 
     def mark_spooled(self, folder: Path, task_id: str) -> bool:
         """Records that a task id was spooled, for as long as the task can live; False on a repeat.

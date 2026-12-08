@@ -605,3 +605,12 @@ def test_only_get_and_the_one_post_are_routes(tmp_path):
     for method in ("DELETE", "PUT", "PATCH"):
         assert tasks.answer("alice", method, "wham/tasks/list", {}, b"")[0] == 404
     assert tasks.answer("alice", "POST", "wham/environments", {}, b"")[0] == 404
+
+
+def test_the_node_runner_refuses_an_id_or_branch_with_a_trailing_newline(tmp_path):
+    jobs, runner, spaces = node(tmp_path)
+    assert jobs.isolation.create("task_a\n") is None
+    assert jobs.isolation.create("task_a\r\n") is None
+    for over in ({"task_id": "task_b\n"}, {"branch": "main\n"}):
+        assert jobs.run(job(**over), lambda doc: True).status == "failed"
+    assert runner.calls == [] and spaces.made == []

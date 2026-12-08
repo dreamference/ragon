@@ -114,7 +114,10 @@ class TaskEgress:
         """The host's rules for this task's veth: the primary, then drop, on forward and input too.
 
         The input chain keeps a task off the node's own listeners (gate, ssh, model server) when the
-        namespace's own output drop is bypassed; masquerade is for the primary only.
+        namespace's own output drop is bypassed; masquerade is for the primary only. The table is
+        IPv4 only: IPv6 from the veth is not filtered on the host (the veth has no IPv6 address
+        and the namespace's own `inet` output drop is the barrier); a later row loads it on a real
+        node and may add an `ip6` table.
         """
         host_dev, _ = self.devices(slot)
         network = self.addresses(slot)[0]

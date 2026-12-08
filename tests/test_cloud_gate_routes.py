@@ -409,3 +409,17 @@ def test_the_regexes_themselves_refuse_a_trailing_newline():
         assert not getattr(rules, name).match("abc\n")
     assert not rules.SCP_RE.match("git@h.example:a/b.git\n")
     assert not rules.URL_RE.match("https://h.example/a/b.git\n")
+
+
+def test_a_failed_spool_write_leaves_no_marker_so_the_retry_is_taken(tmp_path, monkeypatch):
+    c = plain_cloud(tmp_path)
+    real = os.link
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "link", broken)
+    assert c.spool({**JOB, "task_id": "t1"}) is False
+    assert not (tmp_path / mgc.SPOOL_DIR / "t1.seen").exists()
+    monkeypatch.setattr(os, "link", real)
+    assert c.spool({**JOB, "task_id": "t1"}) is True
