@@ -2,6 +2,7 @@
 //! is written to disk and nothing records what a request said; a counter is a list of times.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 pub const DAY: u64 = 86_400;
 pub const HOUR: u64 = 3_600;
@@ -35,6 +36,22 @@ impl Default for LimitConfig {
     }
 }
 
+/// The key an address is counted under: an IPv6 address by its /64 (one host owns 2^64 of them),
+/// an IPv4-mapped IPv6 address as the IPv4 address it carries.
+pub fn addr_key(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let mut o = a.octets();
+                o[8..].fill(0);
+                format!("{}/64", std::net::Ipv6Addr::from(o))
+            }
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     AddrRequest,
@@ -65,13 +82,32 @@ impl Counters {
         if self.events.len() >= max_subjects && !self.events.contains_key(&(kind, subject.to_string())) {
             self.gc(now);
             if self.events.len() >= max_subjects {
-                return false;
+                // A request-rate log is a throttle, not a record of abuse: a flood of invented
+                // sources evicts the oldest of its own kind instead of refusing every honest
+                // request for 24 hours. Failure and claim counters stay fail-closed.
+                if kind != Kind::AddrRequest || !self.evict_oldest_requests(max_subjects) {
+                    return false;
+                }
             }
         }
         let list = self.events.entry((kind, subject.to_string())).or_default();
         Self::prune(list, now);
         list.push(now);
         true
+    }
+
+    fn evict_oldest_requests(&mut self, max_subjects: usize) -> bool {
+        let mut by_age: Vec<(u64, String)> = self
+            .events
+            .iter()
+            .filter(|((k, _), _)| *k == Kind::AddrRequest)
+            .map(|((_, s), l)| (l.last().copied().unwrap_or(0), s.clone()))
+            .collect();
+        by_age.sort_unstable();
+        for (_, subject) in by_age.into_iter().take((max_subjects / 16).max(1)) {
+            self.events.remove(&(Kind::AddrRequest, subject));
+        }
+        self.events.len() < max_subjects
     }
 
     /// Drops every counter older than 24 hours.

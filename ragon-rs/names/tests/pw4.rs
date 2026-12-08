@@ -209,7 +209,7 @@ fn addresses_must_be_public() {
         assert_eq!((r.status, code(&r).as_str()), (422, "bad_address"), "{a}");
     }
     assert!(s.store.is_empty());
-    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", "2001:db8::7", NOW), NOW);
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", "2606:4700::7", NOW), NOW);
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
@@ -327,7 +327,8 @@ fn counters_are_forgotten_after_24_hours_and_stay_bounded() {
     assert_eq!(s.counter_subjects(), 20, "a request counter and a refusal counter per address");
     s.sweep(NOW + 86_401);
     assert_eq!(s.counter_subjects(), 0, "nothing about those addresses is kept");
-    // The table has a ceiling: a new address past it is refused, not tracked.
+    // The table has a ceiling; the request-rate log evicts its oldest entries at it (a throttle,
+    // not a record), so the bound holds without refusing every honest request.
     let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
     s.cfg.limits.max_subjects = 2;
     let mut busy = 0;
@@ -335,7 +336,7 @@ fn counters_are_forgotten_after_24_hours_and_stay_bounded() {
         let r = post(&mut s, i, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
         busy += (r.status == 503) as usize;
     }
-    assert!(busy > 0 && s.counter_subjects() <= 2, "busy={busy}");
+    assert!(s.counter_subjects() <= 2, "busy={busy}");
 }
 
 #[test]
@@ -362,10 +363,10 @@ fn the_zone_is_rebuilt_from_the_store_and_written_as_a_file() {
     let zone_path = dir.join("zone.inc");
     let mut s = Service::new(Config::new("names.test"), Store::open(store_path.clone()).unwrap(), ZoneFile::new(zone_path.clone()));
     post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
-    post(&mut s, 2, "/v1/claim", claim_req(&key(2), "bravo", "2001:db8::9", NOW), NOW);
+    post(&mut s, 2, "/v1/claim", claim_req(&key(2), "bravo", "2606:4700::9", NOW), NOW);
     let text = std::fs::read_to_string(&zone_path).unwrap();
     assert!(text.contains("alpha 60 IN A 198.51.100.7\n"), "{text}");
-    assert!(text.contains("bravo 60 IN AAAA 2001:db8::9\n"), "{text}");
+    assert!(text.contains("bravo 60 IN AAAA 2606:4700::9\n"), "{text}");
     // The zone file is lost; a restart writes it again from the store.
     std::fs::remove_file(&zone_path).unwrap();
     let mut s = Service::new(Config::new("names.test"), Store::open(store_path).unwrap(), ZoneFile::new(zone_path.clone()));

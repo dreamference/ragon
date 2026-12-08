@@ -30,7 +30,16 @@ pub const RESERVED: &[&str] = &[
     "letsencrypt", "mozilla", "firefox", "paypal", "stripe", "bank", "netflix", "spotify", "slack",
     "discord", "telegram", "signal", "matrix", "zoom", "dropbox", "docker", "kubernetes", "ubuntu",
     "debian", "linux", "huggingface",
+    // Mail-authentication, hosting-panel and monitoring labels.
+    "mta-sts", "dkim", "dmarc", "domainkey", "bimi", "webdisk", "cpanel", "registry", "vault",
+    "metrics", "grafana",
 ];
+
+/// Infrastructure words that stay reserved with a number after them (`ns0`, `www2`, `mail1`).
+const NUMBERED: &[&str] = &["ns", "www", "web", "mail", "smtp", "imap", "pop", "mx", "dns", "ftp", "vpn", "api", "cdn", "node", "relay"];
+
+/// The project's own names are never a part of a claimable name (`ragon-login`, `my-ragon`).
+const BRAND: &[&str] = &["ragon", "dreamference"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameError {
@@ -66,7 +75,12 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
         return Err(NameError::Hyphen);
     }
     let squashed: String = name.chars().filter(|c| *c != '-').collect();
-    if RESERVED.contains(&name) || RESERVED.contains(&squashed.as_str()) {
+    let stem = squashed.trim_end_matches(|c: char| c.is_ascii_digit());
+    if RESERVED.contains(&name)
+        || RESERVED.contains(&squashed.as_str())
+        || BRAND.iter().any(|b| squashed.contains(b))
+        || (stem.len() < squashed.len() && NUMBERED.contains(&stem))
+    {
         return Err(NameError::Reserved);
     }
     Ok(())
@@ -94,7 +108,9 @@ fn public_v4(a: Ipv4Addr) -> bool {
         || a.is_multicast()
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64.0.0/10
         || o[0] == 0
-        || o[0] >= 240)
+        || o[0] >= 240
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 IETF protocol
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)) // 198.18.0.0/15 benchmarking
 }
 
 fn public_v6(a: Ipv6Addr) -> bool {
@@ -102,9 +118,21 @@ fn public_v6(a: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let s = a.segments();
-    !(a.is_loopback()
-        || a.is_unspecified()
-        || a.is_multicast()
-        || (s[0] & 0xfe00) == 0xfc00 // unique local
-        || (s[0] & 0xffc0) == 0xfe80) // link local
+    // Global unicast only (2000::/3): everything else (v4-compatible, NAT64, SIIT, site-local,
+    // discard, unique-local, link-local, loopback, multicast) is refused outright.
+    if (s[0] & 0xe000) != 0x2000 {
+        return false;
+    }
+    if s[0] == 0x2001 && ((s[1] & 0xfe00) == 0 || s[1] == 0x0db8) {
+        return false; // 2001::/23 IETF protocol (Teredo, ORCHID, ...), 2001:db8::/32 documentation
+    }
+    if s[0] == 0x3fff && (s[1] & 0xf000) == 0 {
+        return false; // 3fff::/20 documentation
+    }
+    if s[0] == 0x2002 {
+        // 6to4 carries an IPv4 address: it must be a public one.
+        let v4 = Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
+        return public_v4(v4);
+    }
+    true
 }
