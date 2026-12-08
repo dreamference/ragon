@@ -4,19 +4,43 @@ import struct
 
 import pytest
 
-from tests.remote_haproxy_standin import StandInHaproxy
-
 from dreamference.remote.remote_public_route import RemotePublicRoute as R
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from tests.remote_haproxy_standin import StandInHaproxy
 
 HOSTILE = [
-    "pub.example.org\n", "pub.example.org\nserver evil 1.2.3.4:1", "pub.example.org ", " pub.example.org",
-    "Pub.example.org", "pub..example.org", ".pub.example.org", "pub.example.org.", "-a.example.org",
-    "a-.example.org", "pub.example.org:443", "*.example.org", "1.2.3.4", "a.1", "a.١٢",
-    "pub.example.org\x00", "pуb.example.org", "pub_x.example.org", "a" * 64 + ".example.org",
-    ("a." * 130) + "org", "pub.example.org#", "pub.example.org\r\nbackend x", "pub.example.org x",
-    "ｐub.example.org", "pub.example.org\t", "pub.exa mple.org", "pub.example.org/", "localhost",
-    "", None, 5, b"pub.example.org",
+    "pub.example.org\n",
+    "pub.example.org\nserver evil 1.2.3.4:1",
+    "pub.example.org ",
+    " pub.example.org",
+    "Pub.example.org",
+    "pub..example.org",
+    ".pub.example.org",
+    "pub.example.org.",
+    "-a.example.org",
+    "a-.example.org",
+    "pub.example.org:443",
+    "*.example.org",
+    "1.2.3.4",
+    "a.1",
+    "a.١٢",
+    "pub.example.org\x00",
+    "p\u0443b.example.org",
+    "pub_x.example.org",
+    "a" * 64 + ".example.org",
+    ("a." * 130) + "org",
+    "pub.example.org#",
+    "pub.example.org\r\nbackend x",
+    "pub.example.org\u2028x",
+    "\uff50ub.example.org",
+    "pub.example.org\t",
+    "pub.exa mple.org",
+    "pub.example.org/",
+    "localhost",
+    "",
+    None,
+    5,
+    b"pub.example.org",
 ]
 
 
@@ -62,20 +86,27 @@ def _hdr(src="203.0.113.9", extra=b""):
     return h
 
 
-@pytest.mark.parametrize("peer", ["10.0.0.1", "192.168.1.5", "::2", "0.0.0.0", "::ffff:10.0.0.1", "127.0.0.1x", ""])
+@pytest.mark.parametrize(
+    "peer", ["10.0.0.1", "192.168.1.5", "::2", "0.0.0.0", "::ffff:10.0.0.1", "127.0.0.1x", ""]
+)
 def test_rt_proxy_header_from_a_non_loopback_peer_is_refused(peer):
     with pytest.raises(PublicRouteError):
         R.read_proxy_v2(_hdr(), peer)
 
 
-@pytest.mark.parametrize("cut", range(0, 28))
+@pytest.mark.parametrize("cut", range(28))
 def test_rt_proxy_header_truncated_anywhere_is_refused(cut):
     with pytest.raises(PublicRouteError):
         R.read_proxy_v2(_hdr()[:cut], "127.0.0.1")
 
 
 def test_rt_proxy_header_with_extension_or_bad_length_or_bad_address_is_refused():
-    for bad in [_hdr(extra=b"\xe0\x00\x01x"), _hdr(src="0.0.0.0"), _hdr(src="224.0.0.1"), _hdr(src="255.255.255.255")]:
+    for bad in [
+        _hdr(extra=b"\xe0\x00\x01x"),
+        _hdr(src="0.0.0.0"),
+        _hdr(src="224.0.0.1"),
+        _hdr(src="255.255.255.255"),
+    ]:
         with pytest.raises(PublicRouteError):
             R.read_proxy_v2(bad, "127.0.0.1")
     good = _hdr()
@@ -94,8 +125,8 @@ def test_rt_proxy_header_leaves_smuggled_bytes_after_it_intact_and_never_before(
         R.read_proxy_v2(b"X" + _hdr(), "127.0.0.1")
 
 
-
-
 def test_rt_route_the_public_listener_is_told_a_route_secret():
     cfg = R.haproxy_config("box.example.org", "pub.example.org")
-    assert "set-proxy-v2-tlv-fmt(0xE0)" in cfg, "no route TLV: the node's route-secret has no producer"
+    assert "set-proxy-v2-tlv-fmt(0xE0)" in cfg, (
+        "no route TLV: the node's route-secret has no producer"
+    )
