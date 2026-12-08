@@ -350,7 +350,10 @@ pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: 
     let mut length: Option<usize> = None;
     for header in lines {
         let Some((name, value)) = header.split_once(':') else { return Ok(Parsed::Refuse) };
-        let name = name.trim();
+        // RFC 9112: no whitespace between a field name and the colon, and no control byte in a value.
+        if name.is_empty() || name.bytes().any(|b| b <= b' ' || b == 0x7f) || value.bytes().any(|b| (b < b' ' && b != b'\t') || b == 0x7f) {
+            return Ok(Parsed::Refuse);
+        }
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Ok(Parsed::Refuse);
         }
