@@ -108,7 +108,8 @@ impl<Z: DnsZone> Service<Z> {
         if now.saturating_sub(self.last_sweep) >= 60 {
             self.sweep(now);
         }
-        let peer = req.peer.to_string();
+        let peer = crate::limits::addr_key(req.peer);
+
         let lim = self.cfg.limits;
         if self.counters.count(Kind::AddrFailure, &peer, now, DAY) >= lim.addr_failures_per_day
             || self.counters.count(Kind::AddrRequest, &peer, now, HOUR) >= lim.addr_requests_per_hour
