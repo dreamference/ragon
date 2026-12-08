@@ -244,7 +244,7 @@ def test_setup_command_refuses_without_a_pin_and_leaves_home_alone(tmp_path):
 
 
 def test_office_consent_text_names_the_size_and_the_source(capsys):
-    import desk_tool  # noqa: E402
+    import desk_tool
 
     assert desk_tool.main("_office_consent", []) == 0
     text = capsys.readouterr().out
