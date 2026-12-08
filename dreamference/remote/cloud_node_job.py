@@ -54,12 +54,12 @@ class NodeJob:
         """None when the job is well formed; otherwise the reason it is refused."""
         if not isinstance(job, dict):
             return "The job is not a document."
-        if not isinstance(job.get("task_id"), str) or not ID_RE.match(job["task_id"]):
+        if not isinstance(job.get("task_id"), str) or not ID_RE.fullmatch(job["task_id"]):
             return "Bad task id."
         if not repo_url_ok(job.get("repo_url")):
             return "The repository URL is not allowed."
         branch = job.get("branch")
-        if not isinstance(branch, str) or not BRANCH_RE.match(branch) or PARENT in branch:
+        if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch) or PARENT in branch:
             return "Bad branch."
         prompt, setup = job.get("prompt"), job.get("setup_script", "")
         if not isinstance(prompt, str) or not prompt or len(prompt) > PROMPT_LIMIT:

@@ -6,11 +6,11 @@ from typing import Any, Final
 PARENT: Final[str] = ".."
 CONTROL: Final[int] = 32
 WINDOWS: Final[str] = "win32"
-ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$")
+ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
+BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
+SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+\Z")
 URL_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
+    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?\Z"
 )
 KEPT_ENV: Final[tuple[str, ...]] = ("PATH", "LANG", "LC_ALL", "TZ")
 IMAGE: Final[str] = "ragon-task-base"

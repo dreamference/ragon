@@ -63,11 +63,11 @@ HTTP_BAD: Final[int] = 400
 HTTP_NOT_FOUND: Final[int] = 404
 HTTP_CONFLICT: Final[int] = 409
 HTTP_TOO_MANY: Final[int] = 429
-ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$")
+ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
+BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
+SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+\Z")
 URL_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
+    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?\Z"
 )
 TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
 # The node-to-node routes (signed with the placement key, TLS only): a node reports a task to the
@@ -307,7 +307,9 @@ class CloudTasks:
         prompt = self.prompt_of(items)
         if not prompt or len(prompt) > PROMPT_LIMIT:
             return self.bad("The prompt is missing or too long.")
-        mine = self.make_room(user, state)
+        mine = [t for t in state["tasks"].values() if t.get("user") == user]
+        if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
+            mine = self.make_room(user, state)  # only a request that can be taken drops history
         if (
             len(mine) >= TASKS_PER_USER
             or sum(t["status"] in (PENDING, RUNNING) for t in mine) >= ACTIVE_PER_USER

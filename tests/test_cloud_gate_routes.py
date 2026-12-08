@@ -303,8 +303,10 @@ def test_ids_and_branches_with_a_trailing_newline_are_refused(tmp_path):
     c = plain_cloud(tmp_path)
     for name in ("abc\n", "abc\r\n"):
         assert not mgc.ID_RE.fullmatch(name)
+        assert not mgc.ID_RE.match(name)
         assert c.spool({**JOB, "task_id": name}) is False
     assert not mgc.BRANCH_RE.fullmatch("main\n")
+    assert not mgc.BRANCH_RE.match("main\n")
     assert c.spool({**JOB, "task_id": "t1", "branch": "main\n"}) is False
     assert (
         not mgc.job_ok_url("https://forge.example/a/b.git\n")
@@ -372,3 +374,38 @@ def test_deeply_nested_json_is_a_bad_request_not_a_crash(tmp_path):
     deep = b"[" * 100_000
     assert c.create("alice", c.load(), deep)[0] == 400
     assert c.report_call("S1", deep)[0] == 400
+
+
+def test_a_refused_task_request_drops_no_history(tmp_path):
+    c = plain_cloud(tmp_path)
+    env = c.add_environment("repo", REPO)
+    state = c.load()
+    for i in range(mgc.ACTIVE_PER_USER):
+        state["tasks"][f"a{i}"] = {
+            "id": f"a{i}",
+            "user": "alice",
+            "status": mgc.RUNNING,
+            "created_at": 500.0 + i,
+        }
+    for i in range(mgc.TASKS_PER_USER - mgc.ACTIVE_PER_USER):
+        state["tasks"][f"d{i}"] = {
+            "id": f"d{i}",
+            "user": "alice",
+            "status": mgc.COMPLETED,
+            "created_at": 100.0 + i,
+        }
+    c.save(state)
+    code, _ = c.create("alice", c.load(), task_body(env))
+    assert code == mgc.HTTP_TOO_MANY
+    assert len(c.load()["tasks"]) == mgc.TASKS_PER_USER
+
+
+def test_the_regexes_themselves_refuse_a_trailing_newline():
+    from dreamference.remote import cloud_task_rules as rules
+    from dreamference.remote.cloud_task_egress import NAME_RE
+
+    assert not NAME_RE.match("ragon-task-abc\n")
+    for name in ("ID_RE", "BRANCH_RE"):
+        assert not getattr(rules, name).match("abc\n")
+    assert not rules.SCP_RE.match("git@h.example:a/b.git\n")
+    assert not rules.URL_RE.match("https://h.example/a/b.git\n")

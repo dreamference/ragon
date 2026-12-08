@@ -47,7 +47,7 @@ class Isolation:
 
     def create(self, task_id: str) -> Space | None:
         """A fresh space for the task; None for a bad id, an id in use, or a namespace that failed."""
-        if not isinstance(task_id, str) or not ID_RE.match(task_id) or task_id in self.live:
+        if not isinstance(task_id, str) or not ID_RE.fullmatch(task_id) or task_id in self.live:
             return None
         if not self.prepare_root():
             return None

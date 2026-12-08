@@ -21,7 +21,7 @@ from typing import Final
 
 Run = Callable[[list[str], str], tuple[int, str]]  # (argv, stdin) -> (exit code, output)
 
-NAME_RE: Final[re.Pattern[str]] = re.compile(r"^ragon-task-[A-Za-z0-9_-]{1,64}$")
+NAME_RE: Final[re.Pattern[str]] = re.compile(r"^ragon-task-[A-Za-z0-9_-]{1,64}\Z")
 SLOTS: Final[int] = 1024
 BASE: Final[str] = "10.200"  # slot n gets 10.200.(n // 64).(n % 64 * 4)/30
 COMMAND_TIMEOUT_S: Final[float] = 30.0
