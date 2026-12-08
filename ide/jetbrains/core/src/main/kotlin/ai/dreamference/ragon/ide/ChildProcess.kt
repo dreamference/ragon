@@ -28,6 +28,8 @@ interface ChildEvents {
     fun restarting(attempt: Int, delayMs: Long) {}
     /** A child was started (the first, or a restart). Called after it is running and writable. */
     fun started() {}
+    /** A spawn attempt threw (the binary is missing or not executable); a later success is then a restart, not the first start. */
+    fun spawnFailed() {}
 }
 
 /** The child's environment: log settings as the desktop app sets them. */
@@ -79,6 +81,7 @@ class ChildProcess(
             builder.start()
         } catch (e: Exception) {
             events.stderr("could not start ${command.first()}: ${e.message}")
+            events.spawnFailed()
             scheduleAfterExit(null, gen)
             return
         }

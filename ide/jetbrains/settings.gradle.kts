@@ -16,5 +16,5 @@ dependencyResolutionManagement {
 }
 
 // `core` has no IDE API: the policy filter, the binary finder, the child process and the handshake,
-// tested with plain JUnit. `plugin` is the IntelliJ Platform part: the tool window and its settings.
+// tested with plain Kotlin tests (TestNG). `plugin` is the IntelliJ Platform part: the tool window and its settings.
 include("core", "plugin")

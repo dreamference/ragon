@@ -67,6 +67,9 @@ class AppServerSession(
                 }, "ragon-reinitialize").apply { isDaemon = true }.start()
             }
 
+            // A spawn that threw still counts as the first start: the child that comes after it knows nothing of this client either.
+            override fun spawnFailed() { everStarted = true }
+
             override fun exit(code: Int?) {
                 filter.reset()
                 val failure = IllegalStateException("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))

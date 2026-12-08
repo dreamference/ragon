@@ -14,6 +14,7 @@ import com.intellij.ui.content.ContentFactory
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
@@ -39,6 +40,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private val log = JBTextArea().apply { isEditable = false; lineWrap = true }
     private val restart = JButton("Restart")
     private var link: String? = null
+    // The context chip: what the next message will carry, with its toggle (spec §4.1). The composer itself comes with IX4c.
+    private val chip = JCheckBox("Editor context", service.contextEnabled)
+    private val chipText = JBLabel()
+    private val refresh = javax.swing.Timer(2000) { refreshChip() }
 
     init {
         val top = JPanel(BorderLayout())
@@ -49,15 +54,32 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         line.add(install)
         top.add(line, BorderLayout.NORTH)
         top.add(help, BorderLayout.CENTER)
+        val chipLine = JPanel(FlowLayout(FlowLayout.LEFT))
+        chipLine.add(chip)
+        chipLine.add(chipText)
+        top.add(chipLine, BorderLayout.SOUTH)
         add(top, BorderLayout.NORTH)
         add(JBScrollPane(log), BorderLayout.CENTER)
         restart.addActionListener { service.restart() }
         install.addActionListener { link?.let(BrowserUtil::browse) }
+        chip.addActionListener { service.contextEnabled = chip.isSelected; refreshChip() }
         service.addObserver(this)
         render(service.state)
+        refresh.start()
+        refreshChip()
     }
 
-    fun dispose() = service.removeObserver(this)
+    private fun refreshChip() {
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val now = try { service.chip() } catch (_: Exception) { return@executeOnPooledThread }
+            ui { chipText.text = if (now.enabled) now.text else "off: messages go as plain text" }
+        }
+    }
+
+    fun dispose() {
+        refresh.stop()
+        service.removeObserver(this)
+    }
 
     override fun stateChanged(state: RagonState) = ui { render(state) }
 

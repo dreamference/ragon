@@ -131,4 +131,32 @@ class AppServerSessionTest {
         assertTrue(diagnostics.any { it.startsWith("could not start /nonexistent/ragon") })
         assertFalse(s.running)
     }
+
+    @Test fun aChildThatStartsAfterAFailedFirstSpawnIsInitializedAgain() {
+        if (File.separatorChar != '/') return
+        val script = File.createTempFile("ragon-standin", ".sh").also { it.delete() }
+        try {
+            val s = AppServerSession(
+                Found(script.path, FoundVia.SETTING), ClientInfo(version = "0.0.1"),
+                object : SessionListener by listener {
+                    override fun diagnostic(text: String) {
+                        listener.diagnostic(text)
+                        if (text.startsWith("could not start") && !script.exists()) {
+                            script.writeText("#!/bin/sh\nexec ${java()} -cp '${System.getProperty("java.class.path")}' ai.dreamference.ragon.ide.StandInServer normal\n")
+                            script.setExecutable(true)
+                        }
+                    }
+                },
+                { PlainPrompts() },
+                restart = RestartPolicy(max = 2, delayMs = 50),
+            )
+            session = s
+            s.start()
+            awaitUntil("the child after the failed spawn") { s.running }
+            awaitUntil("the initialize of that child") { reconnects.isNotEmpty() }
+            assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
+        } finally {
+            script.delete()
+        }
+    }
 }

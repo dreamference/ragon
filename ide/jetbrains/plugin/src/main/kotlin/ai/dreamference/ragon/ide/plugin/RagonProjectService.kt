@@ -43,6 +43,13 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     private val observers = CopyOnWriteArrayList<Observer>()
     @Volatile var state: RagonState = RagonState.Idle
         private set
+    /** The composer chip's toggle: off sends plain text (spec §4.1). */
+    @Volatile var contextEnabled: Boolean = true
+
+    /** What the chip shows now; reads the editor, so not on the UI thread. */
+    fun chip(): ai.dreamference.ragon.ide.ContextChip =
+        ai.dreamference.ragon.ide.ContextChip.of(ContextCollector.collect(project), contextEnabled)
+
     @Volatile private var session: AppServerSession? = null
     private val lock = Any()
     @Volatile private var stopping = false
@@ -109,7 +116,7 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
     }
 
     /** One protocol message from the panel, through the filter; the refusal comes back, or null. Blocking. */
-    fun send(message: Any?, withContext: Boolean = true): Map<String, Any?>? {
+    fun send(message: Any?, withContext: Boolean = contextEnabled): Map<String, Any?>? {
         val s = session ?: return mapOf("__ragonFailed" to "ragon app-server is not running")
         val found = (state as? RagonState.Ready)?.found ?: return mapOf("__ragonFailed" to "ragon app-server is not ready")
         // The editor's context goes in front of a turn's text before the policy sees the message (spec §4.1); the composer's toggle turns it off.

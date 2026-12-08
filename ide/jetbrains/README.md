@@ -8,7 +8,7 @@ network code: it speaks to `ragon app-server` on this machine, as the VS Code ex
 
 | Module | What | Needs an IDE? |
 |---|---|---|
-| `core` | `Policy`/`Vetting` (a port of `desktop/shared/policy.ts`), `PolicyFilter`, `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines, restart, `initialize` handshake), `AirgapReader`, `EditorHost`; the account messages of `account.json` too | no, plain JUnit |
+| `core` | `Policy`/`Vetting` (a port of `desktop/shared/policy.ts`), `PolicyFilter`, `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines, restart, `initialize` handshake), `AirgapReader`, `EditorHost`; the account messages of `account.json` too | no, plain Kotlin tests (TestNG) |
 | `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
 
 The policy is the file `ragon web` enforces: `core` copies `ragon-rs/web/policy.json` into its
