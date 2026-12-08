@@ -475,3 +475,27 @@ fn the_default_limits_are_bounded() {
     assert!(l.header_read <= Duration::from_secs(30) && l.idle <= Duration::from_secs(300));
     assert!(l.request <= Duration::from_secs(600) && l.max_connections > 0 && l.max_connections <= 4096);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_streaming_past_the_idle_limit_is_not_cut_but_a_silent_one_is() {
+    let f = fixture();
+    let router = Router::new().route(
+        "/stream",
+        get(|| async {
+            let ticks = futures::stream::unfold(0u8, |n| async move {
+                if n >= 8 {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")), n + 1))
+            });
+            axum::body::Body::from_stream(ticks)
+        }),
+    );
+    let limits = ServeLimits { idle: Duration::from_secs(1), header_read: Duration::from_secs(30), request: Duration::from_secs(60), ..quick() };
+    let run = start_with(&f, router, true, None, limits).await;
+    let answer = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/stream", NAME, "")).await.unwrap();
+    // Eight bytes over 3.2 s with idle = 1 s and the client silent: all of them arrive.
+    assert_eq!(answer.matches("\r\nx\r\n").count(), 8, "{answer:?}");
+    run.stop().await;
+}

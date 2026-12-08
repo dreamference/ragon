@@ -424,22 +424,32 @@ impl Default for ServeLimits {
     }
 }
 
-/// A connection that fails (not closes) when a read or a write makes no progress for `idle`.
+/// A connection that fails (not closes) when neither a read nor a write makes progress for `idle`:
+/// one deadline for both directions, pushed out by progress in either (a response streaming to a
+/// client that sends nothing is alive).
 struct TimedIo<S> {
     inner: S,
     idle: Duration,
-    read: Option<Pin<Box<tokio::time::Sleep>>>,
-    write: Option<Pin<Box<tokio::time::Sleep>>>,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<S> TimedIo<S> {
     fn new(inner: S, idle: Duration) -> Self {
-        Self { inner, idle, read: None, write: None }
+        Self { inner, idle, deadline: None }
     }
-}
 
-fn stalled(deadline: &mut Option<Pin<Box<tokio::time::Sleep>>>, idle: Duration, cx: &mut Context<'_>) -> bool {
-    deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(idle))).as_mut().poll(cx).is_ready()
+    /// Progress was made: the deadline moves `idle` ahead (its waker stays registered).
+    fn progressed(&mut self) {
+        if let Some(deadline) = self.deadline.as_mut() {
+            deadline.as_mut().reset(tokio::time::Instant::now() + self.idle);
+        }
+    }
+
+    /// Nothing moved: true when the shared deadline has passed.
+    fn stalled(&mut self, cx: &mut Context<'_>) -> bool {
+        let idle = self.idle;
+        self.deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(idle))).as_mut().poll(cx).is_ready()
+    }
 }
 
 fn timed_out() -> io::Error {
@@ -451,10 +461,10 @@ impl<S: AsyncRead + Unpin> AsyncRead for TimedIo<S> {
         let this = &mut *self;
         match Pin::new(&mut this.inner).poll_read(cx, buf) {
             Poll::Ready(result) => {
-                this.read = None;
+                this.progressed();
                 Poll::Ready(result)
             }
-            Poll::Pending if stalled(&mut this.read, this.idle, cx) => Poll::Ready(Err(timed_out())),
+            Poll::Pending if this.stalled(cx) => Poll::Ready(Err(timed_out())),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -465,10 +475,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for TimedIo<S> {
         let this = &mut *self;
         match Pin::new(&mut this.inner).poll_write(cx, data) {
             Poll::Ready(result) => {
-                this.write = None;
+                this.progressed();
                 Poll::Ready(result)
             }
-            Poll::Pending if stalled(&mut this.write, this.idle, cx) => Poll::Ready(Err(timed_out())),
+            Poll::Pending if this.stalled(cx) => Poll::Ready(Err(timed_out())),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -477,10 +487,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for TimedIo<S> {
         let this = &mut *self;
         match Pin::new(&mut this.inner).poll_flush(cx) {
             Poll::Ready(result) => {
-                this.write = None;
+                this.progressed();
                 Poll::Ready(result)
             }
-            Poll::Pending if stalled(&mut this.write, this.idle, cx) => Poll::Ready(Err(timed_out())),
+            Poll::Pending if this.stalled(cx) => Poll::Ready(Err(timed_out())),
             Poll::Pending => Poll::Pending,
         }
     }
