@@ -580,13 +580,15 @@ impl Shared {
         }
         let code = code.trim().to_ascii_uppercase();
         {
+            // The try is counted before the redeem starts and stays counted unless the code turns out
+            // right: counting after the call let a burst of parallel wrong codes all pass the check.
             let mut state = self.lock();
             if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
                 return None;
             }
+            state.wrong_code();
         }
         if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) || KakaoConfig::load(&self.dir).is_none_or(|config| config.bot_id != self.bot_id) {
-            self.lock().wrong_code();
             return say(Line::WrongCode);
         }
         let (dir, user) = (self.dir.clone(), request.user.clone());
@@ -599,10 +601,7 @@ impl Shared {
                 self.lock().right_code();
                 say(Line::Paired)
             }
-            Ok(Ok(Err(crate::bindings::Refused::Invalid))) => {
-                self.lock().wrong_code();
-                say(Line::WrongCode)
-            }
+            Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
             _ => say(Line::Failed),
         }
     }
@@ -657,7 +656,9 @@ impl Shared {
             "/approve" | "/decline" | "/pick" => {
                 let mut words = argument.split_whitespace();
                 let nonce = words.next().unwrap_or("");
-                let options = chat.approvals.get(nonce).copied().filter(|_| valid_nonce(nonce));
+                // A tap is exactly `/approve n`, `/decline n` or `/pick n i`: trailing words are not one.
+                let expected = if command == "/pick" { 2 } else { 1 };
+                let options = chat.approvals.get(nonce).copied().filter(|_| valid_nonce(nonce) && argument.split_whitespace().count() == expected);
                 let choice = match (command, options) {
                     (_, None) => None,
                     ("/approve", Some(_)) => Some(0),
