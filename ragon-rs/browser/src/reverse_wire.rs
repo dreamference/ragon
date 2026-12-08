@@ -266,7 +266,9 @@ impl<O: Outbound> NodeSession<O> {
     pub fn on_closed(&self) {
         let g = self.wire.bump();
         self.bridge.on_detached();
-        self.wire.fail_before(g, TransportError::Detached);
+        // `<= g`: a call that passed the attached check before the detach and registered its slot
+        // after the bump (generation g) is ended too, not left to wait for a reply.
+        self.wire.fail_before(g + 1, TransportError::Detached);
     }
 
     pub fn is_attached(&self) -> bool {
@@ -660,7 +662,7 @@ mod tests {
                 node.0
                     .call("browser_open", &json!({"url": "https://example.com"}))
             });
-            until(|| r.node.0.waiting() != 0);
+            until(|| r.node.0.waiting() != 0 && !r.to_client.log.lock().unwrap().is_empty());
             match how {
                 "detach frame" => r
                     .node
@@ -1015,7 +1017,7 @@ mod tests {
             node.0
                 .call("browser_open", &json!({"url": "https://example.com"}))
         });
-        until(|| r.node.0.waiting() == 1);
+        until(|| r.node.0.waiting() == 1 && !r.to_client.log.lock().unwrap().is_empty());
         let t = Instant::now();
         r.to_client.cut.store(true, Ordering::SeqCst); // now the connection is gone
         let second = r
