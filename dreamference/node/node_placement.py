@@ -81,7 +81,7 @@ class NodePlacement:
     @classmethod
     def record_of(cls, other: NodeRecord, gate_dir: Path) -> dict[str, Any]:
         """One node's entry for `placement.json`, after the checks; its CA is written to disk."""
-        if not NODE_ID.match(other.node_id):
+        if not NODE_ID.fullmatch(other.node_id):
             raise PlacementRefusedError(f"node id {other.node_id!r} is not a plain lower-case name")
         if not other.host or not cls.local_host(other.host):
             raise PlacementRefusedError(
@@ -113,7 +113,7 @@ class NodePlacement:
     @classmethod
     def document(cls, plan: Provision, gate_dir: Path) -> dict[str, Any]:
         """The `placement.json` object for a plan, or `PlacementRefusedError`."""
-        if not NODE_ID.match(plan.node_id):
+        if not NODE_ID.fullmatch(plan.node_id):
             raise PlacementRefusedError("this node's id is not a plain lower-case name")
         if plan.role not in (PRIMARY, SECONDARY):
             raise PlacementRefusedError("the role is neither primary nor secondary")
