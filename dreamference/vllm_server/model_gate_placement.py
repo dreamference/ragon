@@ -46,6 +46,7 @@ from typing import Any, Final
 
 PLACEMENT_FILE: Final[str] = "placement.json"
 LAST_FILE: Final[str] = "placement-last.json"
+USED_FILE: Final[str] = "placement-used.json"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
 TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
@@ -309,9 +310,34 @@ class GatePlacement:
         self.parsed: tuple[tuple[float, int], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
-        self.used: dict[str, float] = {}
+        self.used: dict[str, float] = self.load_used()
+        self.answered: dict[tuple[str, str, str], tuple[float, int, dict[str, Any]]] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+    def load_used(self) -> dict[str, float]:
+        """The spent ticket nonces still within their life, so a restart does not re-open them."""
+        try:
+            data = json.loads((self.state_dir / USED_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+        now = self.clock()
+        if not isinstance(data, dict):
+            return {}
+        kept = {
+            k: float(v)
+            for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= now
+        }
+        return dict(list(kept.items())[:TABLE_LIMIT])
+
+    def remember_used(self) -> None:
+        """Writes the spent nonces atomically (best effort, like the last-node table)."""
+        target = self.state_dir / USED_FILE
+        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        with contextlib.suppress(OSError):
+            staging.write_text(json.dumps(self.used))
+            staging.replace(target)
 
     # -- the file --------------------------------------------------------------------------
 
@@ -620,6 +646,7 @@ class GatePlacement:
         if not self.room(self.used) or nonce in self.used:
             return False
         self.used[nonce] = float(valid["exp"])
+        self.remember_used()
         return True
 
     def forward_ticket(self, config: Config, node_id: str, user: str) -> tuple[Target, str] | None:
@@ -888,6 +915,13 @@ class AutomationPlacement:
         model = document.get("model")
         if model is not None and not cls.name_ok(model):
             return None
+        # `repos` is the asker's own claim: it must be the payload's own folders, or a run that
+        # names a repository could be placed on a node without it (the scheduler sends `cwds`).
+        payload = document.get("payload")
+        if isinstance(payload, dict):
+            folders = payload.get("cwds", [])
+            if not isinstance(folders, list) or set(folders) != set(repos):
+                return None
         return {
             "automation": document["automation"],
             "run": document["run"],
@@ -1062,7 +1096,18 @@ class AutomationPlacement:
             or request["payload"].get("run_id") != request["run"]
         ):
             return HTTP_FORBIDDEN, {"error": "the run is not the caller's"}
-        return await self.place(config, user, request, caller)
+        # The same run asked twice within a ticket's life is answered with the first outcome and
+        # handed on once: a replayed request mints no second ticket.
+        key = (user, request["automation"], request["run"])
+        now = self.gate.clock()
+        for name in [n for n, held in self.gate.answered.items() if held[0] < now]:
+            self.gate.answered.pop(name)
+        if key in self.gate.answered:
+            return self.gate.answered[key][1], dict(self.gate.answered[key][2])
+        status, answer = await self.place(config, user, request, caller)
+        if status == HTTP_OK and len(self.gate.answered) < TABLE_LIMIT:
+            self.gate.answered[key] = (now + TICKET_TTL_S, status, dict(answer))
+        return status, answer
 
     async def answer_run(
         self,
