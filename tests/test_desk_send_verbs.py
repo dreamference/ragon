@@ -1,7 +1,11 @@
 """gmail_send_file and drive_upload on the Google service side (DESK_WORK §8.1a)."""
 
+import base64
+import email
 import io
 import json
+
+import pytest
 
 from dreamference.chat.gmail_search_service import GMAIL_SCOPE, GmailSearchService
 from dreamference.chat.google_workspace_reader import DRIVE_SCOPE, GoogleWorkspaceReader
@@ -106,3 +110,31 @@ def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(mon
     assert not sent
     status, answer = _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "s3"})
     assert status == 200 and answer["sent"] is True and len(sent) == 1
+
+
+def _message(sent):
+    raw = json.loads(sent[0].data)["raw"]
+    return email.message_from_bytes(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))
+
+@pytest.mark.parametrize("to", ["a@b.co\x00", "a@b@c.co", "a@b.co\x85Bcc: x@y.co", "a@b.co\x0bBcc: x@y.co"])
+def test_a_recipient_entry_is_one_plain_address(monkeypatch, to):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    assert "error" in GmailSearchService.send_file({**MAIL, "to": [to]}, b"%PDF")
+    assert not sent
+
+@pytest.mark.parametrize("field,value", [("subject", "Hi\u2028Bcc: x@y.co"), ("subject", "Hi\x0bthere"), ("subject", "Hi\x85there"), ("name", "l\u2029.pdf")])
+def test_a_subject_or_name_with_a_separator_is_refused_not_a_crash(monkeypatch, field, value):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    assert "error" in GmailSearchService.send_file({**MAIL, field: value}, b"%PDF")
+    assert not sent
+
+def test_an_attachment_name_loses_its_directories_and_a_type_must_be_a_plain_one(monkeypatch):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    assert GmailSearchService.send_file({**MAIL, "name": "../../x.pdf"}, b"%PDF")["sent"] is True
+    assert _message(sent).get_payload()[1].get_filename() == "x.pdf"
+    for kind in ("multipart/mixed; boundary=zz", "multipart/mixed", "message/rfc822", "text/html; boundary=x", "application/pdf\r\nBcc: x@y.co", ""):
+        sent.clear()
+        assert GmailSearchService.send_file({**MAIL, "type": kind}, b"%PDF")["sent"] is True
+        msg = _message(sent)
+        assert msg.get("Bcc") is None
+        assert [p.get_content_type() for p in msg.walk()][2] == "application/octet-stream", kind

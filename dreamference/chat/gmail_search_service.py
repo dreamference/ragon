@@ -206,7 +206,10 @@ MAX_UPLOAD_BYTES: Final[int] = 50 * 1024 * 1024
 MAX_RECIPIENTS: Final[int] = 10
 SEND_TIMEOUT_SECONDS: Final[int] = 120
 MAX_SEND_TEXT: Final[int] = 20_000
-ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\@]+\.[^\s<>,;\"'()\\@]+$")
+ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^[^\s<>,;\"'()\\@\x00-\x1f\x7f-\x9f]+@[^\s<>,;\"'()\\@\x00-\x1f\x7f-\x9f]+\.[^\s<>,;\"'()\\@\x00-\x1f\x7f-\x9f]+$"
+)
+CONTENT_TYPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z]+/[a-z0-9][a-z0-9.+-]{0,99}$")
 NOT_CONNECTED_MESSAGE: Final[str] = (
     "Gmail is not connected. Connect it with /apps in ragon, which opens this machine's Google sign-in."
 )
@@ -1282,7 +1285,10 @@ class GmailSearchService:
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
-        if any(c in subject + name for c in "\r\n") or not name:
+        # A name is the last component only; a subject or name with any unprintable character
+        # (line and paragraph separators, VT, NEL included) is refused, not sent.
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        if not name or not (subject + name).isprintable():
             return {"error": "The subject and the file name must be one line, and the file needs a name."}
         if len(subject) > 500 or len(body) > MAX_SEND_TEXT:
             return {"error": "The subject or the text is too long."}
@@ -1297,7 +1303,10 @@ class GmailSearchService:
         message["From"] = account["email"]
         message["Subject"] = subject
         message.set_content(body)
-        kind, _, sub = str(meta.get("type") or "application/octet-stream").partition("/")
+        content_type = str(meta.get("type") or "")
+        if not CONTENT_TYPE_PATTERN.match(content_type) or content_type.startswith(("multipart/", "message/")):
+            content_type = "application/octet-stream"
+        kind, _, sub = content_type.partition("/")
         message.add_attachment(
             data, maintype=kind or "application", subtype=sub or "octet-stream", filename=name
         )
