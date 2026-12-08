@@ -327,7 +327,10 @@ class GatePlacement:
         kept = {
             k: float(v)
             for k, v in data.items()
-            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= now
+            if isinstance(k, str)
+            and isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and v >= now
         }
         return dict(list(kept.items())[:TABLE_LIMIT])
 
@@ -899,33 +902,43 @@ class AutomationPlacement:
         return hashlib.sha256(text.encode()).hexdigest()
 
     @classmethod
+    def repos_ok(cls, document: dict[str, Any], repos: Any) -> bool:  # noqa: ANN401
+        """True when `repos` is a short list of printable names that are the payload's folders.
+
+        `repos` is the asker's own claim: it must be the payload's own folders, or a run that
+        names a repository could be placed on a node without it (the scheduler sends `cwds`).
+        """
+        if not isinstance(repos, list) or len(repos) > REPO_LIMIT:
+            return False
+        if not all(
+            isinstance(r, str) and 0 < len(r) <= REPO_NAME_LIMIT and r.isprintable() for r in repos
+        ):
+            return False
+        payload = document.get("payload")
+        if not isinstance(payload, dict):
+            return True
+        folders = payload.get("cwds", [])
+        return (
+            isinstance(folders, list)
+            and all(isinstance(f, str) for f in folders)
+            and set(folders) == set(repos)
+        )
+
+    @classmethod
     def read_request(cls, document: Any) -> dict[str, Any] | None:  # noqa: ANN401
         """A place request's fields (`automation`, `run`, `repos`, `model`); None if malformed."""
         if not isinstance(document, dict):
             return None
         repos = document.get("repos", [])
-        if not isinstance(repos, list) or len(repos) > REPO_LIMIT:
-            return None
-        if not all(
-            isinstance(r, str) and 0 < len(r) <= REPO_NAME_LIMIT and r.isprintable() for r in repos
-        ):
-            return None
-        if not cls.name_ok(document.get("automation")) or not cls.name_ok(document.get("run")):
-            return None
         model = document.get("model")
-        if model is not None and not cls.name_ok(model):
+        valid = (
+            cls.repos_ok(document, repos)
+            and cls.name_ok(document.get("automation"))
+            and cls.name_ok(document.get("run"))
+            and (model is None or cls.name_ok(model))
+        )
+        if not valid:
             return None
-        # `repos` is the asker's own claim: it must be the payload's own folders, or a run that
-        # names a repository could be placed on a node without it (the scheduler sends `cwds`).
-        payload = document.get("payload")
-        if isinstance(payload, dict):
-            folders = payload.get("cwds", [])
-            if (
-                not isinstance(folders, list)
-                or not all(isinstance(f, str) for f in folders)
-                or set(folders) != set(repos)
-            ):
-                return None
         return {
             "automation": document["automation"],
             "run": document["run"],
