@@ -155,8 +155,59 @@ pub enum ToolCall {
     Write(AutoOp),
 }
 
+/// A character the owner cannot see or that reorders what is shown: zero-width and direction
+/// marks, bidi embeddings, overrides and isolates, line and paragraph separators, the byte order
+/// mark. The question the owner confirms is their only defence, so none of these may be in it.
+fn hidden_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
+}
+
 fn plain_line(text: &str, limit: usize) -> bool {
-    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(|c| c.is_control() || hidden_char(c))
+}
+
+/// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
+/// itself, and a plain line.
+fn plain_folder(dir: &str) -> bool {
+    let dir = dir.trim();
+    let rest = if let Some(rest) = dir.strip_prefix('/') {
+        rest
+    } else {
+        let mut chars = dir.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(letter), Some(':'), Some('/' | '\\')) if letter.is_ascii_alphabetic() => &dir[3..],
+            _ => return false,
+        }
+    };
+    plain_line(dir, 500) && !rest.trim_matches(['/', '\\']).is_empty() && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
+}
+
+/// An RFC 5545 rule the store reads: `KEY=VALUE` parts joined by `;`, one `FREQ=` among them
+/// with a frequency of an hour or longer: a phone-confirmed rule never runs more often than hourly
+/// (the safer reading; a faster rule is made in Work). Seconds and several minutes of the hour are
+/// finer than that, so they are refused too.
+fn plain_rrule(rule: &str) -> bool {
+    if !plain_line(rule, 500) {
+        return false;
+    }
+    let mut freq = 0;
+    for part in rule.trim().split(';') {
+        let Some((key, value)) = part.split_once('=') else { return false };
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic()) || value.is_empty() || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'+' | b'-' | b':' | b'/')) {
+            return false;
+        }
+        // Finer than an hour by another route: seconds, or several minutes of the hour.
+        if key.eq_ignore_ascii_case("BYSECOND") || (key.eq_ignore_ascii_case("BYMINUTE") && value.contains(',')) {
+            return false;
+        }
+        if key.eq_ignore_ascii_case("FREQ") {
+            freq += 1;
+            if !["YEARLY", "MONTHLY", "WEEKLY", "DAILY", "HOURLY"].iter().any(|f| value.eq_ignore_ascii_case(f)) {
+                return false;
+            }
+        }
+    }
+    freq == 1
 }
 
 /// Reads the tool's arguments. Strict on purpose: a key the phone may not set (model, effort,
@@ -190,7 +241,7 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Array(list)) if list.len() <= 1 => match list.first() {
                 None => Ok(None),
-                Some(Value::String(dir)) if plain_line(dir, 500) => Ok(Some(dir.trim().to_string())),
+                Some(Value::String(dir)) if plain_folder(dir) => Ok(Some(dir.trim().to_string())),
                 Some(_) => Err("cwds must hold one plain folder path.".to_string()),
             },
             Some(_) => Err("cwds may hold one folder from the phone.".to_string()),
@@ -200,10 +251,10 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
         if plain_line(value, 80) { Ok(value.trim().to_string()) } else { Err("name must be one plain line of at most 80 characters.".to_string()) }
     };
     let rrule = |value: &str| -> Result<String, String> {
-        if plain_line(value, 500) && value.to_ascii_uppercase().contains("FREQ=") { Ok(value.trim().to_string()) } else { Err("rrule must be an RFC 5545 rule with FREQ=.".to_string()) }
+        if plain_rrule(value) { Ok(value.trim().to_string()) } else { Err("rrule must be an RFC 5545 rule with FREQ=.".to_string()) }
     };
     let prompt = |value: &str| -> Result<String, String> {
-        if value.trim().is_empty() || value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        if value.trim().is_empty() || value.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || hidden_char(c)) {
             return Err("prompt must be text.".to_string());
         }
         if value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
@@ -2771,6 +2822,45 @@ mod tests {
         assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
         let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), tool: "other".to_string(), arguments: json!({}) }, 52);
         assert!(refused(&other, 13));
+    }
+
+    #[test]
+    fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
+        // Red-team F5: the question prints name, schedule, folder and prompt verbatim; characters that
+        // reorder or hide text, or fake a new line, are refused in every field.
+        let hostile = ["a\u{202e}b", "a\u{2028}Schedule: FREQ=SECONDLY", "a\u{2029}b", "a\u{200b}b", "a\u{feff}b", "a\u{2066}b", "a\u{2069}b", "a\u{200f}b", "a\u{2060}b"];
+        for text in hostile {
+            let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| parse_tool_call(&json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }));
+            assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "name {text:?}");
+            assert!(create("n", text, "FREQ=DAILY", "/srv/p").is_err(), "prompt {text:?}");
+            assert!(create("n", "p", &format!("FREQ=DAILY;{text}"), "/srv/p").is_err(), "rrule {text:?}");
+            assert!(create("n", "p", "FREQ=DAILY", &format!("/srv/{text}")).is_err(), "folder {text:?}");
+        }
+        assert!(parse_tool_call(&json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check\nthe build", "cwds": ["/srv/p"] })).is_ok());
+    }
+
+    #[test]
+    fn the_tool_folder_and_schedule_are_bounded() {
+        // Red-team F6.
+        let create = |rrule: &str, cwd: Option<&str>| {
+            let mut a = json!({ "mode": "create", "name": "n", "rrule": rrule, "prompt": "p" });
+            if let Some(c) = cwd {
+                a["cwds"] = json!([c]);
+            }
+            parse_tool_call(&a)
+        };
+        for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+            assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
+        }
+        for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
+            assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
+        }
+        for bad in ["FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=1", "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999", "x FREQ=", "FREQ=", "FREQ=DAILY;FREQ=SECONDLY", "BYHOUR=9", "FREQ=DAILY;;", "FREQ=DAILY;X", "FREQ=DAILY junk", "FREQ=HOURLY;BYSECOND=0,30", "FREQ=HOURLY;BYSECOND=5", "FREQ=DAILY;BYMINUTE=0,5,10,15"] {
+            assert!(create(bad, None).is_err(), "schedule {bad:?} accepted");
+        }
+        for good in ["FREQ=DAILY", "freq=weekly;byday=mo,we", "FREQ=HOURLY;INTERVAL=2", "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9", "FREQ=DAILY;BYHOUR=9;BYMINUTE=30"] {
+            assert!(create(good, None).is_ok(), "schedule {good:?} refused");
+        }
     }
 
     #[test]

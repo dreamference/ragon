@@ -1783,3 +1783,43 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
 }
+
+
+#[test]
+fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
+    // Red-team F5: the question prints name, schedule, folder and prompt verbatim; characters that
+    // reorder or hide text, or fake a new line, are refused in every field.
+    let hostile = ["a\u{202e}b", "a\u{2028}Schedule: FREQ=SECONDLY", "a\u{2029}b", "a\u{200b}b", "a\u{feff}b", "a\u{2066}b", "a\u{2069}b", "a\u{200f}b", "a\u{2060}b"];
+    for text in hostile {
+        let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| ragon_chat::hub::parse_tool_call(&json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }));
+        assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "name {text:?}");
+        assert!(create("n", text, "FREQ=DAILY", "/srv/p").is_err(), "prompt {text:?}");
+        assert!(create("n", "p", &format!("FREQ=DAILY;{text}"), "/srv/p").is_err(), "rrule {text:?}");
+        assert!(create("n", "p", "FREQ=DAILY", &format!("/srv/{text}")).is_err(), "folder {text:?}");
+    }
+    assert!(ragon_chat::hub::parse_tool_call(&json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check\nthe build", "cwds": ["/srv/p"] })).is_ok());
+}
+
+#[test]
+fn the_tool_folder_and_schedule_are_bounded() {
+    // Red-team F6.
+    let create = |rrule: &str, cwd: Option<&str>| {
+        let mut a = json!({ "mode": "create", "name": "n", "rrule": rrule, "prompt": "p" });
+        if let Some(c) = cwd {
+            a["cwds"] = json!([c]);
+        }
+        ragon_chat::hub::parse_tool_call(&a)
+    };
+    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+        assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
+    }
+    for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
+        assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
+    }
+    for bad in ["FREQ=SECONDLY", "FREQ=MINUTELY;INTERVAL=1", "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999", "x FREQ=", "FREQ=", "FREQ=DAILY;FREQ=SECONDLY", "BYHOUR=9", "FREQ=DAILY;;", "FREQ=DAILY;X", "FREQ=DAILY junk", "FREQ=HOURLY;BYSECOND=0,30", "FREQ=HOURLY;BYSECOND=5", "FREQ=DAILY;BYMINUTE=0,5,10,15", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1"] {
+        assert!(create(bad, None).is_err(), "schedule {bad:?} accepted");
+    }
+    for good in ["FREQ=DAILY", "freq=weekly;byday=mo,we", "FREQ=HOURLY;INTERVAL=2", "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9", "FREQ=DAILY;BYHOUR=9;BYMINUTE=30"] {
+        assert!(create(good, None).is_ok(), "schedule {good:?} refused");
+    }
+}
