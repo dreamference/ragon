@@ -1007,3 +1007,29 @@ def test_the_parser_refuses_duplicate_peer_ids_shared_keys_and_odd_node_ids():
 def test_a_ticket_of_deeply_nested_json_is_refused_not_raised():
     deep = mgp.b64(b"[" * 100_000) + ".x"
     assert mgp.Ticket.claims_of(deep) is None
+
+
+def test_a_burst_of_honest_calls_with_one_body_all_verify_once(tmp_path):
+    now = 10_000.0
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
+    config = peers_config(S1=KEY)
+    for _ in range(300):
+        request, values = signed(now=now)
+        assert placement.verify_call(config, request, values) == "S1"
+    for _ in range(300):
+        request, values = signed(now=now)
+        assert mgp.NodeCall.verify(KEY, request, values, now)
+
+
+def test_one_caller_cannot_fill_the_seen_table_for_the_others(tmp_path):
+    now = 10_000.0
+    placement = mgp.GatePlacement(str(tmp_path), clock=lambda: now)
+    config = peers_config(S1=KEY, S2=OTHER_KEY)
+    taken = 0
+    for _ in range(mgp.SEEN_PER_CALLER + 50):
+        request, values = signed(now=now)
+        taken += placement.verify_call(config, request, values) == "S1"
+    assert taken == mgp.SEEN_PER_CALLER
+    headers = mgp.NodeCall.headers(OTHER_KEY, "S2", "POST", mgp.PLACE_PATH, b"{}", now)
+    values = {n.encode().lower(): v.encode() for n, v in headers}
+    assert placement.verify_call(config, ("POST", mgp.PLACE_PATH, b"{}"), values) == "S2"

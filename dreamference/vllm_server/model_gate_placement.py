@@ -69,7 +69,9 @@ HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
 ACCOUNT_TICKET_LIMIT: Final[int] = 16
-STAMP_DIGITS: Final[int] = 12
+STAMP_DIGITS: Final[int] = 14
+STAMP_PER_S: Final[int] = 1000  # a call is stamped in milliseconds
+SEEN_PER_CALLER: Final[int] = 1024
 NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 
@@ -231,11 +233,12 @@ class NodeCall:
         cls, key: bytes, caller: str, method: str, path: str, body: bytes, now: float
     ) -> list[tuple[str, str]]:
         """The three headers a node adds to a call it makes."""
-        # One stamp per call: two calls with one body in one second must not share a MAC, because
-        # the receiver refuses a MAC it has seen (replay); the stamp stays inside the skew.
+        # One stamp (milliseconds) per call: two calls with one body must not share a MAC, because
+        # the receiver refuses a MAC it has seen (replay). A repeat within one millisecond moves
+        # up by one, so a burst stays far inside the skew.
         with cls.lock:
-            moment = int(now)
-            cls.stamped = {m for m in cls.stamped if abs(m - moment) <= CALL_SKEW_S}
+            moment = int(now * STAMP_PER_S)
+            cls.stamped = {m for m in cls.stamped if abs(m - moment) <= CALL_SKEW_S * STAMP_PER_S}
             while moment in cls.stamped:
                 moment += 1
             cls.stamped.add(moment)
@@ -261,7 +264,7 @@ class NodeCall:
             return False
         # Digits only and short: a few hundred digits would overflow the float arithmetic below.
         fresh = stamp.isascii() and stamp.isdigit() and len(stamp) <= STAMP_DIGITS
-        if not fresh or abs(now - int(stamp)) > CALL_SKEW_S:
+        if not fresh or abs(now * STAMP_PER_S - int(stamp)) > CALL_SKEW_S * STAMP_PER_S:
             return False
         want = cls.mac(key, (method, path, stamp, caller), body)
         return hmac.compare_digest(want.encode(), mac.encode("ascii", "replace"))
@@ -308,7 +311,7 @@ class GatePlacement:
         self.forwarded: dict[str, int] = {}
         self.parsed: tuple[tuple[float, int], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
-        self.seen: dict[str, float] = {}
+        self.seen: dict[str, tuple[float, str]] = {}
         self.unusable = False
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
@@ -727,9 +730,11 @@ class GatePlacement:
             return None
         mac = values[MAC_HEADER].decode("ascii")
         self.sweep(self.seen, now)
-        if mac in self.seen or len(self.seen) >= TABLE_LIMIT:
+        # Bounded per caller as well as overall: one node cannot fill the table for the others.
+        mine = sum(1 for _, who in self.seen.values() if who == caller)
+        if mac in self.seen or mine >= SEEN_PER_CALLER or len(self.seen) >= TABLE_LIMIT:
             return None
-        self.seen[mac] = now + 2 * CALL_SKEW_S
+        self.seen[mac] = (now + 2 * CALL_SKEW_S, caller)
         return caller
 
     def status_document(self, config: Config) -> dict[str, Any]:
