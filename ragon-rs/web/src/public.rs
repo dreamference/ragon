@@ -22,6 +22,7 @@ use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::serve::{IncomingStream, Listener};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
@@ -325,6 +326,28 @@ impl PublicListener {
 impl Drop for PublicListener {
     fn drop(&mut self) {
         self.accepting.abort();
+    }
+}
+
+impl Listener for PublicListener {
+    type Io = TlsStream<TcpStream>;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.ready.recv().await {
+            Some(connection) => connection,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        Ok(self.local)
+    }
+}
+
+impl axum::extract::connect_info::Connected<IncomingStream<'_, PublicListener>> for ClientAddr {
+    fn connect_info(stream: IncomingStream<'_, PublicListener>) -> Self {
+        ClientAddr(*stream.remote_addr())
     }
 }
 

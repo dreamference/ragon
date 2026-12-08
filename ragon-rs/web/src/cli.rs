@@ -40,11 +40,11 @@ use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
 use crate::server::Server;
-use crate::public::{PublicOptions, PUBLIC_DIR, load_public_tls, parse_public_options, serve_public_deny};
+use crate::public::{PublicOptions, parse_public_options};
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] [--public <name> [--public-port N]] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--public <name> [--public-port N]] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] [--public <name> [--public-port N]] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--public <name> [--public-port N]] | ask [--port N] <question> | public deny|allow|unlock <user> | public denied";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -598,6 +598,12 @@ pub async fn run_cli_with_runner_gate(
         },
         Some("devices") => devices(&state),
         Some("ask") => ask_command(&args[1..], &state).await,
+        Some("public") => crate::public_control::run_cli(
+            &args[1..],
+            &crate::public_serve::state_dir_for(&public_state_root(&environment)),
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        ),
         Some("revoke") => match words.get(1) {
             Some(which) => revoke(&state, which),
             None => {
@@ -638,6 +644,12 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
         .collect()
 }
 
+/// The state directory the public listener's files live under: `~/.local/state/dreamference`
+/// (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-47).
+fn public_state_root(environment: &Environment) -> PathBuf {
+    environment.home.join(".local/state/dreamference")
+}
+
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
@@ -661,16 +673,11 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 2;
         }
     };
-    let public_tls = match &public {
-        Some(_) => match load_public_tls(&environment.home.join(PUBLIC_DIR)) {
-            Ok(tls) => Some(tls),
-            Err(err) => {
-                eprintln!("The public certificate is not usable ({err}); not serving.");
-                return 1;
-            }
-        },
-        None => None,
-    };
+    if public.is_some() {
+        // The node's setting (`ragon-admin web public enable`) is the one way to serve the public page.
+        eprintln!("--public is not a serve option any more: the public page follows `ragon-admin web public enable`.");
+        return 2;
+    }
     let state = environment.state_dir();
     let config = Config {
         codex_home: environment.codex_home.clone(),
@@ -879,11 +886,8 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         }
     };
     if public.is_some() {
-        // Fail before the unit is written: a public name with no usable certificate never starts.
-        if let Err(err) = load_public_tls(&environment.home.join(PUBLIC_DIR)) {
-            eprintln!("The public certificate is not usable ({err}); nothing was started.");
-            return 1;
-        }
+        eprintln!("--public is not a start option any more: the public page follows `ragon-admin web public enable`.");
+        return 2;
     }
     if let Err(err) = install_and_restart(environment, lan, port, public.as_ref()) {
         eprintln!("{err}");
@@ -1315,6 +1319,63 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let urls = serde_json::from_str::<Value>(&text).unwrap()["urls"].clone();
         assert_eq!(urls, json!(["http://127.0.0.1:0/"]), "{text}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn the_public_commands_edit_the_control_files_and_refuse_bad_names() {
+        let home = scratch("public-commands");
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let control = home.join(".local/state/dreamference/web-public/control");
+        assert_eq!(run_cli(&words(&["public", "deny", "Amy"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "amy\n");
+        assert_eq!(run_cli(&words(&["public", "unlock", "amy"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_dir(control.join("unlock")).unwrap().count(), 1);
+        assert_eq!(run_cli(&words(&["public", "allow", "amy"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "");
+        assert_eq!(run_cli(&words(&["public", "deny"]), environment.clone()).await, 2);
+        assert_eq!(run_cli(&words(&["public", "deny", "two words"]), environment.clone()).await, 1);
+        assert_eq!(run_cli(&words(&["public", "frobnicate", "amy"]), environment).await, 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn an_enabled_public_page_that_cannot_open_leaves_the_lan_server_running() {
+        let home = scratch("public-closed");
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let config = crate::public_config::path_for(&home);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "enabled = true\nname = \"chat.example.org\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let file = server_file(&environment.state_dir());
+        let args = ["serve".to_string(), "--port".to_string(), "0".to_string()];
+        let serve = run_cli(&args, environment);
+        let written = async {
+            while !file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            code = serve => panic!("the server stopped with {code}"),
+            () = written => {}
+            () = tokio::time::sleep(Duration::from_secs(20)) => panic!("no server file"),
+        }
+        assert!(!home.join(".local/state/dreamference/web-public").exists(), "a closed public listener leaves no state");
         let _ = std::fs::remove_dir_all(&home);
     }
 
