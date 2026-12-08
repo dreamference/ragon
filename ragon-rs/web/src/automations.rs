@@ -123,6 +123,25 @@ impl Caller {
         }
     }
 
+    /// A confirmed phone create carries no sidecar (a phone cannot choose where an unattended run
+    /// goes), yet AX1 wants every create to answer the placement question. The primary answers it
+    /// for the phone with `node` (placed by the primary, never this computer). Anyone else's body,
+    /// every other route and a create that failed `check_route_permission` pass through unchanged;
+    /// a body that is not a JSON object is left as it is for the create to refuse.
+    fn with_bridge_placement(&self, method: &str, path: &str, body: &[u8]) -> Vec<u8> {
+        let confirmed_phone = matches!(self.kind, CallerKind::BridgeBinding { confirmed: true, .. });
+        if !(confirmed_phone && method == "POST" && path == "/api/automations") {
+            return body.to_vec();
+        }
+        match serde_json::from_slice::<Value>(body) {
+            Ok(Value::Object(mut map)) if !map.contains_key("sidecar") => {
+                map.insert("sidecar".into(), json!({ "placement": "node" }));
+                serde_json::to_vec(&Value::Object(map)).unwrap_or_else(|_| body.to_vec())
+            }
+            _ => body.to_vec(),
+        }
+    }
+
     fn check_dispatch_permission(
         &self,
         method: &str,
@@ -437,6 +456,8 @@ impl SchedulerRoutes {
         let now = now_ms();
         let response = match mode {
             NodeMode::Primary => {
+                let placed = caller.with_bridge_placement(method, clean_path, body);
+                let body = placed.as_slice();
                 let peers = ProductionPairedOwners {
                     caller,
                     local_machine: self.api.machine(),
@@ -1826,6 +1847,31 @@ mod phone_write_tests {
         assert_eq!(allowed(&owner, "POST", "/api/automations", create), Ok(()));
         assert_eq!(allowed(&owner, "DELETE", "/api/automations/a", json!({})), Ok(()));
         assert_eq!(allowed(&owner, "PATCH", "/api/automations/a", json!({ "prompt": "x", "name": "y" })), Ok(()));
+    }
+
+    #[test]
+    fn only_a_confirmed_phone_create_gets_the_node_placement() {
+        let bare = br#"{"kind":"cron","name":"n","prompt":"p","status":"ACTIVE","rrule":"FREQ=DAILY","cwds":[]}"#;
+        let placed = |caller: &Caller, method: &str, path: &str, body: &[u8]| -> Value {
+            serde_json::from_slice(&caller.with_bridge_placement(method, path, body)).unwrap()
+        };
+        let owner = yes("7", "7");
+        assert_eq!(
+            placed(&owner, "POST", "/api/automations", bare)["sidecar"],
+            json!({ "placement": "node" })
+        );
+        // Not confirmed, another route, another method, or a body with a sidecar: unchanged.
+        let no = Caller::bridge_binding("7".into());
+        assert!(placed(&no, "POST", "/api/automations", bare).get("sidecar").is_none());
+        for (method, path) in [("PATCH", "/api/automations/a"), ("POST", "/api/automations/a/run")] {
+            assert!(placed(&owner, method, path, bare).get("sidecar").is_none(), "{path}");
+        }
+        let own = br#"{"kind":"cron","sidecar":{"placement":"computer"}}"#;
+        assert_eq!(placed(&owner, "POST", "/api/automations", own)["sidecar"]["placement"], "computer");
+        assert_eq!(owner.with_bridge_placement("POST", "/api/automations", b"[1]"), b"[1]");
+        // The owner's own session is never answered for.
+        let session = Caller::owner_session(None);
+        assert!(placed(&session, "POST", "/api/automations", bare).get("sidecar").is_none());
     }
 
     #[test]
