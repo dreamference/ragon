@@ -1,0 +1,202 @@
+"""The macOS launchd agent for the public page's tunnel (PW-66, row PW16): golden plist, key mode, scan.
+
+`launchctl`, `lsof` and `pmset` never run: the class's `_run` seam is replaced, HOME is the test's own.
+"""
+
+import plistlib
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dreamference.remote import RemoteTunnel
+from dreamference.remote.remote_launchd import LABEL, LaunchdError, RemoteLaunchd
+
+GOLDEN = Path(__file__).parent / "golden" / "launchd"
+NAME = "relay.example.net"
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("shutil.which", lambda word: "/usr/bin/ssh")
+    return tmp_path
+
+
+def _key(mode=0o600, folder=0o700):
+    key = RemoteTunnel.key()
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.parent.chmod(folder)
+    key.write_text("private")
+    key.chmod(mode)
+    return key
+
+
+def _calls(monkeypatch, code=0, out=""):
+    calls = []
+
+    def fake(cls, argv):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    monkeypatch.setattr(RemoteLaunchd, "_run", classmethod(fake))
+    return calls
+
+
+def test_the_plist_matches_its_golden_and_is_a_user_agent_started_at_sign_in(_home):
+    text = RemoteLaunchd.render_plist(NAME).decode().replace(str(_home), "$HOME")
+    assert text == (GOLDEN / "tunnel.plist").read_text()
+    record = plistlib.loads(RemoteLaunchd.render_plist(NAME))
+    assert record["RunAtLoad"] is True and record["KeepAlive"] is True
+    assert record["LimitLoadToSessionType"] == "Aqua" and "UserName" not in record
+    args = record["ProgramArguments"]
+    assert "StrictHostKeyChecking=yes" in args and "ExitOnForwardFailure=yes" in args
+
+
+def test_the_agent_forwards_only_loopback_ports_of_the_public_route():
+    args = RemoteLaunchd.arguments(NAME)
+    forwards = [args[i + 1] for i, word in enumerate(args) if word == "-R"]
+    assert forwards and all(f.startswith("127.0.0.1:") and ":127.0.0.1:" in f for f in forwards)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "a b.example",
+        "x.example\n-oProxyCommand=id",
+        "*.example.net",
+        "10.0.0.1",
+        "nodot",
+        "-oFoo.bar",
+    ],
+)
+def test_a_bad_name_is_refused_before_anything_is_written(bad, monkeypatch):
+    calls = _calls(monkeypatch)
+    _key()
+    with pytest.raises(LaunchdError):
+        RemoteLaunchd.install(bad)
+    assert not RemoteLaunchd.plist_path().exists() and calls == []
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o666, 0o400, 0o700])
+def test_a_key_that_is_not_mode_0600_stops_the_install(mode, monkeypatch):
+    calls = _calls(monkeypatch)
+    _key(mode=mode)
+    with pytest.raises(LaunchdError, match="mode"):
+        RemoteLaunchd.install(NAME)
+    assert not RemoteLaunchd.plist_path().exists() and calls == []
+
+
+def test_a_key_folder_open_to_others_a_missing_key_or_a_linked_key_stops_the_install(
+    monkeypatch, _home
+):
+    _calls(monkeypatch)
+    with pytest.raises(LaunchdError, match="missing"):
+        RemoteLaunchd.install(NAME)
+    _key(folder=0o755)
+    with pytest.raises(LaunchdError, match="folder"):
+        RemoteLaunchd.install(NAME)
+    key = _key()
+    key.unlink()
+    target = _home / "elsewhere"
+    target.write_text("x")
+    target.chmod(0o600)
+    Path(key).symlink_to(target)
+    with pytest.raises(LaunchdError, match="regular"):
+        RemoteLaunchd.install(NAME)
+
+
+def test_install_writes_the_plist_then_loads_and_starts_it(monkeypatch):
+    calls = _calls(monkeypatch)
+    _key()
+    assert RemoteLaunchd.install(NAME) is True
+    assert RemoteLaunchd.plist_path().read_bytes() == RemoteLaunchd.render_plist(NAME)
+    verbs = [c[1] for c in calls]
+    assert verbs == ["bootout", "bootstrap", "kickstart"]
+    assert all(c[0] == "launchctl" for c in calls)
+    assert not list(RemoteLaunchd.plist_path().parent.glob("*.new"))
+
+
+def test_a_launchctl_failure_is_not_success(monkeypatch):
+    _calls(monkeypatch, code=5)
+    _key()
+    assert RemoteLaunchd.install(NAME) is False
+
+
+def test_a_symlinked_plist_path_is_refused(monkeypatch, _home):
+    _calls(monkeypatch)
+    _key()
+    path = RemoteLaunchd.plist_path()
+    path.parent.mkdir(parents=True)
+    Path(path).symlink_to(_home / "victim")
+    with pytest.raises(LaunchdError, match="plain file"):
+        RemoteLaunchd.install(NAME)
+    assert not (_home / "victim").exists()
+
+
+def test_remove_unloads_and_deletes_and_keeps_the_key(monkeypatch):
+    calls = _calls(monkeypatch)
+    key = _key()
+    RemoteLaunchd.install(NAME)
+    RemoteLaunchd.remove()
+    assert not RemoteLaunchd.plist_path().exists() and key.is_file()
+    assert calls[-1][1] == "bootout"
+
+
+def test_state_reads_launchds_word_and_never_guesses(monkeypatch):
+    _calls(monkeypatch)
+    assert RemoteLaunchd.state() == "absent"
+    _key()
+    RemoteLaunchd.install(NAME)
+    _calls(monkeypatch, out=f"{LABEL} = {{\n\tstate = running\n}}")
+    assert RemoteLaunchd.state() == "running"
+    _calls(monkeypatch, out="nothing useful")
+    assert RemoteLaunchd.state() == "unknown"
+    _calls(monkeypatch, code=113)
+    assert RemoteLaunchd.state() == "not loaded"
+
+
+def test_the_status_says_unreachable_while_asleep_and_that_a_reboot_waits_for_sign_in():
+    asleep = RemoteLaunchd.status_lines("running", True)
+    assert "unreachable while this Mac sleeps" in asleep[0] and "answers again on wake" in asleep[0]
+    assert "only once you sign in" in asleep[-1]
+    assert (
+        "reachable: the launchd agent is running" in RemoteLaunchd.status_lines("running", False)[0]
+    )
+    assert "unreachable" in RemoteLaunchd.status_lines("waiting", False)[0]
+    assert "not served" in RemoteLaunchd.status_lines("absent", False)[0]
+
+
+def test_sleep_and_wake_come_from_the_last_event_in_the_pmset_log():
+    log = "2026-12-01 09:00:00 +0000 Sleep  Entering Sleep\n2026-12-01 09:30:00 +0000 Wake   Wake from Normal Sleep\n"
+    assert RemoteLaunchd.asleep(log) is False
+    assert RemoteLaunchd.asleep(log + "2026-12-01 10:00:00 +0000 Sleep  Entering Sleep\n") is True
+    assert RemoteLaunchd.asleep("") is False
+
+
+BEFORE = (GOLDEN / "lsof-before.txt").read_text()
+AFTER = (GOLDEN / "lsof-after-loopback.txt").read_text()
+LEAK = (GOLDEN / "lsof-after-leak.txt").read_text()
+
+
+def test_the_socket_scan_finds_nothing_new_off_loopback_with_the_listener_on():
+    assert RemoteLaunchd.new_exposed(BEFORE, AFTER) == []
+    assert ("127.0.0.1", 3443) in RemoteLaunchd.listeners(AFTER)
+
+
+def test_the_socket_scan_reports_a_new_wildcard_or_lan_listener():
+    assert RemoteLaunchd.new_exposed(BEFORE, LEAK) == [("*", 3443), ("192.168.1.20", 3480)]
+
+
+def test_an_unreadable_scan_line_fails_the_check_instead_of_hiding_a_socket():
+    with pytest.raises(LaunchdError):
+        RemoteLaunchd.listeners("ragon 1 u 7u IPv4 0x1 0t0 TCP weird (LISTEN)\nfoo bar LISTEN")
+
+
+def test_a_scan_that_did_not_run_is_an_error_not_a_clean_scan(monkeypatch):
+    _calls(monkeypatch, code=127)
+    with pytest.raises(LaunchdError):
+        RemoteLaunchd.scan()
+    _calls(monkeypatch, code=1, out="")
+    assert RemoteLaunchd.scan() == ""
