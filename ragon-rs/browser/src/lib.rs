@@ -16,6 +16,12 @@ pub mod downloads;
 pub mod elicit;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod ext_bridge;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ext_broker;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ext_pair;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod ext_tools;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mutations;
