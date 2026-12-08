@@ -468,6 +468,24 @@ async fn deny_ends_every_session_at_once_bars_the_next_sign_in_and_allow_restore
 }
 
 #[tokio::test]
+async fn an_end_all_request_ends_every_session_of_every_account_and_is_consumed() {
+    let w = world("endall", "");
+    for (n, name) in ["ann", "ann", "bob"].iter().enumerate() {
+        let (_, why) = w.rt.service.signin(ip(60 + n as u8), name, GOOD).await;
+        assert_eq!(why, Why::Signed);
+    }
+    let file = public_control::control_dir(&w.dir.join("web-public")).join(public_control::END_ALL_FILE);
+    std::fs::write(&file, "end-all\n").unwrap();
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.ended_all, 3);
+    assert!(w.rt.service.sessions().is_empty(), "no session survives disable");
+    assert!(!file.exists(), "the request was consumed");
+    assert_eq!(w.acc.revoked().len(), 3, "every token was revoked");
+    assert!(logged(&w).contains("admin action=disable"));
+    assert_eq!(w.rt.tick(false).await.ended_all, 0, "once only");
+}
+
+#[tokio::test]
 async fn unlock_clears_a_lockout_from_the_next_tick_and_only_for_that_name() {
     let w = world("unlock", "");
     // Ten failures from ten addresses lock the name (the per-address rows do not fire first).

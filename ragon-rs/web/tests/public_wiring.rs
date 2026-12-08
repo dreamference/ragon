@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ragon_web_server::public_wiring::{self, Running};
@@ -42,7 +42,15 @@ impl Home {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("ragon-pw3wire-{}-{}", std::process::id(), rand::random::<u64>()));
         std::fs::create_dir_all(path.join(".config/dreamference")).unwrap();
-        Self(path)
+        let home = Self(path);
+        home.accept();
+        home
+    }
+    /// The record of the typed confirmation (what `ragon-admin web public enable` writes).
+    fn accept(&self) {
+        let path = self.0.join(public_wiring::ACCEPTED);
+        std::fs::write(&path, format!("accepted {}\n", "ab".repeat(32))).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     fn settings(&self, text: &str) {
         let path = self.0.join(public_wiring::SETTINGS);
@@ -77,8 +85,23 @@ fn loopback() -> SocketAddr {
 }
 
 async fn start(home: &Home, airgap: Arc<AtomicBool>) -> Result<Option<Running>, String> {
+    start_counting(home, airgap, Arc::default()).await
+}
+
+/// `start` with a route closer that only counts its calls.
+async fn start_counting(home: &Home, airgap: Arc<AtomicBool>, closed: Arc<AtomicUsize>) -> Result<Option<Running>, String> {
     let level = airgap.clone();
-    public_wiring::start_on(&home.0, loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50)).await
+    public_wiring::start_with(
+        &home.0,
+        loopback(),
+        loopback(),
+        Arc::new(move || level.load(Ordering::SeqCst)),
+        Duration::from_millis(50),
+        Arc::new(move || {
+            closed.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .await
 }
 
 fn proxy_v2() -> Vec<u8> {
@@ -202,3 +225,126 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
     running.stop().await;
 }
 
+
+// -- PW9: the switch ------------------------------------------------------------------------------
+
+fn setting_text(home: &Home) -> String {
+    std::fs::read_to_string(home.0.join(public_wiring::SETTINGS)).unwrap()
+}
+
+async fn closed_within(running: &Running) {
+    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed within the check interval");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_listener_does_not_open_without_the_typed_confirmations_record() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let route = Arc::new(AtomicUsize::new(0));
+    std::fs::remove_file(home.0.join(public_wiring::ACCEPTED)).unwrap();
+    let error = start_counting(&home, Arc::default(), route.clone()).await.unwrap_err();
+    assert!(error.contains("first-enable notice"), "{error}");
+    assert_eq!(route.load(Ordering::SeqCst), 1, "the route is shut with it");
+    for bad in ["accepted short\n", "yes\n", &format!("accepted {}\n", "G".repeat(64)), &format!("accepted {}x\n", "ab".repeat(32))] {
+        let path = home.0.join(public_wiring::ACCEPTED);
+        std::fs::write(&path, bad).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!public_wiring::notice_accepted(&home.0), "{bad:?}");
+        assert!(start(&home, Arc::default()).await.is_err());
+    }
+    let path = home.0.join(public_wiring::ACCEPTED);
+    std::fs::write(&path, format!("accepted {}\n", "ab".repeat(32))).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(!public_wiring::notice_accepted(&home.0), "writable by others");
+    std::fs::remove_file(&path).unwrap();
+    let elsewhere = home.0.join("elsewhere");
+    std::fs::write(&elsewhere, format!("accepted {}\n", "ab".repeat(32))).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+    assert!(!public_wiring::notice_accepted(&home.0), "a link is not a record");
+    std::fs::remove_file(&path).unwrap();
+    home.accept();
+    assert!(public_wiring::notice_accepted(&home.0));
+    start(&home, Arc::default()).await.unwrap().expect("started with the record").stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_airgapped_on_the_setting_is_turned_off_the_route_stopped_and_off_does_not_reopen_it() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let route = Arc::new(AtomicUsize::new(0));
+    let level = Arc::new(AtomicBool::new(true));
+    assert!(start_counting(&home, level.clone(), route.clone()).await.unwrap_err().contains("stays off"));
+    assert_eq!(route.load(Ordering::SeqCst), 1);
+    assert_eq!(setting_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = true\n"));
+    assert_eq!(std::fs::metadata(home.0.join(public_wiring::SETTINGS)).unwrap().permissions().mode() & 0o777, 0o600);
+    level.store(false, Ordering::SeqCst);
+    assert!(start(&home, level).await.unwrap().is_none(), "going back to off does not turn the page on");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_level_turning_on_while_serving_closes_everything_for_good() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let route = Arc::new(AtomicUsize::new(0));
+    let level = Arc::new(AtomicBool::new(false));
+    let running = start_counting(&home, level.clone(), route.clone()).await.unwrap().expect("started");
+    level.store(true, Ordering::SeqCst);
+    closed_within(&running).await;
+    assert!(route.load(Ordering::SeqCst) >= 1, "the route was stopped");
+    assert!(setting_text(&home).starts_with("enabled = false"), "{}", setting_text(&home));
+    running.stop().await;
+    level.store(false, Ordering::SeqCst);
+    assert!(start(&home, level).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disable_closes_a_running_page_and_its_route_without_a_restart() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let route = Arc::new(AtomicUsize::new(0));
+    let running = start_counting(&home, Arc::default(), route.clone()).await.unwrap().expect("started");
+    let tls = running.tls_addr;
+    home.settings(&format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
+    closed_within(&running).await;
+    assert!(route.load(Ordering::SeqCst) >= 1);
+    running.stop().await;
+    assert!(TcpStream::connect(tls).await.is_err(), "no connection is accepted after disable");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_or_record_that_vanishes_or_cannot_be_trusted_closes_the_page() {
+    for case in 0..4 {
+        let home = Home::new();
+        home.settings(&enabled(false));
+        home.certificate(false);
+        let running = start(&home, Arc::default()).await.unwrap().expect("started");
+        match case {
+            0 => std::fs::remove_file(home.0.join(public_wiring::SETTINGS)).unwrap(),
+            1 => home.settings("enabled = true\nname = "),
+            2 => std::fs::remove_file(home.0.join(public_wiring::ACCEPTED)).unwrap(),
+            _ => home.settings(&format!("enabled = true\nname = \"other.example.org\"\n")),
+        }
+        closed_within(&running).await;
+        running.stop().await;
+    }
+}
+
+#[test]
+fn turning_a_setting_off_keeps_the_name_and_removes_a_file_it_cannot_rewrite() {
+    let home = Home::new();
+    let path = home.0.join(public_wiring::SETTINGS);
+    home.settings(&enabled(true));
+    public_wiring::turn_setting_off(&path).unwrap();
+    assert_eq!(setting_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = true\n"));
+    home.settings("not toml [");
+    public_wiring::turn_setting_off(&path).unwrap();
+    assert!(!path.exists(), "off does not depend on parsing the file");
+    home.settings("enabled = true\nname = \"a\\\"b\"\n");
+    public_wiring::turn_setting_off(&path).unwrap();
+    assert!(!path.exists(), "a name that is not a host name is not written back");
+    assert!(public_wiring::turn_setting_off(&path).is_err(), "nothing to turn off");
+}

@@ -278,6 +278,15 @@ impl Store {
         keys.len()
     }
 
+    /// Ends every session of every account (`ragon-admin web public disable`, `/airgapped on`); returns how many.
+    pub fn end_all(&mut self) -> usize {
+        let keys: Vec<String> = self.sessions.keys().cloned().collect();
+        for k in &keys {
+            self.drop_key(k);
+        }
+        keys.len()
+    }
+
     /// The account's live sessions, oldest first, as the Settings page lists them.
     pub fn list(&self, account: &str, now: u64) -> Vec<View> {
         let mut out: Vec<View> = self.sessions.values().filter(|e| e.view.account == account && !self.over(&e.view, now.max(self.high))).map(|e| e.view.clone()).collect();

@@ -40,6 +40,8 @@ use crate::public_signin::Standing;
 pub const CONTROL_DIR: &str = "control";
 pub const DENIED_FILE: &str = "denied";
 pub const UNLOCK_DIR: &str = "unlock";
+/// `ragon-admin web public disable` leaves this file to end every session; the node consumes it.
+pub const END_ALL_FILE: &str = "end-all.req";
 /// Unlock requests read at one tick; the rest wait for the next.
 const UNLOCKS_PER_TICK: usize = 64;
 const MAX_REQUEST_BYTES: u64 = 512;
@@ -170,6 +172,8 @@ pub struct Report {
     pub unlocked: usize,
     pub ended_sessions: usize,
     pub newly_denied: Vec<String>,
+    /// Sessions ended by an end-all request (`disable`, `/airgapped on`).
+    pub ended_all: usize,
 }
 
 /// The node's end of the control files.
@@ -198,6 +202,13 @@ impl Control {
             *known = current;
             added
         };
+        // An end-all request is consumed whatever it holds: its presence is the request.
+        let end_all = self.dir.join(END_ALL_FILE);
+        if std::fs::symlink_metadata(&end_all).is_ok_and(|m| m.file_type().is_file()) {
+            let _ = std::fs::remove_file(&end_all);
+            report.ended_all = service.end_all_sessions().await;
+            service.log_admin("disable", "-", &format!("{} sessions ended", report.ended_all));
+        }
         for name in added {
             report.ended_sessions += service.end_account(&name).await;
             service.log_admin("deny", &name, "sessions ended");

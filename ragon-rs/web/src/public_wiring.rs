@@ -13,6 +13,11 @@
 //!   watch task without dropping a session) and the port-80 responder on loopback `HTTP_PORT`
 //!   (`PlainListener`, the challenge folder answered, everything else redirected to the name).
 //!
+//! PW9 (the switch): the page opens only with the typed confirmation's record (`ACCEPTED`), closes when
+//! the setting turns off, becomes unreadable or the level turns on (checked every `AIRGAP_CHECK`), and at
+//! `/airgapped on` the setting is also written `enabled = false` and the route's tunnel unit is stopped
+//! (`close_route`), so going back to `off` does not open the page again (PW-55). Every failure keeps it closed.
+//!
 //! The TLS side serves `deny_router` (401 everywhere) until the sign-in page (row PW6) exists: nothing
 //! of the LAN server is reachable from the internet through this wiring. HSTS is sent for a production
 //! certificate only: a staging certificate is untrusted and a browser must never pin the name to it.
@@ -35,6 +40,10 @@ const CHALLENGES: &str = "acme-challenge";
 /// The node's loopback ports the box's tunnel reaches (`remote_public_route.NODE_PUBLIC_PORT`, `NODE_HTTP_PORT`).
 pub const TLS_PORT: u16 = 3443;
 pub const HTTP_PORT: u16 = 3480;
+/// The record that the first-enable notice was confirmed by typing (`remote_public_web_first_notice`).
+pub const ACCEPTED: &str = ".config/dreamference/web-public-accepted";
+/// The route's tunnel unit, stopped when the page closes.
+pub const TUNNEL_UNIT: &str = "ragon-public-tunnel.service";
 const MAX_SETTINGS: u64 = 4096;
 const RELOAD_EVERY: Duration = Duration::from_secs(60);
 const AIRGAP_CHECK: Duration = Duration::from_secs(5);
@@ -85,6 +94,91 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     Ok(Some(Settings { name: raw.name, staging: raw.staging }))
 }
 
+/// True only when the node holds the record of the typed confirmation: a plain small file of ours that
+/// nobody else can write, holding `accepted ` and the notice's 64-digit hash. Anything else is "no".
+pub fn notice_accepted(home: &Path) -> bool {
+    let path = home.join(ACCEPTED);
+    let Ok(meta) = std::fs::symlink_metadata(&path) else { return false };
+    if !meta.file_type().is_file() || meta.len() > 256 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { return false };
+    text.trim_end_matches('\n')
+        .strip_prefix("accepted ")
+        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Records the page as off in the node's setting (`enabled = false`, name and authority kept), by one
+/// rename; a file that cannot be rewritten is removed, because "off" must not depend on it.
+pub fn turn_setting_off(path: &Path) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let raw: Result<Raw, _> = toml::from_str(&text);
+    let rewritten = match raw {
+        Ok(raw) if raw.name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.') => {
+            Some(format!("enabled = false\nname = \"{}\"\nstaging = {}\n", raw.name, raw.staging))
+        }
+        _ => None,
+    };
+    let written = rewritten.and_then(|text| {
+        let dir = path.parent()?;
+        let staging = dir.join(format!(".web-public-{}.tmp", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let ok = options.open(&staging).and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes())).is_ok()
+            && std::fs::rename(&staging, path).is_ok();
+        if !ok {
+            let _ = std::fs::remove_file(&staging);
+        }
+        ok.then_some(())
+    });
+    match written {
+        Some(()) => Ok(()),
+        None => std::fs::remove_file(path),
+    }
+}
+
+/// What closing the route means on this machine: the tunnel unit is stopped. Only the Linux user unit
+/// exists today (rows PW15 and PW16 add the other systems); elsewhere there is nothing to stop.
+pub fn stop_tunnel_unit() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", TUNNEL_UNIT])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// The page's route closer: a function that stops the tunnel (a stand-in in the tests).
+pub type CloseRoute = Arc<dyn Fn() + Send + Sync>;
+
+/// Closes the page for good until an admin enables it again: the setting off, the route stopped.
+async fn close_page(home: &Path, close_route: &CloseRoute) {
+    let path = home.join(SETTINGS);
+    if let Err(error) = turn_setting_off(&path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("The public page's setting could not be turned off: {error}");
+        }
+    }
+    let close_route = close_route.clone();
+    let _ = tokio::task::spawn_blocking(move || close_route()).await;
+}
+
 /// The folder of one name under one authority (`PublicWebStore.folder`).
 pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
@@ -122,17 +216,18 @@ impl Running {
 /// (true when it is on or cannot be read). Ok(None) is "off, nothing started"; Err is the sentence for
 /// stderr, and nothing is left running.
 pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<Option<Running>, String> {
-    start_on(
+    start_with(
         home,
         SocketAddr::from(([127, 0, 0, 1], TLS_PORT)),
         SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
         airgap_on,
         AIRGAP_CHECK,
+        Arc::new(stop_tunnel_unit),
     )
     .await
 }
 
-/// `start` on given loopback addresses and air-gap polling interval (tests).
+/// `start` on given loopback addresses and air-gap polling interval (tests); it closes no route.
 pub async fn start_on(
     home: &Path,
     tls_addr: SocketAddr,
@@ -140,9 +235,37 @@ pub async fn start_on(
     airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
     airgap_check: Duration,
 ) -> Result<Option<Running>, String> {
-    let Some(settings) = read_settings(&home.join(SETTINGS))? else { return Ok(None) };
+    start_with(home, tls_addr, http_addr, airgap_on, airgap_check, Arc::new(|| {})).await
+}
+
+/// `start_on` with the function that stops the route when the page closes.
+pub async fn start_with(
+    home: &Path,
+    tls_addr: SocketAddr,
+    http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
+    airgap_check: Duration,
+    close_route: CloseRoute,
+) -> Result<Option<Running>, String> {
+    let settings = match read_settings(&home.join(SETTINGS)) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            // A setting that cannot be trusted keeps the route shut as well as the listener.
+            let route = close_route.clone();
+            let _ = tokio::task::spawn_blocking(move || route()).await;
+            return Err(error);
+        }
+    };
     if airgap_on() {
-        return Err("/airgapped is on: the public page is not served".to_string());
+        // PW-55: the level closes the page for good; `off` does not reopen it.
+        close_page(home, &close_route).await;
+        return Err("/airgapped is on: the public page is closed and stays off until it is enabled again".to_string());
+    }
+    if !notice_accepted(home) {
+        let route = close_route.clone();
+        let _ = tokio::task::spawn_blocking(move || route()).await;
+        return Err("the first-enable notice was not confirmed by typing (`ragon-admin web public enable`); the public page is not served".to_string());
     }
     let folder = name_folder(home, &settings.name, settings.staging);
     let store = CertStore::open(folder.join(public_cert::SERVING))
@@ -192,20 +315,34 @@ pub async fn start_on(
             let _ = stop.send(true);
         }));
     }
-    // PW-55: `/airgapped on` closes the page at once.
+    // PW-55: `/airgapped on` closes the page at once, and for good; `disable` or a setting that cannot be
+    // trusted closes it too. The route is stopped with it.
     {
         let (stop, mut stopped) = (stop.clone(), stopped.clone());
+        let (home, name, staging) = (home.to_path_buf(), settings.name.clone(), settings.staging);
         tasks.push(tokio::spawn(async move {
             loop {
-                tokio::select! {
-                    _ = stopped.wait_for(|s| *s) => return,
-                    () = tokio::time::sleep(airgap_check) => {
-                        if airgap_on() {
-                            eprintln!("/airgapped is on: the public page is closed");
-                            let _ = stop.send(true);
-                            return;
-                        }
-                    }
+                let stop_asked = tokio::select! {
+                    () = async { let _ = stopped.wait_for(|s| *s).await; } => true,
+                    () = tokio::time::sleep(airgap_check) => false,
+                };
+                if stop_asked {
+                    return;
+                }
+                if airgap_on() {
+                    eprintln!("/airgapped is on: the public page is closed");
+                    close_page(&home, &close_route).await;
+                    let _ = stop.send(true);
+                    return;
+                }
+                let still_on = matches!(read_settings(&home.join(SETTINGS)), Ok(Some(ref now)) if now.name == name && now.staging == staging)
+                    && notice_accepted(&home);
+                if !still_on {
+                    eprintln!("The public page's setting turned it off (or cannot be trusted): the page is closed");
+                    let route = close_route.clone();
+                    let _ = tokio::task::spawn_blocking(move || route()).await;
+                    let _ = stop.send(true);
+                    return;
                 }
             }
         }));

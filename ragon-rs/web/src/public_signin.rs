@@ -437,6 +437,14 @@ impl Service {
         n
     }
 
+    /// Ends every internet session of every account and revokes their tokens: `ragon-admin web public
+    /// disable` and `/airgapped on` (PW-53, PW-55).
+    pub async fn end_all_sessions(&self) -> usize {
+        let n = lock(&self.store).end_all();
+        self.flush_revocations().await;
+        n
+    }
+
     /// `ragon-admin web public unlock <user>`.
     pub fn unlock(&self, account: &str) -> bool {
         lock(&self.limiter).unlock(account)
