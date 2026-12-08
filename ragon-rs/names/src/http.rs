@@ -53,12 +53,12 @@ fn read_request<R: Read>(r: &mut BufReader<R>) -> Option<(String, String, String
             r.read_exact(&mut body).ok()?;
             return Some((method, path, String::from_utf8(body).ok()?));
         }
-        if let Some((k, v)) = h.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                len = v.trim().parse().ok()?;
-                if len > MAX_BODY {
-                    return None;
-                }
+        if let Some((k, v)) = h.split_once(':')
+            && k.eq_ignore_ascii_case("content-length")
+        {
+            len = v.trim().parse().ok()?;
+            if len > MAX_BODY {
+                return None;
             }
         }
     }
