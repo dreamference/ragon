@@ -719,7 +719,7 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
                           <button
                             className="link-button"
                             onClick={handlePrimaryClick}
-                            title="Open this run's thread, final message, diff and branch in Work"
+                            title="Open this run's chat, final message, diff and branch in Work"
                           >
                             <strong>{title}</strong>: {summary}
                           </button>
@@ -741,7 +741,7 @@ export function AutomationRunsSection(props: AutomationRunsSectionProps) {
                       <button
                         className="link-button"
                         onClick={() => props.onOpenInWork(run, auto)}
-                        title="Open this run's thread, final message, diff and branch in Work"
+                        title="Open this run's chat, final message, diff and branch in Work"
                       >
                         Open in Work
                       </button>
