@@ -65,6 +65,7 @@ def _say(*parts: object) -> None:
 
 
 DEFAULT_MAX_MODEL_LEN: Final[int] = 16384
+SPECULATIVE_CONFIG_KEY: Final[str] = "speculative_config"
 DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # Memory held back from the vLLM container so the host keeps a responsive desktop and enough
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
@@ -788,6 +789,8 @@ class VLLMServerManager:
                 `server_engine` in the config); None is the model's default recipe's.
             ragon_sessions (int | None): Fewer ragon-serve sessions than the recipe's, when `start_server`
                 cut them to fit the memory available; the batch follows (never above the sessions).
+            no_draft (bool): Leave the recipe's drafter out (a retry after a failed start), not
+                just unnamed.
 
         Returns:
             List[str]: Complete executable command list.
@@ -826,7 +829,7 @@ class VLLMServerManager:
             recipe = self.with_ragon_sessions(recipe, ragon_sessions)
         if no_draft:
             # A retry after a failed start: the recipe's drafter is left out, not just unnamed.
-            recipe = {k: v for k, v in recipe.items() if k != "speculative_config"}
+            recipe = {k: v for k, v in recipe.items() if k != SPECULATIVE_CONFIG_KEY}
             draft_model = None
 
         def resolved(value: _T | None, key: str, fallback: _T) -> _T:
@@ -1083,7 +1086,8 @@ class VLLMServerManager:
             cmd.extend(["--quantization", quantization])
 
         speculative = (
-            None if no_draft
+            None
+            if no_draft
             else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
         )
         if speculative:
@@ -2119,6 +2123,8 @@ class VLLMServerManager:
                 engine serves `port` itself, as before the gate.
             engine (str | None): The engine to serve the model with; None is the model's
                 default recipe's (ragon-serve for the default model since 0.9.0; SGLang with `sglang`).
+            max_context (int | None): Cap the model's context length at this many tokens.
+            no_draft (bool): Leave the recipe's drafter out (a retry after a failed start).
 
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.

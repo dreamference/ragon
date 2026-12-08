@@ -45,8 +45,9 @@ def failed_start(monkeypatch, tmp_path):
     )
 
     def make(text, state="failed"):
-        record = AdminJobs.create("11111111-1111-4111-8111-111111111111", "server.start", {},
-                                  {"id": "a", "username": "a"})
+        record = AdminJobs.create(
+            "11111111-1111-4111-8111-111111111111", "server.start", {}, {"id": "a", "username": "a"}
+        )
         (AdminJobs.job_dir(record["id"]) / "log.txt").write_text(text)
         record.update(state=state)
         AdminJobs.write(record)
@@ -56,8 +57,9 @@ def failed_start(monkeypatch, tmp_path):
 
 
 def _logs():
-    return AdminRunner.run({"action": "server.logs", "inputs": {"lines": 10}}, platform="linux",
-                           airgapped=False)["fields"]
+    return AdminRunner.run(
+        {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
+    )["fields"]
 
 
 def test_server_logs_name_the_cause_of_the_newest_failed_start(failed_start):
@@ -78,9 +80,9 @@ def test_an_unreadable_cause_stays_unnamed(failed_start):
 
 
 def _server_args(**more):
-    from tests.test_ragon_serve_engine import split_at_image
     from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_ragon_serve_engine import split_at_image
 
     command = VLLMServerManager().build_launch_command(
         model=DEFAULT_MODEL_ALIAS, engine="ragon", **more
@@ -101,7 +103,9 @@ def test_the_retry_with_a_smaller_context_passes_it_to_the_engine():
 def test_the_start_command_takes_both_retry_flags():
     from dreamference.admin.runner import AdminRunner
 
-    text = AdminRunner.show_command("server.start", {"maxContext": 8192, "noDraft": True, "port": 9124})
+    text = AdminRunner.show_command(
+        "server.start", {"maxContext": 8192, "noDraft": True, "port": 9124}
+    )
     assert "--max-context 8192" in text and "--no-draft" in text and "--port 9124" in text
 
 
@@ -115,26 +119,29 @@ def test_an_oom_event_names_memory_when_the_log_names_no_cause(failed_start, mon
     monkeypatch.setattr(
         "dreamference.admin.runner.subprocess.run",
         lambda argv, **kw: subprocess.CompletedProcess(
-            argv, 0, stdout="dreamference-vllm-9123 oom\n"),
+            argv, 0, stdout="dreamference-vllm-9123 oom\n"
+        ),
     )
     assert _logs()["failure"] == "memory"
 
 
-@pytest.mark.parametrize(("text", "cause"), [
-    ("CUDA error: all CUDA-capable devices are busy or unavailable", "gpu"),
-    ("Not enough memory to start ragon-serve.", "memory"),
-])
+@pytest.mark.parametrize(
+    ("text", "cause"),
+    [
+        ("CUDA error: all CUDA-capable devices are busy or unavailable", "gpu"),
+        ("Not enough memory to start ragon-serve.", "memory"),
+    ],
+)
 def test_server_logs_name_gpu_and_memory_end_to_end(failed_start, text, cause):
     failed_start(text)
     assert _logs()["failure"] == cause
 
 
 def _stubbed_start(monkeypatch, **start):
-    from pathlib import Path
 
-    from tests.test_ragon_serve_engine import _stub_start
     from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_ragon_serve_engine import _stub_start
 
     mgr = VLLMServerManager()
     _stub_start(monkeypatch, mgr, {})

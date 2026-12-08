@@ -91,6 +91,8 @@ TEXT: Final[dict[str, str]] = {
 
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
+SERVER_START_ACTION: Final[str] = "server.start"
+OOM_EVENT: Final[str] = "oom"
 DASHBOARD: Final[str] = "dashboard.summary"
 METRICS_HISTORY: Final[str] = "metrics.history"
 FLEET_TAG_SET: Final[str] = "fleet.tag.set"
@@ -2456,7 +2458,7 @@ class AdminRunner:
         from dreamference.admin.jobs import LOG_FILE, STATE_FAILED, AdminJobs
 
         for record in AdminJobs.records():
-            if record.get("action") != "server.start":
+            if record.get("action") != SERVER_START_ACTION:
                 continue
             if record.get("state") != STATE_FAILED:
                 return None
@@ -2465,7 +2467,7 @@ class AdminRunner:
             except (OSError, KeyError, ValueError):
                 text = ""
             return start_failure.classify(text) or (
-                start_failure.MEMORY if "oom" in events else None
+                start_failure.MEMORY if OOM_EVENT in events else None
             )
         return None
 
