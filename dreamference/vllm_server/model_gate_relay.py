@@ -497,7 +497,7 @@ class Relay:
             return None
         try:
             document = json.loads(body.decode("utf-8")) if body else {}
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return document if isinstance(document, dict) else None
 
@@ -531,6 +531,7 @@ class Relay:
         found = next(
             (h for h in hosts.values() if h.user == user and h.installation_id == given), None
         )
+        before = None if found is None else (found.name, found.token_hash, found.token_expires)
         if found is None:
             mine = sum(1 for h in hosts.values() if h.user == user)
             if mine >= HOSTS_PER_USER_MAX or len(hosts) >= HOSTS_MAX:
@@ -549,7 +550,10 @@ class Relay:
         found.name = name
         answer = self.issue_token(found)
         if not self.save():
-            hosts.pop(found.server_id, None)
+            if before is None:
+                hosts.pop(found.server_id, None)
+            else:  # a host that was already enrolled keeps its name and its working token
+                found.name, found.token_hash, found.token_expires = before
             return self.refusal(503, "The relay cannot save its state.", "relay_unusable")
         return HTTP_OK, answer
 
@@ -569,8 +573,10 @@ class Relay:
             or installation != host.installation_id
         ):
             return self.refusal(404, "Remote app server not found", "not_found")
+        before = (host.token_hash, host.token_expires)
         answer = self.issue_token(host)
         if not self.save():
+            host.token_hash, host.token_expires = before  # the token on disk stays the live one
             return self.refusal(503, "The relay cannot save its state.", "relay_unusable")
         return HTTP_OK, answer
 
@@ -863,7 +869,7 @@ class Relay:
         """The host's envelope when it is well formed (ids, type, `seq_id`); else None."""
         try:
             envelope = json.loads(payload.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(envelope, dict) or not is_id(envelope.get("client_id")):
             return None
@@ -943,7 +949,7 @@ class Relay:
             raise DamagedError
         try:
             return json.dumps(json.loads(bytes(assembly.raw)), separators=(",", ":"))
-        except ValueError as err:
+        except (ValueError, RecursionError) as err:
             raise DamagedError from err
 
     @classmethod
@@ -971,7 +977,7 @@ class Relay:
             return
         try:
             message = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if (
             isinstance(message, dict)
@@ -1125,7 +1131,7 @@ class Relay:
         """One client message: answered here, or turned into the host's envelope."""
         try:
             message = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             await self.deliver(link, stream, self.error_of(None, PARSE_ERROR, "Parse error"))
             return
         if not isinstance(message, dict):
