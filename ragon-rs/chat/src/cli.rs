@@ -360,6 +360,45 @@ async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
     }
 }
 
+/// What the end of `ragon chat kakao setup` does about the shared relay (SR-1).
+#[derive(Debug, PartialEq, Eq)]
+pub enum RelayOffer {
+    /// A relay box is set up, or this build has no relay address: nothing to offer.
+    Nothing,
+    /// The relay is already on: setup only says so.
+    AlreadyOn,
+    /// A node with no relay box and a relay address: ask.
+    Offer,
+}
+
+/// Decides the offer from the user's config text, whether a relay box is set up and whether the
+/// shared relay is already on.
+pub fn relay_offer(config_text: &str, relay_box: bool, already_on: bool) -> RelayOffer {
+    if relay_box || crate::relay_client::Endpoint::from_config(config_text).is_none() {
+        RelayOffer::Nothing
+    } else if already_on {
+        RelayOffer::AlreadyOn
+    } else {
+        RelayOffer::Offer
+    }
+}
+
+/// The last step of `ragon chat kakao setup` (SR-1, KW14 review finding 5): offers the shared relay to
+/// a node without a relay box. The offer goes through `relay on`, so SR-3's sentence is shown and
+/// only a typed `yes` turns it on; declining leaves setup done and the relay off.
+pub async fn offer_relay_after_setup(dir: &Path, environment: &Environment) {
+    let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+    let relay_box = crate::hooks::HooksConfig::load(&environment.home).is_some();
+    match relay_offer(&text, relay_box, crate::relay_client::ClientConfig::load(dir).is_some()) {
+        RelayOffer::Nothing => {}
+        RelayOffer::AlreadyOn => println!("The shared relay is already on (`ragon chat kakao relay status`)."),
+        RelayOffer::Offer => {
+            println!("KakaoTalk needs a way in from Kakao. Without a relay box of your own, a shared relay can carry it.");
+            let _ = kakao_relay_on(dir, environment).await;
+        }
+    }
+}
+
 async fn kakao_relay_off(dir: &Path) -> i32 {
     match crate::relay_client::off(dir, &None).await {
         None => {
@@ -1143,5 +1182,15 @@ mod tests {
         assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn the_relay_is_offered_only_to_a_node_without_a_relay_box_and_with_a_relay_address() {
+        let configured = "[chat]\nkakao_relay_url = \"wss://relay.example.org:9443\"\nkakao_relay_domain = \"relay.example.org\"\n";
+        assert_eq!(relay_offer(configured, false, false), RelayOffer::Offer);
+        assert_eq!(relay_offer(configured, true, false), RelayOffer::Nothing, "a relay box is the way in");
+        assert_eq!(relay_offer(configured, false, true), RelayOffer::AlreadyOn);
+        assert_eq!(relay_offer("", false, false), RelayOffer::Nothing, "no address in this build");
+        assert_eq!(relay_offer("[chat]\nkakao_relay_url = \"ws://x.example.org\"\nkakao_relay_domain = \"x.example.org\"\n", false, false), RelayOffer::Nothing, "plain ws is never offered");
     }
 }

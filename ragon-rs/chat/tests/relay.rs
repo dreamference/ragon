@@ -413,3 +413,111 @@ fn the_unit_runs_as_its_own_user_and_touches_nothing_else() {
         assert!(!unit.contains(forbidden), "{forbidden}");
     }
 }
+
+// -- KW14 review findings -------------------------------------------------------------------------
+
+#[test]
+fn registrations_are_counted_per_ipv6_slash_64_and_a_mapped_v4_as_the_v4() {
+    use std::net::IpAddr;
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    assert_eq!(relay::source_key(ip("2001:db8:1:2:aaaa::1")), relay::source_key(ip("2001:db8:1:2:bbbb:cccc:dddd:eeee")), "one subscriber's /64 is one source");
+    assert_ne!(relay::source_key(ip("2001:db8:1:2::1")), relay::source_key(ip("2001:db8:1:3::1")));
+    assert_eq!(relay::source_key(ip("192.0.2.9")), ip("192.0.2.9"));
+    assert_eq!(relay::source_key(ip("::ffff:192.0.2.9")), ip("192.0.2.9"));
+}
+
+#[tokio::test]
+async fn a_new_name_is_on_disk_the_moment_it_is_issued() {
+    let root = scratch("flush-now");
+    let state = root.0.join("server").join("names.json");
+    let w = world(&root.0, Some(&state)).await;
+    let config = opt_in(&w).await;
+    // No wait for the 30 s tick and no drop of the relay: the table already names it.
+    let text = std::fs::read_to_string(&state).unwrap();
+    assert!(text.contains(&config.name), "{text}");
+    assert!(!text.contains(&config.token), "only a hash of the token is kept");
+}
+
+#[tokio::test]
+async fn a_name_whose_setup_cannot_be_saved_is_given_back_to_the_relay() {
+    let root = scratch("save-fails");
+    let w = world(&root.0, None).await;
+    // The node's folder sits under a regular file: the config cannot be written.
+    let blocked = root.0.join("node").join("file");
+    std::fs::write(&blocked, "x").unwrap();
+    let dir = blocked.join("chat");
+    let result = relay_client::setup(&dir, Some(&w.endpoint), false, &w.client_tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
+    assert!(matches!(result, Err(SetupError::Local(_))), "{result:?}");
+    wait_for("the unused name to be released", || w.relay.names() == 0).await;
+    assert!(ClientConfig::load(&dir).is_none());
+}
+
+#[tokio::test]
+async fn a_relay_with_a_certificate_from_an_unknown_authority_is_refused() {
+    let root = scratch("untrusted");
+    let w = world(&root.0, None).await;
+    // The node trusts another authority only: the relay's certificate does not chain to it.
+    let other = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(other.cert.der().to_vec())).unwrap();
+    let wrong: Tls = Some(Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()));
+    for tls in [wrong.clone(), None] {
+        let result = relay_client::setup(&w.dir, Some(&w.endpoint), false, &tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
+        assert!(matches!(result, Err(SetupError::Refused(_))), "{result:?}");
+        assert!(ClientConfig::load(&w.dir).is_none(), "nothing is saved from a relay that could not be verified");
+        assert_eq!(w.relay.names(), 0, "and nothing was registered");
+    }
+    // A name made with the right trust never opens a tunnel through the wrong one.
+    let config = opt_in(&w).await;
+    let (handler, calls, _) = counting(b"{}");
+    let _tunnel = relay_client::run(config.clone(), handler, wrong);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(!w.relay.tunnel_up(&config.name));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_client_that_finishes_tls_and_then_says_nothing_is_let_go_at_the_upgrade_deadline() {
+    let root = scratch("stall");
+    let w = world(&root.0, None).await;
+    let tcp = TcpStream::connect(w.relay.tunnel_address).await.unwrap();
+    let connector = TlsConnector::from(w.client_tls.clone().unwrap());
+    let mut tls = connector.connect(ServerName::try_from("localhost").unwrap(), tcp).await.unwrap();
+    let started = Instant::now();
+    let mut sink = Vec::new();
+    let closed = tokio::time::timeout(relay::UPGRADE_WAIT + Duration::from_secs(4), tls.read_to_end(&mut sink)).await;
+    assert!(closed.is_ok(), "the relay still holds a stalled connection after the deadline");
+    assert!(started.elapsed() >= Duration::from_secs(8), "it was let go too early: {:?}", started.elapsed());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_service_stops_cleanly_on_sigterm() {
+    let root = scratch("sigterm");
+    let server = root.0.join("server");
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    std::fs::write(server.join("cert.pem"), made.cert.pem()).unwrap();
+    std::fs::write(server.join("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    let conf = format!(
+        "domain = \"relay.test\"\npublic_listen = \"127.0.0.1:0\"\ntunnel_listen = \"127.0.0.1:0\"\ncert = \"{0}/cert.pem\"\nkey = \"{0}/key.pem\"\nstate = \"{0}/names.json\"\n",
+        server.display()
+    );
+    let conf_path = server.join("relay.conf");
+    std::fs::write(&conf_path, conf).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(child.try_wait().unwrap().is_none(), "the service did not start");
+    assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(8);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            panic!("it did not stop on SIGTERM");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status.code(), Some(0), "stopped by the signal instead of ending on its own: no final write");
+}

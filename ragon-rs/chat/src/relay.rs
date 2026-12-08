@@ -54,6 +54,8 @@ pub const KIND_REFUSE: u8 = 3;
 const MAX_FRAME: usize = MAX_BODY + 1024;
 const MAX_PENDING: usize = 64;
 const MAX_CONNECTIONS: usize = 256;
+/// How long the websocket upgrade may take after the TLS handshake.
+pub const UPGRADE_WAIT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(100);
 
@@ -294,6 +296,23 @@ pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
 
 // -- limits (SR-5) -------------------------------------------------------------------------------
 
+/// What a registration is counted against: an IPv4 address as it is, an IPv6 address by its /64 (one
+/// subscriber usually holds a whole /64, so counting single addresses would give it unlimited names).
+/// An IPv4-mapped IPv6 address counts as the IPv4 address.
+pub fn source_key(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(std::net::Ipv6Addr::from(octets))
+            }
+        },
+    }
+}
+
 /// A sliding one-window counter per key.
 #[derive(Debug, Default)]
 pub struct Window<K: std::hash::Hash + Eq> {
@@ -470,10 +489,13 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
         per_source: Mutex::new(Window::new()),
         generation: AtomicU64::new(1),
     });
-    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    // Two pools: tunnels held open for hours cannot starve Kakao's requests, and a flood of requests
+    // cannot keep a node from dialling in.
+    let public_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let tunnel_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = Vec::new();
     {
-        let (shared, tls, permits) = (shared.clone(), tls.clone(), permits.clone());
+        let (shared, tls, permits) = (shared.clone(), tls.clone(), public_permits);
         tasks.push(tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = public.accept().await else { continue };
@@ -487,7 +509,7 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
         }));
     }
     {
-        let (shared, tls, permits) = (shared.clone(), tls, permits);
+        let (shared, tls, permits) = (shared.clone(), tls, tunnel_permits);
         tasks.push(tokio::spawn(async move {
             loop {
                 let Ok((stream, peer)) = tunnel.accept().await else { continue };
@@ -615,12 +637,18 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
             }
         }
     };
-    let Ok(mut socket) = tokio_tungstenite::accept_hdr_async_with_config(tls, callback, Some(socket_config())).await else { return };
+    // The upgrade has its own deadline: a client that finished TLS and then stalls must not keep one of
+    // the connection permits for good (the TLS step above has its 10 s; so does this one).
+    let upgrade = tokio_tungstenite::accept_hdr_async_with_config(tls, callback, Some(socket_config()));
+    let Ok(Ok(mut socket)) = tokio::time::timeout(UPGRADE_WAIT, upgrade).await else { return };
     let Some(route) = route.lock().ok().and_then(|r| r.clone()) else { return };
     match route {
         Route::Register => {
+            let source = source_key(source);
             let allowed = shared.per_source.lock().is_ok_and(|mut w| w.allow(&source, Instant::now(), REGISTER_PER_HOUR, Duration::from_secs(3600), 10_000));
-            let issued = if allowed { shared.registry.lock().ok().and_then(|mut r| r.register(now_secs())) } else { None };
+            // A new name is written to the table at once (not at the next 30 s tick): a stop or a crash
+            // right after must not leave a node holding a token for a name the relay forgot.
+            let issued = if allowed { shared.registry.lock().ok().and_then(|mut r| r.register(now_secs()).inspect(|_| { let _ = r.flush(); })) } else { None };
             let text = match issued {
                 Some((name, token)) => json!({"name": name, "token": token}).to_string(),
                 None => json!({"error": "refused"}).to_string(),

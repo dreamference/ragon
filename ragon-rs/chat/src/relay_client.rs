@@ -200,7 +200,12 @@ pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured
         return Err(SetupError::Refused("an unexpected answer".to_string()));
     }
     let config = ClientConfig { endpoint: endpoint.clone(), name: name.to_string(), token: token.to_string(), secret: ragon_web_server::auth::random_hex(24) };
-    config.save(dir).map_err(|e| SetupError::Local(e.to_string()))?;
+    if let Err(err) = config.save(dir) {
+        // The relay has issued the name; without a saved token nothing here can ever use or free it, so
+        // give it back now rather than leave it idle at the relay for 30 days.
+        let _ = release(endpoint, token, tls).await;
+        return Err(SetupError::Local(err.to_string()));
+    }
     Ok(config.skill_url())
 }
 
@@ -208,17 +213,22 @@ pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured
 /// local setup, so the node stops dialling. Returns whether the relay confirmed the release.
 pub async fn off(dir: &Path, tls: &Tls) -> Option<bool> {
     let config = ClientConfig::load(dir)?;
-    let released = async {
-        let mut socket = connect(&config.endpoint, relay::RELEASE_PATH, Some(&config.token), tls).await.ok()?;
+    let released = release(&config.endpoint, &config.token, tls).await;
+    ClientConfig::remove(dir);
+    Some(released)
+}
+
+/// Asks the relay to free the name `token` belongs to; whether it said it did.
+async fn release(endpoint: &Endpoint, token: &str, tls: &Tls) -> bool {
+    async {
+        let mut socket = connect(endpoint, relay::RELEASE_PATH, Some(token), tls).await.ok()?;
         match tokio::time::timeout(Duration::from_secs(15), socket.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => serde_json::from_str::<Value>(&text).ok()?.get("released").and_then(Value::as_bool),
             _ => None,
         }
     }
     .await
-    .unwrap_or(false);
-    ClientConfig::remove(dir);
-    Some(released)
+    .unwrap_or(false)
 }
 
 /// `ragon chat kakao relay status`: always carries SR-3's sentence.
