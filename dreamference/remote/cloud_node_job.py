@@ -99,13 +99,14 @@ class NodeJob:
         if reason is None and not self.sandbox.ready():
             # Fail closed before any clone: no sandbox here means no task on the node's folders.
             reason = "This node cannot isolate a task yet."
+        document: dict[str, Any] = job if isinstance(job, dict) else {}
         outcome = Outcome(FAILED, error=reason) if reason else None
-        space = None if reason else self.isolation.create(job["task_id"])
+        space = None if reason else self.isolation.create(document["task_id"])
         if not reason and space is None:
             outcome = Outcome(FAILED, error="No isolated space could be made.")
         try:
             if outcome is None and space is not None:
-                outcome = self.execute(space, job)
+                outcome = self.execute(space, document)
         finally:
             if space is not None:
                 self.isolation.release(space)
