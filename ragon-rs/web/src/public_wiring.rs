@@ -1,0 +1,261 @@
+//! Starting the public page's listeners from the node's setting (PUBLIC_WEB PW-52, PW-56, PW3 wiring).
+//!
+//! `~/.config/dreamference/web-public.toml` is written by `ragon-admin web public enable`; it is the
+//! node's setting, never read from a checkout. `ragon web serve` reads it once at start:
+//!
+//! - no file, `enabled = false`, an unreadable or odd file: no public listener (fail closed; an
+//!   unreadable file is said on stderr);
+//! - `/airgapped on` (or a level that cannot be read): no public listener, and a running one is closed
+//!   within `AIRGAP_CHECK` of the level turning on (PW-55);
+//! - no usable certificate pair in the name's folder (the staging folder under `staging = true`,
+//!   PW-26): no public listener, because a TLS listener with nothing to present is not a page;
+//! - otherwise the TLS listener on loopback `TLS_PORT` (certificate through `CertStore`, swapped by the
+//!   watch task without dropping a session) and the port-80 responder on loopback `HTTP_PORT`
+//!   (`PlainListener`, the challenge folder answered, everything else redirected to the name).
+//!
+//! The TLS side serves `deny_router` (401 everywhere) until the sign-in page (row PW6) exists: nothing
+//! of the LAN server is reachable from the internet through this wiring. HSTS is sent for a production
+//! certificate only: a staging certificate is untrusted and a browser must never pin the name to it.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::public::{self, PublicConfig, PublicListener};
+use crate::public_cert::{self, CertStore, PlainListener};
+
+/// The node's setting, under the home directory.
+pub const SETTINGS: &str = ".config/dreamference/web-public.toml";
+/// The certificate folders (`remote_public_web_store.ROOT`).
+pub const STORE: &str = ".config/dreamference/web-public";
+const CHALLENGES: &str = "acme-challenge";
+/// The node's loopback ports the box's tunnel reaches (`remote_public_route.NODE_PUBLIC_PORT`, `NODE_HTTP_PORT`).
+pub const TLS_PORT: u16 = 3443;
+pub const HTTP_PORT: u16 = 3480;
+const MAX_SETTINGS: u64 = 4096;
+const RELOAD_EVERY: Duration = Duration::from_secs(60);
+const AIRGAP_CHECK: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Deserialize)]
+struct Raw {
+    enabled: bool,
+    name: String,
+    #[serde(default)]
+    staging: bool,
+}
+
+/// What `enable` recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub name: String,
+    pub staging: bool,
+}
+
+/// `Ok(None)` when the page is off (no file, or `enabled = false`); `Err` with a sentence when the file
+/// is there and cannot be trusted.
+pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_SETTINGS {
+        return Err(format!("{}: not a plain, small file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(format!("{}: not ours, or writable by others", path.display()));
+        }
+    }
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let raw: Raw = toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    if !raw.enabled {
+        return Ok(None);
+    }
+    let config = PublicConfig::new(&raw.name, false).ok_or_else(|| format!("{}: not a usable public name", path.display()))?;
+    if config.name() != raw.name {
+        return Err(format!("{}: the name must be lowercase and trimmed", path.display()));
+    }
+    Ok(Some(Settings { name: raw.name, staging: raw.staging }))
+}
+
+/// The folder of one name under one authority (`PublicWebStore.folder`).
+pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
+    home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
+}
+
+/// The two listeners, running.
+#[derive(Debug)]
+pub struct Running {
+    stop: tokio::sync::watch::Sender<bool>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The bound TLS and port-80 addresses.
+    pub tls_addr: SocketAddr,
+    pub http_addr: SocketAddr,
+    pub name: String,
+    pub staging: bool,
+}
+
+impl Running {
+    /// Closes both listeners and waits for them.
+    pub async fn stop(self) {
+        let _ = self.stop.send(true);
+        for task in self.tasks {
+            let _ = task.await;
+        }
+    }
+
+    /// Resolves when a stop was asked for or the air-gap level closed the page.
+    pub async fn closed(&self) {
+        let mut rx = self.stop.subscribe();
+        let _ = rx.wait_for(|stopped| *stopped).await;
+    }
+}
+
+/// Starts the public listeners when the node's setting asks for them. `airgap_on` is the level check
+/// (true when it is on or cannot be read). Ok(None) is "off, nothing started"; Err is the sentence for
+/// stderr, and nothing is left running.
+pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<Option<Running>, String> {
+    start_on(
+        home,
+        SocketAddr::from(([127, 0, 0, 1], TLS_PORT)),
+        SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
+        airgap_on,
+        AIRGAP_CHECK,
+    )
+    .await
+}
+
+/// `start` on given loopback addresses and air-gap polling interval (tests).
+pub async fn start_on(
+    home: &Path,
+    tls_addr: SocketAddr,
+    http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
+    airgap_check: Duration,
+) -> Result<Option<Running>, String> {
+    let Some(settings) = read_settings(&home.join(SETTINGS))? else { return Ok(None) };
+    if airgap_on() {
+        return Err("/airgapped is on: the public page is not served".to_string());
+    }
+    let folder = name_folder(home, &settings.name, settings.staging);
+    let store = CertStore::open(folder.join(public_cert::SERVING))
+        .map_err(|error| format!("no usable certificate for {} ({error}); the public page is not served", settings.name))?;
+    let tls = public_cert::reloadable_tls_config(store.clone()).map_err(|error| error.to_string())?;
+    let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
+    let tls_listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
+    let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
+    let (tls_addr, http_addr) = (
+        tls_listener.local_addr().map_err(|e| e.to_string())?,
+        http_listener.local_addr().map_err(|e| e.to_string())?,
+    );
+    let tls_listener = PublicListener::new(tls_listener, tls).map_err(|error| error.to_string())?;
+    let http_listener = PlainListener::new(http_listener).map_err(|error| error.to_string())?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let stop_signal = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = rx.wait_for(|stopped| *stopped).await;
+    };
+    let mut tasks = Vec::new();
+    let watch = store.watch(RELOAD_EVERY);
+    {
+        let stopped = stopped.clone();
+        tasks.push(tokio::spawn(async move {
+            stop_signal(stopped).await;
+            watch.abort();
+        }));
+    }
+    let tls_router = public::public_router(config, public::deny_router());
+    let challenges = home.join(STORE).join(CHALLENGES);
+    let http_router = public_cert::challenge_router(&settings.name, challenges);
+    for (serve, what) in [
+        (
+            tokio::spawn(public::serve_public(tls_listener, tls_router, stop_signal(stopped.clone()))),
+            "the public TLS listener",
+        ),
+        (
+            tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))),
+            "the port-80 responder",
+        ),
+    ] {
+        let stop = stop.clone();
+        tasks.push(tokio::spawn(async move {
+            if let Ok(Err(error)) = serve.await {
+                eprintln!("{what} stopped: {error}");
+            }
+            // One side gone closes the other: a half-open page is not served.
+            let _ = stop.send(true);
+        }));
+    }
+    // PW-55: `/airgapped on` closes the page at once.
+    {
+        let (stop, mut stopped) = (stop.clone(), stopped.clone());
+        tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stopped.wait_for(|s| *s) => return,
+                    () = tokio::time::sleep(airgap_check) => {
+                        if airgap_on() {
+                            eprintln!("/airgapped is on: the public page is closed");
+                            let _ = stop.send(true);
+                            return;
+                        }
+                    }
+                }
+            }
+        }));
+    }
+    Ok(Some(Running { stop, tasks, tls_addr, http_addr, name: settings.name, staging: settings.staging }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn file(dir: &Path, text: &str, mode: u32) -> PathBuf {
+        let path = dir.join("web-public.toml");
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    fn dir() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ragon-pw3w-{}-{}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_setting_is_read_strictly_and_fails_closed() {
+        let d = dir();
+        assert_eq!(read_settings(&d.join("none.toml")), Ok(None), "no file is off");
+        let on = file(&d, "enabled = true\nname = \"chat.example.org\"\n", 0o600);
+        assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false })));
+        let staging = file(&d, "enabled = true\nname = \"chat.example.org\"\nstaging = true\n", 0o600);
+        assert!(read_settings(&staging).unwrap().unwrap().staging);
+        let off = file(&d, "enabled = false\nname = \"chat.example.org\"\n", 0o600);
+        assert_eq!(read_settings(&off), Ok(None));
+        for bad in ["enabled = true\n", "enabled = true\nname = \"Chat.Example.org\"\n", "enabled = true\nname = \"10.0.0.1\"\n",
+            "enabled = \"yes\"\nname = \"a.example.org\"\n", "not toml", "enabled = true\nname = \"a b\"\n"] {
+            assert!(read_settings(&file(&d, bad, 0o600)).is_err(), "{bad:?}");
+        }
+        assert!(read_settings(&file(&d, "enabled = true\nname = \"a.example.org\"\n", 0o666)).is_err(), "writable by others");
+        let link = d.join("link.toml");
+        std::os::unix::fs::symlink(&on, &link).unwrap();
+        assert!(read_settings(&link).is_err(), "a symlink");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn the_folder_follows_the_store_layout() {
+        assert_eq!(name_folder(Path::new("/h"), "a.example.org", true), Path::new("/h/.config/dreamference/web-public/staging/a.example.org"));
+        assert_eq!(name_folder(Path::new("/h"), "a.example.org", false), Path::new("/h/.config/dreamference/web-public/production/a.example.org"));
+    }
+}

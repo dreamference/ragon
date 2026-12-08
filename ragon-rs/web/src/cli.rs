@@ -726,7 +726,33 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             runner_gate,
         )
     };
+    // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
+    // that cannot start is said once and the LAN server serves on without it.
+    let public = match crate::public_wiring::start(
+        &environment.home,
+        std::sync::Arc::new(|| server::user_airgap_level().level == ragon_airgapped::Level::On),
+    )
+    .await
+    {
+        Ok(running) => running,
+        Err(reason) => {
+            eprintln!("The public page is not served: {reason}");
+            None
+        }
+    };
+    if let Some(running) = &public {
+        eprintln!(
+            "Public page for {} on loopback {} (TLS) and {} (port 80){}",
+            running.name,
+            running.tls_addr,
+            running.http_addr,
+            if running.staging { ", staging certificate" } else { "" }
+        );
+    }
     let result = server::serve_with(server, listeners, tls, shutdown).await;
+    if let Some(running) = public {
+        running.stop().await;
+    }
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
