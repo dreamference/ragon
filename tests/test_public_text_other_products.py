@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OTHER_PRODUCTS = re.compile(
-    r"Ollama|LM Studio|llama\.cpp|TensorRT-LLM|ChatGPT|OpenAI|Gemini|Copilot|Cursor|Aider"
+    r"Ollama|LM Studio|llama\.cpp|TensorRT-LLM|ChatGPT|OpenAI(?! Codex)|Gemini|Copilot|Cursor|Aider"
     r"|GPT4All|Open WebUI"
 )
 # The sourced comparison: names are allowed here.
