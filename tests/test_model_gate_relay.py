@@ -1200,3 +1200,56 @@ def test_the_module_is_staged_beside_the_gates_service():
     assert (
         model_gate.RELAY_SOURCE.name == "model_gate_relay.py" and model_gate.RELAY_SOURCE.exists()
     )
+
+
+# -- red-team fixes (D1 D2 D10) -----------------------------------------------------------------
+
+
+def fresh_relay(tmp_path):
+    return mgr.Relay(str(tmp_path))
+
+
+def enrolled(r, user="alice", inst="inst-1"):
+    code, doc = r.enroll(user, {"name": "box", "installation_id": inst}, inst)
+    assert code == 200
+    return doc
+
+
+def test_a_failed_save_on_re_enrolment_keeps_the_enrolled_host_and_its_token(tmp_path):
+    r = fresh_relay(tmp_path)
+    doc = enrolled(r)
+    token = doc["remote_control_token"]
+    r.save = lambda: False
+    code, _ = r.enroll("alice", {"name": "box2", "installation_id": "inst-1"}, "inst-1")
+    assert code == 503
+    host = (r.load() or {}).get(doc["server_id"])
+    assert host is not None and host.name == "box"
+    assert r.host_of_token(token) is host
+
+
+def test_a_failed_save_on_a_new_enrolment_leaves_no_host(tmp_path):
+    r = fresh_relay(tmp_path)
+    r.save = lambda: False
+    code, _ = r.enroll("alice", {"name": "box", "installation_id": "inst-1"}, "inst-1")
+    assert code == 503
+    assert not (r.load() or {})
+
+
+def test_a_failed_save_on_refresh_keeps_the_token_the_host_holds(tmp_path):
+    r = fresh_relay(tmp_path)
+    doc = enrolled(r)
+    old = doc["remote_control_token"]
+    r.save = lambda: False
+    args = {"server_id": doc["server_id"], "installation_id": "inst-1"}
+    assert r.refresh("alice", args, "inst-1")[0] == 503
+    assert r.host_of_token(old) is not None
+    del r.save
+    code, fresh = r.refresh("alice", args, "inst-1")
+    assert code == 200 and r.host_of_token(old) is None
+    assert r.host_of_token(fresh["remote_control_token"]) is not None
+
+
+def test_deeply_nested_json_from_a_host_or_client_is_refused_not_raised():
+    for deep in (b"[" * 5000, b"[" * 100_000):
+        assert mgr.Relay.parse_envelope(deep) is None
+        assert mgr.Relay.body_of(deep) is None
