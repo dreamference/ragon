@@ -21,6 +21,7 @@ import pathlib
 import secrets as secrets_module
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 from typing import ClassVar, Final
@@ -425,6 +426,11 @@ class ImageSearchSidecar:
         Returns:
             List[str]: One line per fact: each container, its network, the store and the setup.
         """
+        if sys.platform == "darwin":
+            from dreamference.chat.mac_sidecars import IMAGES, MacSidecars
+            from dreamference.chat.searxng_macos import _run
+
+            return MacSidecars.status_lines(_run, only=IMAGES)
         lines = []
         for label, container in (
             ("Image search", IMAGE_SEARCH_CONTAINER_NAME),

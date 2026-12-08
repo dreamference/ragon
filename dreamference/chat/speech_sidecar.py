@@ -15,6 +15,7 @@ Nothing here prints: a failure is kept in `SpeechSidecar.problem` for the CLI to
 """
 
 import subprocess
+import sys
 from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
@@ -174,6 +175,11 @@ class SpeechSidecar:
         Returns:
             List[str]: The container's state and network, and where the audio goes.
         """
+        if sys.platform == "darwin":
+            from dreamference.chat.mac_sidecars import SPEECH, MacSidecars
+            from dreamference.chat.searxng_macos import _run
+
+            return MacSidecars.status_lines(_run, only=SPEECH)
         state = cls.state()
         network = SidecarNetwork.network_mode(STT_CONTAINER_NAME) if state else ""
         lines = [
