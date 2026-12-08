@@ -40,19 +40,8 @@ intellijPlatform {
     }
     // The plugin has no settings of its own that the searchable-options index needs, and building it starts an IDE.
     buildSearchableOptions = false
-
-    // Signing: the three secrets come from the environment (the release workflow's secrets) and are never
-    // in a file. Without them `signPlugin` is skipped and the zip stays unsigned (a dry run, a local build).
-    signing {
-        certificateChain = providers.environmentVariable("JETBRAINS_CERTIFICATE_CHAIN")
-        privateKey = providers.environmentVariable("JETBRAINS_PRIVATE_KEY")
-        password = providers.environmentVariable("JETBRAINS_PRIVATE_KEY_PASSWORD")
-    }
+    // Signing is not done here: the build holds no secret. The signing job of the workflow signs the unsigned zip.
 }
 
 // The marketplace upload is `scripts/jetbrains_package.py publish` (a dry run unless --upload), not the Gradle
 // `publishPlugin` task: one script is what the unit tests, the workflow and an owner's laptop all run.
-tasks.matching { it.name == "signPlugin" }.configureEach {
-    onlyIf { providers.environmentVariable("JETBRAINS_PRIVATE_KEY").isPresent }
-}
-

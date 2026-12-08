@@ -62,7 +62,8 @@ top directory. A prerelease tail (`0.9.11-rc.1`) selects the marketplace channel
 version uses the default channel. `publish` is a dry run unless `--upload` is given and then reads
 the token from `JETBRAINS_MARKETPLACE_TOKEN` and never prints it. The signing secrets
 (`JETBRAINS_CERTIFICATE_CHAIN`, `JETBRAINS_PRIVATE_KEY`, `JETBRAINS_PRIVATE_KEY_PASSWORD`) are read
-from the environment by the Gradle `signPlugin` task, which is skipped without them.
+from the environment by the workflow's `sign` job alone, which runs the pinned Marketplace signer jar
+(`ide/jetbrains/signer.lock`) on the unsigned zip and no Gradle; the build job holds no secret.
 
 `.github/workflows/jetbrains-plugin.yml` (by hand or called) builds, packages, runs the smoke test
 on Linux, macOS and Windows and ends in the dry-run job or, with `upload`, the `release`-environment
