@@ -767,3 +767,14 @@ async fn the_config_fails_closed_without_consent_secret_or_the_enabled_flag() {
     std::fs::write(WecomConfig::path(&dir), value.to_string()).unwrap();
     assert!(WecomConfig::load(&dir).is_none());
 }
+
+// Red-team D8: a stranger's message id must not swallow a later message with the same id from a member.
+#[tokio::test]
+async fn a_strangers_message_id_does_not_suppress_a_members_task() {
+    let rig = default_rig("same-id").await;
+    rig.deliver(callback("req-1", "same-id", STRANGER, None, "hello"));
+    settle().await;
+    rig.deliver(callback("req-2", "same-id", OWNER, None, "do the real task"));
+    settle().await;
+    assert_eq!(rig.turn_starts().len(), 1, "the owner's task was dropped as a redelivery of the stranger's message id");
+}
