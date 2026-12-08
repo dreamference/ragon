@@ -62,6 +62,11 @@ _TCP: Final[str] = "TCP"
 _LISTENING: Final[str] = "LISTENING"
 _NETSTAT_FIELDS: Final[int] = 5
 _ZONE: Final[str] = "%"
+_DENY: Final[str] = "DENY"
+# What icacls prints for the service account that is acceptable (allow-list: anything else is more
+# than read) and the inheritance flags that carry no right.
+_READ_TOKENS: Final[frozenset[str]] = frozenset({"R", "RX", "RD", "REA", "RA", "X", "S", "RC"})
+_FLAG_TOKENS: Final[frozenset[str]] = frozenset({"OI", "CI", "IO", "NP"})
 
 
 class WindowsServiceError(ValueError):
@@ -248,7 +253,7 @@ class RemoteWindowsService:
             f"& icacls.exe $key /inheritance:r /grant:r {_quote(ADMINS_SID + ':(F)')}",
             "if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the key' }",
             "$config = @'",
-            config.rstrip("\n"),
+            *config.rstrip("\n").split("\n"),
             "'@",
             "Set-Content -LiteralPath (Join-Path $dir 'service.json') -Value $config -Encoding ascii",
             "# The service: automatic start (boot), the virtual account, no extra privileges.",
@@ -274,6 +279,12 @@ class RemoteWindowsService:
             "      & sc.exe delete $name | Out-Null",
             "      throw ('unexpected access on ' + $item + ': ' + $ace.IdentityReference.Value)",
             "    }",
+            "  }",
+            "}",
+            "foreach ($item in @($dir, $key)) {",
+            "  if ((Get-Acl -LiteralPath $item).Owner -ne 'BUILTIN\\Administrators') {",
+            "    & sc.exe delete $name | Out-Null",
+            "    throw ('unexpected owner on ' + $item)",
             "  }",
             "}",
             "Start-Service -Name $name",
@@ -313,6 +324,25 @@ class RemoteWindowsService:
         return "\r\n".join(lines)
 
     @staticmethod
+    def _entry_problems(who: str, rights: str) -> list[str]:
+        """What is wrong with one `icacls` entry (an allow-list: unknown means wrong)."""
+        problems: list[str] = []
+        if who.lower() not in {SERVICE_ACCOUNT.lower(), "builtin\\administrators"}:
+            problems.append(f"{who} has access")
+        if _INHERITED in rights:
+            problems.append(f"{who} holds an inherited entry")
+        tokens = {
+            token for group in re.findall(r"\(([A-Z,]+)\)", rights) for token in group.split(",")
+        }
+        if _DENY in tokens:
+            problems.append(f"{who} holds a deny entry")
+        if who.lower() == SERVICE_ACCOUNT.lower():
+            extra = sorted(tokens - _FLAG_TOKENS - _READ_TOKENS)
+            if extra:
+                problems.append(f"{who} holds more than read: {','.join(extra)}")
+        return problems
+
+    @staticmethod
     def key_acl_violations(icacls_output: str, path: str) -> list[str]:
         """Reads `icacls <path>` output and names what must not be there.
 
@@ -328,7 +358,6 @@ class RemoteWindowsService:
         """
         problems: list[str] = []
         entries = 0
-        allowed = {SERVICE_ACCOUNT.lower(), "builtin\\administrators"}
         for raw in icacls_output.splitlines():
             line = raw.strip()
             if (
@@ -346,15 +375,9 @@ class RemoteWindowsService:
                 problems.append(f"unreadable rights line: {line[:80]}")
                 continue
             entries += 1
-            who, rights = match.group("who"), match.group("rights")
-            if who.lower() not in allowed:
-                problems.append(f"{who} has access")
-            if _INHERITED in rights:
-                problems.append(f"{who} holds an inherited entry")
-            if who.lower() == SERVICE_ACCOUNT.lower() and re.search(
-                r"\((?:F|M|W|WD|AD|WDAC|WO|GW|GA)\)", rights
-            ):
-                problems.append(f"{who} may write")
+            problems += RemoteWindowsService._entry_problems(
+                match.group("who"), match.group("rights")
+            )
         if entries == 0:
             problems.append("no rights were read")
         return problems
