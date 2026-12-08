@@ -12,6 +12,7 @@ import io
 import os
 import plistlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import tarfile
@@ -226,7 +227,8 @@ def test_sign_dry_run_signs_with_the_hardened_runtime_then_notarises(tmp_path: P
     lines = [line for line in plan.splitlines() if line.startswith("+")]
     assert "--options runtime" in lines[0] and "--timestamp" in lines[0]
     assert "entitlements" not in plan
-    assert "ditto" in lines[2] and "notarize.sh" in lines[3]
+    assert "forgejo.unsigned.sha256" in lines[2] and "shasum -a 256" in lines[3]
+    assert "ditto" in lines[4] and "notarize.sh" in lines[5]
     refused = run(
         [str(FORGE / "sign.sh"), str(tmp_path)], env={"MAC_SIGN_IDENTITY": ""}, check=False
     )
@@ -409,3 +411,63 @@ def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
             run(["bash", "-n", "-c", step["run"]])
     for path in set(re.findall(r"scripts/macos/[\w/.]+\.(?:sh|pin)", WORKFLOW.read_text())):
         assert (ROOT / path).exists(), path
+
+
+# ---- red-team pass 2 fixes (D4, D14) ----------------------------------------------------------
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_d4_the_shipped_sum_is_of_the_signed_binary(tmp_path: Path) -> None:
+    """Sign with stand-in tools: the sum next to the shipped binary must verify that binary."""
+    tree = tmp_path / "tree"
+    shutil.copytree(FORGE, tree / "forge")
+    (tree / "notarize.sh").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (tree / "notarize.sh").chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "codesign").write_text(
+        '#!/usr/bin/env bash\nfor last; do :; done\n[[ "$1" == "--verify" ]] || printf SIGNATURE >> "$last"\n'
+    )
+    (bin_dir / "ditto").write_text('#!/usr/bin/env bash\ncp "${@: -2:1}" "${@: -1}"\n')
+    for tool in bin_dir.iterdir():
+        tool.chmod(0o755)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "forgejo").write_bytes(b"unsigned-binary")
+    unsigned = _sha(out / "forgejo")
+    (out / "forgejo.sha256").write_text(f"{unsigned}  forgejo\n")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "MAC_SIGN_IDENTITY": "id",
+        "MAC_SIGN_KEYCHAIN": "kc",
+        "APPLE_TEAM_ID": "TEAM",
+    }
+    run([str(tree / "forge" / "sign.sh"), str(out)], env=env)
+    shipped = (out / "forgejo.sha256").read_text().split()[0]
+    assert shipped == _sha(out / "forgejo") != unsigned
+    assert (out / "forgejo.unsigned.sha256").read_text().split()[0] == unsigned
+    assert subprocess.run(["shasum", "-a", "256", "-c", "forgejo.sha256"], cwd=out).returncode == 0
+
+
+@pytest.mark.parametrize("bad", ["/opt/x/../../etc/y", "/..", "/a/../b", "/a/.."])
+def test_d14_the_installer_refuses_dotdot_segments(tmp_path: Path, bad: str) -> None:
+    for flag in ("--bin", "--data", "--backups", "--log"):
+        args = {
+            "--bin": "/b/forgejo",
+            "--data": "/d",
+            "--backups": "/k",
+            "--log": "/l",
+            flag: bad,
+        }
+        argv = [str(FORGE / "install_daemons.sh"), "--root", str(tmp_path), "--dry-run"]
+        for key, value in args.items():
+            argv += [key, value]
+        assert run(argv, check=False).returncode == 2, (flag, bad)
+
+
+def test_d14_a_dotted_name_is_still_accepted(tmp_path: Path) -> None:
+    done = install(tmp_path, "--dry-run", "--root", str(tmp_path))
+    assert done.returncode == 0
