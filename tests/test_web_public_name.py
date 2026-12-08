@@ -34,13 +34,23 @@ def admin(argv):
     return exit_info.value.code
 
 
-@pytest.mark.parametrize("level", ["on", "weird"])
+@pytest.mark.parametrize("level", ["on", "weird", None, ""])
 def test_air_gap_on_refuses_before_the_binary_runs(monkeypatch, ran, capsys, level):
-    monkeypatch.setattr(WebPublicNameCommand, "airgapped_off", lambda: level == "off")
+    from dreamference.config.dreamference_config import DreamferenceConfig
+
+    monkeypatch.setattr(DreamferenceConfig, "resolve_airgapped_level", lambda *a, **k: level)
     code = admin(["web", "public", "name", "claim", "alice", "--address", "198.51.100.7"])
     assert code == 1
     assert REFUSAL in capsys.readouterr().err
     assert ran == []
+
+
+def test_web_port_still_parses_and_takes_no_extra_words():
+    parser = controller.DreamferenceCLIController.build_parser()
+    args = parser.parse_args(["web", "--port", "9001"])
+    assert args.port == 9001 and args.public_words == []
+    args = parser.parse_args(["web"])
+    assert args.port == 8501 and args.public_words == []
 
 
 def test_a_resolver_failure_counts_as_on(monkeypatch, ran, capsys):
