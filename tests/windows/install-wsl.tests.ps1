@@ -127,6 +127,8 @@ try {
     $Cfg = Join-Path $Temp ".wslconfig"
     $Dir = Join-Path $Temp "wsl\Ragon"
     $Tar = Join-Path $Temp "ragon-wsl-amd64.tar.gz"
+    [IO.File]::WriteAllText($Tar, "tarball-bytes")
+    $TarSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Tar).Hash.ToLower()
     $Hooks.DistroPresent = { param($Name) $Log2 = Get-Content -ErrorAction SilentlyContinue $Log; [bool]($Log2 -like "wsl --import*") -and -not [bool]($Log2 -like "wsl --unregister*") }.GetNewClosure()
     $Result = Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks
     Check "a fresh import reports it imported" $Result $true
@@ -147,11 +149,11 @@ try {
     Remove-Item $Log
     [IO.File]::WriteAllText($Cfg, (Crlf @("[wsl2]", "processors=4")))
     Remove-Item "$Cfg.ragon-old" -ErrorAction SilentlyContinue
-    [void](Invoke-WslImport $Tar $Dir $Cfg 12 $Tools $Hooks)
+    [void](Invoke-WslImport $Tar $Dir $Cfg 12 $Tools $Hooks $TarSha)
     Check "the user's file is saved once" ([IO.File]::ReadAllText("$Cfg.ragon-old")) (Crlf @("[wsl2]", "processors=4"))
     Check "their key stays, ours are set" ([IO.File]::ReadAllText($Cfg)) (Crlf @("[wsl2]", "processors=4", "memory=12GB", "networkingMode=mirrored"))
     [IO.File]::WriteAllText($Cfg, (Crlf @("[wsl2]", "processors=4", "memory=1GB")))
-    [void](Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks)
+    [void](Invoke-WslImport $Tar $Dir $Cfg 8 $Tools $Hooks $TarSha)
     Check "the saved copy is not overwritten by a later change" ([IO.File]::ReadAllText("$Cfg.ragon-old")) (Crlf @("[wsl2]", "processors=4"))
 
     # A failed import removes the half-made distribution and says why; a failed first command too.
@@ -159,13 +161,21 @@ try {
     $env:FAKE_WSL_FAIL = "--import"
     $Hooks.DistroPresent = { param($Name) [bool]((Get-Content -ErrorAction SilentlyContinue $Log) -like "wsl --import*") }.GetNewClosure()
     $Dir2 = Join-Path $Temp "wsl\Failed"
-    Throws "a failing import is reported" { Invoke-WslImport $Tar $Dir2 $Cfg 8 $Tools $Hooks } "failed \(5\): boom"
+    Throws "a failing import is reported" { Invoke-WslImport $Tar $Dir2 $Cfg 8 $Tools $Hooks $TarSha } "failed \(5\): boom"
     Check "and what it made is unregistered" ([bool]((Get-Content $Log) -contains "wsl --unregister Ragon")) $true
     Remove-Item Env:\FAKE_WSL_FAIL
     Remove-Item $Log
     $env:FAKE_WSL_FAIL = "--exec"
-    Throws "a distribution that does not answer is reported" { Invoke-WslImport $Tar $Dir $Cfg 8 $Tools @{ DistroPresent = { param($Name) $true } } } "failed \(5\)"
+    Throws "a distribution that does not answer is reported" { Invoke-WslImport $Tar $Dir $Cfg 8 $Tools @{ DistroPresent = { param($Name) $true } } $TarSha } "failed \(5\)"
     Remove-Item Env:\FAKE_WSL_FAIL
+
+    # A tarball swapped after it was checked, or a missing checksum: nothing is imported.
+    Remove-Item $Log
+    $Hooks.DistroPresent = { param($Name) $false }
+    [IO.File]::WriteAllText($Tar, "swapped-bytes")
+    Throws "a swapped tarball is refused" { Invoke-WslImport $Tar (Join-Path $Temp "wsl\Swapped") $Cfg 8 $Tools $Hooks $TarSha } "changed after it was checked"
+    Throws "a missing checksum is refused" { Invoke-WslImport $Tar (Join-Path $Temp "wsl\Swapped") $Cfg 8 $Tools $Hooks "" } "no signed checksum"
+    Check "and wsl never imported" ([bool]((Get-Content $Log) -like "wsl --import*")) $false
 
     # The dry run's list of node steps exists and is not empty.
     Check "the node steps are listed for the dry run" ($NodeInstallStepTexts.Count -ge 3) $true
