@@ -321,6 +321,10 @@ class GatePlacement:
         ca_file = record.get("ca_file")
         if not (isinstance(node_id, str) and node_id and isinstance(host, str) and host):
             return None
+        if node_id.startswith(RELAY_PREFIX):
+            return (
+                None  # the prefix names relayed hosts; a node by that id would be mistaken for one
+            )
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:  # noqa: PLR2004
             return None
         if not isinstance(ca_file, str) or not ca_file:
@@ -376,7 +380,12 @@ class GatePlacement:
         """A `Config` from the file's object; None when it is unusable (then nothing is placed)."""
         node_id, role = data.get("node_id"), data.get("role")
         capacity = data.get("capacity", DEFAULT_CAPACITY)
-        if not isinstance(node_id, str) or not node_id or role not in (PRIMARY, SECONDARY):
+        if (
+            not isinstance(node_id, str)
+            or not node_id
+            or node_id.startswith(RELAY_PREFIX)
+            or role not in (PRIMARY, SECONDARY)
+        ):
             return None
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             return None

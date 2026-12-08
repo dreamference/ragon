@@ -1293,7 +1293,9 @@ class ModelGateService:
         user = await self.admit_session(writer, headers, context)
         if user is None:
             return
-        if await self.attach_relayed(reader, writer, headers, user):
+        # With a placement file the relayed hosts are place targets of `Rule.choose` (§7.4); the
+        # direct bridge is for a node that has none.
+        if config is None and await self.attach_relayed(reader, writer, headers, user):
             return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:

@@ -322,3 +322,59 @@ def test_the_place_call_for_a_relayed_host_names_the_primary_and_a_ticket(tmp_pa
     assert ticketed.kind == mgp.FORWARD and ticketed.ticket
     assert direct.kind == mgp.RELAY and direct.host == "h1"
     assert unknown.kind == mgp.REFUSE and unknown.status == 503
+
+
+# -- an attach at the primary goes through the rule too ----------------------------------------------
+
+
+def test_an_attach_at_the_primary_with_placement_is_placed_by_the_rule(tmp_path, monkeypatch):
+    seen: list[list[str]] = []
+    real = mgp.Rule.choose.__func__
+
+    def spy(cls, last, nodes, model=None):
+        seen.append([n.node_id for n in nodes if n.relay])
+        return real(cls, last, nodes, model)
+
+    monkeypatch.setattr(mgp.Rule, "choose", classmethod(spy))
+
+    async def go():
+        async with relayed(tmp_path) as c:
+            host = await paired_host(c.nodes["P"]["port"])
+            controller = await Controller.attach(c.nodes["P"]["port"])
+            reply = await controller.initialize()
+            await until(lambda: len(host.messages()) >= 2)
+            return host, reply, c.frames("P")
+
+    host, reply, primary_app = run(go())
+    assert seen and seen[-1] == [mgp.RELAY_PREFIX + host.server_id]
+    assert reply["id"] == 1 and primary_app == []
+    assert [m.get("method") for m in host.messages()] == ["initialize", "initialized"]
+
+
+def test_an_attach_at_the_primary_with_placement_refuses_as_the_direct_bridge_does(tmp_path):
+    async def go():
+        async with relayed(tmp_path) as c:
+            port = c.nodes["P"]["port"]
+            host = await paired_host(port)
+            first = await Controller.attach(port)
+            await first.initialize()
+            first.drop()
+            await asyncio.sleep(0.1)
+            await host.drop()
+            await asyncio.sleep(0.1)
+            down = await refused_at(c.nodes["P"], ALICE)
+            (c.nodes["P"]["state"] / mgr.RELAY_FILE).write_text("{broken")
+            unusable = await refused_at(c.nodes["P"], ALICE)
+            return down, unusable, c.frames("P")
+
+    down, unusable, primary_app = run(go())
+    expect_refusal(down, "host_unavailable", "not linked")
+    assert unusable.startswith(b"HTTP/1.1 503 ") and b"relay_unusable" in unusable
+    assert primary_app == []
+
+
+@pytest.mark.parametrize("node_id", ["relay:x", "relay:"])
+def test_a_node_whose_id_looks_like_a_relayed_host_is_not_configured(node_id):
+    peer = {"node_id": node_id, "host": "h", "port": 1, "ca_file": "c", "key": KEY.hex()}
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": [peer]}) is None
+    assert mgp.GatePlacement.parse({"node_id": node_id, "role": "primary"}) is None
