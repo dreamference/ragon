@@ -1,4 +1,4 @@
-Ragon is an open-source coding agent that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
+Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
 
 <div align="center">
 
