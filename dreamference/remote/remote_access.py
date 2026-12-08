@@ -31,6 +31,7 @@ from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import RemoteEnrolment
+from dreamference.remote.remote_hooks import RECORD_KEY as HOOKS_RECORD_KEY
 from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
@@ -211,7 +212,13 @@ class RemoteAccess:
             return 1
         if box_only:
             return cls._setup_box_only(run)
-        stages = (cls._stage_control_plane, cls._stage_box, cls._stage_tunnel, cls._stage_node_peer)
+        stages = (
+            cls._stage_control_plane,
+            cls._stage_box,
+            cls._stage_tunnel,
+            cls._stage_node_peer,
+            cls._stage_hooks,
+        )
         return 0 if all(stage(run) for stage in stages) else 1
 
     @classmethod
@@ -401,6 +408,42 @@ class RemoteAccess:
         return True
 
     @classmethod
+    def _carried(cls, existing: dict[str, Any] | None, dns_name: str) -> dict[str, Any]:
+        """What a setup rerun keeps of the old `remote.json`.
+
+        What `remote certificate` recorded survives (spec §15). A hooks name belongs to the box it
+        was opened on: a rerun on the same box keeps it (`_stage_hooks` then gives the redeployed box
+        and tunnel the rule again); another box starts without one.
+
+        Args:
+            existing: The old record, or None.
+            dns_name: The box this run sets up.
+
+        Returns:
+            dict[str, Any]: The keys to copy into the new record.
+        """
+        old = existing or {}
+        keys = ["public_certificate", *RECORD_KEYS]
+        if old.get("dns_name") == dns_name:
+            keys.append(HOOKS_RECORD_KEY)
+        return {key: old[key] for key in keys if old.get(key)}
+
+    @classmethod
+    def _stage_hooks(cls, run: dict[str, Any]) -> bool:
+        """Puts the hooks rule back on the box and the tunnel when the rerun kept a hooks name.
+
+        Args:
+            run: The run's facts.
+
+        Returns:
+            bool: Whether no name is on, or the box and the tunnel took it again.
+        """
+        record = RemoteSettings.read()
+        if not record or not record.get(HOOKS_RECORD_KEY):
+            return True
+        return RemoteHooks.reopen(record)
+
+    @classmethod
     def _stage_tunnel(cls, run: dict[str, Any]) -> bool:
         """Starts the tunnel's user unit.
 
@@ -457,10 +500,7 @@ class RemoteAccess:
         }  # fmt: skip
         if run["ssh_to"]:
             record["ssh"] = run["ssh_to"]
-        # What `remote certificate` recorded survives a setup rerun (spec §15).
-        for kept in ("public_certificate", *RECORD_KEYS):
-            if (run["existing"] or {}).get(kept):
-                record[kept] = run["existing"][kept]
+        record.update(cls._carried(run["existing"], dns_name))
         enrolled = RemoteSettings.enrolled_overlay_name(run["node_id"], run["existing"])
         if (
             not enrolled
@@ -651,6 +691,8 @@ class RemoteAccess:
         if ssh_to:
             record["ssh"] = ssh_to
         RemoteSettings.write(record)
+        if not RemoteHooks.reopen(record, tunnel=False):
+            return 1
         again = f"ragon-admin remote setup {dns_name}" + (f" --ssh {ssh_to}" if ssh_to else "")
         print(
             f"✅ The box is deployed: haproxy on {BOX_PUBLIC_PORT} passes {dns_name} to the tunnel's listener, "
