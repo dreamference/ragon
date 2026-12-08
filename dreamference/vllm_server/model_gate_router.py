@@ -6,8 +6,8 @@ and opens one upstream per node it needs. Messages are JSON-RPC without the `jso
 router is transport-neutral: a `Link` carries parsed messages (`WsLink` is the WebSocket one, the
 tests use in-memory ones), so nothing reaches an upstream that the router did not parse and check.
 
-Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. Nothing in the
-gate imports it yet (the wiring is a later row), so a node's behaviour is unchanged.
+Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. The gate loads it
+only for a primary whose `placement.json` says `"router": true`; without that nothing here runs.
 
 The rules (each one fails closed):
 
@@ -64,6 +64,14 @@ MAX_HOPS: Final[int] = 8
 NODE_TIMEOUT_S: Final[float] = 15.0
 SEND_TIMEOUT_S: Final[float] = 10.0
 MAX_MESSAGE: Final[int] = 16 * 1024 * 1024
+WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_VERSION: Final[bytes] = b"13"
+HEAD_END: Final[bytes] = b"\r\n\r\n"
+HEAD_MAX: Final[int] = 16384
+DIAL_TIMEOUT_S: Final[float] = 10.0
+TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
+SIZE_HEADER: Final[bytes] = b"x-codex-websocket-max-unfragmented-message-bytes"
+MAX_TIED: Final[int] = 1000
 DONE: Final[str] = "done"
 LIST_METHODS: Final[frozenset[str]] = frozenset(
     {"thread/list", "thread/loaded/list", "thread/search"}
@@ -199,13 +207,26 @@ class Cursor:
         ):
             return None
         boundary = body.get("b")
-        if boundary is not None and not (isinstance(boundary, list) and len(boundary) == 2):
+        if boundary is not None and not Order.boundary_ok(boundary):
             return None
         return body["n"], boundary
 
 
 class Order:
-    """Codex's order of the lists: the sort key, the direction, and a total order by id."""
+    """Codex's order of the lists (rust-v0.158.0 `thread.rs`, `thread_processor.rs`).
+
+    `thread/list` and `thread/search` take `sortKey` in snake case (`created_at` by default,
+    `updated_at`, `recency_at`; the list also `section_position`) and `sortDirection` (`desc` by
+    default); both sort by the thread's `createdAt`, `updatedAt` or `recencyAt`. A list's items are
+    threads, a search's items are `{"thread": ..., "snippet": ...}` (there is no score), and
+    `thread/loaded/list` holds plain thread ids. Ties break by id so the merge is a total order.
+    """
+
+    KEYS: Final[dict[str, str]] = {
+        "created_at": "createdAt",
+        "updated_at": "updatedAt",
+        "recency_at": "recencyAt",
+    }
 
     @staticmethod
     def number(value: Any) -> float:  # noqa: ANN401
@@ -214,20 +235,105 @@ class Order:
         return float(value) if ok else 0.0
 
     @classmethod
+    def thread_of(cls, method: str, item: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        """The thread object inside a list or search item; None for any other shape."""
+        thread = (
+            item.get("thread") if method == "thread/search" and isinstance(item, dict) else item
+        )
+        if isinstance(thread, dict) and isinstance(thread.get("id"), str) and thread["id"]:
+            return thread
+        return None
+
+    @classmethod
+    def identity(cls, method: str, item: Any) -> str:  # noqa: ANN401
+        """The thread id of an item (callers have checked the shape with `items_of`)."""
+        if method == "thread/loaded/list":
+            return str(item)
+        thread = cls.thread_of(method, item)
+        return thread["id"] if thread is not None else ""
+
+    @classmethod
+    def invalid(cls, method: str, params: dict[str, Any]) -> str | None:
+        """Why a list request's sort parameters are refused; None when they are fine.
+
+        Anything outside Codex's enums is refused (-32602), as Codex's own parser would.
+        """
+        if method == "thread/loaded/list":
+            return None
+        key = params.get("sortKey")
+        if key is not None and (not isinstance(key, str) or key not in cls.KEYS):
+            return "Invalid sortKey"
+        direction = params.get("sortDirection")
+        if direction is not None and (
+            not isinstance(direction, str) or direction not in ("asc", "desc")
+        ):
+            return "Invalid sortDirection"
+        return None
+
+    @classmethod
+    def boundary_ok(cls, boundary: Any) -> bool:  # noqa: ANN401
+        """True for a boundary of the form [sort value, [ids taken at that value]]."""
+        if not (isinstance(boundary, list) and len(boundary) == 2):
+            return False
+        stamp, ids = boundary
+        return (
+            isinstance(stamp, (int, float))
+            and not isinstance(stamp, bool)
+            and isinstance(ids, list)
+            and 0 < len(ids) <= MAX_TIED
+            and all(isinstance(name, str) for name in ids)
+        )
+
+    @classmethod
+    def after(cls, method: str, position: tuple[float, str], boundary: list[Any] | None) -> bool:
+        """True for an item that comes after the boundary (not yet given to the client).
+
+        The sort values are Unix seconds, so many threads can share one. A node orders such a tie
+        by its own finer clock, not by id; the boundary therefore names the ids already taken at
+        its value, and a tied item is new unless named. (The loaded list is ordered by id, which
+        is total, so its boundary is just the last id.)
+        """
+        if boundary is None:
+            return True
+        stamp, taken = boundary
+        if method == "thread/loaded/list":
+            return position[1] > taken[-1]
+        if position[0] != stamp:
+            return position[0] > stamp
+        return position[1] not in taken
+
+    @classmethod
+    def mark(cls, method: str, last: list[Any] | None, position: tuple[float, str]) -> list[Any]:
+        """The boundary after giving the client an item at this position.
+
+        Raises:
+            ValueError: When more than `MAX_TIED` threads share one sort value (no cursor can name
+                them; the request is answered -32603 rather than risk repeating or losing one).
+        """
+        if method != "thread/loaded/list" and last is not None and last[0] == position[0]:
+            taken = [*last[1], position[1]]
+            if len(taken) > MAX_TIED:
+                msg = "too many threads share one timestamp"
+                raise ValueError(msg)
+            return [position[0], taken]
+        return [position[0], [position[1]]]
+
+    @classmethod
     def sorter(cls, method: str, params: dict[str, Any]) -> Callable[[Any], tuple[float, str]]:
         """A function giving an item's position (smaller comes first)."""
-        descending = str(params.get("sortDirection", "desc")).lower() != "asc"
-        sort_key = str(params.get("sortKey", "")).lower()
-        name = "updatedAt" if sort_key in ("updatedat", "updated_at") else "createdAt"
+        descending = params.get("sortDirection") != "asc"
+        asked = params.get("sortKey")
+        name = cls.KEYS.get(asked, "createdAt") if isinstance(asked, str) else "createdAt"
 
         def position(item: Any) -> tuple[float, str]:  # noqa: ANN401
             if method == "thread/loaded/list":
                 return (0.0, str(item))
-            identity = str(item.get("id", ""))
-            if method == "thread/search":
-                return (-cls.number(item.get("score")), identity)
-            stamp = cls.number(item.get(name))
-            return (-stamp if descending else stamp, identity)
+            thread = cls.thread_of(method, item) or {}
+            stamp = thread.get(name)
+            if stamp is None and name == "recencyAt":
+                stamp = thread.get("updatedAt")
+            value = cls.number(stamp)
+            return (-value if descending else value, str(thread.get("id", "")))
 
         return position
 
@@ -239,8 +345,13 @@ class Order:
         data = result["data"]
         if method == "thread/loaded/list":
             valid = all(isinstance(item, str) for item in data)
+        elif method == "thread/search":
+            valid = all(
+                cls.thread_of(method, item) is not None and isinstance(item.get("snippet"), str)
+                for item in data
+            )
         else:
-            valid = all(isinstance(item, dict) and isinstance(item.get("id"), str) for item in data)
+            valid = all(cls.thread_of(method, item) is not None for item in data)
         return data if valid else None
 
 
@@ -437,7 +548,10 @@ class Router:
         params: dict[str, Any],
     ) -> None:
         """Chooses the node (or all of them) for a request and hands it on."""
-        if method in LIST_METHODS:
+        # A list ordered by section position has no cross-node order (sections are per node and
+        # are not in a thread's fields): it is the home node's own list, never a merge.
+        home_only = method == "thread/list" and params.get("sortKey") == "section_position"
+        if method in LIST_METHODS and not home_only:
             self.spawn(self.merged_list(request_id, key, method, params))
             return
         thread = thread_id_of(params)
@@ -754,7 +868,12 @@ class Router:
     ) -> None:
         """Answers a list request from every node, merged; always ends with exactly one answer."""
         try:
-            answer = await self.merge(method, params)
+            refused = Order.invalid(method, params)
+            answer = (
+                {"error": {"code": INVALID_PARAMS, "message": refused}}
+                if refused is not None
+                else await self.merge(method, params)
+            )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - the one answer must go out whatever went wrong
@@ -802,15 +921,15 @@ class Router:
         taken: dict[str, int] = {}
         out: list[Any] = []
         seen: set[str] = set()
-        last = None
+        last = boundary
         for pos, name, item in merged:
-            identity = item if isinstance(item, str) else item["id"]
+            identity = Order.identity(method, item)
             if identity not in seen:
                 if len(out) >= limit:
                     break
                 seen.add(identity)
                 out.append(item)
-                last = [pos[0], pos[1]]
+                last = Order.mark(method, last, pos)
             taken[name] = taken.get(name, 0) + 1
         following = dict(state)
         for name, page in fetched.items():
@@ -819,17 +938,21 @@ class Router:
             else:
                 following[name] = page["used"]
         more = any(value != DONE for value in following.values())
-        cursor = (
-            self.cursor.encode(method, following, last if last is not None else boundary)
-            if more
-            else None
-        )
-        return {"result": {"data": out, "nextCursor": cursor}}
+        cursor = self.cursor.encode(method, following, last) if more else None
+        return {"result": self.page_result(method, out, cursor)}
+
+    @classmethod
+    def page_result(cls, method: str, data: list[Any], cursor: str | None) -> dict[str, Any]:
+        """A list answer in Codex's shape: lists and searches also carry `backwardsCursor`."""
+        result: dict[str, Any] = {"data": data, "nextCursor": cursor}
+        if method != "thread/loaded/list":
+            result["backwardsCursor"] = None
+        return result
 
     def no_page(self, live: list[str], pages: list[dict[str, Any] | None]) -> dict[str, Any]:
         """The answer when no node gave a page: the home node's error, else any, else -32603."""
         if not live:
-            return {"result": {"data": [], "nextCursor": None}}
+            return {"result": {"data": [], "nextCursor": None, "backwardsCursor": None}}
         errors = {
             name: page["error"]
             for name, page in zip(live, pages, strict=True)
@@ -881,13 +1004,13 @@ class Router:
         position: Callable[[Any], tuple[float, str]],
     ) -> bool:
         """True for an item after the boundary that this node may list (not another node's thread)."""
-        identity = item if isinstance(item, str) else item["id"]
+        identity = Order.identity(method, item)
         if method == "thread/list":
             if not self.learn(node_id, identity):
                 return False
         elif self.threads.get(identity, node_id) != node_id:
             return False
-        return boundary is None or position(item) > tuple(boundary)
+        return Order.after(method, position(item), boundary)
 
 
 class WsLink:
@@ -999,3 +1122,152 @@ class WsLink:
         with contextlib.suppress(Exception):
             self.writer.write(self.frame(0x8, struct.pack(">H", 1000)))
             self.writer.close()
+
+
+class Handshake:
+    """The WebSocket opening handshake of RFC 6455, both sides, with no extension and no subprotocol.
+
+    The router only ever speaks plain text frames, so it never accepts `permessage-deflate` or any
+    other extension: a client's offer is answered without one, and an upstream that answers with
+    one is refused (its frames could not be read).
+    """
+
+    @classmethod
+    def accept(cls, key: bytes) -> bytes:
+        """The `Sec-WebSocket-Accept` value for a key."""
+        return base64.b64encode(hashlib.sha1(key + WS_GUID).digest())
+
+    @classmethod
+    def key_ok(cls, key: bytes) -> bool:
+        """True for a key that is base64 of exactly 16 bytes."""
+        try:
+            return len(base64.b64decode(key, validate=True)) == 16
+        except ValueError:
+            return False
+
+    @classmethod
+    def answer(cls, headers: list[tuple[bytes, bytes]]) -> bytes | None:
+        """The 101 answer to a client's upgrade (lower-case header names); None refuses it.
+
+        A missing, repeated or malformed key, or any version but 13, is refused.
+        """
+        keys = [value for name, value in headers if name == b"sec-websocket-key"]
+        versions = [value for name, value in headers if name == b"sec-websocket-version"]
+        if len(keys) != 1 or not cls.key_ok(keys[0].strip()) or versions != [WS_VERSION]:
+            return None
+        lines = [
+            b"HTTP/1.1 101 Switching Protocols",
+            b"Upgrade: websocket",
+            b"Connection: Upgrade",
+            b"Sec-WebSocket-Accept: " + cls.accept(keys[0].strip()),
+            # as Codex's own listener answers (unix_socket.rs); it is the router's frame limit too
+            SIZE_HEADER + b": " + str(MAX_MESSAGE).encode(),
+        ]
+        return b"\r\n".join(lines) + HEAD_END
+
+    @classmethod
+    def request(cls, host: bytes, key: bytes, ticket: bytes | None) -> bytes:
+        """The router's own upgrade to a node: path `/`, a fresh key, the ticket when it has one.
+
+        The user's bearer, origin and cookies are never part of it.
+        """
+        lines = [
+            b"GET / HTTP/1.1",
+            b"Host: " + host,
+            b"Upgrade: websocket",
+            b"Connection: Upgrade",
+            b"Sec-WebSocket-Version: " + WS_VERSION,
+            b"Sec-WebSocket-Key: " + key,
+        ]
+        if ticket:
+            lines.append(TICKET_HEADER + b": " + ticket)
+        return b"\r\n".join(lines) + HEAD_END
+
+    @classmethod
+    def verify(cls, head: bytes, key: bytes) -> bool:
+        """True when a node's answer is a 101 whose accept value matches the key we sent."""
+        lines = head.split(b"\r\n")
+        if len(lines[0].split(b" ", 2)) < 2 or lines[0].split(b" ", 2)[1] != b"101":
+            return False
+        found: dict[bytes, list[bytes]] = {}
+        for line in lines[1:]:
+            name, colon, value = line.partition(b":")
+            if colon:
+                found.setdefault(name.strip().lower(), []).append(value.strip())
+        if found.get(b"sec-websocket-extensions") or found.get(b"sec-websocket-protocol"):
+            return False
+        accepts = found.get(b"sec-websocket-accept", [])
+        upgrades = [value.lower() for value in found.get(b"upgrade", [])]
+        return accepts == [cls.accept(key)] and upgrades == [b"websocket"]
+
+
+class Dialer:
+    """Opens the router's upstreams: this node's app-server, or another node over TLS with a ticket."""
+
+    def __init__(
+        self,
+        local: str,
+        socket_path: str | None,
+        targets: dict[str, Any],
+        ticket_for: Callable[[str], str | None],
+    ) -> None:
+        """Keeps the node set.
+
+        Args:
+            local: This node's id (its app-server is reached on `socket_path`, with no ticket).
+            socket_path: The app-server's socket, or None when there is none.
+            targets: Node id to target (`host`, `port`, `server_name`, `context()`).
+            ticket_for: A fresh single-use ticket for a node id, None when it cannot be issued.
+        """
+        self.local = local
+        self.socket_path = socket_path
+        self.targets = targets
+        self.ticket_for = ticket_for
+
+    async def open(self, node_id: str) -> Link:
+        """A `WsLink` to the node; raises ConnectionError for an unknown node or any failure."""
+        ticket: bytes | None = None
+        if node_id == self.local and self.socket_path:
+            host = b"localhost"
+        elif node_id in self.targets and node_id != self.local:
+            issued = self.ticket_for(node_id)
+            if not issued:
+                msg = "no ticket"
+                raise ConnectionError(msg)
+            ticket = issued.encode("latin-1")
+            host = self.targets[node_id].server_name.encode("latin-1")
+        else:
+            msg = "unknown node"
+            raise ConnectionError(msg)
+        key = base64.b64encode(secrets.token_bytes(16))
+        errors = (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError)
+        msg = "node not reachable"
+        try:
+            reader, writer = await asyncio.wait_for(self.connect(node_id), DIAL_TIMEOUT_S)
+        except errors as error:
+            raise ConnectionError(msg) from error
+        try:
+            writer.write(Handshake.request(host, key, ticket))
+            await writer.drain()
+            head = await asyncio.wait_for(reader.readuntil(HEAD_END), DIAL_TIMEOUT_S)
+        except errors as error:
+            writer.close()
+            raise ConnectionError(msg) from error
+        if not Handshake.verify(head, key):
+            writer.close()
+            msg = "node refused the upgrade"
+            raise ConnectionError(msg)
+        return WsLink(reader, writer, server_side=False)
+
+    async def connect(self, node_id: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The raw stream: the unix socket for this node, TLS under the node's pinned CA otherwise."""
+        if node_id == self.local:
+            return await asyncio.open_unix_connection(str(self.socket_path), limit=HEAD_MAX)
+        target = self.targets[node_id]
+        return await asyncio.open_connection(
+            target.host,
+            target.port,
+            ssl=target.context(),
+            server_hostname=target.server_name,
+            limit=HEAD_MAX,
+        )

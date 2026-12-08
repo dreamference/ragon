@@ -20,7 +20,8 @@ refuses; the one fallback is to serve on this node when the primary cannot be re
     {"node_id": "...", "role": "primary" | "secondary", "capacity": 12, "models": ["m"],
      "key": "<hex>",                                                  # secondary: its own key
      "primary": {"node_id", "host", "port", "ca_file", "server_name"}, # secondary
-     "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models"}]}  # primary
+     "peers": [{"node_id", "host", "port", "ca_file", "server_name", "key", "models"}],  # primary
+     "router": true}                                   # primary only: one connection sees every node
 """
 
 import asyncio
@@ -111,6 +112,7 @@ class Config:
     key: bytes = b""
     primary: Target | None = None
     peers: dict[str, Peer] = field(default_factory=dict)
+    router: bool = False
 
 
 @dataclass
@@ -364,9 +366,15 @@ class GatePlacement:
         capacity = data.get("capacity", DEFAULT_CAPACITY)
         if not isinstance(node_id, str) or not node_id or role not in (PRIMARY, SECONDARY):
             return None
-        if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
+        router = cls.router_of(data, role)
+        if (
+            router is None
+            or not isinstance(capacity, int)
+            or isinstance(capacity, bool)
+            or capacity < 1
+        ):
             return None
-        config = Config(node_id, role, capacity, cls.models_of(data.get("models")))
+        config = Config(node_id, role, capacity, cls.models_of(data.get("models")), router=router)
         if role == SECONDARY:
             key = cls.key_of(data.get("key"))
             primary = cls.target_of(data.get("primary"))
@@ -381,6 +389,17 @@ class GatePlacement:
                 return None
             config.peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
         return config
+
+    @classmethod
+    def router_of(cls, data: dict[str, Any], role: str) -> bool | None:
+        """The `router` switch (§7.3); None leaves the file unusable (the front door then refuses).
+
+        It runs at the primary only, and only when the file says so with a real boolean.
+        """
+        router = data.get("router", False)
+        if not isinstance(router, bool) or (router and role != PRIMARY):
+            return None
+        return router
 
     # -- the primary's rule ----------------------------------------------------------------
 
