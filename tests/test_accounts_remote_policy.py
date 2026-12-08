@@ -138,3 +138,19 @@ def test_secondary_joins_only_over_the_overlay_peer_address(tmp_path, monkeypatc
     for bad in ("", None, "plain-host"):
         out = policy.register({}, {"site_role": "secondary", "site": bad}, "node-c")
         assert out[0] == 403
+
+
+def test_rs9_client_sentences_are_the_nodes_sentences():
+    """The Rust client (ragon-rs/src/remote_wait.rs) says what the node side says."""
+    from dreamference.accounts.accounts_attach_route import WAITING, AttachRoute
+
+    source = (
+        Path(__file__).resolve().parents[1] / "ragon-rs" / "src" / "remote_wait.rs"
+    ).read_text()
+    assert f'pub const WAITING: &str = "{WAITING}";' in source
+    assert 'pub const UNREACHABLE: &str = "authentication server unreachable";' in source
+    assert AttachRoute.decide(None, False, True).message == WAITING
+    assert (
+        AttachRoute.decide("wss://second.local:8000/", False, False).message
+        == "authentication server unreachable"
+    )
