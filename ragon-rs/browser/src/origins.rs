@@ -152,6 +152,40 @@ pub fn validate_navigation_url(raw: &str) -> io::Result<ValidatedUrl> {
     }
 }
 
+/// Hosts whose contents can hold credentials or reach an internal service: reading them is
+/// never silent, even when the read default is on (D1).
+fn is_never_silent_target(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return true;
+    };
+    match parsed.host() {
+        None => true,
+        Some(Host::Domain(domain)) => {
+            let d = domain.trim_end_matches('.').to_ascii_lowercase();
+            !d.contains('.') || d.ends_with(".internal") || d.ends_with(".local")
+        }
+        Some(Host::Ipv4(ip)) => is_never_silent_ipv4(ip),
+        Some(Host::Ipv6(ip)) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_never_silent_ipv4(v4),
+            None => {
+                let segs = ip.segments();
+                ip.is_unspecified()
+                    || (segs[0] == 0xfd00 && segs[1] == 0x0ec2)
+                    || (segs[0] & 0xffc0) == 0xfe80
+            }
+        },
+    }
+}
+
+fn is_never_silent_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 0
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || o == [168, 63, 129, 16]
+}
+
 fn is_loopback_host(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(domain) => {
@@ -1196,12 +1230,29 @@ impl OriginGate {
 
                 // 4. Session (`turn`, `thread`, thread `deny`) and saved (`sites.toml` `always`) decisions.
                 let is_live = turn_live();
-                if let Some(hit) = self.session.lock().unwrap().lookup(
-                    scope,
-                    &canonical,
-                    policy.access_approval_lifetime,
-                    is_live,
-                ) {
+                // The plain and the trailing-dot spelling are one server (RT-02): a block on
+                // either one holds for both.
+                let spellings: Vec<String> = std::iter::once(canonical.clone())
+                    .chain(crate::config::dot_twin(&canonical))
+                    .collect();
+                let mut session_hit = None;
+                for (index, spelling) in spellings.iter().enumerate() {
+                    match self.session.lock().unwrap().lookup(
+                        scope,
+                        spelling,
+                        policy.access_approval_lifetime,
+                        is_live,
+                    ) {
+                        Some(SessionHit::Blocked) => {
+                            session_hit = Some(SessionHit::Blocked);
+                            break;
+                        }
+                        // an approval never crosses to the other spelling
+                        Some(hit) if index == 0 => session_hit = Some(hit),
+                        _ => {}
+                    }
+                }
+                if let Some(hit) = session_hit {
                     return match hit {
                         SessionHit::Blocked => OriginVerdict::Deny {
                             reason: OriginDenyReason::SessionDenied,
@@ -1212,7 +1263,15 @@ impl OriginGate {
                     };
                 }
 
-                match self.saved_store.load_origin(&canonical) {
+                let mut saved = self.saved_store.load_origin(&canonical);
+                if let Some(alias) = spellings.get(1) {
+                    saved = match (saved, self.saved_store.load_origin(alias)) {
+                        (Err(e), _) | (_, Err(e)) => Err(e),
+                        (_, Ok(Some(Access::Deny))) => Ok(Some(Access::Deny)),
+                        (own, Ok(_)) => own,
+                    };
+                }
+                match saved {
                     Ok(Some(Access::Deny)) => {
                         return OriginVerdict::Deny {
                             reason: OriginDenyReason::SavedDenied,
@@ -1251,9 +1310,13 @@ impl OriginGate {
                         // BR-3: reading a new site raises no prompt; the gated actions still ask
                         // (`mutations.rs`). A policy copy asking, or one that cannot be read,
                         // keeps the prompt.
-                        if MutationPolicy::load(&self.codex_home, &self.requirements_file)
-                            .new_sites()
-                            == NewSiteSetting::Read
+                        // Never silent for a metadata, link-local, CGNAT or wildcard address
+                        // or an internal name (D1, the safer reading of BR-3): those keep the
+                        // prompt whatever `new_sites` says.
+                        if !is_never_silent_target(target.as_str())
+                            && MutationPolicy::load(&self.codex_home, &self.requirements_file)
+                                .new_sites()
+                                == NewSiteSetting::Read
                         {
                             return OriginVerdict::Allow(AllowSource::NewSiteReadDefault);
                         }
@@ -2332,5 +2395,97 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "");
+    }
+
+    // Regression tests lifted from the red-team pass (RT-01, RT-02).
+    fn rt_visit(gate: &OriginGate, url: &str) -> (OriginVerdict, bool) {
+        let asked = std::cell::Cell::new(false);
+        let target = validate_navigation_url(url).unwrap_or_else(|e| panic!("{url}: {e}"));
+        let scope = make_scope(Some("thr-1"), Some("turn-1"));
+        let verdict = gate.evaluate_with(&target, &scope, || true, |_| {
+            asked.set(true);
+            Outcome::Denied(DenyReason::Declined)
+        });
+        (verdict, asked.get())
+    }
+
+    fn rt_gate(home: &std::path::Path) -> OriginGate {
+        OriginGate::with_airgap_reader(home.to_path_buf(), home.join("requirements.toml"), |_| {
+            ragon_airgapped::Level::Off
+        })
+    }
+
+    #[test]
+    fn rt01_new_site_default_still_prompts_for_metadata_and_machine_local_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = rt_gate(dir.path());
+        let mut silent = Vec::new();
+        for url in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://169.254.170.2/v2/credentials",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://0.0.0.0:8080/",
+            "http://[::]:8080/",
+            "http://100.64.0.1/",
+            "http://168.63.129.16/metadata/instance",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata/",
+        ] {
+            let (verdict, asked) = rt_visit(&g, url);
+            if verdict == OriginVerdict::Allow(AllowSource::NewSiteReadDefault) || !asked {
+                silent.push(url);
+            }
+        }
+        assert!(silent.is_empty(), "read without a prompt: {silent:?}");
+        // an ordinary public site is still read silently
+        let (verdict, asked) = rt_visit(&g, "https://new-site.example/");
+        assert_eq!(verdict, OriginVerdict::Allow(AllowSource::NewSiteReadDefault));
+        assert!(!asked);
+    }
+
+    #[test]
+    fn rt02_managed_deny_holds_for_the_trailing_dot_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("requirements.toml"),
+            "[browser_use.origins.\"https://blocked.example\"]\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        let g = rt_gate(dir.path());
+        for url in [
+            "https://blocked.example/",
+            "https://BLOCKED.example/",
+            "https://blocked.example:443/",
+            "https://blocked.example./",
+            "https://blocked.example%2e/",
+        ] {
+            let (verdict, asked) = rt_visit(&g, url);
+            assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{url}: {verdict:?}");
+            assert!(!asked, "{url}");
+        }
+    }
+
+    #[test]
+    fn rt02_a_rule_written_for_the_dotted_spelling_covers_the_plain_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("requirements.toml"),
+            "[browser_use.origins.\"https://blocked.example.\"]\naccess = \"deny\"\n",
+        )
+        .unwrap();
+        let g = rt_gate(dir.path());
+        let (verdict, _) = rt_visit(&g, "https://blocked.example/");
+        assert!(matches!(verdict, OriginVerdict::Deny { .. }), "{verdict:?}");
+    }
+
+    #[test]
+    fn dot_twin_toggles_one_trailing_dot_and_keeps_the_port() {
+        use crate::config::dot_twin;
+        assert_eq!(dot_twin("https://a.example."), Some("https://a.example".into()));
+        assert_eq!(dot_twin("https://a.example.:8443"), Some("https://a.example:8443".into()));
+        assert_eq!(dot_twin("https://a.example"), Some("https://a.example.".into()));
+        assert_eq!(dot_twin("http://[::1]:8080"), None);
+        assert_eq!(dot_twin("http://10.0.0.1:8080"), None);
     }
 }
