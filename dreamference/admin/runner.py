@@ -2113,6 +2113,8 @@ class AdminRunner:
         last_backup: dict[str, Any],
         last_update: dict[str, Any],
     ) -> list[dict[str, Any]]:
+        from dreamference.hardware.metal_recipes import MetalRecipes
+
         problems: list[dict[str, Any]] = []
         disk_low, free_gb = disk
         if not up:
@@ -2143,6 +2145,9 @@ class AdminRunner:
             problems.append({"kind": "memory-pressure", "detail": str(psi_bad.get("detail", ""))})
         elif memory["totalGb"] > 0 and memory["availableGb"] / memory["totalGb"] < LOW_MEMORY_SHARE:
             problems.append({"kind": "memory-pressure", "availableGb": memory["availableGb"]})
+        warning = MetalRecipes.warning_for(memory["totalGb"])
+        if warning is not None:
+            problems.append({"kind": "small-memory", "detail": warning})
         if last_backup["state"] == STATE_FAILED:
             problems.append({"kind": "backup-failed", "detail": last_backup["detail"]})
         if last_update.get("state") == STATE_FAILED or last_update.get("ok") is False:

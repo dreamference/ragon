@@ -2,7 +2,7 @@
 
 import json
 
-from dreamference.hardware.metal_recipes import MetalRecipes
+from dreamference.hardware.metal_recipes import SMALL_MEMORY_WARNING, MetalRecipes
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
 
@@ -26,10 +26,38 @@ def test_recipes_by_memory_size():
     assert all(r["sparse_head_dir"] for r in MetalRecipes.export()["recipes"])
 
 
-def test_the_big_mac_tiers_leave_the_session_count_to_the_engine():
-    # An explicit count is refused at idle when it does not fit beside the host reserve (4 x 262,144 on
-    # a 128 GB Mac); without one ragon-serve starts what fits and says so. Smaller tiers keep two.
+def test_the_64_and_128_gb_tiers_leave_the_session_count_to_the_engine():
+    # An explicit count is refused when it does not fit beside the host reserve, and cannot shrink to one
+    # when apps hold memory; without one ragon-serve starts what fits and says so (owner ruling 12-08).
     by_size = {r["memory_gb"]: r for r in MetalRecipes.export()["recipes"]}
-    for size in (128, 256):
+    for size in (64, 128):
         assert "sessions" not in by_size[size] and "batch" not in by_size[size]
-    assert all(by_size[size]["sessions"] == 2 for size in (36, 48, 64))
+    assert by_size[64]["max_context"] == 131072
+    assert by_size[256]["sessions"] == 8
+    assert all(by_size[size]["sessions"] == 2 for size in (36, 48))
+
+
+def test_a_mac_below_36_gb_gets_the_plain_warning_and_is_still_served():
+    assert MetalRecipes.warning_for(34.4) == SMALL_MEMORY_WARNING
+    assert MetalRecipes.warning_for(38.7) is None and MetalRecipes.warning_for(0) is None
+    exported = MetalRecipes.export()
+    assert exported["small_memory_below_gb"] == 36
+    assert exported["small_memory_warning"] == SMALL_MEMORY_WARNING
+
+
+def test_the_admin_dashboard_lists_the_small_memory_warning_for_a_small_node():
+    from dreamference.admin.runner import AdminRunner
+
+    def kinds(total):
+        memory = {"usedGb": 1.0, "totalGb": total, "availableGb": total - 1.0}
+        problems = AdminRunner._dashboard_problems(
+            up=True,
+            items={},
+            disk=(False, 100),
+            memory=memory,
+            last_backup={"state": "ok"},
+            last_update={},
+        )
+        return [p["kind"] for p in problems]
+
+    assert "small-memory" in kinds(34.4) and "small-memory" not in kinds(68.7)

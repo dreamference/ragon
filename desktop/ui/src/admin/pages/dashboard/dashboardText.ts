@@ -81,6 +81,8 @@ export const dashboardText = {
     "older-version": (node: string, version: string, newest: string) =>
       `${node} runs ${version}; newest in the fleet is ${newest}.`,
     "cert-expiring": (node: string, days: number) => `The certificate on ${node} expires in ${days} day(s).`,
+    "small-memory": (node: string, gb: number) =>
+      `${node} has ${gb} GB of memory, below the 36 GB the model is sized for. It starts, but expect one short conversation at a time and refused requests when other apps use memory.`,
     "unpaired": (node: string) => `Pair ${node} from the primary first.`,
   },
   fixLabels: {
