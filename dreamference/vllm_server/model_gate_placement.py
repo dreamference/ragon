@@ -30,12 +30,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import ssl
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 PLACEMENT_FILE: Final[str] = "placement.json"
 LAST_FILE: Final[str] = "placement-last.json"
@@ -66,6 +68,11 @@ HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
+ACCOUNT_TICKET_LIMIT: Final[int] = 16
+STAMP_DIGITS: Final[int] = 14
+STAMP_PER_S: Final[int] = 1000  # a call is stamped in milliseconds
+SEEN_PER_CALLER: Final[int] = 1024
+NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -181,7 +188,7 @@ class Ticket:
         """The claims inside a ticket, unchecked (only to find which key to check it with)."""
         try:
             payload = json.loads(unb64(token.split(".", 1)[0]))
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             return None
         return payload if isinstance(payload, dict) else None
 
@@ -212,6 +219,9 @@ class Ticket:
 class NodeCall:
     """The signature on a call between two nodes (`ragon-node`, `-time`, `-mac`)."""
 
+    lock = threading.Lock()
+    stamped: ClassVar[set[int]] = set()
+
     @classmethod
     def mac(cls, key: bytes, parts: tuple[str, str, str, str], body: bytes) -> str:
         """The MAC over method, path, time, caller and the body's digest."""
@@ -223,7 +233,16 @@ class NodeCall:
         cls, key: bytes, caller: str, method: str, path: str, body: bytes, now: float
     ) -> list[tuple[str, str]]:
         """The three headers a node adds to a call it makes."""
-        stamp = str(int(now))
+        # One stamp (milliseconds) per call: two calls with one body must not share a MAC, because
+        # the receiver refuses a MAC it has seen (replay). A repeat within one millisecond moves
+        # up by one, so a burst stays far inside the skew.
+        with cls.lock:
+            moment = int(now * STAMP_PER_S)
+            cls.stamped = {m for m in cls.stamped if abs(m - moment) <= CALL_SKEW_S * STAMP_PER_S}
+            while moment in cls.stamped:
+                moment += 1
+            cls.stamped.add(moment)
+            stamp = str(moment)
         mac = cls.mac(key, (method, path, stamp, caller), body)
         return [
             (NODE_HEADER.decode(), caller),
@@ -241,10 +260,11 @@ class NodeCall:
             caller = values[NODE_HEADER].decode("ascii")
             stamp = values[TIME_HEADER].decode("ascii")
             mac = values[MAC_HEADER].decode("ascii")
-            moment = int(stamp)
-        except (KeyError, ValueError, UnicodeError):
+        except (KeyError, UnicodeError):
             return False
-        if abs(now - moment) > CALL_SKEW_S:
+        # Digits only and short: a few hundred digits would overflow the float arithmetic below.
+        fresh = stamp.isascii() and stamp.isdigit() and len(stamp) <= STAMP_DIGITS
+        if not fresh or abs(now * STAMP_PER_S - int(stamp)) > CALL_SKEW_S * STAMP_PER_S:
             return False
         want = cls.mac(key, (method, path, stamp, caller), body)
         return hmac.compare_digest(want.encode(), mac.encode("ascii", "replace"))
@@ -291,6 +311,7 @@ class GatePlacement:
         self.forwarded: dict[str, int] = {}
         self.parsed: tuple[tuple[float, int], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.seen: dict[str, tuple[float, str]] = {}
         self.unusable = False
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
@@ -305,7 +326,11 @@ class GatePlacement:
             return None
         node_id, host, port = record.get("node_id"), record.get("host"), record.get("port")
         ca_file = record.get("ca_file")
-        if not (isinstance(node_id, str) and node_id and isinstance(host, str) and host):
+        if not (
+            isinstance(node_id, str) and NODE_NAME.fullmatch(node_id) and isinstance(host, str)
+        ):
+            return None
+        if not host:
             return None
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:  # noqa: PLR2004
             return None
@@ -362,7 +387,9 @@ class GatePlacement:
         """A `Config` from the file's object; None when it is unusable (then nothing is placed)."""
         node_id, role = data.get("node_id"), data.get("role")
         capacity = data.get("capacity", DEFAULT_CAPACITY)
-        if not isinstance(node_id, str) or not node_id or role not in (PRIMARY, SECONDARY):
+        if not isinstance(node_id, str) or not NODE_NAME.fullmatch(node_id):
+            return None
+        if role not in (PRIMARY, SECONDARY):
             return None
         if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
             return None
@@ -374,13 +401,20 @@ class GatePlacement:
                 return None
             config.key, config.primary = key, primary
             return config
-        for record in data.get("peers") or []:
+        return config if cls.add_peers(config, data.get("peers")) else None
+
+    @classmethod
+    def add_peers(cls, config: Config, records: Any) -> bool:  # noqa: ANN401
+        """Reads the primary's peers into the config; False when any is unusable or repeated."""
+        for record in records or []:
             target = cls.target_of(record)
             key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
-            if target is None or key is None or target.node_id == node_id:
-                return None
+            if target is None or key is None or target.node_id == config.node_id:
+                return False
+            if target.node_id in config.peers or any(p.key == key for p in config.peers.values()):
+                return False
             config.peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
-        return config
+        return True
 
     # -- the primary's rule ----------------------------------------------------------------
 
@@ -484,8 +518,15 @@ class GatePlacement:
         ticket, nonce = Ticket.mint(key, claims, now)
         if claims.get("iss"):
             self.sweep(self.issued, now)
+            self.cap_account(str(claims.get("sub")))
             self.issued[nonce] = (now + TICKET_TTL_S, {**claims, "exp": int(now + TICKET_TTL_S)})
         return ticket
+
+    def cap_account(self, user: str) -> None:
+        """Keeps one account below its share of the nonce table: its oldest ticket makes way."""
+        mine = [n for n, (_, c) in self.issued.items() if c.get("sub") == user]
+        for nonce in mine[: max(0, len(mine) - ACCOUNT_TICKET_LIMIT + 1)]:
+            self.issued.pop(nonce)
 
     def sweep(self, table: dict[str, Any], now: float) -> None:
         """Drops what has expired; a table that is still full refuses the next entry (`room`)."""
@@ -653,7 +694,7 @@ class GatePlacement:
             raise OSError("node answered nothing usable") from error
         try:
             return status, json.loads(answer)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     @classmethod
@@ -684,8 +725,16 @@ class GatePlacement:
         else:
             primary = config.primary
             key = config.key if primary is not None and caller == primary.node_id else None
-        if key is None or not NodeCall.verify(key, request, values, self.clock()):
+        now = self.clock()
+        if key is None or not NodeCall.verify(key, request, values, now):
             return None
+        mac = values[MAC_HEADER].decode("ascii")
+        self.sweep(self.seen, now)
+        # Bounded per caller as well as overall: one node cannot fill the table for the others.
+        mine = sum(1 for _, who in self.seen.values() if who == caller)
+        if mac in self.seen or mine >= SEEN_PER_CALLER or len(self.seen) >= TABLE_LIMIT:
+            return None
+        self.seen[mac] = (now + 2 * CALL_SKEW_S, caller)
         return caller
 
     def status_document(self, config: Config) -> dict[str, Any]:
