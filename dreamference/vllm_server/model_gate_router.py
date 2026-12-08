@@ -31,6 +31,16 @@ The rules (each one fails closed):
   after this client answered (it goes to every client, F11).
 - Global notifications (account, config, rate limits, host name) are sent once, from the home node.
 - A notification naming a thread that another node holds is dropped.
+- The browser reverse channel (BROWSER_USE BR-4, REMOTE_SESSIONS RS-11, row BX5): the client sends
+  `ragon/browser/attach` {session_id, epoch} and `ragon/browser/detach` {session_id} for a thread it
+  knows; the router records the attachment (the client mints the epoch, which only grows) and hands
+  the frame to the node holding the thread. A node's `ragon/browser/call` server request goes on
+  to the client only while that attachment is live, for that node, in that epoch, with exactly the
+  five envelope members; anything else is answered to the node with the detached sentence. A
+  detach, a refused attach, a lost node or a closed client answers every call still waiting with
+  that sentence, and an answer that arrives after it is dropped. The client's answer is rebuilt
+  member by member: no member the router did not name reaches the node, and an error text of the
+  client's never does. The router never forwards a `ragon/browser/call` from a client.
 - When the home upstream dies the client is closed; a lost other upstream answers its pending
   requests with -32603. Every wait is bounded.
 """
@@ -65,6 +75,26 @@ NODE_TIMEOUT_S: Final[float] = 15.0
 SEND_TIMEOUT_S: Final[float] = 10.0
 MAX_MESSAGE: Final[int] = 16 * 1024 * 1024
 DONE: Final[str] = "done"
+BROWSER_PREFIX: Final[str] = "ragon/browser/"
+BROWSER_ATTACH: Final[str] = "ragon/browser/attach"
+BROWSER_DETACH: Final[str] = "ragon/browser/detach"
+BROWSER_CALL: Final[str] = "ragon/browser/call"
+BROWSER_DETACHED: Final[int] = -32000
+DETACHED_SENTENCE: Final[str] = (
+    "Your own browser is not reachable because this session is no longer attached to your computer."
+)
+BROWSER_CALL_KEYS: Final[frozenset[str]] = frozenset(
+    {"session_id", "epoch", "call_id", "tool", "arguments"}
+)
+BROWSER_ANSWER_KEYS: Final[frozenset[str]] = frozenset(
+    {"call_id", "is_error", "text", "untrusted", "image_png"}
+)
+MAX_BROWSER_ID: Final[int] = 128
+MAX_BROWSER_TOOL: Final[int] = 64
+MAX_BROWSER_ARGUMENTS: Final[int] = 64 * 1024
+MAX_BROWSER_TEXT: Final[int] = 256 * 1024
+MAX_BROWSER_IMAGE: Final[int] = 4 * 256 * 1024
+MAX_BROWSER_CALLS: Final[int] = 4
 LIST_METHODS: Final[frozenset[str]] = frozenset(
     {"thread/list", "thread/loaded/list", "thread/search"}
 )
@@ -271,6 +301,10 @@ class Router:
         self.waiters: dict[tuple[str, str], asyncio.Future] = {}
         self.server_ids: dict[int, tuple[str, Any]] = {}
         self.reverse_ids: dict[tuple[str, tuple], int] = {}
+        self.browser: dict[str, tuple[str, int]] = {}
+        self.browser_epoch: dict[str, int] = {}
+        self.browser_calls: dict[int, str] = {}
+        self.browser_pending: dict[tuple[str, tuple], str] = {}
         self.counter = itertools.count(1)
         self.internal = itertools.count(1)
         self.initialize: dict[str, Any] | None = None
@@ -423,6 +457,9 @@ class Router:
             return
         node_id, upstream_id = self.server_ids.pop(value)
         held = self.upstreams.get(node_id)
+        if value in self.browser_calls:
+            await self.browser_answer(held, node_id, upstream_id, value, message)
+            return
         if held is None or held.gone:
             return
         answer = {"id": upstream_id}
@@ -437,6 +474,9 @@ class Router:
         params: dict[str, Any],
     ) -> None:
         """Chooses the node (or all of them) for a request and hands it on."""
+        if method.startswith(BROWSER_PREFIX):
+            await self.browser_request(request_id, key, method, params)
+            return
         if method in LIST_METHODS:
             self.spawn(self.merged_list(request_id, key, method, params))
             return
@@ -585,6 +625,7 @@ class Router:
             if waiter is not None and not waiter.done():
                 waiter.set_result(None)
         await self.fail_pending(held.node_id)
+        self.forget_browser(held.node_id)
         for number in [n for n, owner in self.server_ids.items() if owner[0] == held.node_id]:
             del self.server_ids[number]
         for slot in [slot for slot in self.reverse_ids if slot[0] == held.node_id]:
@@ -593,6 +634,15 @@ class Router:
             self.closing.set()
             with contextlib.suppress(Exception):
                 await self.client.close()
+
+    def forget_browser(self, node_id: str) -> None:
+        """A node went away: its attachments, waiting calls and attach requests are forgotten."""
+        for number in [n for n, owner in self.server_ids.items() if owner[0] == node_id]:
+            self.browser_calls.pop(number, None)
+        for session in [name for name, owner in self.browser.items() if owner[0] == node_id]:
+            del self.browser[session]
+        for slot in [slot for slot in self.browser_pending if slot[0] == node_id]:
+            del self.browser_pending[slot]
 
     async def fail_pending(self, node_id: str) -> None:
         """Answers every request waiting on a node with -32603."""
@@ -640,16 +690,24 @@ class Router:
         if slot is None or key is None:
             return
         self.client_ids.discard(key)
-        answer = dict(message)
-        if slot[1] == "initialize":
-            self.initialized_answer(answer)
-        elif "result" in answer and not self.learned(held.node_id, slot[1], answer["result"]):
-            answer = error_of(
-                answer["id"], INTERNAL_ERROR, "The node named a thread it does not hold."
-            )
+        answer = await self.shaped(held, key, slot[1], dict(message))
         await self.to_client(answer)
         if slot[1] == "initialize" and self.state == "ready" and self.early_initialized:
             await self.client_notification("initialized")
+
+    async def shaped(
+        self, held: Upstream, key: tuple, method: str, answer: dict[str, Any]
+    ) -> dict[str, Any]:
+        """What the client gets for a node's answer to its request."""
+        if method in (BROWSER_ATTACH, BROWSER_DETACH):
+            return await self.browser_answered(held, key, method, answer)
+        if method == "initialize":
+            self.initialized_answer(answer)
+        elif "result" in answer and not self.learned(held.node_id, method, answer["result"]):
+            return error_of(
+                answer["id"], INTERNAL_ERROR, "The node named a thread it does not hold."
+            )
+        return answer
 
     def learned(self, node_id: str, method: str, result: Any) -> bool:  # noqa: ANN401
         """Records the threads a result names; False when a node names one that another node holds."""
@@ -679,6 +737,9 @@ class Router:
         """A server request: one id space for all nodes."""
         key = key_of(message["id"])
         if key is None or (not held.ready and held.node_id != self.settings.home):
+            return
+        if method.startswith(BROWSER_PREFIX):
+            await self.node_browser_call(held, method, key, message)
             return
         thread = thread_id_of(message.get("params"))
         if thread is not None and self.threads.get(thread, held.node_id) != held.node_id:
@@ -727,8 +788,196 @@ class Router:
         if number is None:
             return
         self.server_ids.pop(number, None)
+        self.browser_calls.pop(number, None)
         await self.to_client(
             {"method": "serverRequest/resolved", "params": {**params, "requestId": number}}
+        )
+
+    # -- the browser reverse channel -----------------------------------------------------------
+
+    async def browser_request(
+        self,
+        request_id: Any,  # noqa: ANN401
+        key: tuple,
+        method: str,
+        params: dict[str, Any],
+    ) -> None:
+        """The client's attach or detach: checked, recorded here, then handed to the node."""
+        session = self.browser_params(method, params)
+        node_id = self.threads.get(session) if session is not None else None
+        epoch = params.get("epoch")
+        problem: tuple[int, str] | None = None
+        if method not in (BROWSER_ATTACH, BROWSER_DETACH):
+            problem = (-32601, "Method not found")
+        elif session is None or node_id is None or self.stale_epoch(method, session, epoch):
+            problem = (INVALID_PARAMS, "Invalid params")
+        if problem is not None or session is None or node_id is None:
+            self.client_ids.discard(key)
+            claimed = params.get("session_id")
+            if method == BROWSER_ATTACH and isinstance(claimed, str):
+                await self.end_browser(claimed)
+            code, text = problem or (INVALID_PARAMS, "Invalid params")
+            await self.to_client(error_of(request_id, code, text))
+            return
+        await self.end_browser(session)
+        if method == BROWSER_ATTACH:
+            self.browser[session] = (node_id, epoch)
+            self.browser_epoch[session] = epoch
+        try:
+            held = await self.upstream(node_id)
+        except NETWORK_ERRORS:
+            await self.end_browser(session)
+            self.client_ids.discard(key)
+            text = "The node holding this request is not reachable."
+            await self.to_client(error_of(request_id, INTERNAL_ERROR, text))
+            return
+        self.pending[(node_id, key)] = (request_id, method)
+        self.browser_pending[(node_id, key)] = session
+        if not await self.send_to(held, {"id": request_id, "method": method, "params": params}):
+            await self.fail_pending(node_id)
+
+    def stale_epoch(self, method: str, session: str, epoch: Any) -> bool:  # noqa: ANN401
+        """Whether an attach names an epoch that is not larger than every one seen."""
+        return method == BROWSER_ATTACH and epoch <= self.browser_epoch.get(session, 0)
+
+    @staticmethod
+    def browser_params(method: str, params: dict[str, Any]) -> str | None:
+        """The session id of an attach or detach whose members are exactly the expected ones."""
+        wanted = {"session_id", "epoch"} if method == BROWSER_ATTACH else {"session_id"}
+        session = params.get("session_id")
+        epoch = params.get("epoch")
+        ok = (
+            set(params) == wanted
+            and isinstance(session, str)
+            and 0 < len(session) <= MAX_BROWSER_ID
+        )
+        if method == BROWSER_ATTACH:
+            ok = ok and isinstance(epoch, int) and not isinstance(epoch, bool) and epoch >= 1
+        return session if ok else None
+
+    async def end_browser(self, session: str) -> None:
+        """The session is no longer attached: every call still waiting is answered, closed."""
+        self.browser.pop(session, None)
+        for number in [n for n, owner in self.browser_calls.items() if owner == session]:
+            self.browser_calls.pop(number, None)
+            owner_node, upstream_id = self.server_ids.pop(number, (None, None))
+            key = key_of(upstream_id)
+            if owner_node is None or key is None:
+                continue
+            self.reverse_ids.pop((owner_node, key), None)
+            held = self.upstreams.get(owner_node)
+            if held is not None and not held.gone:
+                await self.send_to(held, error_of(upstream_id, BROWSER_DETACHED, DETACHED_SENTENCE))
+
+    async def browser_answered(
+        self, held: Upstream, key: tuple, method: str, answer: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The node's answer to an attach or detach: a refused attach leaves nothing attached."""
+        session = self.browser_pending.pop((held.node_id, key), None)
+        accepted = isinstance(answer.get("result"), dict) and "error" not in answer
+        if session is not None and method == BROWSER_ATTACH and not accepted:
+            await self.end_browser(session)
+        if accepted:
+            return {"id": answer["id"], "result": {}}
+        return error_of(answer.get("id"), INTERNAL_ERROR, "The node did not accept the browser.")
+
+    async def node_browser_call(
+        self,
+        held: Upstream,
+        method: str,
+        key: tuple,
+        message: dict[str, Any],
+    ) -> None:
+        """A node's browser call: forwarded only while the client's attachment for it is live."""
+        reply = message["id"]
+        params = message.get("params")
+        if method != BROWSER_CALL or not self.browser_call_valid(params):
+            await self.send_to(held, error_of(reply, INVALID_PARAMS, "Invalid params"))
+            return
+        session = params["session_id"]
+        owner = self.browser.get(session)
+        busy = sum(1 for name in self.browser_calls.values() if name == session)
+        if owner != (held.node_id, params["epoch"]) or self.threads.get(session) != held.node_id:
+            await self.send_to(held, error_of(reply, BROWSER_DETACHED, DETACHED_SENTENCE))
+            return
+        if self.reverse_ids.get((held.node_id, key)) in self.server_ids:
+            return
+        if busy >= MAX_BROWSER_CALLS or len(self.server_ids) >= MAX_SERVER_REQUESTS:
+            await self.send_to(held, error_of(reply, OVERLOADED, "Server overloaded; retry later."))
+            return
+        number = next(self.counter)
+        while len(self.reverse_ids) >= MAX_SERVER_REQUESTS * 2:
+            del self.reverse_ids[next(iter(self.reverse_ids))]
+        self.server_ids[number] = (held.node_id, reply)
+        self.reverse_ids[(held.node_id, key)] = number
+        self.browser_calls[number] = session
+        frame = {name: params[name] for name in sorted(BROWSER_CALL_KEYS)}
+        await self.to_client({"id": number, "method": BROWSER_CALL, "params": frame})
+
+    @staticmethod
+    def browser_call_valid(params: Any) -> bool:  # noqa: ANN401
+        """Whether a call's params are exactly the five members, each of the expected kind."""
+        if not isinstance(params, dict) or set(params) != BROWSER_CALL_KEYS:
+            return False
+        epoch = params["epoch"]
+        texts = (
+            (params["session_id"], MAX_BROWSER_ID),
+            (params["call_id"], MAX_BROWSER_ID),
+            (params["tool"], MAX_BROWSER_TOOL),
+        )
+        if any(not isinstance(value, str) or not 0 < len(value) <= limit for value, limit in texts):
+            return False
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+            return False
+        arguments = params["arguments"]
+        return (
+            isinstance(arguments, dict)
+            and len(json.dumps(arguments).encode()) <= MAX_BROWSER_ARGUMENTS
+        )
+
+    async def browser_answer(
+        self,
+        held: Upstream | None,
+        node_id: str,
+        upstream_id: Any,  # noqa: ANN401
+        number: int,
+        message: dict[str, Any],
+    ) -> None:
+        """The client's answer to a call, rebuilt member by member; any doubt is a refusal."""
+        session = self.browser_calls.pop(number)
+        key = key_of(upstream_id)
+        if key is not None:
+            self.reverse_ids.pop((node_id, key), None)
+        if held is None or held.gone:
+            return
+        result = message.get("result")
+        live = self.browser.get(session, (None, 0))[0] == node_id
+        if not live:
+            await self.send_to(held, error_of(upstream_id, BROWSER_DETACHED, DETACHED_SENTENCE))
+        elif "error" in message or not self.browser_answer_valid(result):
+            text = "The browser's answer was not usable."
+            await self.send_to(held, error_of(upstream_id, INTERNAL_ERROR, text))
+        else:
+            clean = {name: result[name] for name in BROWSER_ANSWER_KEYS if name in result}
+            await self.send_to(held, {"id": upstream_id, "result": clean})
+
+    @staticmethod
+    def browser_answer_valid(result: Any) -> bool:  # noqa: ANN401
+        """Whether an answer carries only named members, of the expected kind and size."""
+        required = {"call_id", "is_error", "text", "untrusted"}
+        if not isinstance(result, dict) or not required <= set(result) <= BROWSER_ANSWER_KEYS:
+            return False
+        image = result.get("image_png", "")
+        return (
+            isinstance(result["call_id"], str)
+            and len(result["call_id"]) <= MAX_BROWSER_ID
+            and result["is_error"] in (True, False)
+            and isinstance(result["is_error"], bool)
+            and isinstance(result["text"], str)
+            and len(result["text"].encode()) <= MAX_BROWSER_TEXT
+            and result["untrusted"] is True
+            and isinstance(image, str)
+            and len(image) <= MAX_BROWSER_IMAGE
         )
 
     # -- lists ---------------------------------------------------------------------------------
