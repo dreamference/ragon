@@ -96,6 +96,8 @@ export interface AdminTransport {
   catalogue(node: string): Action[];
   picks(node: string, list: string): string[];
   fetchPicks?(node: string, list: string): Promise<string[]>;
+  /** The primary's 30-day message log (`GET /api/admin/messages`); only the web page has one. */
+  messageLog?(): Promise<unknown>;
   preview?: boolean;
   stepUp(request: Request, proof: string): Promise<string>;
   run(request: Request, token?: string): Promise<Result | StepUpRequired>;

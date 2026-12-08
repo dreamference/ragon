@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
+pub mod messages;
 pub mod placement;
 pub mod runtime;
 mod seams;
@@ -701,6 +702,18 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
                 return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
             };
             step_up_route(&server, &caller, &headers, rest == "unlock", &bytes).await
+        }
+        // The 30-day message log of the chat bridge's logged messengers (KW-6). `admit` let in an admin
+        // of this primary only; an API key never gets here (it reaches `run` alone, above). Reading it
+        // is audited like any admin request.
+        (&Method::GET, "messages") => {
+            if head.uri.query().is_some() {
+                return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "query");
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+            let body = messages::list(&server.config.codex_home, now);
+            server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: None });
+            answer(StatusCode::OK, body)
         }
         // Known to the catalogue, built by later rows: answered after every check above.
         (&Method::GET, "audit") => {

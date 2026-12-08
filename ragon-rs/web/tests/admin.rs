@@ -2095,3 +2095,69 @@ async fn a53_cert_list_binds_selected_node_uuid_merges_primary_keys_and_parks_ce
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+// -- KW-6: the message log page's route --------------------------------------------------------
+
+fn write_log(env: &Env, lines: &[Value]) {
+    let dir = env._dir.0.join("home").join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(dir.join("message-log.jsonl"), body).unwrap();
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[tokio::test]
+async fn kw6_an_admin_reads_the_message_log_and_only_the_last_30_days_come_back() {
+    let env = env("kw6-admin", true, &[]).await;
+    let now = now_secs();
+    write_log(&env, &[
+        json!({ "t": now - 31 * 24 * 3600, "dir": "in", "chat": "kakao:a", "sender": "a", "text": "expired" }),
+        json!({ "t": now - 60, "dir": "in", "chat": "kakao:a", "sender": "a", "text": "hello" }),
+        json!({ "t": now - 30, "dir": "out", "chat": "kakao:a", "sender": "ragon", "text": "hi" }),
+    ]);
+    let (status, body) = send(&env, &Spec::get("messages")).await;
+    assert_eq!(status, StatusCode::OK);
+    let answer = json_of(&body);
+    let texts: Vec<&str> = answer["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+    assert_eq!(texts, ["hello", "hi"]);
+    assert_eq!(answer["keep_days"], 30);
+    let line = last_audit(&env);
+    assert_eq!((line["user"].as_str(), line["result"].as_str()), (Some("ana"), Some("ok")), "the read is audited");
+    assert!(!line.to_string().contains("hello"), "no message text in the audit");
+}
+
+#[tokio::test]
+async fn kw6_a_user_an_unauthenticated_caller_and_a_demoted_admin_get_the_404_and_no_content() {
+    let env = env("kw6-refused", true, &[]).await;
+    write_log(&env, &[json!({ "t": now_secs(), "dir": "in", "chat": "kakao:a", "sender": "a", "text": "secret words" })]);
+    // A user (not an admin).
+    let (status, body) = send(&env, &Spec::get("messages").as_token(CY)).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    // No credential at all.
+    let mut bare = Spec::get("messages");
+    bare.token = None;
+    let (status, body) = send(&env, &bare).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    // A token the accounts service does not know.
+    assert_eq!(send(&env, &Spec::get("messages").as_token("tok-nobody")).await.1, NOT_FOUND);
+    // A demotion takes effect on the next request.
+    assert_eq!(send(&env, &Spec::get("messages")).await.0, StatusCode::OK);
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "ana", "user"));
+    let (status, body) = send(&env, &Spec::get("messages")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    // The route reads only: a write method finds nothing.
+    assert_eq!(send(&env, &Spec::post("messages", json!({}))).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn kw6_a_log_that_is_not_there_is_an_empty_page_and_a_query_is_refused() {
+    let env = env("kw6-empty", true, &[]).await;
+    let (status, body) = send(&env, &Spec::get("messages")).await;
+    assert_eq!(status, StatusCode::OK);
+    let answer = json_of(&body);
+    assert_eq!((answer["enabled"].clone(), answer["messages"].as_array().map(Vec::len)), (json!(false), Some(0)));
+    assert_eq!(send(&env, &Spec::get("messages?path=/etc/passwd")).await.0, StatusCode::BAD_REQUEST);
+}

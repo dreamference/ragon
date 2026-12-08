@@ -68,7 +68,7 @@ pub const DISK_HEADROOM_BYTES: u64 = 5 * GB;
 /// Default bridges permitted to use `/repo`.
 pub const DEFAULT_BRIDGES: &[&str] = &["signal", "matrix", "telegram", "discord"];
 /// Bridges recognised by `POST /api/repos/open`.
-pub const KNOWN_BRIDGES: &[&str] = &["signal", "matrix", "telegram", "discord", "web"];
+pub const KNOWN_BRIDGES: &[&str] = &["signal", "matrix", "telegram", "discord", "wechat", "web"];
 /// Lifetime of a single-use confirmation nonce issued by `GET /api/repos/state?intent=…` (10 minutes).
 pub const CONFIRM_TTL: Duration = Duration::from_secs(10 * 60);
 /// Valid `intent` values for confirmation nonces.
@@ -2610,7 +2610,7 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     if !KNOWN_BRIDGES.contains(&bridge) {
         return json_response(
             StatusCode::BAD_REQUEST,
-            json!({ "error": "Unknown bridge: must be signal, matrix, telegram, discord, or web." }),
+            json!({ "error": "Unknown bridge: must be signal, matrix, telegram, discord, wechat, or web." }),
         );
     }
     if bridge != "web" && !settings.bridges.iter().any(|b| b == bridge) {
@@ -5977,6 +5977,7 @@ mod tests {
         let defaults = ChatReposSettings::default();
         assert!(defaults.enabled);
         assert_eq!(defaults.bridges, vec!["signal", "matrix", "telegram", "discord"]);
+        assert!(KNOWN_BRIDGES.contains(&"wechat") && !defaults.bridges.iter().any(|b| b == "wechat"), "known, but off by default");
         assert!(defaults.allow_main.is_empty());
         assert!(!defaults.full_access);
         assert_eq!(defaults.max_checkouts, 30);
