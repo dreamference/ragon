@@ -742,3 +742,43 @@ async fn a_strangers_turn_does_not_survive_a_reconnection() {
     assert!(seen.iter().all(|(m, _)| m != "thread/resume" && m != "thread/turns/list"), "the answers link cannot resume or read a thread: {seen:?}");
     assert!(rig.params("thread/resume").iter().all(|p| p["threadId"] != "an1"));
 }
+
+#[tokio::test]
+async fn gr11_answers_only_turns_are_limited_per_user_and_per_group_and_members_tasks_are_not_counted() {
+    let (mut rig, answers, _) = rig_answers("rate");
+    rig.allow(&["42"]);
+    let started = |answers: &Arc<Mutex<Vec<(String, Value)>>>| answers.lock().unwrap().iter().filter(|(m, _)| m == "turn/start").count();
+    // A stranger: ten answers an hour, the eleventh is refused with one line, the twelfth silently.
+    for i in 1..=10 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    assert_eq!(started(&answers), 10);
+    let _ = rig.shown();
+    rig.say("99", true, "one more").await;
+    rig.say("99", true, "and another").await;
+    assert_eq!(started(&answers), 10, "over the limit starts nothing");
+    let lines: Vec<String> = rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect();
+    assert_eq!(lines, vec![ragon_chat::groups::USER_OVER_LIMIT.to_string()], "one line, once");
+    // The refusal is a log line for the Admin UI (GR-15), with the user id and no message text.
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert!(log.contains("refused-rate-user") && log.contains("\"user\":\"99\"") && !log.contains("one more"), "{log}");
+    // A named member's task is not counted: it runs on the node's link, not as an answer.
+    rig.say("42", true, "do the task").await;
+    assert_eq!(rig.texts("turn/start"), vec!["do the task"]);
+    // Another stranger is still served, until the group's 60 an hour are used.
+    for i in 0..49 {
+        rig.say(&format!("s{i}"), true, "hello").await;
+        rig.finish(&format!("an{}", 11 + i), "ok").await;
+    }
+    assert_eq!(started(&answers), 59);
+    rig.say("s100", true, "hello").await;
+    rig.finish("an60", "ok").await;
+    assert_eq!(started(&answers), 60);
+    let _ = rig.shown();
+    rig.say("s101", true, "hello").await;
+    assert_eq!(started(&answers), 60, "the group is over its hour");
+    let lines: Vec<String> = rig.shown().into_iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text) } else { None }).collect();
+    assert_eq!(lines, vec![ragon_chat::groups::GROUP_OVER_LIMIT.to_string()]);
+    assert!(std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap().contains("refused-rate-group"));
+}

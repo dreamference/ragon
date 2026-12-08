@@ -258,6 +258,21 @@ fn chat_key(chat_id: i64) -> String {
     format!("telegram:{chat_id}")
 }
 
+/// A button pressed on an approval in a group or supergroup (GR-7): the press with the presser's
+/// stable user id, whoever they are. None for a private chat, a callback that is not an approval
+/// button, or a press without a numeric user and chat id.
+fn group_press(query: &Value) -> Option<Inbound> {
+    let kind = query.pointer("/message/chat/type").and_then(Value::as_str)?;
+    if !matches!(kind, "group" | "supergroup") {
+        return None;
+    }
+    let user = query.pointer("/from/id").and_then(Value::as_i64)?;
+    let chat_id = query.pointer("/message/chat/id").and_then(Value::as_i64)?;
+    let key = topic_key(chat_id, query.get("message").and_then(topic_of_message));
+    let (approval, choice) = approval_callback(query.get("data").and_then(Value::as_str).unwrap_or_default())?;
+    Some(Inbound::GroupAnswer { chat: key, sender: user.to_string(), approval, choice })
+}
+
 /// A chat's key, with the topic when the message is in one (MOONSHOT §3.1): each topic is its own
 /// conversation in the hub, with its own thread.
 pub fn topic_key(chat_id: i64, topic: Option<i64>) -> String {
@@ -516,6 +531,12 @@ impl Poller {
             let Some(user) = query.pointer("/from/id").and_then(Value::as_i64) else { return };
             if let Some(id) = query.get("id").and_then(Value::as_str) {
                 let _ = self.api.call("answerCallbackQuery", json!({ "callback_query_id": id })).await;
+            }
+            // A button in a group goes to the hub whoever pressed it: it reads the sender's role
+            // when it counts the press (GR-7), and ignores a group that is not allowed.
+            if let Some(press) = group_press(query) {
+                let _ = self.hub.send(press);
+                return;
             }
             if !paired.contains(&user) {
                 return;
@@ -998,6 +1019,23 @@ impl Default for Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_in_a_group_is_a_group_answer_with_the_pressers_id_and_a_private_one_is_not() {
+        let press = |kind: &str, data: &str| json!({ "id": "1", "from": { "id": 77 }, "data": data, "message": { "chat": { "id": -100, "type": kind } } });
+        let data = "a:abc123:1".to_string();
+        assert_eq!(
+            group_press(&press("supergroup", &data)),
+            Some(Inbound::GroupAnswer { chat: "telegram:-100".into(), sender: "77".into(), approval: "abc123".into(), choice: 1 })
+        );
+        assert!(matches!(group_press(&press("group", &data)), Some(Inbound::GroupAnswer { .. })));
+        assert_eq!(group_press(&press("private", &data)), None);
+        assert_eq!(group_press(&press("channel", &data)), None);
+        assert_eq!(group_press(&press("supergroup", "not-an-approval")), None);
+        let mut anonymous = press("supergroup", &data);
+        anonymous["from"] = json!({});
+        assert_eq!(group_press(&anonymous), None);
+    }
 
     #[test]
     fn chat_keys_round_trip() {
