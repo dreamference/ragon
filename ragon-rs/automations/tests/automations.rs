@@ -1093,3 +1093,22 @@ fn night_sidecar_validation_anchor_and_local_date_helpers() {
         "2026-12-06"
     );
 }
+
+#[test]
+fn the_placement_answer_round_trips_and_a_missing_one_is_named() {
+    use ragon_automations::{Placement, Sidecar};
+    for (word, want) in [("node", Placement::Node), ("computer", Placement::Computer)] {
+        let parsed = Sidecar::parse(&format!("placement = \"{word}\"\n")).unwrap();
+        assert_eq!(parsed.placement, Some(want));
+        assert_eq!(parsed.require_placement(), Ok(want));
+        assert!(parsed.to_toml_string().unwrap().contains(&format!("placement = \"{word}\"")));
+        assert_eq!(Placement::parse(word), Some(want));
+        assert_eq!(want.as_str(), word);
+    }
+    assert!(Sidecar::parse("placement = \"cloud\"\n").is_err());
+    assert_eq!(Placement::parse("Node"), None);
+    assert_eq!(Placement::parse(""), None);
+    let none = Sidecar::parse("").unwrap();
+    assert!(none.placement.is_none());
+    assert!(none.require_placement().unwrap_err().contains("placement is required"));
+}

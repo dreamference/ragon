@@ -19,7 +19,7 @@ Commands:
   add --name <name> --rrule <rrule> --cwd <dir> [--cwd <dir> ...]
       [--worktree | --local] [--model <id>] [--effort <level>]
       (--prompt-file <path> | --prompt <text>) [--id <id>] [--paused]
-      [--node <node>] [--notify <findings|always|never>]
+      --on <node|computer> [--node <node>] [--notify <findings|always|never>]
       [--catch-up <once|skip>] [--catch-up-hours <hours>]
       [--max-minutes <1..90>] [--json]
       Create a standalone scheduled automation.
