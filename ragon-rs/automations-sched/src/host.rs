@@ -15,6 +15,8 @@ use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
+/// The hold reported when the probes themselves fail: an unknown state is not "no benchmark".
+pub const REASON_CANNOT_TELL: &str = "cannot tell whether a benchmark runs";
 
 /// Executable name installed beside Ragon, outside PATH.
 pub const RUNNER_NAME: &str = if cfg!(windows) {
@@ -89,7 +91,16 @@ pub fn lock_held(_path: &Path) -> Option<bool> {
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
 /// held by a benchmark, `ragon-swe-*` units, or `~/.ragon-gpu.lock` held.
 pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
+    benchmark_reason_with(night_dir, home, Path::new("systemctl"))
+}
+
+/// [`benchmark_reason`] with the `systemctl` program named (tests stand in for it).
+pub fn benchmark_reason_with(night_dir: &Path, home: &Path, systemctl: &Path) -> Option<String> {
     let runner = night_dir.join("runner.lock");
+    #[cfg(target_os = "linux")]
+    if std::fs::read_to_string("/proc/locks").is_err() {
+        return Some(REASON_CANNOT_TELL.to_string());
+    }
     if lock_held(&runner) == Some(true) {
         let holder = std::fs::read_to_string(&runner).unwrap_or_default();
         if holder.to_lowercase().contains(BENCHMARK_HOLDER) {
@@ -99,7 +110,10 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
     if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
         return Some("the GPU lock is held".to_string());
     }
-    let mut cmd = Command::new("systemctl");
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let mut cmd = Command::new(systemctl);
     cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -108,12 +122,23 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
             .env_remove("XDG_RUNTIME_DIR")
             .env_remove("DBUS_SESSION_BUS_ADDRESS");
     }
-    let listed = cmd.output().ok()?;
+    // Fail closed: when systemctl cannot answer (no user bus, not installed) the gate cannot tell
+    // whether a `ragon-swe-*` unit runs, so it reports a hold and the run is retried at the next tick.
+    let listed = match cmd.output() {
+        Ok(listed) => listed,
+        // No systemctl on a machine that does not run systemd: no `ragon-swe-*` unit can exist. On one that
+        // does (a thin PATH) the unit list is unknown, so that case holds.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && !Path::new("/run/systemd/system").exists() => return None,
+        Err(_) => return Some(REASON_CANNOT_TELL.to_string()),
+    };
+    if !listed.status.success() {
+        return Some(REASON_CANNOT_TELL.to_string());
+    }
     (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
 }
 
-/// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
-/// answers 401 to a caller without its token and is up).
+/// Whether the model server answers `GET /health` (2xx counts, and so do 401 and 403: the model
+/// gate answers 401 to a caller without its token and is up; any other answer is another service).
 pub fn model_answers(host: &str, port: u16) -> bool {
     let base = if host.contains("://") {
         host.to_string()
@@ -137,7 +162,11 @@ pub fn model_answers(host: &str, port: u16) -> bool {
         .timeout(Duration::from_secs(3))
         .build()
         .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+        .is_ok_and(|response| {
+            let status = response.status();
+            // The model answers 2xx, or 401/403 when its gate wants a token; a 404 is some other server.
+            status.is_success() || matches!(status.as_u16(), 401 | 403)
+        })
 }
 
 struct Child_ {
@@ -159,6 +188,8 @@ pub struct HostMachine {
     night_admin: Option<Vec<OsString>>,
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
+    /// The `systemctl` program of the benchmark probe.
+    systemctl: PathBuf,
     codex_home: PathBuf,
     children: Vec<Child_>,
 }
@@ -176,9 +207,16 @@ impl HostMachine {
             run_one,
             night_admin: None,
             ragon_bin: None,
+            systemctl: PathBuf::from("systemctl"),
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
+    }
+
+    /// Names the `systemctl` program of the benchmark probe (tests).
+    pub fn with_systemctl(mut self, path: PathBuf) -> Self {
+        self.systemctl = path;
+        self
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -348,7 +386,9 @@ impl HostMachine {
         if let Some(best_of) = sidecar.best_of {
             cmd.args(["--best-of", &best_of.to_string()]);
         }
-        cmd.arg(&file.prompt)
+        // `--` ends the options: a prompt that starts with a dash (`--test=<cmd>`) is the task, never an option.
+        cmd.arg("--")
+            .arg(&file.prompt)
             .current_dir(repo)
             .env("CODEX_HOME", &self.codex_home)
             .env("HOME", &self.home)
@@ -476,7 +516,7 @@ impl Machine for HostMachine {
     }
 
     fn benchmark(&self) -> Option<String> {
-        benchmark_reason(&self.night_dir, &self.home)
+        benchmark_reason_with(&self.night_dir, &self.home, &self.systemctl)
     }
 
     fn model_up(&self) -> bool {

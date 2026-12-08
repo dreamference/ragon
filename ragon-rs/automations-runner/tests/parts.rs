@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use ragon_automations_runner::cli::{app_server_command, parse_args};
 use ragon_automations_runner::env::run_env;
 use ragon_automations_runner::limits::Limits;
-use ragon_automations_runner::permissions::{Requirements, approval_policy_param, describe_approval, describe_sandbox};
+use ragon_automations_runner::permissions::{Requirements, approval_policy_param, describe_approval, describe_sandbox, policy_is_contained};
 use serde_json::json;
 
 #[test]
@@ -146,4 +146,44 @@ fn ragon_program_prefers_sibling_beside_runner_before_home_link() {
     );
     std::fs::remove_file(&sibling).unwrap();
     assert_eq!(ragon_program_with(None, Some(runner_exe), Some(home)), home_link);
+}
+
+// Red-team pass 2 regressions (w2-x-ad): D3 airgapped containment ignores the network, D10 malformed requirements fail closed
+
+/// R1: at `/airgapped on` a sandbox that has network access on is "contained".
+#[test]
+fn r1_airgapped_containment_requires_network_off() {
+    assert!(!policy_is_contained(&json!({"type": "workspaceWrite", "networkAccess": true})), "workspaceWrite with networkAccess=true passes the airgapped check");
+    assert!(!policy_is_contained(&json!({"type": "readOnly", "networkAccess": true})));
+    assert!(!policy_is_contained(&json!({"type": "externalSandbox", "networkAccess": "enabled"})));
+}
+
+/// R2: a malformed `allowedApprovalPolicies` must not read as "no restriction".
+#[test]
+fn r2_malformed_approval_restriction_fails_closed() {
+    for bad in [json!("on-request"), json!({"0": "on-request"}), json!(7), json!([5, null])] {
+        let req = Requirements::from_response(&json!({"requirements": {"allowedApprovalPolicies": bad.clone()}}));
+        assert!(approval_policy_param(&req).is_none(), "allowedApprovalPolicies = {bad} was read as unrestricted and `never` was sent");
+    }
+}
+
+/// R3: a malformed feature switch must not read as "automations on".
+#[test]
+fn r3_malformed_feature_requirement_fails_closed() {
+    for bad in [json!("false"), json!(0), json!({"enabled": false}), json!(null)] {
+        let req = Requirements::from_response(&json!({"requirements": {"featureRequirements": {"in_app_local_automation": bad.clone()}}}));
+        assert!(req.automations_disabled() || bad.is_null(), "in_app_local_automation = {bad} read as 'not disabled'");
+    }
+    let camel = Requirements::from_response(&json!({"requirements": {"featureRequirements": {"inAppLocalAutomation": false}}}));
+    assert!(camel.automations_disabled(), "the camelCase spelling of the switch is ignored");
+}
+
+
+/// D3: workspace-write must state that the network is off; a missing field is not enough.
+#[test]
+fn workspace_write_without_a_stated_network_is_not_contained() {
+    assert!(!policy_is_contained(&json!({"type": "workspaceWrite"})));
+    assert!(policy_is_contained(&json!({"type": "workspaceWrite", "networkAccess": false})));
+    assert!(policy_is_contained(&json!({"type": "readOnly"})));
+    assert!(!policy_is_contained(&json!({"type": "readOnly", "networkAccess": null})));
 }

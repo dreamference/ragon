@@ -39,11 +39,14 @@ impl Handle {
 /// Starts the loop on the current tokio runtime.
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
     let handle = Handle::default();
-    spawn_with_handle(codex_home, settings, machine, handle.clone());
+    spawn_with_handle(codex_home, settings, machine, handle.clone(), None);
     handle
 }
 
-fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) {
+/// Runs at the start of every tick (the API's hold on the results of an airgapped period).
+type TickHook = Arc<dyn Fn() + Send + Sync>;
+
+fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle, hook: Option<TickHook>) {
     let store = AutomationStore::new(codex_home);
     let lock_path = store.sidecars_root().join(".scheduler.lock");
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
@@ -63,11 +66,14 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                 }
             }
             let now = now_ms();
-            let (state, control) = (inner.clone(), task.control.clone());
+            let (state, control, hook) = (inner.clone(), task.control.clone(), hook.clone());
             let wake_at = tokio::task::spawn_blocking(move || {
                 // A panic in an earlier tick poisons the lock; the loop goes on with what it holds.
                 let mut guard = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let (scheduler, machine) = &mut *guard;
+                if let Some(hook) = hook.as_ref() {
+                    hook();
+                }
                 match scheduler.tick(machine, &control, now) {
                     Ok(report) => report.next_wake_ms,
                     Err(err) => {
@@ -127,7 +133,11 @@ impl PreparedScheduler {
     }
 
     fn start(self, machine: HostMachine) -> Handle {
-        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone());
+        let api = self.api.clone();
+        let hook: TickHook = Arc::new(move || {
+            api.hold_airgapped_results();
+        });
+        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone(), Some(hook));
         self.api.set_dispatch_available(true);
         self.handle
     }

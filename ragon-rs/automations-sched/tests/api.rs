@@ -830,3 +830,71 @@ fn hostile_night_task_json_never_reaches_git() {
     assert!(branches.contains("develop") && branches.contains(&default_branch), "{branches}");
     assert!(!out_file.exists(), "a hostile base never reaches git");
 }
+
+// Red-team pass 2 regressions (w2-x-ad): D4 airgapped cursor, D11 bounded report
+
+/// A5: while `/airgapped` is on, reports are empty and the cursor does not advance; the runs of the airgapped
+/// period must not reach the bridges when it is lifted.
+#[test]
+fn a5_airgapped_period_results_are_not_pushed_after_it_ends() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("leak")).status, 201);
+    rig.airgapped.store(true, Ordering::SeqCst);
+    let mut rec = RunRecord::starting("leak-run-1", "leak", NOW, NOW, Some("box-a".into()));
+    rec.state = ragon_automations::RunState::Done;
+    rec.findings = true;
+    rec.final_message = Some("local-only secret: sk-test-123".into());
+    rec.ended_at_ms = Some(NOW + 1000);
+    rig.store.save_run(&rec).unwrap();
+    let during = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(during.body["reports"].as_array().map(Vec::len), Some(0));
+    rig.airgapped.store(false, Ordering::SeqCst);
+    let after = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    let leaked = after.body["reports"].as_array().map(|r| r.iter().any(|x| x["final_message"].as_str().is_some_and(|m| m.contains("sk-test-123")))).unwrap_or(false);
+    assert!(!leaked, "a result produced under /airgapped on was handed to the bridges after airgapped went off");
+}
+
+/// A6: a report pushed to a bridge is bounded in size.
+#[test]
+fn a6_report_payload_is_bounded() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("big")).status, 201);
+    let mut rec = RunRecord::starting("big-run-1", "big", NOW, NOW, Some("box-a".into()));
+    rec.state = ragon_automations::RunState::Done;
+    rec.findings = true;
+    rec.final_message = Some("A".repeat(3_000_000));
+    rec.error = Some("B".repeat(3_000_000));
+    rec.ended_at_ms = Some(NOW + 1000);
+    rig.store.save_run(&rec).unwrap();
+    let r = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    let size = r.body.to_string().len();
+    assert!(size < 200_000, "one report is {size} bytes");
+}
+
+
+/// D4: nothing polls during the airgapped period; the scheduler's per-tick hold still keeps the results local.
+#[test]
+fn a5b_results_finished_in_an_airgapped_period_stay_local_without_any_poll_in_it() {
+    let rig = rig();
+    assert_eq!(call(&rig, "POST", "/api/automations", &[], standalone("leak2")).status, 201);
+    rig.airgapped.store(true, Ordering::SeqCst);
+    let mut rec = RunRecord::starting("leak2-run-1", "leak2", NOW, NOW, Some("box-a".into()));
+    rec.state = ragon_automations::RunState::Done;
+    rec.findings = true;
+    rec.final_message = Some("local-only secret".into());
+    rec.ended_at_ms = Some(NOW + 1000);
+    rig.store.save_run(&rec).unwrap();
+    rig.api.hold_airgapped_results(); // what the loop does at every tick
+    rig.airgapped.store(false, Ordering::SeqCst);
+    let after = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(after.body["reports"].as_array().map(Vec::len), Some(0), "{:?}", after.body);
+    // A run that finishes after the period is reported.
+    let mut later = RunRecord::starting("leak2-run-2", "leak2", NOW + 5000, NOW + 5000, Some("box-a".into()));
+    later.state = ragon_automations::RunState::Failed;
+    later.findings = true;
+    later.error = Some("boom".into());
+    later.ended_at_ms = Some(NOW + 6000);
+    rig.store.save_run(&later).unwrap();
+    let again = call(&rig, "GET", "/api/automations/reports", &[("after", "0")], Value::Null);
+    assert_eq!(again.body["reports"].as_array().map(Vec::len), Some(1), "{:?}", again.body);
+}
