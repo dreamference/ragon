@@ -31,6 +31,9 @@ use crate::format::Styled;
 use crate::gate::Gate;
 use crate::gate::Mode;
 use crate::gate::Verdict;
+use crate::group_turns::Do;
+use crate::group_turns::GroupTurns;
+use crate::groups;
 use crate::rpc;
 use crate::rpc::Launch;
 use crate::rpc::SignalCli;
@@ -115,6 +118,10 @@ struct Daemon {
     sync_seen: Option<u64>,
     sync_notices: bool,
     status: Option<OpenStatus>,
+    /// The allowed Signal groups' threads and turns (GR7); never the owner's conversation.
+    group_turns: GroupTurns,
+    /// What the bridge sent into groups, and the group messages already handled.
+    group_memory: groups::Memory,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
 }
@@ -251,6 +258,8 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         last_owner_message_ms: None,
         last_error: None,
         airgap_known: false,
+        group_turns: GroupTurns::default(),
+        group_memory: groups::Memory::default(),
         held: Vec::new(),
         held_attachments: HashSet::new(),
         night_seen: conversation.night_seen.clone(),
@@ -281,6 +290,10 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 };
                 if daemon.airgap_known {
                     daemon.on_signal(params).await;
+                } else if daemon.unallowed_group(&params) {
+                    // Read and dropped: a group the owner has not allowed is not even held.
+                    let downloaded = envelope::attachment_ids(&params);
+                    daemon.forget(&downloaded);
                 } else {
                     daemon.held.push(params);
                 }
@@ -495,6 +508,7 @@ impl Daemon {
     }
 
     async fn disconnect(&mut self) {
+        self.group_turns.reset();
         if self.agent.take().is_some() {
             self.next_attempt_ms = now_ms() + 1000;
             let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -533,6 +547,15 @@ impl Daemon {
             Incoming::Message(message) => {
                 for translated in self.translator.read(&message) {
                     match translated {
+                        Translated::GroupThread { group, result } => {
+                            let todo = self.group_turns.opened(&group, result);
+                            self.carry_out_groups(todo).await;
+                        }
+                        // A group thread's event is the group's, never the owner conversation's.
+                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
+                            let todo = self.group_turns.event(&event);
+                            self.carry_out_groups(todo).await;
+                        }
                         Translated::Event(event) => {
                             self.time_event(&event);
                             let actions = self.bridge.on_agent(event, now_ms());
@@ -543,6 +566,83 @@ impl Daemon {
                                 let _ = agent.connection.send(response).await;
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether this notification is a message of a group the owner has not allowed (or one the
+    /// bridge cannot read as a tag): such a message is dropped on arrival, before anything holds it.
+    fn unallowed_group(&self, params: &Value) -> bool {
+        let own = envelope::OwnAccount { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
+        // A bridge with a number of its own keeps 0.9.10's path: the gate counts the group message.
+        if !self.linked() {
+            return false;
+        }
+        match envelope::parse(params, own) {
+            Some(envelope::Envelope { body: envelope::Body::Group(message), .. }) => !groups::Groups::load(&self.state_dir).is_allowed(&message.group_id),
+            _ => false,
+        }
+    }
+
+    /// One message of a group (GR7, §6.1). The bridge has read it; `groups::decide` says whether it
+    /// is a tag of an allowed group by someone who may ask. Everything else leaves no trace.
+    async fn on_group(&mut self, envelope: &envelope::Envelope, message: &envelope::GroupMessage) {
+        // A bridge with a number of its own is in none of the owner's groups: the message is only
+        // counted, as the gate always did (`strangersIgnored`), and nothing else is done with it.
+        if !self.linked() {
+            self.gate.ignored += 1;
+            self.save_conversation();
+            return;
+        }
+        // At `/airgapped on` the bridge sends nothing at all (§11), and a group is no exception.
+        if self.bridge.airgapped() {
+            return;
+        }
+        let own = groups::Own { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
+        let allowed = groups::Groups::load(&self.state_dir);
+        let linked = self.linked();
+        let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
+        if let groups::Decision::Turn { group, text, .. } = decision {
+            let todo = self.group_turns.message(&group, &text);
+            self.carry_out_groups(todo).await;
+        }
+    }
+
+    /// Carries out what the group turns decided.
+    async fn carry_out_groups(&mut self, todo: Vec<Do>) {
+        for item in todo {
+            match item {
+                Do::OpenThread { group } => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group }).await,
+                Do::StartTurn { group, thread, text } => {
+                    // A thread at `/airgapped on`, or whose level cannot be read, gets nothing.
+                    if self.bridge.airgapped() || agent::thread_airgap(self.config.port, &self.cookie, &thread).await != Ok(false) {
+                        self.group_turns.give_up(&group);
+                        continue;
+                    }
+                    let input = agent::turn_input(&text, &[]);
+                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                }
+                Do::Send { group, parts } => {
+                    if self.bridge.airgapped() {
+                        continue;
+                    }
+                    for part in parts {
+                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
+                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
+                            Err(err) => {
+                                self.note_error(format!("could not send to a Signal group: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Do::Decline { id } => {
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
+                    {
+                        self.disconnect().await;
                     }
                 }
             }
@@ -563,6 +663,13 @@ impl Daemon {
             self.forget(&downloaded);
             return;
         };
+        // A group message never reaches the owner's gate or conversation. Its attachments are
+        // never kept: group files are not read.
+        if let envelope::Body::Group(message) = &envelope.body {
+            self.on_group(&envelope, message).await;
+            self.forget(&downloaded);
+            return;
+        }
         let sender = envelope.source_uuid.clone().unwrap_or_default();
         // Linked mode needs no identity key (gate.rs, `check_linked`), and asking for one for every
         // message of every conversation on the owner's account would be work done on their mail.
@@ -962,6 +1069,7 @@ impl Daemon {
     }
 
     async fn disconnect_now(&mut self) {
+        self.group_turns.reset();
         let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
         Box::pin(self.carry_out(actions)).await;
     }
@@ -1220,6 +1328,8 @@ mod tests {
             last_owner_message_ms: None,
             last_error: None,
             airgap_known: true,
+            group_turns: GroupTurns::default(),
+            group_memory: groups::Memory::default(),
             held: Vec::new(),
             held_attachments: HashSet::new(),
             night_seen: None,
