@@ -66,10 +66,32 @@ def test_a_resolver_failure_counts_as_on(monkeypatch, ran, capsys):
 
 def test_off_runs_the_binary_with_the_level_and_the_words(monkeypatch, ran):
     monkeypatch.setattr(WebPublicNameCommand, "airgapped_off", lambda: True)
-    code = admin(["web", "public", "name", "claim", "alice", "--address", "198.51.100.7", "--service", "https://n.example"])
+    code = admin(
+        [
+            "web",
+            "public",
+            "name",
+            "claim",
+            "alice",
+            "--address",
+            "198.51.100.7",
+            "--service",
+            "https://n.example",
+        ]
+    )
     assert code == 0
     assert ran == [
-        ["/bin/ragon-name", "--airgapped", "off", "claim", "alice", "--address", "198.51.100.7", "--service", "https://n.example"]
+        [
+            "/bin/ragon-name",
+            "--airgapped",
+            "off",
+            "claim",
+            "alice",
+            "--address",
+            "198.51.100.7",
+            "--service",
+            "https://n.example",
+        ]
     ]
 
 
