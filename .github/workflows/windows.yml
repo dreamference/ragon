@@ -267,6 +267,13 @@ jobs:
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-node.tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "the node installer's tests failed" }
+      # The WSL part of the node role (SIDECARS W1 to W3): the plan, the dry run, .wslconfig and the
+      # import, against a fake wsl.exe and recording hooks.
+      - name: The node installer's WSL logic
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-wsl.tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the node installer's WSL tests failed" }
       - name: Air gap and egress audit
         shell: powershell
         run: |

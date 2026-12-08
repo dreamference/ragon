@@ -417,3 +417,4 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/test_build_wsl_distribution.py          @dreamference/release
+/tests/test_install_wsl_ps1.py                @dreamference/release

@@ -54,7 +54,9 @@ param(
     [switch]$NoSshd,
     [int]$Port = 8000,
     [string[]]$EngineArgs = @(),
-    [switch]$NoModel
+    [switch]$NoModel,
+    [switch]$WhatIf,
+    [int]$WslMemoryGb = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -187,6 +189,155 @@ function Invoke-NodeTool([string]$Tool, [string[]]$Arguments) {
     $Code = Invoke-NodeNative $Tool $Arguments
     if ($Code -ne 0) { throw "$Tool $($Arguments -join ' ') failed ($Code): $($script:NodeNativeOutput -join ' ')" }
     return $script:NodeNativeOutput
+}
+
+# -- WSL: the Ragon distribution (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md W1 to W3, row SC3) -----
+#
+# Two phases, so that the one reboot comes before anything large is downloaded. Phase 1 enables
+# the two Windows features and stops when a restart is needed; the installer never restarts the PC
+# and resumes by itself on its next run, because the state it reads (features enabled, no restart
+# pending, distribution present) is the whole of the progress. Phase 2 writes .wslconfig and
+# imports the distribution from the release's tarball. An existing distribution is never imported
+# over: it holds the images and the forge's data. Every function takes its hooks and tools, so
+# tests/windows/install-wsl.tests.ps1 drives them with recorders; -WhatIf goes through the same
+# plan and runs no hook that changes anything.
+
+$WslDistro = "Ragon"
+$WslFeatures = @("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform")
+# The sum of the sidecar caps (C3) is read from the model registry's platform entry once it carries
+# them; until then this is the stand-in, and -WslMemoryGb overrides it. The distribution's own
+# need (the engine, Docker, the timers) comes on top.
+$WslDefaultCapsMb = 6144
+$WslOwnNeedMb = 2048
+# What the rest of a node install does, for the dry run (Install-RagonNode, in its order).
+$NodeInstallStepTexts = @(
+    "check the release signature, the fit check and the node's folders",
+    "place the client's programs and the engine, closed to users, and add the node's folder to the machine PATH",
+    "create the job account and the ragon-node service, apply the state folder's access table",
+    "add the job account's block to sshd's configuration, start the service, wait for it to be healthy"
+)
+
+# The memory .wslconfig grants the distribution, in whole GB: the caps plus its own need, never
+# more than three quarters of the PC's memory (the engine and Windows keep the rest), never under 2.
+function Get-WslMemoryGb([int]$CapsMb, [int]$PhysicalGb, [int]$Override) {
+    $Want = if ($Override -gt 0) { $Override } else { [int][Math]::Ceiling(($CapsMb + $WslOwnNeedMb) / 1024.0) }
+    if ($PhysicalGb -gt 0) {
+        $Limit = [int][Math]::Floor($PhysicalGb * 3 / 4)
+        if ($Want -gt $Limit) { $Want = $Limit }
+    }
+    if ($Want -lt 2) { $Want = 2 }
+    return $Want
+}
+
+# .wslconfig with memory and networkingMode = mirrored (the containers' loopback ports are then
+# the host's) set in [wsl2]; every other line and key of the existing text is kept. Idempotent.
+function Set-WslConfigText([string]$Existing, [int]$MemoryGb) {
+    $Keys = @(@("memory", "${MemoryGb}GB"), @("networkingMode", "mirrored"))
+    $Lines = New-Object Collections.Generic.List[string]
+    if ($Existing) { foreach ($Text in ($Existing -split "\r?\n")) { $Lines.Add($Text) } }
+    while ($Lines.Count -gt 0 -and -not $Lines[$Lines.Count - 1].Trim()) { $Lines.RemoveAt($Lines.Count - 1) }
+    $Out = New-Object Collections.Generic.List[string]
+    $In = $false
+    $Seen = $false
+    $Done = @()
+    foreach ($Line in $Lines) {
+        if ($Line -match '^\s*\[(.+?)\]\s*$') {
+            if ($In) { foreach ($Pair in $Keys) { if ($Done -notcontains $Pair[0]) { $Out.Add("$($Pair[0])=$($Pair[1])"); $Done += $Pair[0] } } }
+            $In = ($Matches[1].Trim() -ieq "wsl2")
+            if ($In) { $Seen = $true }
+            $Out.Add($Line)
+            continue
+        }
+        if ($In -and $Line -match '^\s*([A-Za-z0-9_.]+)\s*=') {
+            $Name = $Matches[1]
+            $Pair = @($Keys | Where-Object { $_[0] -ieq $Name }) | Select-Object -First 1
+            if ($Pair) {
+                if ($Done -notcontains $Pair[0]) { $Out.Add("$($Pair[0])=$($Pair[1])"); $Done += $Pair[0] }
+                continue
+            }
+        }
+        $Out.Add($Line)
+    }
+    if ($In) { foreach ($Pair in $Keys) { if ($Done -notcontains $Pair[0]) { $Out.Add("$($Pair[0])=$($Pair[1])") } } }
+    if (-not $Seen) {
+        if ($Out.Count -gt 0) { $Out.Add("") }
+        $Out.Add("[wsl2]")
+        foreach ($Pair in $Keys) { $Out.Add("$($Pair[0])=$($Pair[1])") }
+    }
+    return (($Out -join "`r`n") + "`r`n")
+}
+
+# What is true now, read only: the features, a pending restart, the distribution.
+function Get-WslState($Hooks) {
+    $Enabled = [bool](& $Hooks.WslEnabled)
+    return @{
+        Enabled = $Enabled
+        Reboot = [bool](& $Hooks.RebootPending)
+        Present = ($Enabled -and [bool](& $Hooks.DistroPresent $WslDistro))
+    }
+}
+
+# Every step the WSL part takes, in order, as {Id, Text, After}. After is "restart" for steps that
+# only run on the next run, once the one restart has happened. -WhatIf prints this and nothing else.
+function Get-WslPlan($State, [string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb) {
+    $Steps = @()
+    $After = ""
+    if (-not $State.Enabled) {
+        $Steps += @{ Id = "enable"; After = ""; Text = "enable the Windows features $($WslFeatures -join ' and ') (no restart is forced)" }
+        $Steps += @{ Id = "restart"; After = ""; Text = "stop and ask for ONE restart of this PC; this installer never restarts it, run it again afterwards and it resumes here" }
+        $After = "restart"
+    } elseif ($State.Reboot) {
+        $Steps += @{ Id = "restart"; After = ""; Text = "stop: a restart is already pending; restart this PC, then run this installer again" }
+        $After = "restart"
+    }
+    $Steps += @{ Id = "wslconfig"; After = $After; Text = "write $ConfigPath with [wsl2] memory=${MemoryGb}GB and networkingMode=mirrored (other settings kept)" }
+    $Steps += @{ Id = "version"; After = $After; Text = "wsl --set-default-version 2" }
+    if ($State.Present) {
+        $Steps += @{ Id = "keep"; After = $After; Text = "keep the existing distribution $WslDistro (its images and data are not touched)" }
+    } else {
+        $Steps += @{ Id = "import"; After = $After; Text = "wsl --import $WslDistro $ImportDir $Tarball --version 2" }
+    }
+    $Steps += @{ Id = "verify"; After = $After; Text = "wsl -d $WslDistro --exec /bin/true" }
+    return $Steps
+}
+
+# Phase 1. Returns "restart" when the PC must be restarted before phase 2, else "ready". With
+# $DryRun nothing is changed and the answer is the one the real run would reach.
+function Invoke-WslEnable($State, $Hooks, [bool]$DryRun) {
+    if (-not $State.Enabled) {
+        if (-not $DryRun) { & $Hooks.WslEnable $WslFeatures }
+        return "restart"
+    }
+    if ($State.Reboot) { return "restart" }
+    return "ready"
+}
+
+# Phase 2: .wslconfig, then the import and a first command in the distribution. $Tools.Wsl is
+# wsl.exe. A failed import removes what it made (only if the distribution was not there before).
+function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb, $Tools, $Hooks) {
+    $Old = ""
+    if (Test-Path -LiteralPath $ConfigPath) { $Old = [IO.File]::ReadAllText($ConfigPath) }
+    $New = Set-WslConfigText $Old $MemoryGb
+    if ($New -ne $Old) {
+        # The first change keeps the user's own file beside it.
+        $Backup = "$ConfigPath.ragon-old"
+        if ($Old -and -not (Test-Path -LiteralPath $Backup)) { [IO.File]::WriteAllText($Backup, $Old) }
+        [IO.File]::WriteAllText($ConfigPath, $New)
+    }
+    Invoke-NodeTool $Tools.Wsl @("--set-default-version", "2") | Out-Null
+    $Existed = [bool](& $Hooks.DistroPresent $WslDistro)
+    if (-not $Existed) {
+        New-Item -ItemType Directory -Force -Path $ImportDir | Out-Null
+        try {
+            Invoke-NodeTool $Tools.Wsl @("--import", $WslDistro, $ImportDir, $Tarball, "--version", "2") | Out-Null
+        } catch {
+            $Message = $_.Exception.Message
+            if (& $Hooks.DistroPresent $WslDistro) { Invoke-NodeNative $Tools.Wsl @("--unregister", $WslDistro) | Out-Null }
+            throw $Message
+        }
+    }
+    Invoke-NodeTool $Tools.Wsl @("-d", $WslDistro, "--exec", "/bin/true") | Out-Null
+    return (-not $Existed)
 }
 
 # The ssh daemon's block for the job account (the text nw-pairing hands over): its own key file,
@@ -764,6 +915,9 @@ function Show-FitUnavailable([string]$Reason) {
 if ($Role -ne "node" -and ($Uninstall -or $RemoveData)) {
     Fail "-Uninstall and -RemoveData belong to -Role node."
 }
+if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
+    Fail "-WhatIf previews a node install: use it with -Role node, without -Uninstall."
+}
 
 # -- the signature ---------------------------------------------------------------------------
 
@@ -948,6 +1102,7 @@ try {
     # -- the node role: where it goes, who does it, and uninstall ---------------------------------
 
     $NodeEngineZip = ""
+    $WslTarballFile = ""
     if ($Role -eq "node") {
         $NodePaths = Get-NodePaths $(if ($env:RAGON_NODE_PROGRAM_FILES) { $env:RAGON_NODE_PROGRAM_FILES } else { $env:ProgramFiles }) `
             $(if ($env:RAGON_NODE_PROGRAM_DATA) { $env:RAGON_NODE_PROGRAM_DATA } else { $env:ProgramData }) `
@@ -1012,6 +1167,61 @@ try {
             @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { (Get-LocalUser -Name $_ -ErrorAction SilentlyContinue).SID.Value } | Where-Object { $_ })
         $Problems = @(Test-NodePreflight $NodePaths $NodeHooks $NodeTrustedAlso)
         if ($Problems.Count -gt 0) { Fail ("the node cannot be installed: " + ($Problems -join " ") + " Nothing was changed.") }
+
+        # WSL (W1 to W3): the Ragon distribution, imported from the release's tarball.
+        $WslHooks = @{
+            WslEnabled = {
+                foreach ($Feature in $WslFeatures) {
+                    if ((Get-WindowsOptionalFeature -Online -FeatureName $Feature).State -ne "Enabled") { return $false }
+                }
+                return $true
+            }
+            RebootPending = {
+                (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending") -or
+                    (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+            }
+            DistroPresent = {
+                param($Name)
+                $Names = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
+                    ForEach-Object { (Get-ItemProperty -Path $_.PSPath).DistributionName })
+                return ($Names -contains $Name)
+            }
+            WslEnable = {
+                param($Features)
+                foreach ($Feature in $Features) { Enable-WindowsOptionalFeature -Online -FeatureName $Feature -NoRestart | Out-Null }
+            }
+        }
+        $WslTools = @{ Wsl = (Join-Path $env:SystemRoot "System32\wsl.exe") }
+        $WslUserHome = if ($env:RAGON_WSLCONFIG_HOME) { $env:RAGON_WSLCONFIG_HOME } else { $env:USERPROFILE }
+        $WslConfigPath = Join-Path $WslUserHome ".wslconfig"
+        $WslImportDir = Join-Path $NodePaths.State "wsl\$WslDistro"
+        $WslArch = if ($Arch -eq "aarch64") { "arm64" } else { "amd64" }
+        $WslTarballName = "ragon-wsl-$WslArch.tar.gz"
+        $WslPhysicalGb = [int][Math]::Floor((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+        $WslGb = Get-WslMemoryGb $WslDefaultCapsMb $WslPhysicalGb $WslMemoryGb
+        $WslState = Get-WslState $WslHooks
+        if ($WhatIf) {
+            Say ""
+            Say "Dry run (-WhatIf): nothing below is done, downloaded or changed."
+            Say "WSL, in order:"
+            $Number = 0
+            foreach ($Step in (Get-WslPlan $WslState $WslTarballName $WslImportDir $WslConfigPath $WslGb)) {
+                $Number++
+                $Later = if ($Step.After) { " (on the run after the restart)" } else { "" }
+                Say "  $Number. $($Step.Text)$Later"
+            }
+            Say "The node, in order (on the run when WSL is ready):"
+            $Number = 0
+            foreach ($Text in $NodeInstallStepTexts) { $Number++; Say "  $Number. $Text" }
+            Say "Dry run done; nothing was changed."
+            return
+        }
+        if ((Invoke-WslEnable $WslState $WslHooks $false) -eq "restart") {
+            Say ""
+            if (-not $WslState.Enabled) { Say "WSL was enabled for the node's distribution." }
+            Say "Restart this PC once to finish enabling WSL (this installer does not restart it), then run the same install.ps1 -Role node command again: it resumes here. Nothing else was installed."
+            return
+        }
     }
 
     $Required = @("ragon", "codex-code-mode-host")
@@ -1069,6 +1279,16 @@ try {
         if (-not (Test-ZipEntriesSafe $ZipFile (Join-Path $Work "zip-check"))) { Fail "$ZipName has an entry outside its folder; nothing was installed." }
         if (-not (Test-ZipHasEngine $ZipFile)) { Fail "$ZipName has no ragon-serve.exe; nothing was installed." }
         $NodeExpect.Engine = $Signed[$ZipName]
+        # The distribution's tarball, named in the signed sums and checked before it is imported.
+        if (-not $Assets.ContainsKey($WslTarballName)) { Fail "release $Tag carries no $WslTarballName; nothing was installed." }
+        if (-not $Signed.ContainsKey($WslTarballName)) { Fail "SHA256SUMS has no checksum for $WslTarballName; nothing was installed." }
+        $WslTarballFile = Get-Asset $WslTarballName
+        if ((Get-FileHash -Algorithm SHA256 -Path $WslTarballFile).Hash.ToLower() -ne $Signed[$WslTarballName]) {
+            Fail "$WslTarballName does not match its checksum in SHA256SUMS; nothing was installed."
+        }
+        $WslKept = Join-Path ([IO.Path]::GetTempPath()) ("ragon-wsl-" + [Guid]::NewGuid().ToString("N") + ".tar.gz")
+        Move-Item -Force -Path $WslTarballFile -Destination $WslKept
+        $WslTarballFile = $WslKept
         # Kept past the clean-up of $Work below: the node is placed after the sandbox step.
         $NodeEngineZip = Join-Path ([IO.Path]::GetTempPath()) ("ragon-engine-" + [Guid]::NewGuid().ToString("N") + ".zip")
         Move-Item -Force -Path $ZipFile -Destination $NodeEngineZip
@@ -1351,10 +1571,14 @@ if ($Role -eq "node") {
     Say ""
     Say "Installing the node under $($NodePaths.Root) (state under $($NodePaths.State))"
     try {
+        $Imported = Invoke-WslImport $WslTarballFile $WslImportDir $WslConfigPath $WslGb $WslTools $WslHooks
+        if ($Imported) { Say "WSL: the $WslDistro distribution is imported and answers." }
+        else { Say "WSL: the existing $WslDistro distribution was kept and answers." }
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })
         $Healthy = Install-RagonNode $NodePaths $Tag $Binaries $NodeEngineZip $NodeTools $NodeHooks @() $EngineArgs $NodeSshdConfig $Port 60 $NodeExpect $NodeTrustedAlso
     } finally {
         if ($NodeEngineZip) { Remove-Item -Force -Path $NodeEngineZip -ErrorAction SilentlyContinue }
+        if ($WslTarballFile) { Remove-Item -Force -Path $WslTarballFile -ErrorAction SilentlyContinue }
     }
     if ($Healthy) { Say "The ragon-node service is running and healthy." }
     else { Say "The ragon-node service is installed but not healthy yet: ragon server status --name ragon-node" }
