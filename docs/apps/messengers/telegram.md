@@ -89,7 +89,7 @@ name to look up. In a chat with @BotFather:
    is taken. A username cannot be changed later.
 3. `/setdescription` for the text shown on an empty chat (for example "Ragon, your private coding
    assistant. Send /pair with the code from your machine."), and `/setabouttext` for the short line on
-   the bot's profile (for example "Ragon by Dreamference. Frontier AI on hardware you own.").
+   the bot's profile (for example "Ragon by Dreamference. Frontier AI on hardware you own. Fully compatible with Claude and OpenAI.").
 4. Keep the token it prints; `ragon chat telegram setup` asks for it.
 
 `ragon chat telegram users` lists the paired accounts, and `ragon chat telegram remove <id>` removes
