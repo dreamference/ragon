@@ -1298,18 +1298,34 @@ class ModelGateService:
         local = gate_placement.Decision(gate_placement.LOCAL)
         if config is None:
             return local
-        if config.role == gate_placement.PRIMARY:
-            return await self.placement.place(config, user, {}, None)
         bearer = self.auth.credential(headers)
+        hint = await self.hint_for(bearer)
+        if config.role == gate_placement.PRIMARY:
+            return await self.placement.place(config, user, hint, None)
         if bearer is None:
             return gate_placement.Decision(
                 gate_placement.REFUSE, status=UNAUTHORIZED, message="Sign in.", code="no_bearer"
             )
-        decided = await self.placement.ask_primary(config, bearer, {})
+        decided = await self.placement.ask_primary(config, bearer, hint)
         if decided is None:
             self.log(f"placement: primary unreachable, serving user={user} here")
             return local
         return decided
+
+    async def hint_for(self, bearer: str | None) -> dict[str, Any]:
+        """The placement hint for a bearer the gate has just admitted: the account's model, if known.
+
+        Empty when there is no bearer, the lookup fails, or no model is known (then any node that
+        is up can take the account, as before).
+        """
+        if bearer is None:
+            return {}
+        try:
+            user = await self.auth.lookup(bearer)
+        except OSError:
+            return {}
+        model = self.auth.account_model(user) if user is not None else None
+        return {"model": model} if model else {}
 
     async def attach_ticketed(
         self,
@@ -1489,7 +1505,12 @@ class ModelGateService:
                 {"error": {"message": "Bad place request.", "code": "bad_request"}},
             )
             return
-        decision = await self.placement.place(config, user, hint or {}, caller)
+        # The account's own model, known to this node from the bearer it just verified, wins over
+        # what the asking secondary sent; the secondary's hint only fills in when this node has none.
+        own = outcome.get("model")
+        asked = hint if isinstance(hint, dict) else {}
+        merged = {"model": own} if isinstance(own, str) and own else asked
+        decision = await self.placement.place(config, user, merged, caller)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
         elif decision.kind == gate_placement.LOCAL:
