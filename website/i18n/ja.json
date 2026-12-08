@@ -1,8 +1,8 @@
 {
  "meta.title": "Ragon — 最先端の AI を、自分のハードウェアで",
- "meta.description": "Claude と OpenAI に完全対応。 Ragon は自分の DGX Spark や（0.9.10 の新機能）Apple silicon Mac、AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。",
+ "meta.description": "Claude と OpenAI に完全対応。Ragon は自分の DGX Spark や（0.9.10 の新機能）Apple silicon Mac、AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。",
  "meta.og_title": "Ragon — 最先端の AI を、自分のハードウェアで。Claude と OpenAI に完全対応。",
- "meta.og_description": "Claude と OpenAI に完全対応。 Ragon は自分の DGX Spark や（0.9.10 の新機能）Apple silicon Mac、AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。",
+ "meta.og_description": "Claude と OpenAI に完全対応。Ragon は自分の DGX Spark や（0.9.10 の新機能）Apple silicon Mac、AMD Ryzen AI Max 搭載 Windows 11 / Linux で動くコーディングエージェント・チャット・デスクトップアプリです。クラウド送信なし、クラウドアカウント不要、従量課金なし、追跡なし。",
  "ui.language": "言語",
  "ui.theme": "テーマ",
  "ui.theme_system": "システム",
