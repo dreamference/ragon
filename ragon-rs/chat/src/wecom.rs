@@ -635,10 +635,12 @@ impl Handler {
 
     pub async fn handle(&mut self, message: Incoming) {
         if !message.msgid.is_empty() {
-            if self.seen.contains(&message.msgid) {
+            // Keyed on the sender too: one party's message id must not swallow another's message.
+            let key = format!("{}\u{1}{}", message.from, message.msgid);
+            if self.seen.contains(&key) {
                 return;
             }
-            self.seen.push_back(message.msgid.clone());
+            self.seen.push_back(key);
             if self.seen.len() > SEEN {
                 self.seen.pop_front();
             }
