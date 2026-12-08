@@ -152,7 +152,18 @@ class RemoteTunnel:
         Returns:
             str: The user unit's text.
         """
+        from dreamference.remote.remote_public_record import RemotePublicRecord
+        from dreamference.remote.remote_public_route import RemotePublicRoute
+
         ssh = shutil.which("ssh") or "/usr/bin/ssh"
+        # The public route's two forwards (PUBLIC_WEB PW3) when this box has the route; none else.
+        public = [
+            word
+            for forward in (
+                RemotePublicRoute.forwards() if RemotePublicRecord.for_box(dns_name) else []
+            )
+            for word in ("-R", forward)
+        ]
         command = " ".join(
             unit_word(word)
             for word in [
@@ -178,6 +189,7 @@ class RemoteTunnel:
                 f"UserKnownHostsFile={cls.known_hosts()}",
                 "-R",
                 f"127.0.0.1:{BOX_TUNNEL_PORT}:127.0.0.1:{CONTROL_PLANE_PORT}",
+                *public,
                 f"{BOX_TUNNEL_USER}@{dns_name}",
             ]
         )

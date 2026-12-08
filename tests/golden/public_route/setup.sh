@@ -9,6 +9,18 @@ if ! command -v haproxy >/dev/null; then
   echo 'haproxy=installed' >> "$manifest"
 elif [ "$fresh" = yes ]; then echo 'haproxy=present' >> "$manifest"; fi
 haproxy -c -q -f "$stage"/haproxy.cfg
+if ! command -v rsyslogd >/dev/null; then
+  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; else dnf install -y -q rsyslog logrotate; fi
+  echo 'rsyslog=installed' >> "$manifest"
+elif ! command -v logrotate >/dev/null; then
+  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; else dnf install -y -q rsyslog logrotate; fi
+fi
+install -m 0644 "$stage"/rsyslog.conf /etc/rsyslog.d/48-ragon-relay-haproxy.conf
+install -m 0644 "$stage"/logrotate.conf /etc/logrotate.d/ragon-relay-haproxy
+if ! rsyslogd -N1 -q || ! logrotate -d /etc/logrotate.d/ragon-relay-haproxy >/dev/null 2>&1; then
+  rm -f /etc/rsyslog.d/48-ragon-relay-haproxy.conf /etc/logrotate.d/ragon-relay-haproxy; echo 'the log rules were refused; nothing was changed' >&2; exit 1; fi
+systemctl enable rsyslog >/dev/null 2>&1 || true
+if ! systemctl restart rsyslog; then rm -f /etc/rsyslog.d/48-ragon-relay-haproxy.conf /etc/logrotate.d/ragon-relay-haproxy; systemctl restart rsyslog || true; echo 'rsyslog did not restart; the log rules are undone' >&2; exit 1; fi
 [ -f /etc/haproxy/haproxy.cfg.ragon-orig ] || cp /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-orig 2>/dev/null || true
 if ! grep -q 'ragon-public-route' /etc/haproxy/haproxy.cfg; then cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-prev; fi
 id -u ragon-tunnel >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin ragon-tunnel

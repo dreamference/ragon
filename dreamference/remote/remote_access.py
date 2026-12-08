@@ -34,6 +34,7 @@ from dreamference.remote.remote_enrolment import RemoteEnrolment
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_relay_certificate import (
     DNS_LABEL,
     RECORD_KEYS,
@@ -1458,6 +1459,8 @@ class RemoteAccess:
         if dns_name and not RemoteBox.remove(dns_name, ssh_to=(record or {}).get("ssh")):
             status = 1
         RemoteTunnel.remove()
+        # The box's route went with the box; the tunnel unit is gone.
+        RemotePublicRecord.forget()
         if purge:
             left = [] if RemoteControlPlane.stop() else ["the control plane's container"]
             RemoteControlPlane.remove_proxy()

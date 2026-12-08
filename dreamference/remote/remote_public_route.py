@@ -34,12 +34,15 @@ from dreamference.remote.remote_box import (
     RemoteBox,
 )
 from dreamference.remote.remote_proxy_header import ProxyHeader
+from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from dreamference.remote.remote_settings import (
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
     BOX_TUNNEL_USER,
+    RemoteSettings,
 )
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -59,8 +62,13 @@ PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
 ROUTE_MARK: Final[str] = "ragon-public-route"
 PREVIOUS_SUFFIX: Final[str] = ".ragon-prev"
 MAX_PORT: Final[int] = 0xFFFF
-# What the setup notice says about the box's log (PW-48).
+# What the setup notice says about the box's log (PW-48), and what the box enforces: haproxy's
+# connection log goes to its own file through rsyslog and logrotate keeps it LOG_DAYS days.
 LOG_DAYS: Final[int] = 7
+TUNNEL_ABSENT: Final[str] = "absent"
+BOX_LOG_FILE: Final[str] = "/var/log/ragon-relay-haproxy.log"
+RSYSLOG_DROP_IN: Final[str] = "/etc/rsyslog.d/48-ragon-relay-haproxy.conf"
+LOGROTATE_FILE: Final[str] = "/etc/logrotate.d/ragon-relay-haproxy"
 
 _LABEL: Final[str] = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _NAME: Final[re.Pattern[str]] = re.compile(rf"{_LABEL}(?:\.{_LABEL})+")
@@ -190,6 +198,54 @@ class RemotePublicRoute:
             ]
         )
 
+    @staticmethod
+    def rsyslog_config() -> str:
+        """The rsyslog rule that puts haproxy's connection log in its own file (PW-48).
+
+        Returns:
+            str: Rules: haproxy's messages go to `BOX_LOG_FILE` (mode 0640) and nowhere else; it
+            is read before the distribution's own haproxy rule so the log is kept in one place only.
+        """
+        return "\n".join(
+            [
+                f"# {ROUTE_MARK}: haproxy's connection log, kept {LOG_DAYS} days (logrotate).",
+                'if $programname == "haproxy" then {',
+                f'    action(type="omfile" file="{BOX_LOG_FILE}" fileCreateMode="0640")',
+                "    stop",
+                "}",
+                "",
+            ]
+        )
+
+    @staticmethod
+    def logrotate_config() -> str:
+        """The rotation that deletes the connection log after LOG_DAYS days (PW-48).
+
+        Returns:
+            str: A daily rotation of `BOX_LOG_FILE` keeping the current file and `LOG_DAYS - 1`
+            rotated ones, none older than LOG_DAYS days.
+        """
+        return "\n".join(
+            [
+                f"# {ROUTE_MARK}: the connection log is kept {LOG_DAYS} days.",
+                f"{BOX_LOG_FILE} {{",
+                "    daily",
+                f"    rotate {LOG_DAYS - 1}",
+                f"    maxage {LOG_DAYS}",
+                "    missingok",
+                "    notifempty",
+                "    compress",
+                "    delaycompress",
+                "    su root adm",
+                "    create 0640 root adm",
+                "    postrotate",
+                "        systemctl kill -s HUP rsyslog.service >/dev/null 2>&1 || true",
+                "    endscript",
+                "}",
+                "",
+            ]
+        )
+
     # -- the tunnel -------------------------------------------------------------------------------
 
     @staticmethod
@@ -233,7 +289,7 @@ class RemotePublicRoute:
     # -- the box's scripts ------------------------------------------------------------------------
 
     @classmethod
-    def setup_script(cls, folder: str) -> str:
+    def setup_script(cls, folder: str, box_log: bool = True) -> str:
         """The root script that installs the second route on the box.
 
         A box `remote setup` already made keeps its tunnel account, drop-in and firewall; a box
@@ -242,6 +298,9 @@ class RemotePublicRoute:
 
         Args:
             folder: Where the archive was staged (`RemoteBox.upload_command`).
+            box_log: False for `--no-box-log`: the log rules of an earlier setup are taken away.
+                True: rsyslog and logrotate keep haproxy's log LOG_DAYS days; a box where that
+                cannot be arranged is not set up (fail closed).
 
         Returns:
             str: The script. It stops at the first error; a new configuration that `haproxy -c`
@@ -265,6 +324,7 @@ class RemotePublicRoute:
                 "  echo 'haproxy=installed' >> \"$manifest\"",
                 'elif [ "$fresh" = yes ]; then echo \'haproxy=present\' >> "$manifest"; fi',
                 'haproxy -c -q -f "$stage"/haproxy.cfg',
+                *cls._log_retention_lines(box_log),
                 f"[ -f {cfg}.ragon-orig ] || cp {cfg} {cfg}.ragon-orig 2>/dev/null || true",
                 f"if ! grep -q '{ROUTE_MARK}' {cfg}; then cp -p {cfg} {cfg}{PREVIOUS_SUFFIX}; fi",
                 f"id -u {user} >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/{user} "
@@ -299,6 +359,46 @@ class RemotePublicRoute:
             ]
         )
 
+    @staticmethod
+    def _log_retention_lines(box_log: bool) -> list[str]:
+        """The script lines that arrange (or take away) the log's retention.
+
+        Args:
+            box_log: Whether the box keeps the connection log.
+
+        Returns:
+            list[str]: Lines for `setup_script`, run before haproxy's configuration is replaced.
+        """
+        if not box_log:
+            return [
+                f"rm -f {RSYSLOG_DROP_IN} {LOGROTATE_FILE} {BOX_LOG_FILE} {BOX_LOG_FILE}.*",
+                "if command -v rsyslogd >/dev/null; then systemctl restart rsyslog 2>/dev/null || true; fi",
+            ]
+        install = (
+            "if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && "
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; "
+            "else dnf install -y -q rsyslog logrotate; fi"
+        )
+        undo = f"rm -f {RSYSLOG_DROP_IN} {LOGROTATE_FILE}"
+        return [
+            # Retention is enforced, not hoped for: without rsyslog and logrotate the log would
+            # stay as long as the distribution's journal keeps it, so they are installed (and
+            # recorded, for `remove`) or the setup stops.
+            "if ! command -v rsyslogd >/dev/null; then",
+            f"  {install}",
+            "  echo 'rsyslog=installed' >> \"$manifest\"",
+            "elif ! command -v logrotate >/dev/null; then",
+            f"  {install}",
+            "fi",
+            f'install -m 0644 "$stage"/rsyslog.conf {RSYSLOG_DROP_IN}',
+            f'install -m 0644 "$stage"/logrotate.conf {LOGROTATE_FILE}',
+            f"if ! rsyslogd -N1 -q || ! logrotate -d {LOGROTATE_FILE} >/dev/null 2>&1; then",
+            f"  {undo}; echo 'the log rules were refused; nothing was changed' >&2; exit 1; fi",
+            "systemctl enable rsyslog >/dev/null 2>&1 || true",
+            f"if ! systemctl restart rsyslog; then {undo}; systemctl restart rsyslog || true; "
+            "echo 'rsyslog did not restart; the log rules are undone' >&2; exit 1; fi",
+        ]
+
     @classmethod
     def remove_script(cls) -> str:
         """The root script that takes the second route off again.
@@ -319,6 +419,7 @@ class RemotePublicRoute:
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
                 f"if [ -f {cfg}{PREVIOUS_SUFFIX} ]; then mv -f {cfg}{PREVIOUS_SUFFIX} {cfg}; fi",
+                f"rm -f {RSYSLOG_DROP_IN} {LOGROTATE_FILE} {BOX_LOG_FILE} {BOX_LOG_FILE}.*",
                 f'if [ -f {keys} ]; then sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"|'
                 f',permitlisten="127\\.0\\.0\\.1:{PUBLIC_HTTP_TUNNEL_PORT}"//g\' {keys}; fi',
                 "if has public_firewall=ufw; then",
@@ -332,6 +433,11 @@ class RemotePublicRoute:
                 f"{BOX_PUBLIC_PORT}/tcp >/dev/null 2>&1; fi",
                 "  if has public_firewall=firewalld; then firewall-cmd --quiet --permanent --remove-port="
                 f"{BOX_PUBLIC_PORT}/tcp; firewall-cmd --quiet --reload; fi",
+                "  if has rsyslog=installed; then",
+                "    systemctl disable --now rsyslog 2>/dev/null",
+                "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
+                "rsyslog >/dev/null; else dnf remove -y -q rsyslog >/dev/null; fi",
+                "  fi",
                 "  if has haproxy=installed; then",
                 "    systemctl disable --now haproxy 2>/dev/null",
                 "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
@@ -347,6 +453,7 @@ class RemotePublicRoute:
                 '  if [ -f "$manifest" ]; then sed -i \'/^public_firewall=/d\' "$manifest"; fi',
                 "  systemctl restart haproxy 2>/dev/null",
                 "fi",
+                "systemctl restart rsyslog 2>/dev/null",
                 f"echo {PUBLIC_REMOVED_MARK}",
                 "",
             ]
@@ -383,13 +490,15 @@ class RemotePublicRoute:
             LOG.error(f"❌ Not setting up the public route: {error}")
             return False
         destination = ssh_to or control_name
-        archive = RemoteBox.stage(
-            {
-                "haproxy.cfg": config.encode(),
-                "authorized_keys": (line + "\n").encode(),
-                "sshd-tunnel.conf": RemoteBox.sshd_drop_in().encode(),
-            }
-        )
+        files = {
+            "haproxy.cfg": config.encode(),
+            "authorized_keys": (line + "\n").encode(),
+            "sshd-tunnel.conf": RemoteBox.sshd_drop_in().encode(),
+        }
+        if box_log:
+            files["rsyslog.conf"] = cls.rsyslog_config().encode()
+            files["logrotate.conf"] = cls.logrotate_config().encode()
+        archive = RemoteBox.stage(files)
         folder = RemoteBox.stage_folder()
         copied = RemoteBox._run(
             RemoteBox.ssh(destination, RemoteBox.upload_command(folder)), input_bytes=archive
@@ -400,7 +509,8 @@ class RemotePublicRoute:
             )
             return False
         done = RemoteBox._run(
-            RemoteBox.ssh(destination, AS_ROOT), input_bytes=cls.setup_script(folder).encode()
+            RemoteBox.ssh(destination, AS_ROOT),
+            input_bytes=cls.setup_script(folder, box_log).encode(),
         )
         if done.returncode != 0 or PUBLIC_READY_MARK not in done.stdout:
             LOG.error(
@@ -465,12 +575,73 @@ class RemotePublicRoute:
         key = RemoteTunnel.public_key()
         if key is None:
             print("❌ Could not make the tunnel key.")
+        if key is None or not cls.setup(control, public, key, ssh_to, box_log):
             return 1
-        if not cls.setup(control, public, key, ssh_to, box_log):
+        # Remembered before the tunnel is touched: a redeploy then keeps the route, and the tunnel
+        # unit (PW3) takes the two forwards the box now allows.
+        RemotePublicRecord.write(PublicRouteRecord(control, public, box_log))
+        if cls._tunnel_follows(control) is False:
+            print("❌ The box is ready but the tunnel unit did not start with the new forwards.")
             return 1
         print(
             f"✅ The public route for {public} is set up on {control}; nothing listens on this node yet."
         )
+        return 0
+
+    @staticmethod
+    def _tunnel_follows(control: str) -> bool | None:
+        """Writes the tunnel unit again so its forwards follow the remembered route.
+
+        Args:
+            control: The box the route is on.
+
+        Returns:
+            bool | None: None when this node has no tunnel unit for that box (the unit takes the
+            forwards when `remote setup` makes it); else whether systemd started the unit.
+        """
+        from dreamference.remote.remote_tunnel import RemoteTunnel
+
+        remembered = RemoteSettings.read()
+        if (
+            not remembered
+            or remembered.get("dns_name") != control
+            or RemoteTunnel.state() == TUNNEL_ABSENT
+        ):
+            return None
+        return RemoteTunnel.install(control)
+
+    @classmethod
+    def remove_command(cls, control_name: str, ssh_to: str | None = None, yes: bool = False) -> int:
+        """`ragon-admin web public remove`: takes the second route off the box.
+
+        Args:
+            control_name: The box's own name.
+            ssh_to: The user's SSH destination for the box.
+            yes: Do not ask before starting.
+
+        Returns:
+            int: The exit status: 0 when the box reported the route removed.
+        """
+        from dreamference.remote.remote_access import RemoteAccess
+
+        try:
+            control = cls.server_name(control_name)
+        except PublicRouteError as error:
+            print(f"❌ {error}")
+            return 1
+        problem = RemoteAccess.ssh_destination_problem(ssh_to) if ssh_to else None
+        if problem:
+            print(f"❌ {problem}")
+            return 1
+        if not yes and not RemoteAccess._confirm(f"Take the public route off {control}?"):
+            print("Nothing changed.")
+            return 1
+        if not cls.remove(control, ssh_to):
+            print(f"❌ The box {control} did not report the route removed.")
+            return 1
+        RemotePublicRecord.forget()
+        cls._tunnel_follows(control)
+        print(f"✅ The public route is off {control}.")
         return 0
 
     @classmethod
