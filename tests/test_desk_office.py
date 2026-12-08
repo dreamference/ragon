@@ -241,3 +241,13 @@ def test_setup_command_refuses_without_a_pin_and_leaves_home_alone(tmp_path):
     assert result.returncode == 1
     assert "Install LibreOffice yourself" in result.stderr or "only on macOS" in result.stderr
     assert not (tmp_path / "Applications").exists()
+
+
+def test_office_consent_text_names_the_size_and_the_source(capsys):
+    import desk_tool
+
+    assert desk_tool.main("_office_consent", []) == 0
+    text = capsys.readouterr().out
+    assert "Install it now?" in text and "LibreOffice" in text
+    assert str(OFFICE_PINS.get("approx_size_mb", 300)) in text
+    assert str(OFFICE_PINS.get("source")) in text
