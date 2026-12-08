@@ -5,6 +5,7 @@ use crate::elicit::{
     ApprovalPrompt, CallGuard, CallScope, DEFAULT_TIMEOUT, Elicitor, HandoffOutcome, HandoffStep,
     NEEDS_APPROVAL_MESSAGE, Outcome,
 };
+use crate::reverse::CallContext;
 use crate::tools;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -116,6 +117,9 @@ pub struct Call<'a, W: Write> {
     guard: &'a CallGuard,
     writer: &'a SharedWriter<W>,
     elicitor: &'a Elicitor,
+    /// Set for a call forwarded over the reverse channel (BR-4): the client's own approval prompt
+    /// and its attachment, which replace the MCP elicitation and the turn lifecycle.
+    forwarded: Option<&'a dyn CallContext>,
 }
 
 impl<'a, W: Write> Call<'a, W> {
@@ -124,7 +128,10 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.guard.is_cancelled()
+        match self.forwarded {
+            Some(ctx) => !ctx.live(),
+            None => self.guard.is_cancelled(),
+        }
     }
 
     #[cfg(unix)]
@@ -133,20 +140,57 @@ impl<'a, W: Write> Call<'a, W> {
     }
 
     pub fn is_turn_live(&self) -> bool {
-        self.guard.is_turn_live()
+        match self.forwarded {
+            Some(ctx) => ctx.live(),
+            None => self.guard.is_turn_live(),
+        }
     }
 
     pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
+        // A forwarded call asks the client's own UI every time: no stored turn or thread grant
+        // from the node's side can answer it, and the node supplies no answer.
+        if let Some(ctx) = self.forwarded {
+            return ctx.ask(prompt);
+        }
         self.elicitor
             .authorize(self.guard, prompt, |msg| self.writer.write_message(msg))
     }
 
     pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
+        // The sign-in hand-off is not carried over the reverse channel: it fails closed.
+        if self.forwarded.is_some() {
+            return HandoffOutcome::Cancelled(crate::elicit::DenyReason::PolicyDenied);
+        }
         self.elicitor
             .elicit_handoff(self.guard, origin, reason, step, |msg| {
                 self.writer.write_message(msg)
             })
     }
+}
+
+/// Runs one forwarded call through the attach route's own dispatcher (BR-4): the client's local
+/// browser tools with the client's approval UI. `dispatch` is the closure `serve` hands to the
+/// elicitor loop. Approvals go to `ctx` and nowhere else; the call is cancelled the moment `ctx`
+/// is no longer live; the sign-in hand-off is refused.
+pub fn run_forwarded<F>(
+    dispatch: F,
+    name: &str,
+    arguments: &Value,
+    ctx: &dyn CallContext,
+) -> ToolOutput
+where
+    F: Fn(&str, &Value, &Call<'_, io::Sink>) -> ToolOutput,
+{
+    let elicitor = Elicitor::new(DEFAULT_TIMEOUT).with_user_reviewer(true);
+    let (guard, _) = elicitor.begin_call(None, CallScope::default());
+    let writer = SharedWriter::new(io::sink());
+    let call = Call {
+        guard: &guard,
+        writer: &writer,
+        elicitor: &elicitor,
+        forwarded: Some(ctx),
+    };
+    dispatch(name, arguments, &call)
 }
 
 struct InFlightSlot<'a>(&'a AtomicUsize);
@@ -458,6 +502,7 @@ where
                         guard: &guard,
                         writer: writer_ref,
                         elicitor: elicitor_ref,
+                        forwarded: None,
                     };
                     let output = dispatch_ref(&name, &arguments, &call);
                     let _ = writer_ref.write_message(&json!({
