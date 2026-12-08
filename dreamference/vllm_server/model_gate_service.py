@@ -1293,12 +1293,17 @@ class ModelGateService:
         user = await self.admit_session(writer, headers, context)
         if user is None:
             return
-        if await self.attach_relayed(reader, writer, headers, user):
+        # With a placement file the relayed hosts are place targets of `Rule.choose` (§7.4); the
+        # direct bridge is for a node that has none.
+        if config is None and await self.attach_relayed(reader, writer, headers, user):
             return
         decision = await self.decide_placement(config, user, headers)
         if decision.kind == gate_placement.REFUSE:
             self.log(f"session refused (placement {decision.code}) user={user}")
             await self.respond_placement_refusal(writer, decision)
+            return
+        if decision.kind == gate_placement.RELAY:
+            await self.bridge_relayed(reader, writer, headers, (decision.host or "", user))
             return
         await self.carry_session(
             reader, writer, headers, (user, context[0]), (decision.target, decision.ticket)
@@ -1499,6 +1504,18 @@ class ModelGateService:
         kind, host = self.relay.choose(user)
         if kind == gate_relay.NONE:
             return False
+        await self.carry_chosen(reader, writer, headers, (kind, host, user))
+        return True
+
+    async def carry_chosen(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        chosen: tuple[str, Any, str],
+    ) -> None:
+        """Bridges an attach to the host `Relay` chose, or refuses it (host down, bad handshake)."""
+        kind, host, user = chosen
         key = dict(headers).get(b"sec-websocket-key")
         if kind == gate_relay.DOWN or host is None:
             await self.respond_placement_refusal(
@@ -1514,7 +1531,74 @@ class ModelGateService:
             await self.respond_empty(writer, (BAD_REQUEST, "Bad Request"))
         else:
             await self.carry_relayed(reader, writer, (host, user), key)
-        return True
+
+    async def bridge_relayed(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        headers: list[tuple[bytes, bytes]],
+        named: tuple[str, str],
+    ) -> None:
+        """Bridges an attach to the relayed host the placement or a ticket named, for `user`.
+
+        The host is checked again here (enrolled to this account, paired, linked now), so a stale
+        or forged name never reaches another account's host. Relay off or unusable refuses.
+        """
+        server_id, user = named
+        active = self.relay_active()
+        if active is None:
+            await self.respond_relay_unusable(writer)
+            return
+        if active is False:
+            await self.respond_placement_refusal(
+                writer,
+                gate_placement.Decision(
+                    gate_placement.REFUSE,
+                    status=503,
+                    message="The paired host is not linked now.",
+                    code="host_unavailable",
+                ),
+            )
+            return
+        kind, host = self.relay.target(user, server_id)
+        await self.carry_chosen(reader, writer, headers, (kind, host, user))
+
+    def relay_views(self, user: str) -> tuple[list[Any], "Decision | None"]:
+        """The account's relayed hosts as placement views, or a refusal (§7.4: one more target).
+
+        No views when the relay is off or the account has no paired, linked host. A relay file
+        that cannot be read, or a dropped stream whose host is down, refuses: the attach is never
+        placed on another machine instead.
+        """
+        active = self.relay_active()
+        if active is False:
+            return [], None
+        refusal = gate_placement.Decision(
+            gate_placement.REFUSE,
+            status=503,
+            message="The relay is not set up."
+            if active is None
+            else "The paired host is not linked now.",
+            code="relay_unusable" if active is None else "host_unavailable",
+        )
+        if active is None:
+            return [], refusal
+        kind, found = self.relay.candidates(user)
+        if kind == gate_relay.DOWN:
+            return [], refusal
+        views = [
+            gate_placement.View(
+                gate_placement.RELAY_PREFIX + host.server_id,
+                False,
+                True,
+                load < 1.0,
+                load,
+                None,
+                relay=True,
+            )
+            for host, load in found
+        ]
+        return views, None
 
     @classmethod
     def relay_key_ok(cls, headers: list[tuple[bytes, bytes]], key: bytes | None) -> bool:
@@ -1556,7 +1640,8 @@ class ModelGateService:
         if config is None:
             return local
         if config.role == gate_placement.PRIMARY:
-            return await self.placement.place(config, user, {}, None)
+            relays, refused = self.relay_views(user)
+            return refused or await self.placement.place(config, user, {}, None, relays)
         bearer = self.auth.credential(headers)
         if bearer is None:
             return gate_placement.Decision(
@@ -1599,6 +1684,11 @@ class ModelGateService:
             )
             return
         user, handed = found
+        if handed is not None and handed.startswith(gate_placement.RELAY_PREFIX):
+            # A secondary's attach for a relayed host: the primary bridges it itself.
+            named = handed[len(gate_placement.RELAY_PREFIX) :]
+            await self.bridge_relayed(reader, writer, headers, (named, user))
+            return
         route: tuple[Target | None, str | None] = (None, None)
         if handed is not None:
             route = self.placement.forward_ticket(config, handed, user) or (None, None)
@@ -1746,7 +1836,8 @@ class ModelGateService:
                 {"error": {"message": "Bad place request.", "code": "bad_request"}},
             )
             return
-        decision = await self.placement.place(config, user, hint or {}, caller)
+        relays, refused = self.relay_views(user)
+        decision = refused or await self.placement.place(config, user, hint or {}, caller, relays)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
         elif decision.kind == gate_placement.LOCAL:
