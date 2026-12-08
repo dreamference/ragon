@@ -630,13 +630,23 @@ fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> b
         return true;
     }
     let never = |text: &str| text.trim().trim_matches(['"', '\'']) == "never";
-    // A `-c` override is `key=value`; the key may carry spaces and may sit under a profile
-    // (`profiles.x.approval_policy`), so any dotted key ending in `approval_policy` counts.
+    // A `-c` override is TOML (`key=value`): the CLI reads the whole text as one assignment, so
+    // inline tables (`profiles.x={approval_policy="never"}`), quoted keys, spaces and trailing
+    // comments are all valid. Parse it the same way and look for `approval_policy = "never"`
+    // anywhere in it. Text that does not parse is read as the CLI would (a raw string value);
+    // when in doubt (it names both `approval_policy` and `never`) approvals count as off.
     let override_never = |text: &str| {
-        text.split_once('=').is_some_and(|(key, value)| {
-            let last = key.rsplit('.').next().unwrap_or(key);
-            last.trim().trim_matches(['"', '\'']) == "approval_policy" && never(value)
-        })
+        if let Ok(table) = text.parse::<toml::Table>() {
+            return table_has_never(&table);
+        }
+        match text.split_once('=') {
+            Some((key, value)) => {
+                let last = key.rsplit('.').next().unwrap_or(key);
+                (last.trim().trim_matches(['"', '\'']) == "approval_policy" && never(value))
+                    || (text.contains("approval_policy") && text.contains("never"))
+            }
+            None => false,
+        }
     };
     let mut args = user_args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
@@ -644,8 +654,12 @@ fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> b
             "-a" | "--ask-for-approval" => args.next().is_some_and(never),
             "-c" | "--config" => args.next().is_some_and(override_never),
             _ => {
-                arg.strip_prefix("--ask-for-approval=").or_else(|| arg.strip_prefix("-a=")).is_some_and(never)
-                    || arg.strip_prefix("--config=").or_else(|| arg.strip_prefix("-c=")).is_some_and(override_never)
+                // attached short forms too: `-anever`, `-a=never`, `-capproval_policy=never`
+                let attached = |flag: &str| {
+                    arg.strip_prefix(flag).filter(|_| !arg.starts_with("--")).map(|v| v.strip_prefix('=').unwrap_or(v))
+                };
+                arg.strip_prefix("--ask-for-approval=").or_else(|| attached("-a")).is_some_and(never)
+                    || arg.strip_prefix("--config=").or_else(|| attached("-c")).is_some_and(override_never)
             }
         };
         if hit {
@@ -658,6 +672,20 @@ fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> b
             profiles.values().any(|profile| profile.get("approval_policy").and_then(toml::Value::as_str) == Some("never"))
         });
         top || profiles
+    })
+}
+
+/// Whether a parsed `-c` override sets `approval_policy = "never"` at any depth.
+fn table_has_never(table: &toml::Table) -> bool {
+    fn walk(value: &toml::Value) -> bool {
+        match value {
+            toml::Value::Table(table) => table_has_never(table),
+            toml::Value::Array(items) => items.iter().any(walk),
+            _ => false,
+        }
+    }
+    table.iter().any(|(key, value)| {
+        (key == "approval_policy" && value.as_str().is_some_and(|v| v.trim() == "never")) || walk(value)
     })
 }
 
@@ -1554,6 +1582,40 @@ mod tests {
         assert!(dir.join("a").exists());
         prune_older_than(&dir, Duration::ZERO, SystemTime::now() + Duration::from_secs(5));
         assert!(!dir.join("a").exists());
+    }
+
+    #[test]
+    fn rt26_every_spelling_the_cli_accepts_for_never_is_seen() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let none: Vec<(String, toml::Table)> = Vec::new();
+        let mut missed = Vec::new();
+        for off in [
+            vec!["ragon", "-anever"],
+            vec!["ragon", "-a=never"],
+            vec!["ragon", "-capproval_policy=never"],
+            vec!["ragon", "-c=approval_policy=never"],
+            vec!["ragon", "-c", "profiles.x={approval_policy=\"never\"}"],
+            vec!["ragon", "-c", "profiles={x={approval_policy=\"never\"}}"],
+            vec!["ragon", "-c", "approval_policy=\"never\" # c"],
+            vec!["ragon", "-c", "approval_policy='never'"],
+            vec!["ragon", "-c", "\"approval_policy\"=\"never\""],
+            vec!["ragon", "-c", "model=x", "-c", "approval_policy=never"],
+            vec!["ragon", "--config=profiles.x.approval_policy=never"],
+        ] {
+            if !approvals_off_in(&args(&off), &none) {
+                missed.push(off.join(" "));
+            }
+        }
+        assert!(missed.is_empty(), "approvals are off but read as on: {missed:#?}");
+        for on in [
+            vec!["ragon", "-a", "on-request"],
+            vec!["ragon", "-aon-request"],
+            vec!["ragon", "-c", "approval_policy=\"on-request\""],
+            vec!["ragon", "-c", "profiles.x={approval_policy=\"untrusted\"}"],
+            vec!["ragon", "-c", "model=never"],
+        ] {
+            assert!(!approvals_off_in(&args(&on), &none), "{on:?}");
+        }
     }
 
     #[test]
