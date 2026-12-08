@@ -1,5 +1,6 @@
 //! Subcommand dispatch and file-safety stores for desk work (`specs/DREAMFERENCE_RAGON_DESK_WORK.md`).
 
+mod setup;
 pub mod undo;
 
 use std::ffi::OsString;
@@ -11,6 +12,7 @@ pub fn run(args: &[String], codex_home: Option<&Path>) -> i32 {
     match args.first().map(String::as_str) {
         Some("check") => run_check(&args[1..], codex_home),
         Some("undo") => run_undo(&args[1..], codex_home),
+        Some("setup") => setup::run(&args[1..], codex_home),
         _ => usage(),
     }
 }
@@ -113,7 +115,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 }
 
 fn usage() -> i32 {
-    eprintln!("Usage: ragon desk check <file> | ragon desk undo [options]");
+    eprintln!("Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup --office [--yes] [<installer file>]");
     2
 }
 
