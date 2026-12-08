@@ -1,5 +1,8 @@
-"""T18 (build side): a release build contains the plugin mirror and its manifest, and the check
-passes on a machine with no route to the vendor. The network is mocked; nothing is downloaded."""
+"""T18 (build side): a release build contains the plugin mirror and its manifest.
+
+The check passes on a machine with no route to the vendor. The network is mocked; nothing is
+downloaded.
+"""
 
 import importlib.util
 import json
@@ -26,13 +29,30 @@ def fake_fetch(url: str) -> bytes:
         return json.dumps(
             {
                 "plugins": [
-                    {"name": "alpha", "version": "1.0", "license": "MIT",
-                     "source_url": "https://vendor.invalid/a.tgz"},
-                    {"name": "beta", "version": "2.0", "license": "Proprietary",
-                     "source_url": "https://vendor.invalid/b.tgz"},
-                    {"name": "gamma", "version": "3", "license": "Apache-2.0",
-                     "source_url": "https://vendor.invalid/a.tgz", "sha256": "0" * 64},
-                    {"name": "../evil", "license": "MIT", "source_url": "https://vendor.invalid/a.tgz"},
+                    {
+                        "name": "alpha",
+                        "version": "1.0",
+                        "license": "MIT",
+                        "source_url": "https://vendor.invalid/a.tgz",
+                    },
+                    {
+                        "name": "beta",
+                        "version": "2.0",
+                        "license": "Proprietary",
+                        "source_url": "https://vendor.invalid/b.tgz",
+                    },
+                    {
+                        "name": "gamma",
+                        "version": "3",
+                        "license": "Apache-2.0",
+                        "source_url": "https://vendor.invalid/a.tgz",
+                        "sha256": "0" * 64,
+                    },
+                    {
+                        "name": "../evil",
+                        "license": "MIT",
+                        "source_url": "https://vendor.invalid/a.tgz",
+                    },
                 ]
             }
         ).encode()
