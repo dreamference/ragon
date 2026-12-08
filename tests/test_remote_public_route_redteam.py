@@ -4,6 +4,8 @@ import struct
 
 import pytest
 
+from tests.remote_haproxy_standin import StandInHaproxy
+
 from dreamference.remote.remote_public_route import RemotePublicRoute as R
 from dreamference.remote.remote_public_route_error import PublicRouteError
 
@@ -39,10 +41,18 @@ def test_rt_route_names_never_equal_after_case_or_tld_tricks():
 
 
 def test_rt_route_haproxy_limits_connections_per_source():
+    """Both box listeners hold a table, track the source and reject past the cap (not just mention it)."""
     cfg = R.haproxy_config("box.example.org", "pub.example.org")
-    assert "stick-table" in cfg and ("src_conn_cur" in cfg or "conn_cur" in cfg), (
-        "no per-source connection cap: 2000 idle connections (maxconn 2000) starve the control-plane route"
-    )
+    frontends = cfg.split("\nfrontend ")[1:]
+    assert len(frontends) == 2
+    for text in frontends:
+        head = text.split("\nbackend ")[0]
+        assert "stick-table type ipv6 size 100k expire 30s store conn_cur" in head, head
+        assert "tcp-request connection track-sc0 src" in head, head
+        assert "tcp-request connection reject if { sc0_conn_cur ge 50 }" in head, head
+    parsed = StandInHaproxy(cfg)
+    assert [f.max_per_source for f in parsed.frontends.values()] == [50, 50]
+    assert all(f.stick_table and f.tracks_src for f in parsed.frontends.values())
 
 
 def _hdr(src="203.0.113.9", extra=b""):

@@ -25,6 +25,10 @@ class Frontend:
     rules: list[tuple[str, str]] = field(default_factory=list)  # (backend, sni or "")
     default: str = ""
     hello_only: bool = False
+    # The per-source cap: the table, the tracking rule and the reject threshold (None = no cap).
+    stick_table: bool = False
+    tracks_src: bool = False
+    max_per_source: int | None = None
 
 
 @dataclass
@@ -112,6 +116,13 @@ class StandInHaproxy:
                 section.rules.append((words[1], words[6]))
             elif words[0] == "default_backend":
                 section.default = words[1]
+            elif words[:2] == ["stick-table", "type"]:
+                section.stick_table = "conn_cur" in words
+            elif words == ["tcp-request", "connection", "track-sc0", "src"]:
+                section.tracks_src = True
+            elif words[:5] == ["tcp-request", "connection", "reject", "if", "{"] and words[5:6] == ["sc0_conn_cur"]:
+                assert words[6] == "ge" and words[8] == "}", line
+                section.max_per_source = int(words[7])
             else:
                 raise ValueError(f"unknown frontend line: {line}")
         elif words[0] == "server":
