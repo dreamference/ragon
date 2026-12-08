@@ -609,6 +609,14 @@ fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u
     }
     let mut file = options.open(&resolved).map_err(|error| format!("{name} cannot be read: {error}"))?;
     let opened = file.metadata().map_err(|error| format!("{name} cannot be read: {error}"))?;
+    // A second name for a file that may sit outside the folder: the card would show only this one.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() > 1 {
+            return Err(format!("{name} has more than one link and is refused; copy it into the working folder instead."));
+        }
+    }
     if !opened.is_file() || opened.len() as usize > cap {
         return Err(format!("{name} is not a plain file of at most {} MiB.", cap / (1024 * 1024)));
     }
@@ -1077,12 +1085,13 @@ mod tests {
         {
             std::os::unix::fs::symlink(outside.join("secret.txt"), folder.join("link.txt")).expect("link");
             std::os::unix::fs::symlink(&outside, folder.join("dir")).expect("dirlink");
+            std::fs::hard_link(outside.join("secret.txt"), folder.join("hard.txt")).expect("hardlink");
         }
         std::fs::create_dir(folder.join("sub")).expect("sub");
         std::fs::write(folder.join(".hidden"), b"h").expect("hidden");
         let secret_path = outside.join("secret.txt").display().to_string();
         for name in [
-            "../secret.txt", secret_path.as_str(), "sub/x", "sub", "link.txt", "dir/secret.txt", ".hidden", "", "missing.pdf", "a\\b",
+            "../secret.txt", secret_path.as_str(), "sub/x", "sub", "link.txt", "hard.txt", "dir/secret.txt", ".hidden", "", "missing.pdf", "a\\b",
         ] {
             for tool_call in [("gmail_send_file", App::Gmail, mail(name)), ("drive_upload", App::Drive, json!({"file": name}))] {
                 let result = call(tool_call.1, &stub, tool_call.0, &tool_call.2);
