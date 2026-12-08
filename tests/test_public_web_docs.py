@@ -33,7 +33,11 @@ def test_the_user_page_and_the_notice_carry_the_certificate_risk() -> None:
 
 def test_the_user_page_lists_what_is_exposed() -> None:
     text = _flat(PAGE)
-    for part in ("the sign-in page", "the node's chat and work threads", "the admin pages and Full Access"):
+    for part in (
+        "the sign-in page",
+        "the node's chat and work threads",
+        "the admin pages and Full Access",
+    ):
         assert part in text
         assert part in PublicWebFirstNotice.text("n", staging=False)
 
@@ -48,8 +52,12 @@ def test_the_docs_claim_nothing_for_0_9_10() -> None:
 
 def test_every_public_command_in_the_docs_is_in_the_help() -> None:
     top = DreamferenceCLIController.build_parser()
-    web = next(a for a in top._actions if hasattr(a, "choices") and a.choices and "web" in a.choices).choices["web"]
-    pub = next(a for a in web._actions if hasattr(a, "choices") and a.choices and "public" in a.choices).choices["public"]
+    web = next(
+        a for a in top._actions if hasattr(a, "choices") and a.choices and "web" in a.choices
+    ).choices["web"]
+    pub = next(
+        a for a in web._actions if hasattr(a, "choices") and a.choices and "public" in a.choices
+    ).choices["public"]
     subs = next(a for a in pub._actions if hasattr(a, "choices") and a.choices).choices
     named = set(re.findall(r"ragon-admin web public ([a-z]+)", PAGE.read_text(encoding="utf-8")))
     assert named == {"enable", "status", "renew", "disable"}
