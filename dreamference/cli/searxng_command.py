@@ -1,5 +1,6 @@
 """`ragon-admin searxng {start,status}`: the search container behind `ragon-search`."""
 
+import sys
 from collections.abc import Callable
 from typing import Final
 
@@ -59,6 +60,13 @@ class SearxngCommand:
         Returns:
             int: 0 when a web engine is ok, 1 when none is, 2 when SearXNG is not running.
         """
+        if sys.platform == "darwin":
+            from dreamference.chat.mac_sidecars import SEARXNG, MacSidecars
+            from dreamference.chat.searxng_macos import _run
+
+            lines = MacSidecars.status_lines(_run, only=SEARXNG)
+            print("\n".join(lines))
+            return 0 if "running" in lines[0] else 2
         lines, code = SearxngStatus.report_lines(SEARXNG_CONTAINER_NAME, SEARXNG_URL)
         print("\n".join(lines))
         return code

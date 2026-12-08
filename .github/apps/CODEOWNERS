@@ -66,6 +66,7 @@
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality
 /tests/test_browser_eval.py                     @dreamference/quality
+/tests/test_mac_sidecars.py                       @dreamference/quality
 /tests/test_desk_pins.py                        @dreamference/quality
 /tests/test_desk_bundle_build.py                @dreamference/quality
 /conftest.py                                    @dreamference/quality

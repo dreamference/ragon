@@ -16,7 +16,9 @@ import binascii
 import io
 import json
 import math
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Final, Protocol
 
 DEFAULT_HOST: Final[str] = "127.0.0.1"
@@ -311,3 +313,38 @@ def serve(backend: SiglipBackend, host: str = DEFAULT_HOST, port: int = DEFAULT_
     if host not in ("127.0.0.1", "::1", "localhost"):
         raise EmbedderError("the embedder listens on loopback only")
     return ThreadingHTTPServer((host, port), make_handler(backend))
+
+
+def main(argv: list[str]) -> int:
+    """Runs the embedder from a model folder until stopped (the LaunchDaemon's entry).
+
+    Args:
+        argv (list[str]): `--model-dir DIR` (holds `text.onnx`, `vision.onnx`, `tokenizer.json`),
+            optional `--port N`.
+
+    Returns:
+        int: The exit status; 2 for a missing, relative or incomplete model folder.
+    """
+    options = dict(zip(argv[::2], argv[1::2], strict=False))
+    model_dir = options.get("--model-dir", "")
+    if not model_dir.startswith("/"):
+        print("--model-dir must be an absolute path", file=sys.stderr)
+        return 2
+    folder = Path(model_dir)
+    files = [folder / name for name in ("text.onnx", "vision.onnx", "tokenizer.json")]
+    if not all(path.is_file() for path in files):
+        print("the model folder lacks text.onnx, vision.onnx or tokenizer.json", file=sys.stderr)
+        return 2
+    backend = OnnxSiglipBackend.load(*(str(path) for path in files), model_id="siglip")
+    server = serve(backend, DEFAULT_HOST, int(options.get("--port", DEFAULT_PORT)))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

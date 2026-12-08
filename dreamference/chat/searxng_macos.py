@@ -86,7 +86,12 @@ class SearxngMacDaemon:
 
     @classmethod
     def plist(
-        cls, layout: Layout, bind: str = LOOPBACK, port: int = PORT, data_dir: Path = DATA_DIR
+        cls,
+        layout: Layout,
+        bind: str = LOOPBACK,
+        port: int = PORT,
+        data_dir: Path = DATA_DIR,
+        memory_limit_bytes: int = MEMORY_LIMIT_BYTES,
     ) -> bytes:
         """Renders the daemon's property list.
 
@@ -95,6 +100,7 @@ class SearxngMacDaemon:
             bind (str): The address SearXNG listens on, loopback unless the node is advertised.
             port (int): The port.
             data_dir (Path): Holds `settings.yml`.
+            memory_limit_bytes (int): The data-size limit (the registry's platform entry, C3).
 
         Returns:
             bytes: The XML plist. It runs `python3 -I -m searx.webapp` of the bundle as the role
@@ -102,6 +108,8 @@ class SearxngMacDaemon:
             launchd has no cgroup memory cap; the Mac supervisor's watchdog (MAC_NODE 4.2) stops it
             earlier when the node is short of memory (SG7).
         """
+        if memory_limit_bytes <= 0:
+            raise ValueError("the memory limit must be positive")
         python = layout.check()
         document = {
             "Label": LABEL,
@@ -118,8 +126,8 @@ class SearxngMacDaemon:
             "KeepAlive": True,
             "ThrottleInterval": THROTTLE_SECONDS,
             "ProcessType": "Background",
-            "SoftResourceLimits": {"Data": MEMORY_LIMIT_BYTES},
-            "HardResourceLimits": {"Data": MEMORY_LIMIT_BYTES},
+            "SoftResourceLimits": {"Data": memory_limit_bytes},
+            "HardResourceLimits": {"Data": memory_limit_bytes},
             "StandardOutPath": str(LOG_DIR / "searxng.log"),
             "StandardErrorPath": str(LOG_DIR / "searxng.log"),
         }
@@ -148,6 +156,7 @@ class SearxngMacDaemon:
         data_dir: Path = DATA_DIR,
         run: Runner = _run,
         bind: str = LOOPBACK,
+        memory_limit_bytes: int = MEMORY_LIMIT_BYTES,
     ) -> bool:
         """Writes the settings and the plist and bootstraps the daemon (needs root).
 
@@ -155,7 +164,9 @@ class SearxngMacDaemon:
             bool: True when `launchctl bootstrap` succeeded. A daemon already loaded is booted
             out first, so a second install replaces it instead of failing.
         """
-        content = cls.plist(layout, bind=bind, data_dir=data_dir)
+        content = cls.plist(
+            layout, bind=bind, data_dir=data_dir, memory_limit_bytes=memory_limit_bytes
+        )
         cls.write_settings(data_dir)
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = plist_path.with_name(plist_path.name + ".new")
