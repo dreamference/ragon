@@ -79,11 +79,20 @@ it answers `None` for a conversation that is not on it.
   list that is not marked untrusted ends the route; all page text sits in `<page ... untrusted>`;
   `/airgapped on` refuses the route; an extension error text is framed as untrusted.
 - **Choice the spec left open (safer side):** the extension protocol has no request hold and no
-  form data, so the server cannot tell a submit from any other click. Every click is asked about
-  (a prompt with the origin and the element's kind only, never page text), except a checkbox,
-  radio or summary toggle. This is stricter than the attach route; a later row can narrow it.
+  form data, and an element's kind is the page's own claim, so the server cannot tell a submit
+  from any other click. Every click is asked about, with a prompt that holds the origin and a kind
+  from a closed list (anything else reads "element"), never page text. This is stricter than the
+  attach route; a later row can narrow it.
 - **Tools the nine commands cannot carry** (`browser_back`, `browser_select`, `browser_press`,
-  `browser_screenshot`, `browser_console`, `browser_handoff`) answer with a fixed refusal.
+  `browser_screenshot`, `browser_console`) answer with a fixed refusal, and so does
+  `browser_handoff` (it needs no extension command, only the elicitation the attach route uses;
+  not wired here). Six of the sixteen tools are therefore not available on this route.
+- One call per conversation at a time; a second is refused. Under `/airgapped on` a new
+  conversation is left to the clean browser, and one already on the extension gets an error.
+- Known limits, stated: typing fires the page's `input` and `change` events (a page may act on
+  them, an auto-saving form may save); a click may start a download or submit what the browser
+  autofilled (the attach route refuses both; the extension cannot see them); a tab list names
+  titles the gate has not seen (inside the frame); events for other conversations are dropped.
 - `browser_read` is the snapshot text capped at 32,000 characters (the attach route's 8,000 tokens
   at four characters each) with the `[continued]` marker.
 
@@ -92,7 +101,9 @@ it answers `None` for a conversation that is not on it.
 `ragon browser pair` (Linux and macOS): checks the feature switch (user and managed) and
 `/airgapped on`, binds the loopback socket and a private broker socket
 (`<home>/browser/ext/link.sock`, directory 0700, socket 0600, same owner on both ends, no
-symlinks, a second pairing is refused while one answers), prints the first-run message and the
+symlinks, a second pairing is refused while one answers; a connection is served only when its
+process is the same `ragon` executable and user, checked with the socket's peer credentials on
+Linux; on macOS the user only, the executable check is a Mac-box row), prints the first-run message and the
 pairing code to standard output only, waits five minutes for the extension, then relays validated
 commands from the server until its window is closed. The relay re-validates every command with the
 closed schema (`Command::from_wire`). The first-run message, the Settings text and the one-line
@@ -114,4 +125,6 @@ played by a thread.
 - Extension commands for back, select, key press, screenshot, console and hand-off, so that the
   six refused tools work; each widens the extension's reviewed surface.
 - Narrowing the per-click prompt (needs form data from the page script, reviewed).
+- The link inside the `serve` process itself (pair then only shows the code), which removes the
+  socket and its peer check from the trust path.
 - Pairing on Windows (the browser crate's route is Linux and macOS).

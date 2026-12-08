@@ -78,6 +78,35 @@ fn read_line_bounded(reader: &mut BufReader<UnixStream>) -> io::Result<Option<St
     }
 }
 
+/// Whether the process on the other end of `stream` is this user's own `ragon` (the same
+/// executable as this one). Any process of the same user can open the socket file; only the
+/// server's own gates make a command safe, so a connection from anything else is dropped.
+#[cfg(target_os = "linux")]
+fn peer_is_ragon(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for the call and sized as SO_PEERCRED expects.
+    let rc = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&mut cred as *mut libc::ucred).cast(), &mut len) };
+    if rc != 0 || cred.uid != euid() || cred.pid <= 0 {
+        return false;
+    }
+    let same = |a: &str, b: &str| match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    };
+    same(&format!("/proc/{}/exe", cred.pid), "/proc/self/exe")
+}
+
+/// macOS: the peer's user is checked; its executable is not (a later row on the Mac box).
+#[cfg(target_os = "macos")]
+fn peer_is_ragon(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let (mut uid, mut gid): (libc::uid_t, libc::gid_t) = (0, 0);
+    // SAFETY: both out-pointers are valid for the call.
+    unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == euid() }
+}
+
 /// The pairing side: listens on the socket and relays validated commands to the link.
 pub struct Broker {
     listener: UnixListener,
@@ -122,6 +151,9 @@ impl Broker {
                 match self.listener.accept() {
                     Ok((stream, _)) => {
                         stream.set_nonblocking(false)?;
+                        if !peer_is_ragon(&stream) {
+                            continue; // dropped: not this user's ragon
+                        }
                         scope.spawn(|| {
                             let _ = Self::client(stream, &link, &alive);
                         });
@@ -428,6 +460,27 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(b.call("thr-b", &Command::Tabs, Instant::now()).is_err(), "the relay is gone");
         assert!(!b.is_open());
+    }
+
+    /// Another program of the same user (here a shell and python) can open the socket file but
+    /// is dropped before it can send a command.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_is_not_ragon_gets_nothing_through() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        let script = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.settimeout(3)\ntry:\n    s.sendall(b'{\"thread\":\"thr-1\",\"cmd\":\"tabs\",\"args\":{}}\\n')\n    print(len(s.recv(100)))\nexcept Exception:\n    print(0)\n";
+        let out = std::process::Command::new("python3").arg("-c").arg(script).arg(socket_path(home.path())).output();
+        if let Ok(out) = out {
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0", "{out:?}");
+            assert!(fake.log().is_empty());
+        }
+        // this process is the same executable, so it is served
+        let mut own = BrokerClient::connect(home.path()).unwrap();
+        own.call("thr-1", &Command::Tabs, Instant::now()).unwrap();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().unwrap();
     }
 
     #[test]
