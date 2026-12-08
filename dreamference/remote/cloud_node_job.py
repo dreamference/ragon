@@ -100,11 +100,14 @@ class NodeJob:
             # sandboxes land (RS9); nothing runs unwrapped on the node's own folders.
             reason = "This node cannot isolate a task yet."
         outcome = Outcome(FAILED, error=reason) if reason else None
-        space = None if reason else self.isolation.create(job["task_id"])
+        assert reason is not None or isinstance(job, dict)  # `valid` passed only a document
+        space = (
+            None if reason or not isinstance(job, dict) else self.isolation.create(job["task_id"])
+        )
         if not reason and space is None:
             outcome = Outcome(FAILED, error="No isolated space could be made.")
         try:
-            if outcome is None and space is not None:
+            if outcome is None and space is not None and isinstance(job, dict):
                 outcome = self.execute(space, job)
         finally:
             if space is not None:

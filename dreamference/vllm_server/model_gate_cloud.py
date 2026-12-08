@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -68,6 +69,20 @@ URL_RE: Final[re.Pattern[str]] = re.compile(
     r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
 )
 TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
+# The node-to-node routes (signed with the placement key, TLS only): a node reports a task to the
+# primary, and the primary hands a job to a secondary.
+REPORT_PATH: Final[str] = "/ragon/v1/cloud/report"
+JOB_PATH: Final[str] = "/ragon/v1/cloud/job"
+SPOOL_DIR: Final[str] = "cloud-jobs"
+SPOOL_MAX: Final[int] = 16
+CREATE_BODY_LIMIT: Final[int] = 256 * 1024
+JOB_BODY_LIMIT: Final[int] = 256 * 1024
+REPORT_BODY_LIMIT: Final[int] = 16 * 1024 * 1024
+SECRET_MIN: Final[int] = 20
+SECRET_MAX: Final[int] = 128
+JOB_KEYS: Final[frozenset[str]] = frozenset(
+    {"task_id", "repo_url", "branch", "setup_script", "prompt", "report_secret"}
+)
 
 Place = Callable[[str], Awaitable[str | None]]
 Launch = Callable[[str, dict[str, Any]], Awaitable[bool]]
@@ -554,6 +569,69 @@ class CloudTasks:
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=self.clock())
         self.save(state)
         return HTTP_OK, {"ok": True}
+
+    def report_call(self, caller: str, body: bytes) -> tuple[int, dict[str, Any]]:
+        """A node's signed report call: `{"task_id", "secret", "report"}`; `caller` is verified."""
+        try:
+            document = json.loads(body)
+        except ValueError:
+            return self.bad("The body is not JSON.")
+        if not isinstance(document, dict) or set(document) != {"task_id", "secret", "report"}:
+            return self.bad("Bad report call.")
+        return self.report(caller, document["task_id"], document["secret"], document["report"])
+
+    @classmethod
+    def job_ok(cls, job: object) -> bool:
+        """True for a well formed job document: exactly the six keys, every value checked."""
+        if not isinstance(job, dict) or set(job) != JOB_KEYS:
+            return False
+        secret, setup, prompt = job["report_secret"], job["setup_script"], job["prompt"]
+        branch = job["branch"]
+        return (
+            isinstance(job["task_id"], str)
+            and bool(ID_RE.match(job["task_id"]))
+            and repo_url_ok(job["repo_url"])
+            and isinstance(branch, str)
+            and bool(BRANCH_RE.match(branch))
+            and PARENT not in branch
+            and isinstance(prompt, str)
+            and 0 < len(prompt) <= PROMPT_LIMIT
+            and isinstance(setup, str)
+            and len(setup) <= SETUP_LIMIT
+            and isinstance(secret, str)
+            and SECRET_MIN <= len(secret) <= SECRET_MAX
+        )
+
+    def spool(self, job: object) -> bool:
+        """A secondary keeps a job the primary handed it, for the node's runner to pick up.
+
+        The job is one private file (0600) in a private folder of the gate's state; a task id that
+        is already there, a full spool, a folder that is not this user's own real directory, and a
+        malformed job all refuse (False), and nothing is written.
+        """
+        if not self.enabled() or not self.job_ok(job):
+            return False
+        assert isinstance(job, dict)
+        folder = self.state_dir / SPOOL_DIR
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                return False
+            if sum(1 for _ in folder.glob("*.json")) >= SPOOL_MAX:
+                return False
+            final = folder / (job["task_id"] + ".json")
+            temp = folder / (job["task_id"] + ".tmp")
+            descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(job))
+                os.link(temp, final)  # never replaces: a task id is used once
+            finally:
+                temp.unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
 
     @classmethod
     def check_report(
