@@ -1152,3 +1152,46 @@ async fn help_says_what_this_messenger_takes_in_the_users_language() {
     rig.poll(batch("c2", vec![msg(2, USER, "/help 帮助", "ctx-2")])).await;
     until("the help in Chinese", || rig.stand.sent_texts().iter().any(|t| t.contains("20 MB 的图片"))).await;
 }
+
+// Red-team D4: another row appends a line (the groups line) to the hub's /help list; the scope line
+// must still follow it.
+#[tokio::test]
+async fn the_scope_line_follows_a_help_that_has_a_line_appended() {
+    let mut rig = rig("help-appended", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    until("the context", || !rig.turn_starts().is_empty()).await;
+    let mut renderer = out_renderer(&rig);
+    renderer.render(Outbound::Notice { chat: chat(), text: format!("{}\n\nGroups are not delivered here.", ragon_chat::hub::HELP) }).await;
+    until("the scope line", || rig.stand.sent_texts().iter().any(|t| t.contains("20 MB"))).await;
+}
+
+// Red-team D6: a sign is not a hex digit.
+#[test]
+fn a_signed_pair_is_not_hex() {
+    use ragon_chat::wechat_media::{hex, parse_key, unhex};
+    assert!(unhex("+f").is_none() && unhex("-1").is_none());
+    assert_eq!(unhex("0aFf"), Some(vec![0x0a, 0xff]));
+    let raw = [0x11u8; 16];
+    assert_eq!(parse_key(&hex(&raw)), Some(raw));
+    for bad in ["", "zz", &"+1".repeat(16), &"g".repeat(32), &"1".repeat(31), &"1".repeat(33), "AAAA", "=", "\u{ff21}\u{ff21}", &"+1".repeat(32)] {
+        assert_eq!(parse_key(bad), None, "{bad:?}");
+    }
+}
+
+// Red-team D5: a vendor file name cannot spoof an extension with a bidirectional or zero-width
+// character, and a kept name fits a file system's 255-byte limit.
+#[test]
+fn a_vendor_file_name_is_stripped_of_invisible_characters_and_fits_a_file_system() {
+    use ragon_chat::wechat_media::clean_name;
+    for raw in ["invoice\u{202e}fdp.exe", "a\u{2066}b.exe", "note\u{200b}.exe", "x\u{feff}y", "p\u{2069}q\u{200f}"] {
+        let name = clean_name(raw, "fallback");
+        assert!(!name.chars().any(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}' | '\u{feff}')), "{raw:?} -> {name:?}");
+    }
+    assert_eq!(clean_name("invoice\u{202e}fdp.exe", "f"), "invoicefdp.exe");
+    assert_eq!(clean_name("../../etc/passwd", "f"), "passwd");
+    for raw in ["語".repeat(150), "😀".repeat(150), "a".repeat(400)] {
+        let name = clean_name(&raw, "fallback");
+        assert!(name.len() <= 200 && !name.is_empty(), "a {}-byte name: {} chars", name.len(), name.chars().count());
+    }
+    assert_eq!(clean_name("\u{200b}\u{202e}", "fallback"), "fallback");
+}

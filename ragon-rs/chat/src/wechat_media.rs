@@ -59,6 +59,10 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
+    // `from_str_radix` takes a sign, so `+f` would parse as a nibble; only hex digits count.
+    if !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
@@ -170,12 +174,27 @@ fn image_ext(mime: &str) -> &'static str {
     }
 }
 
-/// A file name that is safe to keep: the last path part only, no control or separator characters,
-/// at most 100 characters, never empty and never starting with a dot.
+/// Characters that draw nothing or reorder what is drawn (bidirectional overrides and isolates, zero-width
+/// and joiner marks, the soft hyphen, the byte-order mark): `invoice<U+202E>fdp.exe` shows as `invoiceexe.pdf`.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+}
+
+/// The most bytes a kept name takes: file systems cut a name at 255, and an extension may be added.
+const NAME_BYTES: usize = 200;
+
+/// A file name that is safe to keep: the last path part only, no control, invisible or separator
+/// characters, at most 100 characters and 200 bytes, never empty and never starting with a dot.
 pub fn clean_name(raw: &str, fallback: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
-    let mut name: String = last.chars().filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).take(100).collect();
-    name = name.trim().trim_start_matches('.').to_string();
+    let mut name = String::new();
+    for c in last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+        if name.chars().count() >= 100 || name.len() + c.len_utf8() > NAME_BYTES {
+            break;
+        }
+        name.push(c);
+    }
+    let name = name.trim().trim_start_matches('.').to_string();
     if name.is_empty() { fallback.to_string() } else { name }
 }
 
