@@ -789,8 +789,8 @@ impl Daemon {
                     let _ = self.signal.call("sendReceipt", rpc::receipt_params(&owner, timestamp)).await;
                 }
             }
-            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat" }), Pending::OpenThread).await,
-            Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenThread).await,
+            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": [crate::bridge::AUTOMATION_TOOL] }), Pending::OpenThread).await,
+            Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask", "windowTools": [crate::bridge::AUTOMATION_TOOL] }), Pending::OpenThread).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
                     Ok(value) => value
@@ -823,12 +823,28 @@ impl Daemon {
                 };
                 self.send_text(&Styled::plain(&text)).await;
             }
-            Action::AutoWrite { method, path, body, done } => {
-                let text = match agent::web_request_confirmed(self.config.port, &self.cookie, method, &path, body.as_ref(), true).await {
-                    Ok(_) => done,
-                    Err(err) => format!("Not changed: {err}"),
+            Action::AutoWrite { method, path, body, done, call } => {
+                let (ok, text) = match agent::web_request_confirmed(self.config.port, &self.cookie, method, &path, body.as_ref(), true).await {
+                    Ok(_) => (true, done),
+                    Err(err) => (false, format!("Not changed: {err}")),
                 };
+                if !call.is_null() {
+                    self.answer_tool(call, ok, &text).await;
+                }
                 self.send_text(&Styled::plain(&text)).await;
+            }
+            Action::ToolView { call, which } => {
+                let (ok, text) = match agent::web_json(self.config.port, &self.cookie, "/api/automations", None).await {
+                    Ok(value) => {
+                        let text = match &which {
+                            Some(which) => crate::bridge::auto_show_text(&value, which),
+                            None => crate::bridge::auto_list_text(&value),
+                        };
+                        (true, text.chars().take(crate::bridge::AUTO_REPORT_CHARS).collect::<String>())
+                    }
+                    Err(err) => (false, format!("Scheduled automations could not be read: {err}")),
+                };
+                self.answer_tool(call, ok, &text).await;
             }
             Action::Auto(op) => {
                 use crate::bridge::AutoOp;
@@ -921,6 +937,15 @@ impl Daemon {
                 let actions = self.bridge.on_agent(AgentEvent::UseChecked { thread, title, on }, now_ms());
                 Box::pin(self.carry_out(actions)).await;
             }
+        }
+    }
+
+    /// Answers the model's `automation_update` call.
+    async fn answer_tool(&mut self, call: Value, success: bool, text: &str) {
+        if let Some(agent) = self.agent.as_mut()
+            && agent.connection.send(json!({ "id": call, "result": crate::bridge::tool_result(success, text) })).await.is_err()
+        {
+            self.disconnect().await;
         }
     }
 

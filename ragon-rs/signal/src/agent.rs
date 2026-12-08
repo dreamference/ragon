@@ -103,6 +103,13 @@ impl Translator {
             }
             // A server request: approvals are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
+                if method == "item/tool/call" {
+                    return vec![Translated::Event(AgentEvent::ToolCall {
+                        id: id.clone(),
+                        tool: params.get("tool").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                    })];
+                }
                 let kind = match method {
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
