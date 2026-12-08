@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod env;
 pub mod fetch;
 pub mod office;
+pub mod office_tool;
 pub mod setup;
 pub mod undo;
 
@@ -32,7 +33,7 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
         Some("look-hook") if args.len() == 1 => look::run_hook(codex_home),
         Some("snapshot") if args.len() == 1 => snapshot::run_hook(codex_home),
         Some("setup") => match process_env(codex_home, verifier) {
-            Ok(env) => setup::run_setup(&env, &args[1..], &office::NotYetAvailable),
+            Ok(env) => run_setup(&env, &args[1..]),
             Err(code) => code,
         },
         Some("add") => match process_env(codex_home, verifier) {
@@ -40,6 +41,18 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
             Err(code) => code,
         },
         _ => usage(),
+    }
+}
+
+/// `ragon desk setup`: `--office` acquires the suite through the desk tool when it is installed
+/// (`--yes` once the user agreed elsewhere), else the source that says so.
+fn run_setup(env: &Env, args: &[String]) -> i32 {
+    match office_tool::PythonTool::of(&env.desk_root()) {
+        Some(tool) => {
+            let source = office_tool::DeskToolOffice { tool: &tool, asker: &office_tool::Terminal, yes: args.iter().any(|arg| arg == "--yes") };
+            setup::run_setup(env, args, &source)
+        }
+        None => setup::run_setup(env, args, &office::NotYetAvailable),
     }
 }
 
@@ -159,7 +172,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 
 fn usage() -> i32 {
     eprintln!(
-        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office] [--memory-cap <size>] | ragon desk add <package or .whl file>"
+        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office [--yes]] [--memory-cap <size>] | ragon desk add <package or .whl file>"
     );
     2
 }
