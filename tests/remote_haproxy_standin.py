@@ -110,25 +110,7 @@ class StandInHaproxy:
     @staticmethod
     def _line(section, line, words):
         if isinstance(section, Frontend):
-            if words[0] == "bind":
-                section.port = int(words[1].removeprefix(":"))
-            elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
-                assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
-                section.rules.append((words[1], words[6]))
-            elif words[:2] == ["tcp-request", "connection"] and words[2] == "set-proxy-v2-tlv-fmt(0xE0)":
-                assert len(words) == 4, line
-                section.route_secret = words[3]
-            elif words[0] == "default_backend":
-                section.default = words[1]
-            elif words[:2] == ["stick-table", "type"]:
-                section.stick_table = "conn_cur" in words
-            elif words == ["tcp-request", "connection", "track-sc0", "src"]:
-                section.tracks_src = True
-            elif words[:5] == ["tcp-request", "connection", "reject", "if", "{"] and words[5:6] == ["sc0_conn_cur"]:
-                assert words[6] == "ge" and words[8] == "}", line
-                section.max_per_source = int(words[7])
-            else:
-                raise ValueError(f"unknown frontend line: {line}")
+            StandInHaproxy._frontend_line(section, line, words)
         elif words[0] == "server":
             section.server = words[2]
             extra = words[3:]
@@ -139,6 +121,32 @@ class StandInHaproxy:
             section.reject = True
         else:
             raise ValueError(f"unknown backend line: {line}")
+
+    @staticmethod
+    def _frontend_line(section, line, words):
+        if words[0] == "bind":
+            section.port = int(words[1].removeprefix(":"))
+        elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
+            assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
+            section.rules.append((words[1], words[6]))
+        elif (
+            words[:2] == ["tcp-request", "connection"] and words[2] == "set-proxy-v2-tlv-fmt(0xE0)"
+        ):
+            assert len(words) == 4, line
+            section.route_secret = words[3]
+        elif words[0] == "default_backend":
+            section.default = words[1]
+        elif words[:2] == ["stick-table", "type"]:
+            section.stick_table = "conn_cur" in words
+        elif words == ["tcp-request", "connection", "track-sc0", "src"]:
+            section.tracks_src = True
+        elif words[:5] == ["tcp-request", "connection", "reject", "if", "{"] and words[5:6] == [
+            "sc0_conn_cur"
+        ]:
+            assert words[6] == "ge" and words[8] == "}", line
+            section.max_per_source = int(words[7])
+        else:
+            raise ValueError(f"unknown frontend line: {line}")
 
     def route(
         self, port: int, first: bytes, client=("203.0.113.9", 51000), dest=("198.51.100.1", None)
