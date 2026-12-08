@@ -40,13 +40,15 @@ def test_whatif_belongs_to_a_node_install() -> None:
     assert re.search(r'if \(\$WhatIf -and \(\$Role -ne "node" -or \$Uninstall\)\)', INSTALL)
 
 
-def test_the_restart_comes_before_anything_is_downloaded_and_the_dry_run_before_the_restart() -> None:
+def test_the_restart_comes_before_anything_is_downloaded_and_the_dry_run_before_the_restart() -> (
+    None
+):
     node = _at(INSTALL, "# WSL (W1 to W3): the Ragon distribution")
     dry = _at(INSTALL, "if ($WhatIf) {", node)
     dry_return = _at(INSTALL, "return", dry)
     enable = _at(INSTALL, "Invoke-WslEnable $WslState $WslHooks $false", node)
     restart_return = _at(INSTALL, "return", enable)
-    first_download = _at(INSTALL, '$SumsFile = Get-Asset $SumsName')
+    first_download = _at(INSTALL, "$SumsFile = Get-Asset $SumsName")
     assert node < dry < dry_return < enable < restart_return < first_download
 
 
@@ -54,7 +56,14 @@ def test_the_dry_run_runs_no_changing_hook() -> None:
     node = _at(INSTALL, "# WSL (W1 to W3): the Ragon distribution")
     dry = _at(INSTALL, "if ($WhatIf) {", node)
     dry_block = INSTALL[dry : _at(INSTALL, "return", dry)]
-    for changing in ("Invoke-WslImport", "Invoke-WslEnable", "WslEnable", "Set-Content", "Get-Asset", "Install-RagonNode"):
+    for changing in (
+        "Invoke-WslImport",
+        "Invoke-WslEnable",
+        "WslEnable",
+        "Set-Content",
+        "Get-Asset",
+        "Install-RagonNode",
+    ):
         assert changing not in dry_block
     assert "Get-WslPlan" in dry_block
 
