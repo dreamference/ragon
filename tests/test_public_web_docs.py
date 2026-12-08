@@ -1,0 +1,63 @@
+"""PW14: the docs carry the risk text word for word, name only real commands, and claim nothing for 0.9.10."""
+
+import re
+from pathlib import Path
+
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.remote.remote_public_web_first_notice import (
+    CERTIFICATE_RISK,
+    RISK_PARAGRAPH,
+    PublicWebFirstNotice,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGE = ROOT / "docs" / "nodes" / "public-page.md"
+DEV = ROOT / "docs" / "dev" / "public-web.md"
+FAQ = ROOT / "docs" / "community" / "faq.md"
+SPEC = ROOT / "specs" / "DREAMFERENCE_RAGON_PUBLIC_WEB.md"
+
+
+def _flat(path: Path) -> str:
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def test_the_user_page_carries_the_risk_paragraph_word_for_word() -> None:
+    assert RISK_PARAGRAPH in SPEC.read_text(encoding="utf-8")
+    assert RISK_PARAGRAPH in _flat(PAGE)
+
+
+def test_the_user_page_and_the_notice_carry_the_certificate_risk() -> None:
+    assert CERTIFICATE_RISK in _flat(PAGE)
+    assert CERTIFICATE_RISK in PublicWebFirstNotice.text("n", staging=False)
+
+
+def test_the_user_page_lists_what_is_exposed() -> None:
+    text = _flat(PAGE)
+    for part in ("the sign-in page", "the node's chat and work threads", "the admin pages and Full Access"):
+        assert part in text
+        assert part in PublicWebFirstNotice.text("n", staging=False)
+
+
+def test_the_docs_claim_nothing_for_0_9_10() -> None:
+    for path in (PAGE, DEV, FAQ):
+        assert path.exists()
+    assert "not in 0.9.10" in _flat(PAGE)
+    assert "not in 0.9.10" in _flat(FAQ)
+    assert "0.9.11" in _flat(DEV)
+
+
+def test_every_public_command_in_the_docs_is_in_the_help() -> None:
+    top = DreamferenceCLIController.build_parser()
+    web = next(a for a in top._actions if hasattr(a, "choices") and a.choices and "web" in a.choices).choices["web"]
+    pub = next(a for a in web._actions if hasattr(a, "choices") and a.choices and "public" in a.choices).choices["public"]
+    subs = next(a for a in pub._actions if hasattr(a, "choices") and a.choices).choices
+    named = set(re.findall(r"ragon-admin web public ([a-z]+)", PAGE.read_text(encoding="utf-8")))
+    assert named == {"enable", "status", "renew", "disable"}
+    assert named <= set(subs)
+
+
+def test_no_address_or_host_in_the_docs() -> None:
+    for path in (PAGE, DEV):
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
+        assert "/home/" not in text
