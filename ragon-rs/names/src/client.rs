@@ -3,9 +3,9 @@
 //! key, or an update from another node, is refused by the service.
 //!
 //! The commands refuse at `/airgapped on` (PW-18, PW-55) before any connection, and `claim` says
-//! first that names are public (PW-19). The caller resolves the air-gap level (the launcher's
-//! `ragon-airgapped` crate) and passes it in; wiring the commands under `ragon-admin web public`
-//! belongs to row PW1, which creates that command group.
+//! first that names are public (PW-19). The caller resolves the air-gap level and passes it in:
+//! `ragon-admin web public name ...` resolves it with the one reader and runs the `ragon-name`
+//! binary (`src/name_main.rs`), which treats anything but an explicit `off` as on.
 
 use crate::http;
 use crate::rules;
@@ -32,6 +32,18 @@ pub struct HttpTransport {
 impl Transport for HttpTransport {
     fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
         http::post(&self.base, path, body)
+    }
+}
+
+/// A transport with its own TLS roots (a test's stand-in certificate authority, or a pinned one).
+pub struct TlsTransport {
+    pub base: String,
+    pub config: std::sync::Arc<rustls::ClientConfig>,
+}
+
+impl Transport for TlsTransport {
+    fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
+        http::post_with(&self.base, path, body, Some(&self.config))
     }
 }
 

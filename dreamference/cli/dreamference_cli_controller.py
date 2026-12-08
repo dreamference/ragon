@@ -19,6 +19,7 @@ from dreamference.accounts import AccountsAdmin, AccountsMigrate
 from dreamference.cli.adapter_command import ADAPTER_COMMAND, AdapterCommand
 from dreamference.cli.host_root_helper_cmds import ROOT_HELPER_COMMAND, HostRootHelperCommand
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
+from dreamference.cli.web_public_name_command import WebPublicNameCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
@@ -3192,6 +3193,11 @@ class DreamferenceCLIController:
             "web", help="Launch Web Canvas UI interactive pair-programming pane"
         )
         web_parser.add_argument("--port", type=int, default=8501, help="Port for Web Canvas UI")
+        web_parser.add_argument(
+            "public_words",
+            nargs=argparse.REMAINDER,
+            help="`public name claim|update|release`: the project's free subdomain",
+        )
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
         # Without it `ragon-admin server` (or clear, model, …) matched no branch and exited 0
@@ -5487,7 +5493,13 @@ class DreamferenceCLIController:
                 sys.exit(2)
             sys.exit(action())
 
+        elif args.command == _ARG_WEB and WebPublicNameCommand.matches(args.public_words):
+            sys.exit(WebPublicNameCommand.run(args.public_words))
+
         elif args.command == _ARG_WEB:
+            if args.public_words:
+                print("usage: ragon-admin web [--port N] | public name claim|update|release")
+                sys.exit(2)
             cls.display_header()
             # Lazy for the same reason as the context engine: web_canvas imports it, and
             # `ragon-admin web` is the only subcommand that needs either.

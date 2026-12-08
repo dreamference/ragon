@@ -5,7 +5,8 @@
 //! * [`store`]: the claim store; it holds exactly the four fields of PW-15.
 //! * [`dns`]: the zone-write trait, an in-memory stand-in and a zone-file writer.
 //! * [`service`]: the API as a pure request handler (no socket, injected clock).
-//! * [`http`]: a small HTTP/1.1 server and client over `std::net` (plain HTTP).
+//! * [`http`]: a small HTTP/1.1 server and client over `std::net` (plain HTTP on loopback, HTTPS through rustls).
+//! * [`tls`]: the server and client TLS configurations.
 //! * [`client`]: the node's `name claim|update|release`.
 
 pub mod client;
@@ -15,4 +16,5 @@ pub mod limits;
 pub mod rules;
 pub mod service;
 pub mod store;
+pub mod tls;
 pub mod wire;

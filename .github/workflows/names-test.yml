@@ -1,0 +1,46 @@
+# The project subdomain service (`ragon-rs/names`): its own lockfile and no path dependency, so it
+# is tested here, outside the Codex workspace and the launcher build. Loopback and a stand-in
+# certificate authority only; no network, no account, no real certificate.
+name: Names service tests
+
+on:
+  pull_request:
+    paths:
+      - "ragon-rs/names/**"
+      - ".github/workflows/names-test.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ragon-rs/names/**"
+      - ".github/workflows/names-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: names-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+        with:
+          toolchain: "1.95.0"
+          components: clippy
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ragon-rs/names/target
+          key: names-test-${{ hashFiles('ragon-rs/names/Cargo.lock') }}
+          restore-keys: names-test-
+      - name: Test
+        working-directory: ragon-rs/names
+        run: cargo test --release --locked
+      - name: Clippy
+        working-directory: ragon-rs/names
+        run: cargo clippy --locked --all-targets -- -D warnings
