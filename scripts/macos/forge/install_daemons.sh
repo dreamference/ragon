@@ -26,6 +26,8 @@ for v in bin data backups log; do
     [[ "${!v}" == /* ]] || { echo "--$v must be an absolute path" >&2; exit 2; }
     # The values go into XML and a sed program: only plain path characters.
     [[ "${!v}" =~ ^[A-Za-z0-9._/\ -]+$ ]] || { echo "--$v has a character a daemon path cannot carry" >&2; exit 2; }
+    # A ".." segment would let a rendered path leave the directory it names.
+    [[ "${!v}/" != */../* ]] || { echo "--$v must not contain a .. segment" >&2; exit 2; }
 done
 target="${root%/}/Library/LaunchDaemons"
 render() {

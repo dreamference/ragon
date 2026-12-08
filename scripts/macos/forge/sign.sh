@@ -18,5 +18,16 @@ requirement="anchor apple generic and certificate leaf[subject.OU] = \"${APPLE_T
 step codesign --force --sign "${MAC_SIGN_IDENTITY:-IDENTITY}" --keychain "${MAC_SIGN_KEYCHAIN:-KEYCHAIN}" \
     --timestamp --options runtime "$out/forgejo"
 step codesign --verify --strict --verbose=2 -R="$requirement" "$out/forgejo"
+# build.sh wrote forgejo.sha256 before signing; codesign --force rewrites the binary, so that sum no
+# longer verifies the shipped file. Keep it as forgejo.unsigned.sha256 (reproduce.sh compares the
+# unsigned builds) and publish the sum of the signed binary under the name a verifier reads.
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    echo "+ mv $out/forgejo.sha256 $out/forgejo.unsigned.sha256"
+    echo "+ shasum -a 256 $out/forgejo > $out/forgejo.sha256"
+else
+    [[ -f "$out/forgejo.sha256" ]] && mv "$out/forgejo.sha256" "$out/forgejo.unsigned.sha256"
+    (cd "$out" && shasum -a 256 forgejo > forgejo.sha256)
+    (cd "$out" && shasum -a 256 -c forgejo.sha256 > /dev/null)
+fi
 step ditto -c -k --keepParent "$out/forgejo" "$out/forgejo.zip"
 step "$here/../notarize.sh" "$out/forgejo.zip"
