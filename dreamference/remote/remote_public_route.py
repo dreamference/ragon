@@ -80,6 +80,16 @@ _PROXY_V2_ADDRESS_LENGTH: Final[dict[int, int]] = {_PROXY_V2_TCP4: 12, _PROXY_V2
 _PROXY_V2_FIXED: Final[int] = 16
 
 
+#: One address may hold this many connections open to the box: without it 2000 idle connections
+#: from one host use up `maxconn` and starve the owner's remote control on the same listener.
+MAX_CONNECTIONS_PER_SOURCE = 50
+PER_SOURCE_CAP = (
+    "    stick-table type ipv6 size 100k expire 30s store conn_cur",
+    "    tcp-request connection track-sc0 src",
+    f"    tcp-request connection reject if {{ sc0_conn_cur ge {MAX_CONNECTIONS_PER_SOURCE} }}",
+)
+
+
 class RemotePublicRoute:
     """The generated half of the second route, and the strict reader of its PROXY header."""
 
@@ -168,6 +178,7 @@ class RemotePublicRoute:
                 "    timeout server 1h",
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
+                *PER_SOURCE_CAP,
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {control} }}",
@@ -175,6 +186,7 @@ class RemotePublicRoute:
                 "    default_backend refuse",
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
+                *PER_SOURCE_CAP,
                 "    timeout client 30s",
                 "    default_backend public_http",
                 "backend node",
