@@ -85,7 +85,8 @@ struct Entry {
     tokens: Tokens,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub idle_secs: u64,
     pub absolute_secs: u64,
