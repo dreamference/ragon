@@ -47,6 +47,14 @@ pub fn log_from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<
 /// Why a tool call is refused, as the log's category.
 pub fn check_tool(name: &str, arguments: &Value) -> Result<(), &'static str> {
     match name {
+        // Opening in a new tab is refused (the same rule as `browser_tabs` "new").
+        "browser_open"
+            if arguments
+                .get("new_tab")
+                .is_some_and(|value| value.as_bool() != Some(false)) =>
+        {
+            Err("tab")
+        }
         "browser_open" | "browser_back" | "browser_snapshot" | "browser_find" | "browser_read"
         | "browser_wait_for" | "browser_screenshot" | "browser_console" | "browser_close" => Ok(()),
         // Listing, selecting and closing the agent's own tabs read or tidy; a new tab is refused.
@@ -175,6 +183,14 @@ mod tests {
         }
         for denied in ["browser_click", "browser_type", "browser_fill_form", "browser_select", "browser_press", "browser_handoff", "browser_download", "anything_else"] {
             assert!(check_tool(denied, &json!({})).is_err(), "{denied}");
+        }
+        assert_eq!(check_tool("browser_open", &json!({"url": "https://a.example", "new_tab": false})), Ok(()));
+        for new_tab in [json!(true), json!("true"), json!(1), json!(null)] {
+            assert_eq!(
+                check_tool("browser_open", &json!({"url": "https://a.example", "new_tab": new_tab})),
+                Err("tab"),
+                "{new_tab}"
+            );
         }
         assert_eq!(check_tool("browser_tabs", &json!({"action": "list"})), Ok(()));
         assert_eq!(check_tool("browser_tabs", &json!({"action": "close"})), Ok(()));
