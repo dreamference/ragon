@@ -9,7 +9,8 @@ SimpleQA Verified (Google DeepMind and Google Research, arXiv 2509.07968): the c
 ## The official protocol, and where ours differs
 
 - **Grader prompt**: the paper's Appendix A prompt, stored unchanged in `simpleqa_verified_grader_prompt.txt` (the copy of the paper's HTML, not the Kaggle starter notebook, which this job could not open; it may differ in blank lines).
-- **Official grader model**: `gpt-4.1-2025-04-14`, which cannot run offline. Two graders are supported, `--grader served openai`: the served model with the official prompt (offline, the default), and the official model through an OpenAI account (`OPENAI_API_KEY`), a measurement-only step on a sample. The runner prints the agreement of the two on the questions graded by both. Recommendation: grade everything with the served model, grade a 200-question sample with the official grader, report both and the agreement; the official-grader score is the one to compare with published numbers.
+- **Grading** (owner ruling 12-08): the benchmark ships its right answers, so grading is a comparison of the given answer with the right one, done by the **served model with the official prompt, unchanged**. No outside grader account. The published scores were graded by `gpt-4.1-2025-04-14`; ours is the served model, which is the one deviation from the official protocol, so the report states it beside every score.
+- **Agreement check**: `--agree-export DIR` writes `agree-prompts.jsonl`, a fixed sample of 100 graded items (`random.Random(1)`) with their full grading prompts. A worker model grades each with the same prompt and returns `{"column", "id", "letter"}` lines (A, B or C); `--agree-import DIR FILE` stores them and prints "agreement served vs worker model: n/100". Report that figure beside the score.
 - **Tools**: the benchmark is defined **without tools**; the paper says that with search "near perfect performance" results and that it measures parametric knowledge only. Ragon's Ask uses its web search, so the two columns are:
     - `--column airgapped` (needs `/airgapped on`): no web search; the nearest to the official protocol, comparable with the published table, labelled "no web search".
     - `--column web` (needs `/airgapped off`): the product as used; **not comparable with the published scores**, reported beside the first as "Ask with web search". Answers that name the benchmark's hosts are flagged `leak`; answers that cite a golden URL are flagged `cites_golden` (normal when search works, reported as a count).
@@ -25,7 +26,8 @@ Gemini 2.5 Pro 55.6 / 55.9; GPT-5 52.3 / 53.8; o3 51.9 / 52.0; GPT-4.1 39.9 / 40
 ```bash
 .venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column airgapped --out RUN_DIR      # all 1000
 .venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column web --out RUN_DIR
-.venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column web --limit 200 --grader openai --out RUN_DIR   # official grader sample
+.venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --column web --limit 200 --out RUN_DIR   # 200-question smoke test, not a score
+.venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --agree-export RUN_DIR        # then --agree-import RUN_DIR worker.jsonl
 ```
 
 A question takes about 20 s with search, so a column is several hours; it needs the model server and `ragon web` up and is not a GPU-exclusive job. Release gate: no column's F1 may fall more than the sampling spread (about three points at 1,000 questions) below the previous release's baseline.
