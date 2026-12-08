@@ -29,6 +29,7 @@ class Frontend:
     stick_table: bool = False
     tracks_src: bool = False
     max_per_source: int | None = None
+    route_secret: str | None = None
 
 
 @dataclass
@@ -114,6 +115,9 @@ class StandInHaproxy:
             elif words[:2] == ["use_backend", words[1]] and words[2:4] == ["if", "{"]:
                 assert words[4:6] == ["req.ssl_sni", "-i"] and words[7] == "}", line
                 section.rules.append((words[1], words[6]))
+            elif words[:2] == ["tcp-request", "connection"] and words[2] == "set-proxy-v2-tlv-fmt(0xE0)":
+                assert len(words) == 4, line
+                section.route_secret = words[3]
             elif words[0] == "default_backend":
                 section.default = words[1]
             elif words[:2] == ["stick-table", "type"]:
@@ -151,7 +155,7 @@ class StandInHaproxy:
         if backend.reject or not backend.server:
             return Decision("refuse")
         prefix = (
-            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port))
+            RemotePublicRoute.proxy_v2(client, (dest[0], dest[1] or port), frontend.route_secret)
             if backend.proxy_v2
             else b""
         )

@@ -20,11 +20,16 @@ Every input is validated before it is placed in a file read by root: a bad name 
 `setup` and `remove`, which go through `RemoteBox._run`, the seam the tests replace.
 """
 
+import hmac
 import ipaddress
 import logging
+import os
 import re
+import secrets
 import shlex
 import struct
+import tempfile
+from pathlib import Path
 from typing import Final
 
 from dreamference.remote.remote_box import (
@@ -36,6 +41,7 @@ from dreamference.remote.remote_box import (
 from dreamference.remote.remote_proxy_header import ProxyHeader
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import (
+    RemoteSettings,
     BOX_PUBLIC_PORT,
     BOX_RELAY_DIR,
     BOX_TUNNEL_PORT,
@@ -52,6 +58,17 @@ PUBLIC_HTTP_TUNNEL_PORT: Final[int] = 8480
 BOX_HTTP_PORT: Final[int] = 80
 NODE_PUBLIC_PORT: Final[int] = 3443
 NODE_HTTP_PORT: Final[int] = 3480
+# The route secret (PW-10): the PROXY v2 TLV type haproxy adds on the public route (the custom range
+# 0xE0 to 0xEF) and the node's listener checks (`ROUTE_TLV` in ragon-rs/web/src/public.rs), its
+# length in hex characters (32 random bytes) and the file on the node that holds it (the name
+# `SECRET_FILE` of the listener's loader).
+ROUTE_TLV_TYPE: Final[str] = "0xE0"
+_ROUTE_TLV_KIND: Final[int] = 0xE0
+ROUTE_SECRET_HEX: Final[int] = 64
+ROUTE_SECRET_FILE: Final[str] = "route-secret"
+ROUTE_SECRET_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
+# The first haproxy release with `set-proxy-v2-tlv-fmt`.
+HAPROXY_TLV_MIN: Final[str] = "2.7"
 # What the box's scripts print last.
 PUBLIC_READY_MARK: Final[str] = "ragon-public-route-ready"
 PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
@@ -138,24 +155,85 @@ class RemotePublicRoute:
 
     # -- haproxy ----------------------------------------------------------------------------------
 
+    @staticmethod
+    def new_route_secret() -> str:
+        """A fresh route secret: 32 random bytes as 64 lowercase hex characters.
+
+        Returns:
+            str: The secret. Only the node and the box's configuration (root only) hold it.
+        """
+        return secrets.token_hex(ROUTE_SECRET_HEX // 2)
+
+    @staticmethod
+    def route_secret_path() -> Path:
+        """Where the node keeps the route secret its listener requires.
+
+        Returns:
+            Path: `public/route-secret` under the remote-access folder.
+        """
+        return RemoteSettings.path("public", ROUTE_SECRET_FILE)
+
     @classmethod
-    def haproxy_config(cls, control_name: str, public_name: str, box_log: bool = True) -> str:
+    def write_route_secret(cls, secret: str) -> bool:
+        """Writes the secret to the node's file: owner-only (0600), replaced atomically.
+
+        Args:
+            secret: The secret (`new_route_secret` form).
+
+        Returns:
+            bool: True when written; False (nothing changed) for a malformed secret or a failed write.
+        """
+        if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
+            return False
+        path = cls.route_secret_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(path.parent, 0o700)
+            descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
+            try:
+                with os.fdopen(descriptor, "w") as handle:
+                    handle.write(secret + "\n")
+                os.chmod(name, 0o600)
+                os.replace(name, path)
+            except OSError:
+                Path(name).unlink(missing_ok=True)
+                raise
+        except OSError as error:
+            LOG.error(f"❌ Could not write the route secret: {error}")
+            return False
+        return True
+
+    @classmethod
+    def haproxy_config(
+        cls,
+        control_name: str,
+        public_name: str,
+        box_log: bool = True,
+        route_secret: str | None = None,
+    ) -> str:
         """Haproxy's configuration with the second route.
 
         Args:
             control_name: The box's own name.
             public_name: The public page's name.
             box_log: False for `--no-box-log` (PW-48): no connection log on the box.
+            route_secret: The route secret (`new_route_secret`); with None a fresh one is made, which
+                only suits a caller that does not install the file (the installer passes its own).
 
         Returns:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
-            refused. 80: everything to the third port with `send-proxy-v2`.
+            refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
+            add the route secret as PROXY v2 TLV 0xE0 (`tcp-request connection set-proxy-v2-tlv-fmt`
+            in both frontends, haproxy 2.7 or newer; only a server with `send-proxy-v2` gets it): the node's listener refuses a header without it (PW-10).
 
         Raises:
-            PublicRouteError: A name is invalid or the names are equal.
+            PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
         """
         control, public = cls.names(control_name, public_name)
+        secret = route_secret if route_secret is not None else cls.new_route_secret()
+        if not isinstance(secret, str) or not ROUTE_SECRET_RE.fullmatch(secret):
+            raise PublicRouteError("the route secret must be 64 lowercase hex characters")
         # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
         # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
         # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
@@ -179,6 +257,7 @@ class RemotePublicRoute:
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
                 *PER_SOURCE_CAP,
+                f"    tcp-request connection set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {control} }}",
@@ -187,6 +266,7 @@ class RemotePublicRoute:
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
                 *PER_SOURCE_CAP,
+                f"    tcp-request connection set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "    timeout client 30s",
                 "    default_backend public_http",
                 "backend node",
@@ -290,7 +370,8 @@ class RemotePublicRoute:
                 f'if [ "$before" != "$after" ]; then rm -f {SSHD_DROP_IN}; '
                 "echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi",
                 "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
-                f'install -m 0644 "$stage"/haproxy.cfg {cfg}',
+                # The configuration holds the route secret: root only (haproxy reads it before it drops privileges).
+                f'install -m 0600 -o root "$stage"/haproxy.cfg {cfg}',
                 "systemctl enable haproxy",
                 "if ! systemctl restart haproxy; then",
                 f"  cp -p {cfg}{PREVIOUS_SUFFIX} {cfg}; systemctl restart haproxy || true",
@@ -389,7 +470,8 @@ class RemotePublicRoute:
             invalid.
         """
         try:
-            config = cls.haproxy_config(control_name, public_name, box_log)
+            secret = cls.new_route_secret()
+            config = cls.haproxy_config(control_name, public_name, box_log, secret)
             line = cls.authorized_line(tunnel_public_key)
         except PublicRouteError as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
@@ -418,6 +500,14 @@ class RemotePublicRoute:
             LOG.error(
                 f"❌ The public route on {control_name} failed:\n"
                 f"{(done.stderr or done.stdout).strip()[-800:]}"
+            )
+            return False
+        # The node learns the secret only after the box runs with it; if this write fails the box
+        # and the node disagree and the listener refuses every connection (fail closed).
+        if not cls.write_route_secret(secret):
+            LOG.error(
+                "❌ The box runs the public route, but the route secret could not be saved on this "
+                "node; the public page refuses every visitor until `web public setup` is run again."
             )
             return False
         return True
@@ -509,15 +599,18 @@ class RemotePublicRoute:
     # -- the PROXY protocol, version 2 -------------------------------------------------------------
 
     @staticmethod
-    def proxy_v2(source: tuple[str, int], destination: tuple[str, int]) -> bytes:
+    def proxy_v2(
+        source: tuple[str, int], destination: tuple[str, int], route_secret: str | None = None
+    ) -> bytes:
         """A PROXY v2 header for one TCP connection, as haproxy's `send-proxy-v2` writes it.
 
         Args:
             source: The client's address and port.
             destination: The address and port the client connected to.
+            route_secret: When given, added as the route TLV 0xE0 (what `set-proxy-v2-tlv-fmt` does).
 
         Returns:
-            bytes: The header, no extensions.
+            bytes: The header; no extension without `route_secret`.
 
         Raises:
             PublicRouteError: The addresses are not both IPv4 or both IPv6, or a port is out of range.
@@ -531,15 +624,22 @@ class RemotePublicRoute:
             )
         family = _PROXY_V2_TCP4 if src.version == 4 else _PROXY_V2_TCP6  # noqa: PLR2004
         body = src.packed + dst.packed + struct.pack("!HH", source[1], destination[1])
+        if route_secret is not None:
+            value = route_secret.encode("ascii")
+            body += struct.pack("!BH", _ROUTE_TLV_KIND, len(value)) + value
         return PROXY_V2_SIGNATURE + struct.pack("!BBH", _PROXY_V2_PROXY, family, len(body)) + body
 
     @classmethod
-    def read_proxy_v2(cls, data: bytes, peer_host: str) -> tuple[ProxyHeader, bytes]:
+    def read_proxy_v2(
+        cls, data: bytes, peer_host: str, route_secret: str | None = None
+    ) -> tuple[ProxyHeader, bytes]:
         """Reads the PROXY v2 header at the start of a connection (PW-10), refusing all else.
 
         Args:
             data: The first bytes the listener received.
             peer_host: The address of the TCP peer that sent them (the tunnel's end).
+            route_secret: When given, the header must carry exactly one TLV, 0xE0, equal to it (the
+                node's listener); when None no extension is accepted.
 
         Returns:
             tuple[ProxyHeader, bytes]: The real client and the bytes after the header.
@@ -562,11 +662,29 @@ class RemotePublicRoute:
         command, family, length = struct.unpack("!BBH", data[12:16])
         if command != _PROXY_V2_PROXY:
             raise PublicRouteError("not a PROXY command of version 2")
-        if family not in _PROXY_V2_ADDRESS_LENGTH or length != _PROXY_V2_ADDRESS_LENGTH[family]:
+        if family not in _PROXY_V2_ADDRESS_LENGTH:
+            raise PublicRouteError("not TCP over IPv4 or IPv6, or an unexpected length")
+        address_length = _PROXY_V2_ADDRESS_LENGTH[family]
+        expected = address_length
+        if route_secret is not None:
+            if not isinstance(route_secret, str) or not ROUTE_SECRET_RE.fullmatch(route_secret):
+                raise PublicRouteError("no usable route secret: every header is refused")
+            expected += 3 + len(route_secret)
+        if length != expected:
             raise PublicRouteError("not TCP over IPv4 or IPv6, or an unexpected length")
         if len(data) < _PROXY_V2_FIXED + length:
             raise PublicRouteError("the PROXY header is cut short")
         body = data[_PROXY_V2_FIXED : _PROXY_V2_FIXED + length]
+        if route_secret is not None:
+            kind, size_tlv = struct.unpack("!BH", body[address_length : address_length + 3])
+            value = body[address_length + 3 :]
+            if (
+                kind != _ROUTE_TLV_KIND
+                or size_tlv != len(value)
+                or not hmac.compare_digest(value, route_secret.encode("ascii"))
+            ):
+                raise PublicRouteError("the route secret is missing or wrong")
+            body = body[:address_length]
         size = 4 if family == _PROXY_V2_TCP4 else 16
         src = ipaddress.ip_address(body[:size])
         dst = ipaddress.ip_address(body[size : 2 * size])

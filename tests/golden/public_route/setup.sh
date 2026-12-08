@@ -19,7 +19,7 @@ sshd -t
 after=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | sort)
 if [ "$before" != "$after" ]; then rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf; echo 'the sshd drop-in changed settings beyond the tunnel account; undone' >&2; exit 1; fi
 systemctl reload ssh 2>/dev/null || systemctl reload sshd
-install -m 0644 "$stage"/haproxy.cfg /etc/haproxy/haproxy.cfg
+install -m 0600 -o root "$stage"/haproxy.cfg /etc/haproxy/haproxy.cfg
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
   cp -p /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg; systemctl restart haproxy || true
