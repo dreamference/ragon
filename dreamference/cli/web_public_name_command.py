@@ -15,6 +15,7 @@ from typing import Final
 from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
 NAME_BINARY: Final[str] = "ragon-name"
+LEVEL_OFF: Final[str] = "off"
 GROUP: Final[tuple[str, str]] = ("public", "name")
 SERVICE_ENV: Final[str] = "RAGON_NAME_SERVICE"
 USAGE: Final[str] = (
@@ -64,7 +65,7 @@ class WebPublicNameCommand:
         try:
             from dreamference.config.dreamference_config import DreamferenceConfig
 
-            return DreamferenceConfig.resolve_airgapped_level() == "off"
+            return DreamferenceConfig.resolve_airgapped_level() == LEVEL_OFF
         except Exception:  # noqa: BLE001 - fail closed on any resolver failure
             return False
 
@@ -94,7 +95,7 @@ class WebPublicNameCommand:
             return REFUSED_EXIT
         try:
             return subprocess.run(
-                [binary, "--airgapped", "off", *rest], check=False, timeout=RUN_TIMEOUT_SECONDS
+                [binary, "--airgapped", LEVEL_OFF, *rest], check=False, timeout=RUN_TIMEOUT_SECONDS
             ).returncode
         except (OSError, subprocess.TimeoutExpired) as error:
             print(f"{NAME_BINARY} failed: {error}", file=sys.stderr)
