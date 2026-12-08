@@ -1,0 +1,454 @@
+//! The hand-over between `ragon browser pair` and `ragon browser serve` (BX1b/BX1c).
+//!
+//! The pairing process owns the live `ExtensionLink`: the user runs it, sees the code, pastes it
+//! into the extension. The MCP server is a different process, started by the agent. They meet on
+//! a Unix socket in a private directory (owner only, mode 0700, the socket 0600, checked on both
+//! ends, no symlinks). The wire is one JSON line each way, the same closed command schema the
+//! extension link uses (`Command::from_wire` re-validates on the pairing side), answers marked
+//! untrusted as the link marks them. Dropping the pairing process removes the socket, which ends
+//! the route: the server never reaches another browser in its place for a conversation that
+//! used this one.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::ext_bridge::{Answer, Command, LinkError, valid_thread};
+use crate::ext_tools::ExtTransport;
+
+const MAX_LINE: usize = 2 * 1024 * 1024;
+const CLIENT_WAIT: Duration = Duration::from_secs(40);
+
+pub fn broker_dir(home: &Path) -> PathBuf {
+    home.join("browser").join("ext")
+}
+
+pub fn socket_path(home: &Path) -> PathBuf {
+    broker_dir(home).join("link.sock")
+}
+
+fn euid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The directory must be ours, not a link, and closed to everyone else.
+fn check_dir(dir: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.uid() != euid() || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the pairing directory is not private to this user"));
+    }
+    Ok(())
+}
+
+fn check_socket(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_socket() || meta.uid() != euid() || meta.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the pairing socket is not private to this user"));
+    }
+    Ok(())
+}
+
+fn read_line_bounded(reader: &mut BufReader<UnixStream>) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return if line.is_empty() { Ok(None) } else { Err(io::ErrorKind::UnexpectedEof.into()) };
+        }
+        let (take, done) = match buf.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        line.extend_from_slice(&buf[..take]);
+        reader.consume(take);
+        if line.len() > MAX_LINE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
+        }
+        if done {
+            return String::from_utf8(line).map(Some).map_err(|_| io::ErrorKind::InvalidData.into());
+        }
+    }
+}
+
+/// The pairing side: listens on the socket and relays validated commands to the link.
+pub struct Broker {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Broker {
+    /// Binds the socket. Refuses while another pairing process answers on it; removes a dead
+    /// socket of this user's.
+    pub fn bind(home: &Path) -> io::Result<Self> {
+        let dir = broker_dir(home);
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        check_dir(&dir)?;
+        let path = socket_path(home);
+        if fs::symlink_metadata(&path).is_ok() {
+            check_socket(&path)?;
+            if UnixStream::connect(&path).is_ok() {
+                return Err(io::Error::new(io::ErrorKind::AddrInUse, "another `ragon browser pair` is running"));
+            }
+            fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        listener.set_nonblocking(true)?;
+        Ok(Self { listener, path })
+    }
+
+    /// Serves clients, each on its own thread, until the link closes or `stop` says so. Requests
+    /// reach the link one at a time.
+    pub fn serve(&self, link: &mut dyn ExtTransport, stop: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+        let link = Mutex::new(link);
+        let alive = || !stop() && link.lock().unwrap_or_else(|p| p.into_inner()).is_open();
+        std::thread::scope(|scope| {
+            while alive() {
+                match self.listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false)?;
+                        scope.spawn(|| {
+                            let _ = Self::client(stream, &link, &alive);
+                        });
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(25)),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn client(stream: UnixStream, link: &Mutex<&mut dyn ExtTransport>, alive: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+        let idle = Duration::from_millis(200);
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        stream.set_read_timeout(Some(idle))?;
+        let mut writer = stream.try_clone()?;
+        let mut reader = BufReader::new(stream);
+        loop {
+            match reader.fill_buf() {
+                Ok(b) if b.is_empty() => return Ok(()),
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                    if alive() {
+                        continue;
+                    }
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
+            // a request has started: give the rest of the line time to arrive
+            reader.get_ref().set_read_timeout(Some(Duration::from_secs(30)))?;
+            let line = read_line_bounded(&mut reader)?;
+            reader.get_ref().set_read_timeout(Some(idle))?;
+            let Some(line) = line else { return Ok(()) };
+            let reply = Self::relay(&line, &mut **link.lock().unwrap_or_else(|p| p.into_inner()));
+            writer.write_all(reply.to_string().as_bytes())?;
+            writer.write_all(b"\n")?;
+        }
+    }
+
+    fn relay(line: &str, link: &mut dyn ExtTransport) -> Value {
+        let bad = |why: &str| json!({"ok": false, "kind": "bad", "error": why});
+        let Ok(request) = serde_json::from_str::<Value>(line) else {
+            return bad("not json");
+        };
+        let (Some(thread), Some(cmd), Some(args)) =
+            (request.get("thread").and_then(Value::as_str), request.get("cmd").and_then(Value::as_str), request.get("args"))
+        else {
+            return bad("missing field");
+        };
+        if request.as_object().is_none_or(|o| o.len() != 3) {
+            return bad("unknown field");
+        }
+        if !valid_thread(thread) {
+            return bad("bad thread id");
+        }
+        let command = match Command::from_wire(cmd, args) {
+            Ok(c) => c,
+            Err(LinkError::BadCommand(why)) => return bad(why),
+            Err(_) => return bad("bad command"),
+        };
+        let result = link.call(thread, &command, Instant::now() + Duration::from_secs(30));
+        let events = link.take_events();
+        match result {
+            Ok(a) => json!({"ok": true, "result": a.result, "untrusted": a.untrusted, "events": events}),
+            Err(LinkError::Refused(why)) => json!({"ok": false, "kind": "refused", "error": why, "events": events}),
+            Err(LinkError::BadCommand(why)) => bad(why),
+            Err(_) => json!({"ok": false, "kind": "closed", "error": "link closed", "events": events}),
+        }
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Why the server could not reach a pairing process.
+#[derive(Debug)]
+pub enum Reach {
+    /// No pairing socket: the user has not run `ragon browser pair`.
+    Absent,
+    /// A socket file is left but nobody answers (the pairing process ended).
+    Stale,
+    /// The directory or the socket is not private to this user; never used.
+    Unsafe(&'static str),
+}
+
+/// The serving side's transport: one connection to the pairing process.
+pub struct BrokerClient {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+    events: VecDeque<Value>,
+    open: bool,
+}
+
+impl BrokerClient {
+    pub fn connect(home: &Path) -> Result<Self, Reach> {
+        let dir = broker_dir(home);
+        let path = socket_path(home);
+        if fs::symlink_metadata(&path).is_err() {
+            return Err(Reach::Absent);
+        }
+        if check_dir(&dir).is_err() {
+            return Err(Reach::Unsafe("the pairing directory is not private to this user"));
+        }
+        if check_socket(&path).is_err() {
+            return Err(Reach::Unsafe("the pairing socket is not private to this user"));
+        }
+        let stream = UnixStream::connect(&path).map_err(|_| Reach::Stale)?;
+        stream.set_read_timeout(Some(CLIENT_WAIT)).map_err(|_| Reach::Stale)?;
+        stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|_| Reach::Stale)?;
+        let reader = BufReader::new(stream.try_clone().map_err(|_| Reach::Stale)?);
+        Ok(Self { writer: stream, reader, events: VecDeque::new(), open: true })
+    }
+
+    fn shut(&mut self, why: &'static str) -> LinkError {
+        self.open = false;
+        let _ = self.writer.shutdown(std::net::Shutdown::Both);
+        LinkError::Closed(why)
+    }
+}
+
+impl ExtTransport for BrokerClient {
+    fn call(&mut self, thread: &str, command: &Command, _deadline: Instant) -> Result<Answer, LinkError> {
+        if !self.open {
+            return Err(LinkError::Closed("link is closed"));
+        }
+        let (name, args) = command.to_wire()?;
+        let line = json!({"thread": thread, "cmd": name, "args": args}).to_string();
+        if self.writer.write_all(line.as_bytes()).and_then(|_| self.writer.write_all(b"\n")).is_err() {
+            return Err(self.shut("pairing process gone"));
+        }
+        let reply = match read_line_bounded(&mut self.reader) {
+            Ok(Some(l)) => l,
+            _ => return Err(self.shut("pairing process gone")),
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&reply) else {
+            return Err(self.shut("bad reply"));
+        };
+        if let Some(events) = v.get("events").and_then(Value::as_array) {
+            for e in events.iter().take(64) {
+                if self.events.len() < 64 {
+                    self.events.push_back(e.clone());
+                }
+            }
+        }
+        match v.get("ok").and_then(Value::as_bool) {
+            Some(true) => Ok(Answer {
+                result: v.get("result").cloned().unwrap_or(Value::Null),
+                untrusted: v.get("untrusted").and_then(Value::as_bool) == Some(true),
+            }),
+            Some(false) => match v.get("kind").and_then(Value::as_str) {
+                Some("refused") => Err(LinkError::Refused(v.get("error").and_then(Value::as_str).unwrap_or("refused").chars().take(300).collect())),
+                Some("bad") => Err(LinkError::BadCommand("the pairing process refused the command")),
+                _ => Err(self.shut("link closed")),
+            },
+            None => Err(self.shut("bad reply")),
+        }
+    }
+
+    fn take_events(&mut self) -> Vec<Value> {
+        self.events.drain(..).collect()
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ext_tools::tests::{Fake, page};
+    use std::os::unix::fs::symlink;
+
+    fn serve_in_thread(home: &Path, fake: Fake) -> (std::thread::JoinHandle<()>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        let broker = Broker::bind(home).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut fake = fake;
+            broker.serve(&mut fake, &|| stop2.load(std::sync::atomic::Ordering::SeqCst)).unwrap();
+        });
+        (handle, stop)
+    }
+
+    fn raw(home: &Path, line: &str) -> Value {
+        let mut s = UnixStream::connect(socket_path(home)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(line.as_bytes()).unwrap();
+        s.write_all(b"\n").unwrap();
+        let mut r = BufReader::new(s);
+        let mut reply = String::new();
+        r.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    #[test]
+    fn the_directory_and_the_socket_are_private_to_the_user() {
+        let home = tempfile::tempdir().unwrap();
+        let b = Broker::bind(home.path()).unwrap();
+        let dir = fs::metadata(broker_dir(home.path())).unwrap();
+        let sock = fs::metadata(socket_path(home.path())).unwrap();
+        assert_eq!(dir.mode() & 0o777, 0o700);
+        assert_eq!(sock.mode() & 0o777, 0o600);
+        drop(b);
+        assert!(fs::symlink_metadata(socket_path(home.path())).is_err(), "dropping removes the socket");
+    }
+
+    #[test]
+    fn a_second_pairing_is_refused_while_the_first_answers_and_a_dead_socket_is_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let first = Broker::bind(home.path()).unwrap();
+        let e = Broker::bind(home.path()).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::AddrInUse);
+        drop(first);
+        // a socket file with no listener: what a killed pairing process leaves behind
+        let path = socket_path(home.path());
+        drop(UnixListener::bind(&path).unwrap());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(BrokerClient::connect(home.path()), Err(Reach::Stale)));
+        Broker::bind(home.path()).expect("a stale socket of this user is replaced");
+    }
+
+    #[test]
+    fn no_socket_means_absent_and_an_open_directory_or_a_link_is_never_used() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(matches!(BrokerClient::connect(home.path()), Err(Reach::Absent)));
+        let b = Broker::bind(home.path()).unwrap();
+        fs::set_permissions(broker_dir(home.path()), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(BrokerClient::connect(home.path()), Err(Reach::Unsafe(_))));
+        assert!(Broker::bind(home.path()).is_err());
+        fs::set_permissions(broker_dir(home.path()), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(socket_path(home.path()), fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(matches!(BrokerClient::connect(home.path()), Err(Reach::Unsafe(_))));
+        drop(b);
+        // a symbolic link in the socket's place
+        let target = home.path().join("elsewhere.sock");
+        let _l = UnixListener::bind(&target).unwrap();
+        fs::create_dir_all(broker_dir(home.path())).unwrap();
+        fs::set_permissions(broker_dir(home.path()), fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&target, socket_path(home.path())).unwrap();
+        assert!(matches!(BrokerClient::connect(home.path()), Err(Reach::Unsafe(_))));
+    }
+
+    #[test]
+    fn commands_cross_the_socket_and_answers_keep_their_untrusted_mark() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default().with_page(page("https://a.example/", "A", "t", &[]));
+        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        let mut client = BrokerClient::connect(home.path()).unwrap();
+        let a = client.call("thr-1", &Command::OpenScope { url: Some("https://a.example/".into()) }, Instant::now()).unwrap();
+        assert!(!a.untrusted);
+        let tab = a.result["tabs"][0].as_u64().unwrap();
+        let s = client.call("thr-1", &Command::Snapshot { tab }, Instant::now()).unwrap();
+        assert!(s.untrusted && s.result["title"] == "A");
+        assert_eq!(fake.log().len(), 2);
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(client);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn the_pairing_side_refuses_anything_outside_the_closed_schema() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        for line in [
+            "not json",
+            r#"{"thread":"thr-1","cmd":"eval","args":{}}"#,
+            r#"{"thread":"thr-1","cmd":"click","args":{"tab":1,"ref":"e1","x":1}}"#,
+            r#"{"thread":"thr-1","cmd":"click","args":{"tab":1,"ref":"e1; rm"}}"#,
+            r#"{"thread":"thr-1","cmd":"navigate","args":{"tab":1,"url":"file:///etc/passwd"}}"#,
+            r#"{"thread":"thr-1","cmd":"navigate","args":{"tab":1,"url":"javascript:1"}}"#,
+            r#"{"thread":"thr-1","cmd":"tabs","args":{},"extra":true}"#,
+            r#"{"cmd":"tabs","args":{}}"#,
+            r#"{"thread":"../x","cmd":"tabs","args":{}}"#,
+        ] {
+            let v = raw(home.path(), line);
+            assert_eq!(v["ok"], false, "{line}: {v}");
+        }
+        assert!(fake.log().is_empty(), "nothing reached the link: {:?}", fake.log());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn two_servers_share_one_link_and_stop_ends_the_relay_with_clients_connected() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        let mut a = BrokerClient::connect(home.path()).unwrap();
+        let mut b = BrokerClient::connect(home.path()).unwrap();
+        a.call("thr-a", &Command::Tabs, Instant::now()).unwrap();
+        b.call("thr-b", &Command::Tabs, Instant::now()).unwrap();
+        a.call("thr-a", &Command::Tabs, Instant::now()).unwrap();
+        assert_eq!(fake.log().len(), 3);
+        let started = Instant::now();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().unwrap(); // both clients are still connected
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(b.call("thr-b", &Command::Tabs, Instant::now()).is_err(), "the relay is gone");
+        assert!(!b.is_open());
+    }
+
+    #[test]
+    fn a_wire_command_round_trips_and_a_bad_one_does_not() {
+        for c in [
+            Command::OpenScope { url: None },
+            Command::OpenScope { url: Some("https://a.example/".into()) },
+            Command::CloseScope,
+            Command::Tabs,
+            Command::OpenTab { url: "about:blank".into() },
+            Command::CloseTab { tab: 3 },
+            Command::Navigate { tab: 3, url: "https://a.example/x".into() },
+            Command::Snapshot { tab: 3 },
+            Command::Click { tab: 3, element: "e12".into() },
+            Command::Type { tab: 3, element: "e12".into(), text: "hi".into() },
+        ] {
+            let (n, a) = c.to_wire().unwrap();
+            assert_eq!(Command::from_wire(n, &a).unwrap(), c);
+        }
+        assert!(Command::from_wire("snapshot", &json!({"tab": "1"})).is_err());
+        assert!(Command::from_wire("snapshot", &json!([])).is_err());
+        assert!(Command::from_wire("type", &json!({"tab": 1, "ref": "e1"})).is_err());
+    }
+}
