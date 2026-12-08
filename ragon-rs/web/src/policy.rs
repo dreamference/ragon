@@ -330,7 +330,12 @@ impl Policy {
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
         };
         for (name, spec) in &policy.window_tools {
-            if spec.get("name").and_then(Value::as_str) != Some(name.as_str()) {
+            // A tool of a namespace (`automation_update` lives in `codex_app`) carries its own name inside.
+            let own_name = match spec.get("type").and_then(Value::as_str) {
+                Some("namespace") => spec.pointer("/tools/0/name"),
+                _ => spec.get("name"),
+            };
+            if own_name.and_then(Value::as_str) != Some(name.as_str()) {
                 return Err(format!("policy.json: the window tool `{name}` must carry its own name"));
             }
         }
