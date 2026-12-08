@@ -133,6 +133,7 @@ struct Tab {
     reader: Option<JoinHandle<()>>,
     shared: Arc<Shared>,
     bridge: bool,
+    answers: bool,
     watch: bool,
 }
 
@@ -141,12 +142,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false).await;
+    run_tab_with_bridge(socket, server, None, false, false, false).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false).await;
+    run_tab_with_bridge(socket, server, None, bridge, false, false).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -157,6 +158,7 @@ pub async fn run_tab_with_bridge(
     server: Arc<Server>,
     device_token: Option<String>,
     bridge: bool,
+    answers: bool,
     watch: bool,
 ) {
     let (mut to_browser, mut from_browser) = socket.split();
@@ -193,6 +195,7 @@ pub async fn run_tab_with_bridge(
         reader: None,
         shared: Arc::new(Shared::for_tab(tab_id)),
         bridge,
+        answers,
         watch,
     };
     while let Some(Ok(frame)) = from_browser.next().await {
@@ -360,6 +363,7 @@ impl Tab {
             thread_folder,
         }
         .with_bridge(self.bridge)
+        .with_answers_only(self.answers)
         .with_server(&self.server);
         let vetted = {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());

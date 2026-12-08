@@ -489,6 +489,25 @@ pub fn chat_key(channel: &str) -> String {
     format!("discord:{channel}")
 }
 
+/// A button pressed on a message in a server channel (GR-7): an approval's button, or the stop
+/// button, with the presser's stable user id. None for a DM, for any other interaction, and for a
+/// press without a snowflake user, channel or a button the bot made.
+fn group_press(data: &Value) -> Option<Inbound> {
+    if data.get("type").and_then(Value::as_u64) != Some(3) {
+        return None;
+    }
+    data.get("guild_id").and_then(Value::as_str).filter(|guild| is_snowflake(guild))?;
+    let user = data.pointer("/member/user/id").and_then(Value::as_str).filter(|user| is_snowflake(user))?;
+    let channel = data.get("channel_id").and_then(Value::as_str).or_else(|| data.pointer("/channel/id").and_then(Value::as_str)).filter(|channel| is_snowflake(channel))?;
+    let custom_id = data.pointer("/data/custom_id").and_then(Value::as_str)?;
+    let chat = chat_key(channel);
+    if custom_id == STOP_ID {
+        return Some(Inbound::GroupStop { chat, sender: user.to_string() });
+    }
+    let (approval, choice) = approval_callback(custom_id)?;
+    Some(Inbound::GroupAnswer { chat, sender: user.to_string(), approval, choice })
+}
+
 /// A command's deferred answer waiting for the hub's reply (§3.4).
 #[derive(Clone)]
 struct PendingAnswer {
@@ -715,6 +734,14 @@ impl Events {
         let token = data.get("token").and_then(Value::as_str).filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')));
         let (Some(id), Some(token)) = (data.get("id").and_then(Value::as_str).filter(|id| is_snowflake(id)), token) else { return };
         let ephemeral = |text: &str| json!({ "type": 4, "data": { "content": escape(text), "flags": EPHEMERAL, "allowed_mentions": { "parse": [] } } });
+        // A button in a server channel goes to the hub whoever pressed it (GR-7). It is acknowledged
+        // without changing the message (type 6): one person's press must not disable the buttons
+        // for the others.
+        if let Some(press) = group_press(data) {
+            let _ = self.api.answer(id, token, json!({ "type": 6 })).await;
+            let _ = self.hub.send(press);
+            return;
+        }
         // Only the bot's own DM: no server, no other person's DM.
         let in_dm = data.get("context").and_then(Value::as_u64) == Some(BOT_DM) && data.get("guild_id").is_none_or(Value::is_null);
         let user = data.pointer("/user/id").and_then(Value::as_str).filter(|user| is_snowflake(user));
@@ -1142,6 +1169,31 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_in_a_server_channel_is_a_group_press_with_the_pressers_id_and_a_dm_is_not() {
+        let press = |guild: Option<&str>, custom_id: &str| {
+            let mut data = json!({ "type": 3, "id": "5", "token": "t", "channel_id": "222", "member": { "user": { "id": "333" } }, "data": { "custom_id": custom_id } });
+            if let Some(guild) = guild {
+                data["guild_id"] = json!(guild);
+            }
+            data
+        };
+        assert_eq!(
+            group_press(&press(Some("111"), "a:abc123:0")),
+            Some(Inbound::GroupAnswer { chat: "discord:222".into(), sender: "333".into(), approval: "abc123".into(), choice: 0 })
+        );
+        assert_eq!(group_press(&press(Some("111"), STOP_ID)), Some(Inbound::GroupStop { chat: "discord:222".into(), sender: "333".into() }));
+        assert_eq!(group_press(&press(None, "a:abc123:0")), None, "a DM press is the paired path");
+        assert_eq!(group_press(&press(Some("111"), "other")), None);
+        assert_eq!(group_press(&press(Some("not-a-guild"), "a:abc123:0")), None);
+        let mut no_member = press(Some("111"), "a:abc123:0");
+        no_member["member"] = json!({});
+        assert_eq!(group_press(&no_member), None);
+        let mut command = press(Some("111"), "a:abc123:0");
+        command["type"] = json!(2);
+        assert_eq!(group_press(&command), None);
+    }
 
     #[test]
     fn the_test_peers_leading_mention_is_dropped() {
