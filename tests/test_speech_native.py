@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+
 from dreamference.chat import speech_native
 from dreamference.chat.speech_native import (
     FasterWhisper,
@@ -63,7 +64,11 @@ def post(base: str, body: bytes, content_type: str, path: str = "/v1/audio/trans
 
 def test_same_request_and_same_json_as_the_linux_sidecar(served):
     base = served(StandInTranscriber())
-    status, answer = post(base, multipart("b0", b"\x1aE\xdf\x00audio", "audio/webm"), "multipart/form-data; boundary=b0")
+    status, answer = post(
+        base,
+        multipart("b0", b"\x1aE\xdf\x00audio", "audio/webm"),
+        "multipart/form-data; boundary=b0",
+    )
     assert status == 200
     assert answer == {"text": "stand-in audio/webm 9"}
 
@@ -84,8 +89,11 @@ def test_health(served):
     [
         (b"{}", "application/json", "expected multipart"),
         (multipart("b0", b"", "audio/webm"), "multipart/form-data; boundary=b0", "empty recording"),
-        (b"--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nx\r\n--b0--\r\n",
-         "multipart/form-data; boundary=b0", "no file part"),
+        (
+            b'--b0\r\nContent-Disposition: form-data; name="model"\r\n\r\nx\r\n--b0--\r\n',
+            "multipart/form-data; boundary=b0",
+            "no file part",
+        ),
     ],
 )
 def test_bad_requests_are_400(served, body, content_type, expected):
@@ -118,13 +126,15 @@ def test_an_unexpected_decoder_error_is_503_not_a_crash(served):
         def transcribe(self, audio, media):
             raise ValueError("bad frame")
 
-    status, answer = post(served(Crashes()), multipart("b0", b"abc", "audio/wav"), "multipart/form-data; boundary=b0")
+    status, answer = post(
+        served(Crashes()), multipart("b0", b"abc", "audio/wav"), "multipart/form-data; boundary=b0"
+    )
     assert status == 503 and "bad frame" in answer["error"]
 
 
 def test_only_loopback_is_ever_bound():
     for host in ("0.0.0.0", "", "192.168.1.5", "localhost"):
-        with pytest.raises(ValueError, match="127.0.0.1 only"):
+        with pytest.raises(ValueError, match=r"127\.0\.0\.1 only"):
             make_server(StandInTranscriber(), host=host, port=0)
     server = make_server(StandInTranscriber(), port=0)
     try:
@@ -142,13 +152,17 @@ def test_faster_whisper_missing_is_unavailable_not_an_import_error(monkeypatch):
 
 def test_the_launchd_plist_runs_as_the_role_account_with_a_cap_and_restart():
     plist = plistlib.loads(
-        launchd_plist("/opt/ragon/runtime/bin/python3", "/var/ragon/models", "/var/log/ragon", 1 << 30)
+        launchd_plist(
+            "/opt/ragon/runtime/bin/python3", "/var/ragon/models", "/var/log/ragon", 1 << 30
+        )
     )
     assert plist["UserName"] == "_ragon"
     assert plist["KeepAlive"] is True and plist["RunAtLoad"] is True
     assert plist["HardResourceLimits"]["ResidentSetSize"] == 1 << 30
     arguments = plist["ProgramArguments"]
-    assert arguments[0] == "/opt/ragon/runtime/bin/python3"  # the packed runtime, not the system's (M4)
+    assert (
+        arguments[0] == "/opt/ragon/runtime/bin/python3"
+    )  # the packed runtime, not the system's (M4)
     assert arguments[1] == "-I"
     assert "dreamference.chat.speech_native" in arguments
 
