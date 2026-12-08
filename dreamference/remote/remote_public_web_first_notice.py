@@ -23,6 +23,10 @@ RISK_PARAGRAPH: Final[str] = (
     "guards are the password length, the rate limits and lockout of §8, the logging, and the hard "
     "security review gate row; there is no second factor."
 )
+CERTIFICATE_RISK: Final[str] = (
+    "An expired certificate keeps serving: every visitor's browser warns, a returning visitor cannot "
+    "click through because of HSTS, and nothing forces a lapsed renewal to be fixed."
+)
 CONFIRMATION: Final[str] = "I accept this risk"
 ACCEPTED_FILE: Final[str] = "~/.config/dreamference/web-public-accepted"
 ACCEPTED_PREFIX: Final[str] = "accepted "
@@ -68,6 +72,8 @@ class PublicWebFirstNotice:
                 "  - the admin pages and Full Access.",
                 "",
                 RISK_PARAGRAPH,
+                "",
+                CERTIFICATE_RISK,
                 "",
                 "Who sees what:",
                 "  - The relay box sees the connection (time, source address, bytes each way, "

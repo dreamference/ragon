@@ -129,6 +129,7 @@ nav:
       - Connect from another computer: nodes/connect.md
       - Accounts: nodes/accounts.md
       - Away from home: nodes/remote.md
+      - The page on the internet: nodes/public-page.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
       - Windows on AMD Ryzen AI Max: nodes/windows.md
