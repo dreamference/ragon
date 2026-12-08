@@ -428,3 +428,18 @@ async fn a_refused_capability_is_a_line_the_admin_ui_reads_for_the_group() {
     assert!(lines.iter().any(|l| l["change"] == "refusal" && l["kind"] == "capability-refused" && l["user"] == "42"));
     assert!(lines.iter().any(|l| l["change"] == "member-add"), "role changes are in the same list");
 }
+
+#[tokio::test]
+async fn a_flood_of_unknown_groups_does_not_grow_the_groups_file_without_bound() {
+    // Red-team F4: every unknown group the bot is added to used to be remembered forever and the
+    // whole file rewritten for each one.
+    let mut rig = rig("unknown-flood", false);
+    for i in 0..3000 {
+        rig.hub.on_inbound(Inbound::Group { chat: format!("telegram:-9{i:06}"), sender: "5".into(), tagged: true, text: "hi".into() }).await;
+    }
+    let size = std::fs::metadata(rig.dir.join("groups.json")).unwrap().len();
+    assert!(size < 16 * 1024, "groups.json grew to {size} bytes from 3000 unknown groups");
+    let lines = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
+    assert_eq!(lines, ragon_chat::groups::TOLD_MAX, "only the first TOLD_MAX unknown groups are told");
+    assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
+}

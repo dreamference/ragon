@@ -46,6 +46,9 @@ pub struct Group {
 }
 
 /// The one line an unknown group gets, once (GR-1).
+/// How many unknown groups are remembered as told (red-team F4); a full list tells no more.
+pub const TOLD_MAX: usize = 256;
+
 pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner allows it on the primary with `ragon chat <messenger> group allow <group>`; until then I stay silent.";
 
 /// The allowed groups and the unknown ones already told.
@@ -140,8 +143,11 @@ impl Groups {
     }
 
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
+    /// The list is capped (`TOLD_MAX`): past it a new unknown group is told nothing and nothing is
+    /// written, so a flood of groups the bot is added to cannot grow `groups.json` or make every
+    /// group message rewrite it.
     pub fn mark_told(&mut self, chat: &str) -> bool {
-        !self.is_allowed(chat) && self.told.insert(chat.to_string())
+        !self.is_allowed(chat) && !self.told.contains(chat) && self.told.len() < TOLD_MAX && self.told.insert(chat.to_string())
     }
 }
 
@@ -227,6 +233,21 @@ mod tests {
         assert_eq!(changes, ["allow", "member-add", "member-remove", "disallow"]);
         assert!(log.contains("@u:node") && !log.contains("Room"));
         assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_told_list_is_capped_so_a_flood_of_unknown_groups_cannot_grow_the_file() {
+        let mut groups = Groups::default();
+        for i in 0..TOLD_MAX {
+            assert!(groups.mark_told(&format!("telegram:-{i}")));
+        }
+        assert!(!groups.mark_told("telegram:-overflow"), "a full list tells no more");
+        assert!(!groups.mark_told("telegram:-0"), "and still tells nobody twice");
+        let dir = std::env::temp_dir().join(format!("ragon-groups-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        groups.save(&dir).unwrap();
+        assert!(std::fs::metadata(dir.join("groups.json")).unwrap().len() < 16 * 1024);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
