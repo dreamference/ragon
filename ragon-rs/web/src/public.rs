@@ -23,6 +23,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::serve::{IncomingStream, Listener};
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -54,6 +55,39 @@ const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-
 pub struct PublicConfig {
     name: String,
     hsts: bool,
+    refusals: RefusalLog,
+}
+
+/// Why a request was answered 403.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalReason {
+    Host,
+    Origin,
+}
+
+/// Where the refusal line goes (PW-32: a log line on every 403). It carries the reason and the
+/// client address from the PROXY header, never a header value or a path (those are the client's).
+#[derive(Clone)]
+pub struct RefusalLog(Arc<dyn Fn(RefusalReason, Option<SocketAddr>) + Send + Sync>);
+
+impl std::fmt::Debug for RefusalLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefusalLog")
+    }
+}
+
+impl RefusalLog {
+    pub fn new(sink: impl Fn(RefusalReason, Option<SocketAddr>) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(sink))
+    }
+
+    /// The default: one line on stderr (the user unit's journal).
+    fn stderr() -> Self {
+        Self::new(|reason, client| {
+            let client = client.map_or_else(|| "unknown".to_string(), |addr| addr.ip().to_string());
+            eprintln!("public: refused 403 ({reason:?}) from {client}");
+        })
+    }
 }
 
 impl PublicConfig {
@@ -63,11 +97,17 @@ impl PublicConfig {
         let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
             && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         let valid = !name.is_empty() && name.len() <= 253 && name.split('.').all(label_ok) && name.parse::<IpAddr>().is_err();
-        valid.then_some(Self { name, hsts })
+        valid.then(|| Self { name, hsts, refusals: RefusalLog::stderr() })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The same configuration with refusals going to `log`.
+    pub fn with_refusal_log(mut self, log: RefusalLog) -> Self {
+        self.refusals = log;
+        self
     }
 }
 
@@ -298,6 +338,138 @@ impl axum::extract::connect_info::Connected<IncomingStream<'_, PublicListener>> 
     }
 }
 
+/// Where the public certificate and key live, under the home directory (PW-23).
+pub const PUBLIC_DIR: &str = ".config/dreamference/web-public";
+/// The certificate chain and the private key (mode 0600) in `PUBLIC_DIR`.
+pub const CHAIN_FILE: &str = "fullchain.pem";
+pub const KEY_FILE: &str = "privkey.pem";
+/// Where the route secret lives, under the home directory. The single source of truth is the
+/// writer, `RemotePublicRoute.route_secret_path` (`remote/public/route-secret` under the
+/// remote-access folder); `tests/test_remote_public_route.py` pins that this equals it.
+pub const ROUTE_SECRET_PATH: &str = ".config/dreamference/remote/public/route-secret";
+/// The writer's form of the secret: this many lowercase hexadecimal characters.
+pub const ROUTE_SECRET_HEX: usize = 64;
+/// The public listener's loopback port when `--public-port` is not given (3100 is the LAN/loopback UI).
+pub const DEFAULT_PUBLIC_PORT: u16 = 3101;
+
+/// `ragon web start|serve --public <name> [--public-port N]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicOptions {
+    pub name: String,
+    pub port: u16,
+}
+
+impl PublicOptions {
+    /// The words the unit or agent passes on: `--public` and, when not the default, `--public-port`.
+    pub fn words(&self) -> Vec<String> {
+        let mut words = vec!["--public".to_string(), self.name.clone()];
+        if self.port != DEFAULT_PUBLIC_PORT {
+            words.extend(["--public-port".to_string(), self.port.to_string()]);
+        }
+        words
+    }
+}
+
+/// The public options from a command line: None without `--public`; an error for a bad name, a
+/// bad or zero port, a port equal to the UI's (`ui_port`), or `--public-port` without `--public`.
+pub fn parse_public_options(args: &[String], ui_port: u16) -> Result<Option<PublicOptions>, String> {
+    let value = |flag: &str| {
+        let index = args.iter().position(|arg| arg == flag)?;
+        Some(args.get(index + 1).map_or("", String::as_str))
+    };
+    let Some(name) = value("--public") else {
+        return match value("--public-port") {
+            Some(_) => Err("--public-port needs --public <name>".to_string()),
+            None => Ok(None),
+        };
+    };
+    let name = PublicConfig::new(name, false)
+        .ok_or_else(|| "--public takes the public host name (letters, digits, dots and hyphens; not an address)".to_string())?
+        .name;
+    let port = match value("--public-port").map(str::parse::<u16>) {
+        None => DEFAULT_PUBLIC_PORT,
+        Some(Ok(port)) if port != 0 => port,
+        Some(_) => return Err("--public-port takes a port number".to_string()),
+    };
+    if port == ui_port {
+        return Err("--public-port must differ from --port".to_string());
+    }
+    Ok(Some(PublicOptions { name, port }))
+}
+
+/// A regular file that is not a symlink; with `private`, one only its owner can access (unix).
+fn plain_file(path: &std::path::Path, private: bool) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(format!("{} must be readable by its owner only (mode 0600)", path.display()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    Ok(())
+}
+
+/// What `ragon web serve --public` serves with, from `dir`.
+pub struct PublicTls {
+    pub config: Arc<rustls::ServerConfig>,
+    /// HSTS goes out once a certificate has been issued (PW-13): true whenever one was loaded.
+    pub hsts: bool,
+}
+
+/// Loads the public certificate and key. Refuses (fails closed) a symlink, a key readable by
+/// others, a missing or malformed file, and a key that does not match. An expired certificate
+/// loads and serves (PW-24).
+pub fn load_public_tls(dir: &std::path::Path) -> Result<PublicTls, String> {
+    let (chain_path, key_path) = (dir.join(CHAIN_FILE), dir.join(KEY_FILE));
+    plain_file(&chain_path, false)?;
+    plain_file(&key_path, true)?;
+    let chain = CertificateDer::pem_file_iter(&chain_path)
+        .map_err(|err| err.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())?;
+    if chain.is_empty() {
+        return Err(format!("{} holds no certificate", chain_path.display()));
+    }
+    let key = PrivateKeyDer::from_pem_file(&key_path).map_err(|err| err.to_string())?;
+    let config = tls_config(chain, key).map_err(|err| format!("the public certificate and key do not match: {err}"))?;
+    Ok(PublicTls { config, hsts: true })
+}
+
+/// Reads the route secret from `home` (`ROUTE_SECRET_PATH`). The secret is mandatory: a missing,
+/// symlinked, group- or world-accessible file, or content that is not exactly what the writer
+/// makes (`ROUTE_SECRET_HEX` lowercase hex characters, one trailing newline allowed) is an error,
+/// so the public listener never starts without one.
+pub fn read_route_secret(home: &std::path::Path) -> Result<Vec<u8>, String> {
+    let path = home.join(ROUTE_SECRET_PATH);
+    plain_file(&path, true).map_err(|err| format!("the route secret: {err}"))?;
+    let text = std::fs::read(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let secret = text.strip_suffix(b"\n").unwrap_or(&text);
+    if secret.len() != ROUTE_SECRET_HEX || !secret.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(format!("{} is not a route secret ({ROUTE_SECRET_HEX} lowercase hex characters)", path.display()));
+    }
+    Ok(secret.to_vec())
+}
+
+/// Binds the public listener on loopback `port` and serves the deny router behind the public
+/// checks (sign-in is a later row) until `shutdown` resolves. `route_secret` is mandatory.
+pub async fn serve_public_deny(
+    options: &PublicOptions,
+    tls: PublicTls,
+    route_secret: Vec<u8>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let tcp = bind_loopback(SocketAddr::from((Ipv4Addr::LOCALHOST, options.port)))?;
+    let listener = PublicListener::new(tcp, tls.config, route_secret)?;
+    let config = PublicConfig::new(&options.name, tls.hsts).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad public name"))?;
+    serve_public(listener, public_router(config, deny_router()), shutdown).await
+}
+
 /// Every path answers 401 with no body (PW-34): the router until sign-in is wired.
 pub fn deny_router() -> Router {
     Router::new().fallback(|| async { StatusCode::UNAUTHORIZED })
@@ -312,7 +484,9 @@ pub fn public_router(config: PublicConfig, inner: Router) -> Router {
     }))
 }
 
-fn refuse() -> Response {
+fn refuse(config: &PublicConfig, request: &Request, reason: RefusalReason) -> Response {
+    let client = request.extensions().get::<ConnectInfo<ClientAddr>>().map(|ConnectInfo(ClientAddr(addr))| *addr);
+    (config.refusals.0)(reason, client);
     let mut response = Response::new(Body::empty());
     *response.status_mut() = StatusCode::FORBIDDEN;
     response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
@@ -372,9 +546,9 @@ fn is_forwarding(name: &str) -> bool {
 
 async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> Response {
     let mut response = if !host_ok(&config, request.headers()) {
-        refuse()
+        refuse(&config, &request, RefusalReason::Host)
     } else if needs_origin(request.method(), request.headers()) && !origin_ok(&config, request.headers()) {
-        refuse()
+        refuse(&config, &request, RefusalReason::Origin)
     } else {
         // The client's own forwarding headers are never believed: the address is the PROXY header's.
         let doomed: Vec<_> = request.headers().keys().filter(|k| is_forwarding(k.as_str())).cloned().collect();
