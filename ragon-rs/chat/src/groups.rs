@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -108,6 +109,11 @@ impl Groups {
         let text = serde_json::to_string_pretty(&json!({ "allowed": allowed, "told": self.told }))?;
         std::fs::create_dir_all(dir)?;
         crate::bindings::write_private(&path(dir), &text)
+    }
+
+    /// Every allowed group, by chat key.
+    pub fn allowed(&self) -> impl Iterator<Item = (&String, &Group)> {
+        self.allowed.iter()
     }
 
     /// Whether the bot answers in `chat` (GR-1). Anything not listed is not allowed.
@@ -246,6 +252,97 @@ impl Groups {
     }
 }
 
+/// Answers-only turns allowed per hour for one messenger user (GR-11, owner answer Q120).
+pub const ANSWERS_PER_USER_HOUR: usize = 10;
+/// Answers-only turns allowed per hour for one group (GR-11).
+pub const ANSWERS_PER_GROUP_HOUR: usize = 60;
+/// The window both limits count in, and how often the one refusal line is said.
+pub const RATE_WINDOW_S: u64 = 3600;
+/// Most users and groups the counters follow at once. Past it a new one is refused (fail closed)
+/// until old ones age out, so a flood of ids cannot grow the memory or slip past a limit.
+const RATE_TRACKED_MAX: usize = 4096;
+
+/// What the limit says of one answers-only turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RateVerdict {
+    Allowed,
+    /// Over the limit; `tell` is true the first time in an hour, for the one line.
+    User { tell: bool },
+    Group { tell: bool },
+}
+
+/// The counters of GR-11, kept on the primary in memory: a restart empties them, which only
+/// loosens a limit for the hour already spent (the hub's own queue caps still hold).
+/// Driven by a clock in seconds.
+#[derive(Debug, Default)]
+pub struct RateLimits {
+    users: BTreeMap<(String, String), VecDeque<u64>>,
+    groups: BTreeMap<String, VecDeque<u64>>,
+    told: BTreeMap<String, u64>,
+}
+
+fn prune(window: &mut VecDeque<u64>, now: u64) {
+    while window.front().is_some_and(|at| now.saturating_sub(*at) >= RATE_WINDOW_S) {
+        window.pop_front();
+    }
+}
+
+impl RateLimits {
+    /// Counts one answers-only turn of `sender` (their messenger and stable id) in `chat`, or says
+    /// which limit it is over. A refused turn is not counted, so asking again does not extend the
+    /// wait. Tasks from named members never reach this.
+    pub fn check_answers(&mut self, chat: &str, sender: &str, now: u64) -> RateVerdict {
+        let user = (chat.split(':').next().unwrap_or_default().to_string(), sender.to_string());
+        self.told.retain(|_, at| now.saturating_sub(*at) < RATE_WINDOW_S);
+        if self.users.len() >= RATE_TRACKED_MAX || self.groups.len() >= RATE_TRACKED_MAX {
+            self.users.retain(|_, window| {
+                prune(window, now);
+                !window.is_empty()
+            });
+            self.groups.retain(|_, window| {
+                prune(window, now);
+                !window.is_empty()
+            });
+        }
+        let new_user = !self.users.contains_key(&user);
+        let new_group = !self.groups.contains_key(chat);
+        if (new_user && self.users.len() >= RATE_TRACKED_MAX) || (new_group && self.groups.len() >= RATE_TRACKED_MAX) {
+            return RateVerdict::User { tell: false };
+        }
+        let user_window = self.users.entry(user.clone()).or_default();
+        prune(user_window, now);
+        let user_over = user_window.len() >= ANSWERS_PER_USER_HOUR;
+        let group_window = self.groups.entry(chat.to_string()).or_default();
+        prune(group_window, now);
+        let group_over = group_window.len() >= ANSWERS_PER_GROUP_HOUR;
+        if !user_over && !group_over {
+            self.users.entry(user).or_default().push_back(now);
+            self.groups.entry(chat.to_string()).or_default().push_back(now);
+            return RateVerdict::Allowed;
+        }
+        if new_user && self.users.get(&user).is_some_and(VecDeque::is_empty) {
+            self.users.remove(&user);
+        }
+        if user_over {
+            let key = format!("u\u{1f}{}\u{1f}{}\u{1f}{chat}", user.0, user.1);
+            RateVerdict::User { tell: self.told.insert(key, now).is_none() }
+        } else {
+            RateVerdict::Group { tell: self.told.insert(format!("g\u{1f}{chat}"), now).is_none() }
+        }
+    }
+}
+
+/// The one line a user over the limit gets, once an hour (GR-11).
+pub const USER_OVER_LIMIT: &str = "That is more questions than I can answer for one person this hour: ask again a little later.";
+/// The one line a group over the limit gets, once an hour (GR-11).
+pub const GROUP_OVER_LIMIT: &str = "This group has used its questions for this hour: ask again a little later.";
+
+/// Appends a refusal to `group-admin.log` for the Admin UI's per-group list (GR-15): the kind, the
+/// group and the user id; never message text.
+pub fn log_refusal(dir: &Path, kind: &str, chat: &str, user: &str) {
+    log_change(dir, kind, chat, user);
+}
+
 /// Appends one line to `group-admin.log` (GR-2, §7): the change, the group and the user id; never
 /// message text.
 fn log_change(dir: &Path, change: &str, chat: &str, user: &str) {
@@ -334,5 +431,58 @@ mod tests {
         again.allow("matrix:!a", "Room");
         assert!(!again.mark_told("matrix:!a"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn answers_are_limited_per_user_and_per_group_and_the_line_is_said_once() {
+        let mut limits = RateLimits::default();
+        for i in 0..ANSWERS_PER_USER_HOUR as u64 {
+            assert_eq!(limits.check_answers("telegram:-1", "7", 100 + i), RateVerdict::Allowed);
+        }
+        assert_eq!(limits.check_answers("telegram:-1", "7", 200), RateVerdict::User { tell: true });
+        assert_eq!(limits.check_answers("telegram:-1", "7", 300), RateVerdict::User { tell: false });
+        // Another user in the group, and the same user elsewhere on another messenger, are not over.
+        assert_eq!(limits.check_answers("telegram:-1", "8", 300), RateVerdict::Allowed);
+        assert_eq!(limits.check_answers("discord:9", "7", 300), RateVerdict::Allowed);
+        // The same user in another group of the same messenger is still over (counted per user).
+        assert_eq!(limits.check_answers("telegram:-2", "7", 300), RateVerdict::User { tell: true });
+        // An hour after the first, one slot is free again; the refused ones did not extend it.
+        assert_eq!(limits.check_answers("telegram:-1", "7", 100 + RATE_WINDOW_S), RateVerdict::Allowed);
+        // The line is said once per user and group while the user stays over.
+        let mut later = RateLimits::default();
+        for _ in 0..ANSWERS_PER_USER_HOUR {
+            assert_eq!(later.check_answers("telegram:-1", "7", 3000), RateVerdict::Allowed);
+        }
+        assert_eq!(later.check_answers("telegram:-1", "7", 3001), RateVerdict::User { tell: true });
+        assert_eq!(later.check_answers("telegram:-1", "7", 3002), RateVerdict::User { tell: false });
+    }
+
+    #[test]
+    fn a_group_has_its_own_hourly_limit_whoever_asks() {
+        let mut limits = RateLimits::default();
+        for i in 0..ANSWERS_PER_GROUP_HOUR {
+            assert_eq!(limits.check_answers("matrix:!a", &format!("u{i}"), 1000), RateVerdict::Allowed, "{i}");
+        }
+        assert_eq!(limits.check_answers("matrix:!a", "fresh", 1001), RateVerdict::Group { tell: true });
+        assert_eq!(limits.check_answers("matrix:!a", "other", 1002), RateVerdict::Group { tell: false });
+        assert_eq!(limits.check_answers("matrix:!b", "fresh", 1002), RateVerdict::Allowed);
+        assert_eq!(limits.check_answers("matrix:!a", "fresh", 1000 + RATE_WINDOW_S), RateVerdict::Allowed);
+    }
+
+    #[test]
+    fn a_flood_of_new_ids_is_refused_not_tracked_without_bound() {
+        let mut limits = RateLimits::default();
+        for i in 0..RATE_TRACKED_MAX {
+            assert_eq!(limits.check_answers("telegram:-1", &format!("u{i}"), 10), RateVerdict::Allowed, "{i}");
+            if i % 50 == 49 {
+                // Keep the group under its own limit: only the user table is under test.
+                limits.groups.clear();
+            }
+        }
+        limits.groups.clear();
+        assert!(matches!(limits.check_answers("telegram:-1", "one-more", 11), RateVerdict::User { tell: false }));
+        assert!(limits.users.len() <= RATE_TRACKED_MAX);
+        // Once the old ones age out, a new user is served again.
+        assert_eq!(limits.check_answers("telegram:-1", "one-more", 10 + RATE_WINDOW_S), RateVerdict::Allowed);
     }
 }

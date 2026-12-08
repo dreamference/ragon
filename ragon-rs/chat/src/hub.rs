@@ -37,7 +37,8 @@ use crate::groups::Role;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
-/// What an adapter hands the hub, from a paired user only.
+/// What an adapter hands the hub, from a paired user only (the `Group*` kinds come from anyone in
+/// a group: the hub reads the sender's role itself).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
     /// A message, or a command (`/new`, …).
@@ -659,6 +660,8 @@ pub struct Hub {
     answers_threads: HashSet<String>,
     /// Who was already told, for an approval, that they may not answer it (one line each).
     refusal_told: HashSet<(String, String)>,
+    /// The hourly limits of answers-only turns in groups (GR-11).
+    rate: crate::groups::RateLimits,
     /// One link to `ragon web` per bound user (their binding key), started on first use.
     agents: std::sync::Mutex<HashMap<String, AgentHandle>>,
     /// Starts a link that signs in with a binding key; `None` keeps every chat on `agent`.
@@ -771,6 +774,7 @@ impl Hub {
             group_queue: HashMap::new(),
             approvals: HashMap::new(),
             refusal_told: HashSet::new(),
+            rate: crate::groups::RateLimits::default(),
             next_approval: 0,
             uploaded: HashMap::new(),
             closed: std::collections::VecDeque::new(),
@@ -1030,7 +1034,18 @@ impl Hub {
             return;
         }
         if role != Role::Member {
-            self.answers_turn(chat, text).await;
+            // GR-11: counted per user and per group, and only here: a member's task is not.
+            let (line, kind) = match self.rate.check_answers(chat, sender, crate::store::now_secs()) {
+                crate::groups::RateVerdict::Allowed => (None, ""),
+                crate::groups::RateVerdict::User { tell } => (tell.then_some(crate::groups::USER_OVER_LIMIT), "refused-rate-user"),
+                crate::groups::RateVerdict::Group { tell } => (tell.then_some(crate::groups::GROUP_OVER_LIMIT), "refused-rate-group"),
+            };
+            if kind.is_empty() {
+                self.answers_turn(chat, text).await;
+            } else if let Some(line) = line {
+                crate::groups::log_refusal(&self.config.dir, kind, chat, sender);
+                self.notice(chat, line);
+            }
             return;
         }
         if text.starts_with('/') {
