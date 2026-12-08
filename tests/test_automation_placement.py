@@ -95,7 +95,7 @@ class Cluster:
             "automation": "daily",
             "run": "run-1",
             "repos": [REPO],
-            "payload": {"file": {"id": "daily"}},
+            "payload": {"file": {"id": "daily"}, "cwds": more.get("repos", [REPO])},
             **more,
         }
         placement = mgp.AutomationPlacement(self.gates[owner])
@@ -113,7 +113,7 @@ def test_the_run_goes_to_the_node_that_holds_the_repository(tmp_path):
     [run] = cluster.received[TWO]
     assert run["automation"] == "daily"
     assert run["run"] == "run-1"
-    assert run["payload"] == {"file": {"id": "daily"}}
+    assert run["payload"] == {"file": {"id": "daily"}, "cwds": [REPO]}
 
 
 def test_a_node_that_lists_no_repositories_never_gets_a_run_that_names_one(tmp_path):
@@ -143,7 +143,7 @@ def test_the_primary_takes_a_run_it_holds_the_repository_for(tmp_path):
     cluster = Cluster(tmp_path, {PRIMARY: [REPO], ONE: [OTHER], TWO: [OTHER]})
     status, answer = cluster.ask(ONE)
     assert (status, answer) == (200, {"node": PRIMARY, "local": False})
-    assert cluster.delivered == [{"file": {"id": "daily"}}]
+    assert cluster.delivered == [{"file": {"id": "daily"}, "cwds": [REPO]}]
 
 
 def test_a_primary_that_cannot_take_the_run_is_a_refusal(tmp_path):
@@ -154,7 +154,7 @@ def test_a_primary_that_cannot_take_the_run_is_a_refusal(tmp_path):
     nobody = Cluster(tmp_path / "x", {PRIMARY: [REPO], ONE: [OTHER], TWO: [OTHER]})
     placement = mgp.AutomationPlacement(nobody.gates[PRIMARY])
     request = mgp.AutomationPlacement.read_request(
-        {"automation": "a", "run": "r", "repos": [REPO], "payload": {}}
+        {"automation": "a", "run": "r", "repos": [REPO], "payload": {"cwds": [REPO]}}
     )
     status, _ = asyncio.run(placement.place(nobody.configs[PRIMARY], "alice", request, ONE))
     assert status == 502
@@ -258,3 +258,66 @@ def test_the_primary_takes_no_ticketed_run_and_a_missing_config_refuses(tmp_path
     assert placement.accept(cluster.configs[PRIMARY], {"ticket": "x", "payload": {}}) is None
     assert placement.accept(None, {}) is None
     assert asyncio.run(placement.place(cluster.configs[ONE], "alice", {}, None))[0] == 400
+
+
+# -- red-team regressions (F8, F9, F10) ----------------------------------------------------
+
+AP = mgp.AutomationPlacement
+
+
+def placed(tmp_path, repos, accounts=None):
+    cluster = Cluster(tmp_path, repos)
+    for config in cluster.configs.values():
+        config.allow_placed_runs = True
+    if accounts is not None:
+        for node, names in accounts.items():
+            cluster.configs[PRIMARY].peers[node].accounts = names
+    return cluster
+
+
+def primary_place(cluster, asker, caller, document):
+    placement = AP(cluster.gates[PRIMARY], cluster.deliver)
+    return asyncio.run(placement.answer_place(cluster.configs[PRIMARY], caller, asker, document))
+
+
+def doc(**more):
+    base = {
+        "automation": "daily",
+        "run": "run-1",
+        "repos": [REPO],
+        "payload": {"from": ONE, "run_id": "run-1", "cwds": [REPO]},
+    }
+    return {**base, **more}
+
+
+def test_a_place_request_whose_repos_differ_from_its_payload_folders_is_refused(tmp_path):
+    # The asker's `repos` is its own claim (the scheduler sets it to the automation's folders, payload["cwds"]). A request that
+    # claims no repository while its payload names one must not land on a node without it.
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    status, answer = primary_place(cluster, None, ONE, doc(repos=[], account="alice"))
+    assert (status, answer.get("node")) != (200, PRIMARY), f"placed on a node without the repo: {status} {answer}"
+    assert cluster.delivered == [], cluster.delivered
+
+
+def test_a_ticket_replayed_after_a_node_restart_is_refused(tmp_path):
+    cluster = placed(tmp_path, {})
+    payload = {"x": 1}
+    ticket, _ = mgp.Ticket.mint(
+        KEYS[ONE],
+        {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1", "own": PRIMARY, "ph": AP.payload_hash(payload)},
+        cluster.now,
+    )
+    document = {"ticket": ticket, "automation": "daily", "run": "run-1", "payload": payload}
+    assert AP(cluster.gates[ONE]).accept(cluster.configs[ONE], document) is not None
+    # The node restarts: a new gate over the same state directory (the used-nonce table is memory only).
+    reborn = mgp.GatePlacement(str(tmp_path / ONE), clock=lambda: cluster.now)
+    assert AP(reborn).accept(cluster.configs[ONE], document) is None, "a restart re-opens a spent ticket within its 30 s life"
+
+
+def test_the_same_run_placed_twice_is_not_run_twice(tmp_path):
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    first = primary_place(cluster, None, ONE, doc(account="alice"))
+    second = primary_place(cluster, None, ONE, doc(account="alice"))
+    assert first[0] == 200
+    assert len(cluster.received.get(TWO, [])) == 1, f"a replayed place request ran the run {len(cluster.received.get(TWO, []))} times"
+    assert second[0] != 200 or cluster.received[TWO] == cluster.received[TWO][:1]
