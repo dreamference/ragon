@@ -999,3 +999,37 @@ fn kw6_the_admin_page_reads_what_the_bridge_writes() {
     assert_eq!(ragon_web_server::admin::messages::KEEP_SECS, ragon_chat::msglog::KEEP_SECS);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// Red-team D1: wrong account codes sent in parallel are counted before the redeem starts, so a burst
+// cannot outrun the attempt limit (pairing_attempts is 3 in the rig).
+#[tokio::test]
+async fn parallel_wrong_account_codes_cannot_outrun_the_attempt_limit() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let futures: Vec<_> = (0..24)
+        .map(|n| {
+            let w = &w;
+            async move { w.say(&format!("k{n}"), "/pair ZZZ992", None).await }
+        })
+        .collect();
+    futures::future::join_all(futures).await;
+    let reached = seen.lock().unwrap().len();
+    assert!(reached <= 3, "pairing_attempts is 3 but {reached} wrong codes reached the primary in one burst");
+}
+
+// Red-team D7: a tap is exactly `/approve n`; trailing words are not a tap.
+#[tokio::test]
+async fn an_approval_tap_with_trailing_words_is_not_a_tap() {
+    let mut w = world().await;
+    let (url, _) = w.callback_url();
+    w.say("alice", "run ls", Some(&url)).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n7"));
+    w.settle().await;
+    for text in ["/approve n7 extra words", "/approve n7 /approve n7", "/approve n7\n/decline n7", "/decline n7 now"] {
+        w.say("alice", text, None).await;
+        assert!(!matches!(w.forwarded(), Some(Inbound::Answer { .. })), "acted on: {text:?}");
+    }
+    w.say("alice", "/approve n7", None).await;
+    assert!(matches!(w.forwarded(), Some(Inbound::Answer { .. })), "the plain tap must still answer");
+}
