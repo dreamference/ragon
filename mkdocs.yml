@@ -124,12 +124,14 @@ nav:
           - Matrix: apps/messengers/matrix.md
           - Telegram: apps/messengers/telegram.md
           - Discord: apps/messengers/discord.md
+          - Groups: apps/messengers/groups.md
           - WeChat add-on (unofficial): messengers-wechat-addon.md
   - Nodes:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
       - Accounts: nodes/accounts.md
       - Away from home: nodes/remote.md
+      - Remote sessions: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
       - Windows on AMD Ryzen AI Max: nodes/windows.md

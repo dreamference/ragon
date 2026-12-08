@@ -84,5 +84,19 @@ ragon signal remove --name work           # removes that bridge only; the others
 Each bridge has its own system account and keys, so one cannot read another's. A node runs at most
 four, and setup needs 2 GB of memory to spare. A Signal account can have only one bridge. In 0.9.9.2, each Signal bridge binds to a local Ragon account (`ragon signal migrate` moves an older bridge onto your account without re-linking), and on a shared node `ragon-admin node user home <name> --port <n>` plus `ragon-admin node user move-threads` give a second person their own Linux user, folder and web page ([Accounts](../../nodes/accounts.md)). <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026): a Signal bridge paired to an `admin` account also receives node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
 
+## Groups
+
+!!! note "Planned for 0.9.11, not in 0.9.10"
+    Signal groups are planned for 0.9.11. In 0.9.10 the bridge reads Note to Self only.
+
+Signal groups run through your own linked account, not a separate bot number. Read this before you allow one:
+
+- **The bridge sees every message of every Signal group the owner is in,** not only the allowed ones and not only the tagged ones. Signal gives a linked device the whole account; there is no per-group or mention-only filter on the account's side. The bridge drops a message of a group that is not allowed, or that does not tag the owner, without storing or forwarding it, but it has read it.
+- **The bot speaks as the owner.** Its answers appear in the group under the owner's own name and number, marked only by the "Ragon:" prefix; other members cannot tell a reply the owner typed from one the model wrote except by that prefix.
+- **A mention of the owner is the tag.** Members who mention the owner for a human reason also reach the bot in an allowed group; the answers-only profile still applies to everyone but named members.
+
+`ragon chat signal group allow` prints these three points and asks for confirmation before the first
+Signal group is allowed. See [Groups on each messenger](groups.md) for the roles.
+
 The bridge runs only on a Linux node. See `specs/DREAMFERENCE_RAGON_SIGNAL.md` in the repository
 for the design and what has been verified.
