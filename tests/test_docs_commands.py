@@ -57,3 +57,17 @@ def test_the_parser_has_commands_to_check() -> None:
 def test_every_documented_ragon_admin_command_exists() -> None:
     """A command removed from the parser must also leave the docs."""
     assert _problems() == []
+
+
+def test_the_wechat_addon_page_opens_with_the_warning_and_is_linked_after_the_official_routes():
+    """KW3: the warning is the first paragraph; the overview links the page after its own table."""
+    page = (ROOT / "docs" / "messengers-wechat-addon.md").read_text()
+    paragraphs = [p for p in page.split("\n\n") if not p.startswith("#")]
+    assert paragraphs[0] == (
+        "**This uses an unofficial client. It is against WeChat's terms. "
+        "Your WeChat account can be restricted or banned.**"
+    )
+    assert "wechaty" in page and "wxauto" in page and "/v1/chat/completions" in page
+    overview = (ROOT / "docs" / "apps" / "messengers" / "overview.md").read_text()
+    assert overview.index("| **Discord** |") < overview.index("messengers-wechat-addon.md")
+    assert "messengers-wechat-addon.md" in (ROOT / "mkdocs.yml").read_text()
