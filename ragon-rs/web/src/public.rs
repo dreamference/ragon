@@ -10,19 +10,21 @@
 //! until a router is wired, `deny_router` answers 401 on every path (PW-34).
 
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::serve::{IncomingStream, Listener};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_rustls::TlsAcceptor;
@@ -37,6 +39,10 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Connections in setup (header, handshake) at once; further ones are closed at once.
 const MAX_SETUP: usize = 256;
 const BACKLOG: usize = 64;
+/// The PROXY v2 TLV type that carries the route secret (the custom range 0xE0..=0xEF).
+pub const ROUTE_TLV: u8 = 0xE0;
+/// The shortest route secret taken (the box's setup writes 64 hex characters).
+pub const MIN_ROUTE_SECRET: usize = 16;
 /// HSTS: one year, never `includeSubDomains` (PW-13).
 const HSTS: &str = "max-age=31536000";
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; \
@@ -113,14 +119,51 @@ pub fn proxy_client(family: u8, body: &[u8]) -> Result<SocketAddr, ProxyError> {
     Ok(addr)
 }
 
-/// Reads exactly one PROXY v2 header from `stream`, never a byte beyond it.
-pub async fn read_proxy_header<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option<SocketAddr> {
+/// The value of the route TLV ([`ROUTE_TLV`]) in a header body (after the address block), None
+/// when it is absent or the TLV area is malformed (a truncated entry is never skipped over).
+pub fn proxy_route_tag(family: u8, body: &[u8]) -> Option<&[u8]> {
+    let mut rest = body.get(if family == 0x11 { 12 } else { 36 }..)?;
+    while !rest.is_empty() {
+        let (head, tail) = rest.split_at_checked(3)?;
+        let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
+        let (value, tail) = tail.split_at_checked(len)?;
+        if head[0] == ROUTE_TLV {
+            return Some(value);
+        }
+        rest = tail;
+    }
+    None
+}
+
+/// Equality of two byte strings without an early exit on the first difference.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Whether `secret` may be used as the route secret (PW-10): long enough, printable ASCII without
+/// spaces (the box writes it into haproxy's configuration).
+pub fn route_secret_ok(secret: &[u8]) -> bool {
+    secret.len() >= MIN_ROUTE_SECRET && secret.iter().all(|b| b.is_ascii_graphic())
+}
+
+/// Reads exactly one PROXY v2 header from `stream`, never a byte beyond it. The header must carry
+/// `secret` in the route TLV: any other process on the node can connect from loopback and write a
+/// PROXY header of its own, and only the tunnel's route knows the secret (the box's haproxy adds
+/// it). An unusable `secret` (empty or short) refuses every connection: fail closed. Returns the
+/// client address.
+pub async fn read_proxy_header<S: AsyncRead + Unpin>(stream: &mut S, secret: &[u8]) -> Option<SocketAddr> {
+    if !route_secret_ok(secret) {
+        return None;
+    }
     let work = async {
         let mut prefix = [0u8; 16];
         stream.read_exact(&mut prefix).await.ok()?;
         let len = proxy_prefix(&prefix).ok()?;
         let mut body = vec![0u8; len];
         stream.read_exact(&mut body).await.ok()?;
+        if !proxy_route_tag(prefix[13], &body).is_some_and(|tag| same_secret(tag, secret)) {
+            return None;
+        }
         proxy_client(prefix[13], &body).ok()
     };
     tokio::time::timeout(PROXY_TIMEOUT, work).await.ok().flatten()
@@ -167,17 +210,24 @@ pub struct PublicListener {
 }
 
 impl PublicListener {
-    /// `listener` must be a loopback one (`bind_loopback`); refused otherwise.
-    pub fn new(listener: TcpListener, config: Arc<rustls::ServerConfig>) -> io::Result<Self> {
-        Self::with_sources(listener, config, Arc::new(is_route_source))
+    /// `listener` must be a loopback one (`bind_loopback`); refused otherwise. Every PROXY header
+    /// must carry `route_secret` (see `read_proxy_header`); a secret that is not usable
+    /// (`route_secret_ok`) is refused here, so a listener without one cannot be built.
+    pub fn new(listener: TcpListener, config: Arc<rustls::ServerConfig>, route_secret: Vec<u8>) -> io::Result<Self> {
+        Self::with_sources(listener, config, route_secret, Arc::new(is_route_source))
     }
 
     /// As `new`, with the set of source addresses the route may connect from.
     pub fn with_sources(
         listener: TcpListener,
         config: Arc<rustls::ServerConfig>,
+        route_secret: Vec<u8>,
         source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
     ) -> io::Result<Self> {
+        if !route_secret_ok(&route_secret) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the public listener needs a route secret"));
+        }
+        let route_secret: Arc<[u8]> = Arc::from(route_secret);
         let local = listener.local_addr()?;
         if !local.ip().is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the public listener binds loopback only"));
@@ -203,9 +253,9 @@ impl PublicListener {
                 let Ok(permit) = setup.clone().try_acquire_owned() else {
                     continue;
                 };
-                let (sorted, acceptor) = (sorted.clone(), acceptor.clone());
+                let (sorted, acceptor, route_secret) = (sorted.clone(), acceptor.clone(), route_secret.clone());
                 tokio::spawn(async move {
-                    let Some(client) = read_proxy_header(&mut stream).await else {
+                    let Some(client) = read_proxy_header(&mut stream, &route_secret).await else {
                         return;
                     };
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
@@ -346,14 +396,181 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
     response
 }
 
-/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves.
+/// The time and count limits of the public listener (slowloris, PW-46: the counts of
+/// unauthenticated connections are `public_limits`, these bound the time and the total).
+#[derive(Clone, Copy, Debug)]
+pub struct ServeLimits {
+    /// From the start of a request's head to its end; also bounds a connection idle between requests.
+    pub header_read: Duration,
+    /// A connection that neither delivers a byte nor takes one for this long is closed.
+    pub idle: Duration,
+    /// A request whose handler (reading its body included) takes longer is answered 408.
+    pub request: Duration,
+    /// Connections open at once; a further one is closed at once, unanswered.
+    pub max_connections: usize,
+    /// After the shutdown signal, how long open connections may finish.
+    pub grace: Duration,
+}
+
+impl Default for ServeLimits {
+    fn default() -> Self {
+        Self {
+            header_read: Duration::from_secs(10),
+            idle: Duration::from_secs(120),
+            request: Duration::from_secs(300),
+            max_connections: 1024,
+            grace: Duration::from_secs(5),
+        }
+    }
+}
+
+/// A connection that fails (not closes) when neither a read nor a write makes progress for `idle`:
+/// one deadline for both directions, pushed out by progress in either (a response streaming to a
+/// client that sends nothing is alive).
+struct TimedIo<S> {
+    inner: S,
+    idle: Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> TimedIo<S> {
+    fn new(inner: S, idle: Duration) -> Self {
+        Self { inner, idle, deadline: None }
+    }
+
+    /// Progress was made: the deadline moves `idle` ahead (its waker stays registered).
+    fn progressed(&mut self) {
+        if let Some(deadline) = self.deadline.as_mut() {
+            deadline.as_mut().reset(tokio::time::Instant::now() + self.idle);
+        }
+    }
+
+    /// Nothing moved: true when the shared deadline has passed.
+    fn stalled(&mut self, cx: &mut Context<'_>) -> bool {
+        let idle = self.idle;
+        self.deadline.get_or_insert_with(|| Box::pin(tokio::time::sleep(idle))).as_mut().poll(cx).is_ready()
+    }
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the connection made no progress")
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for TimedIo<S> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Ready(result) => {
+                this.progressed();
+                Poll::Ready(result)
+            }
+            Poll::Pending if this.stalled(cx) => Poll::Ready(Err(timed_out())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for TimedIo<S> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        let this = &mut *self;
+        match Pin::new(&mut this.inner).poll_write(cx, data) {
+            Poll::Ready(result) => {
+                this.progressed();
+                Poll::Ready(result)
+            }
+            Poll::Pending if this.stalled(cx) => Poll::Ready(Err(timed_out())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        match Pin::new(&mut this.inner).poll_flush(cx) {
+            Poll::Ready(result) => {
+                this.progressed();
+                Poll::Ready(result)
+            }
+            Poll::Pending if this.stalled(cx) => Poll::Ready(Err(timed_out())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves, with the
+/// default limits.
 pub async fn serve_public(
     listener: PublicListener,
     router: Router,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let app = router.into_make_service_with_connect_info::<ClientAddr>();
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await
+    serve_public_with(listener, router, ServeLimits::default(), shutdown).await
+}
+
+/// `serve_public` with explicit limits: HTTP/1.1 only; a head that does not arrive in
+/// `header_read` closes the connection, so does a stall of `idle` in either direction; a request
+/// whose handler runs past `request` is answered 408; more than `max_connections` open connections
+/// are closed unanswered (the signed-in ones are kept: a new one is the one refused).
+pub async fn serve_public_with(
+    mut listener: PublicListener,
+    router: Router,
+    limits: ServeLimits,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    use hyper_util::service::TowerToHyperService;
+    let slots = Arc::new(Semaphore::new(limits.max_connections));
+    let request_limit = limits.request;
+    let router = router.layer(axum::middleware::from_fn(move |request: Request, next: Next| async move {
+        match tokio::time::timeout(request_limit, next.run(request)).await {
+            Ok(response) => response,
+            Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        }
+    }));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let mut connections = tokio::task::JoinSet::new();
+    tokio::pin!(shutdown);
+    loop {
+        let (tls, client) = tokio::select! {
+            () = &mut shutdown => break,
+            next = listener.ready.recv() => match next {
+                Some(connection) => connection,
+                None => break,
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            continue;
+        };
+        let app = router.clone().layer(axum::middleware::map_request(move |mut request: Request| async move {
+            request.extensions_mut().insert(ConnectInfo(ClientAddr(client)));
+            request
+        }));
+        let mut stopped = stopped.clone();
+        connections.spawn(async move {
+            let _slot = slot;
+            let io = TokioIo::new(TimedIo::new(tls, limits.idle));
+            let mut http = hyper::server::conn::http1::Builder::new();
+            http.timer(TokioTimer::new()).header_read_timeout(limits.header_read);
+            let connection = http.serve_connection(io, TowerToHyperService::new(app)).with_upgrades();
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = connection.as_mut() => {}
+                _ = stopped.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    let _ = tokio::time::timeout(limits.grace, connection.as_mut()).await;
+                }
+            }
+        });
+    }
+    let _ = stop.send(true);
+    drop(listener);
+    let _ = tokio::time::timeout(limits.grace + Duration::from_secs(1), async { while connections.join_next().await.is_some() {} }).await;
+    connections.abort_all();
+    Ok(())
 }
 
 #[cfg(test)]

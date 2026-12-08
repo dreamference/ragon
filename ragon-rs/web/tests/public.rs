@@ -9,12 +9,14 @@ use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::http::HeaderMap;
 use axum::routing::{any, get};
-use ragon_web_server::public::{self, ClientAddr, PublicConfig, PublicListener};
+use ragon_web_server::public::{self, ClientAddr, PublicConfig, PublicListener, ServeLimits};
 use rustls::pki_types::pem::PemObject;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const NAME: &str = "chat.example.org";
+/// The route secret the stand-in route writes into the PROXY header (what the box's haproxy adds).
+const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 
 struct Fixture {
     ca: rustls::pki_types::CertificateDer<'static>,
@@ -54,27 +56,45 @@ impl Running {
 }
 
 async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>>) -> Running {
+    start_with(f, router, hsts, sources, ServeLimits::default()).await
+}
+
+async fn start_with(
+    f: &Fixture,
+    router: Router,
+    hsts: bool,
+    sources: Option<Arc<dyn Fn(std::net::IpAddr) -> bool + Send + Sync>>,
+    limits: ServeLimits,
+) -> Running {
     let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = tcp.local_addr().unwrap().port();
     let listener = match sources {
-        Some(s) => PublicListener::with_sources(tcp, f.server.clone(), s).unwrap(),
-        None => PublicListener::new(tcp, f.server.clone()).unwrap(),
+        Some(s) => PublicListener::with_sources(tcp, f.server.clone(), SECRET.to_vec(), s).unwrap(),
+        None => PublicListener::new(tcp, f.server.clone(), SECRET.to_vec()).unwrap(),
     };
     let app = public::public_router(PublicConfig::new(NAME, hsts).unwrap(), router);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(public::serve_public(listener, app, async move {
+    let task = tokio::spawn(public::serve_public_with(listener, app, limits, async move {
         let _ = stopped.await;
     }));
     Running { port, stop: Some(stop), task }
 }
 
 fn proxy_v2(client: [u8; 4], port: u16) -> Vec<u8> {
+    proxy_v2_tlv(client, port, Some((0xE0, SECRET)))
+}
+
+/// A header with one TLV (type, value) after the address block, or none.
+fn proxy_v2_tlv(client: [u8; 4], port: u16, tlv: Option<(u8, &[u8])>) -> Vec<u8> {
+    let tail = tlv.map(|(kind, value)| [vec![kind], (value.len() as u16).to_be_bytes().to_vec(), value.to_vec()].concat()).unwrap_or_default();
     let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
-    out.extend([0x21, 0x11, 0, 12]);
+    out.extend([0x21, 0x11]);
+    out.extend((12 + tail.len() as u16).to_be_bytes());
     out.extend(client);
     out.extend([10, 0, 0, 1]);
     out.extend(port.to_be_bytes());
     out.extend(443u16.to_be_bytes());
+    out.extend(tail);
     out
 }
 
@@ -261,7 +281,7 @@ async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     run.stop().await;
     assert!(public::bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());
     let wildcard = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
-    assert!(PublicListener::new(wildcard, fixture().server).is_err());
+    assert!(PublicListener::new(wildcard, fixture().server, SECRET.to_vec()).is_err());
 }
 
 /// Listening TCP sockets on a non-loopback address, from /proc/net/tcp{,6}.
@@ -299,4 +319,183 @@ async fn the_listener_adds_no_non_loopback_socket() {
     let during = non_loopback_listeners();
     run.stop().await;
     assert_eq!(before, during, "the public listener must open nothing beyond loopback");
+}
+
+// -- D2: the route secret ----------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_header_without_the_route_secret_is_closed_unanswered() {
+    let f = fixture();
+    let run = start(&f, inner(), true, None).await;
+    let req = get_request("/who", NAME, "");
+    let wrong: &[u8] = b"0123456789abcdef0123456789abcdeX";
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("no tlv", proxy_v2_tlv([203, 0, 113, 9], 1, None)),
+        ("wrong secret", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, wrong)))),
+        ("a prefix of the secret", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, &SECRET[..SECRET.len() - 1])))),
+        ("the secret plus a byte", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, &[SECRET, b"x"].concat())))),
+        ("empty value", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, b"")))),
+        ("another tlv type", proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE1, SECRET)))),
+    ];
+    for (what, header) in cases {
+        assert!(ask(&f, run.port, Some(header), &req).await.is_none(), "{what} was served");
+    }
+    // A truncated TLV is never skipped over.
+    let mut cut = proxy_v2([203, 0, 113, 9], 1);
+    cut.truncate(cut.len() - 4);
+    cut[15] -= 4; // keep the declared length equal to the bytes sent
+    assert!(ask(&f, run.port, Some(cut), &req).await.is_none());
+    // The right secret is served, and the client is the header's.
+    let ok = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 4242)), &req).await.unwrap();
+    assert!(status(&ok).contains("200"));
+    assert!(ok.contains("203.0.113.9:4242"));
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_cannot_be_built_without_a_usable_route_secret() {
+    let f = fixture();
+    for secret in [Vec::new(), b"short".to_vec(), b"has a space in it, long enough".to_vec(), b"tab\tinside-and-long-enough".to_vec()] {
+        let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(PublicListener::new(tcp, f.server.clone(), secret.clone()).is_err(), "{secret:?} was taken");
+        let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(PublicListener::with_sources(tcp, f.server.clone(), secret, Arc::new(public::is_route_source)).is_err());
+    }
+}
+
+#[tokio::test]
+async fn the_proxy_reader_refuses_everything_without_a_usable_secret() {
+    let good = proxy_v2([203, 0, 113, 9], 1);
+    assert!(public::read_proxy_header(&mut good.as_slice(), SECRET).await.is_some());
+    for secret in [&b""[..], b"short", b"0123456789abcdeX0123456789abcdef"] {
+        assert!(public::read_proxy_header(&mut good.as_slice(), secret).await.is_none());
+    }
+    // An empty configured secret must not match an empty tag.
+    let empty_tag = proxy_v2_tlv([203, 0, 113, 9], 1, Some((0xE0, b"")));
+    assert!(public::read_proxy_header(&mut empty_tag.as_slice(), b"").await.is_none());
+}
+
+// -- D1: time and count limits ------------------------------------------------------------------
+
+type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+async fn open(f: &Fixture, port: u16) -> Tls {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tcp.write_all(&proxy_v2([203, 0, 113, 9], 1)).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
+    connector(f, &[&rustls::version::TLS13]).connect(name, tcp).await.unwrap()
+}
+
+/// Whether the server closes `tls` within `within` (a read ends with 0 bytes or an error).
+async fn closed_within(tls: &mut Tls, within: Duration) -> bool {
+    let mut buf = [0u8; 256];
+    matches!(tokio::time::timeout(within, tls.read(&mut buf)).await, Ok(Ok(0) | Err(_)))
+}
+
+fn quick() -> ServeLimits {
+    ServeLimits {
+        header_read: Duration::from_secs(1),
+        idle: Duration::from_secs(30),
+        request: Duration::from_secs(30),
+        max_connections: 64,
+        grace: Duration::from_secs(1),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_head_that_never_ends_is_closed() {
+    let f = fixture();
+    let run = start_with(&f, inner(), true, None, quick()).await;
+    let mut tls = open(&f, run.port).await;
+    tls.write_all(b"GET /who HTTP/1.1\r\nHost: chat.example.org\r\nX-Slow: a").await.unwrap();
+    assert!(closed_within(&mut tls, Duration::from_secs(8)).await, "a stalled head held its connection");
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_sends_nothing_is_closed_by_the_idle_limit() {
+    let f = fixture();
+    let limits = ServeLimits { idle: Duration::from_secs(1), header_read: Duration::from_secs(30), ..quick() };
+    let run = start_with(&f, inner(), true, None, limits).await;
+    let mut tls = open(&f, run.port).await;
+    assert!(closed_within(&mut tls, Duration::from_secs(8)).await, "a silent connection stayed open");
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_body_is_answered_408_or_closed() {
+    let f = fixture();
+    let router = Router::new().route("/up", axum::routing::post(|body: axum::body::Bytes| async move { body.len().to_string() }));
+    let limits = ServeLimits { request: Duration::from_secs(1), idle: Duration::from_secs(30), header_read: Duration::from_secs(30), ..quick() };
+    let run = start_with(&f, router, true, None, limits).await;
+    let mut tls = open(&f, run.port).await;
+    tls.write_all(b"POST /up HTTP/1.1\r\nHost: chat.example.org\r\nOrigin: https://chat.example.org\r\nContent-Length: 100\r\n\r\nab").await.unwrap();
+    let mut got = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(8), tls.read_to_end(&mut got)).await.expect("the stalled body held the connection");
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.is_empty() || text.starts_with("HTTP/1.1 408"), "{text}");
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connection_cap_refuses_the_next_one_and_keeps_the_open_ones() {
+    let f = fixture();
+    let limits = ServeLimits { max_connections: 2, ..quick() };
+    let limits = ServeLimits { header_read: Duration::from_secs(30), ..limits };
+    let run = start_with(&f, inner(), true, None, limits).await;
+    let mut first = open(&f, run.port).await;
+    let mut second = open(&f, run.port).await;
+    // Both are served: send a request on the first and read its answer (keep-alive).
+    first.write_all(get_request("/who", NAME, "").replace("Connection: close", "Connection: keep-alive").as_bytes()).await.unwrap();
+    let mut buf = [0u8; 512];
+    let n = tokio::time::timeout(Duration::from_secs(5), first.read(&mut buf)).await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("200"));
+    // A third is closed unanswered (the handshake may complete first; reading ends at once).
+    let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
+    let mut tcp = TcpStream::connect(("127.0.0.1", run.port)).await.unwrap();
+    tcp.write_all(&proxy_v2([203, 0, 113, 9], 1)).await.unwrap();
+    if let Ok(mut third) = connector(&f, &[&rustls::version::TLS13]).connect(name, tcp).await {
+        let _ = third.write_all(get_request("/who", NAME, "").as_bytes()).await;
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), third.read_to_end(&mut answer)).await;
+        assert!(answer.is_empty(), "a connection over the cap was served");
+    }
+    // The first two are still open.
+    assert!(!closed_within(&mut second, Duration::from_millis(300)).await);
+    // Closing one frees a slot.
+    drop(second);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await.is_some());
+    run.stop().await;
+}
+
+#[test]
+fn the_default_limits_are_bounded() {
+    let l = ServeLimits::default();
+    assert!(l.header_read <= Duration::from_secs(30) && l.idle <= Duration::from_secs(300));
+    assert!(l.request <= Duration::from_secs(600) && l.max_connections > 0 && l.max_connections <= 4096);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_response_streaming_past_the_idle_limit_is_not_cut_but_a_silent_one_is() {
+    let f = fixture();
+    let router = Router::new().route(
+        "/stream",
+        get(|| async {
+            let ticks = futures::stream::unfold(0u8, |n| async move {
+                if n >= 8 {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")), n + 1))
+            });
+            axum::body::Body::from_stream(ticks)
+        }),
+    );
+    let limits = ServeLimits { idle: Duration::from_secs(1), header_read: Duration::from_secs(30), request: Duration::from_secs(60), ..quick() };
+    let run = start_with(&f, router, true, None, limits).await;
+    let answer = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/stream", NAME, "")).await.unwrap();
+    // Eight bytes over 3.2 s with idle = 1 s and the client silent: all of them arrive.
+    assert_eq!(answer.matches("\r\nx\r\n").count(), 8, "{answer:?}");
+    run.stop().await;
 }
