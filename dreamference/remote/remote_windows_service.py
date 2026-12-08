@@ -23,13 +23,15 @@ never a pass.
 import ipaddress
 import json
 import re
-from typing import Final, NamedTuple
+from typing import Final
 
 from dreamference.remote.remote_public_route import (
     NODE_HTTP_PORT,
     NODE_PUBLIC_PORT,
     RemotePublicRoute,
 )
+from dreamference.remote.remote_windows_service_error import WindowsServiceError
+from dreamference.remote.remote_windows_socket import Socket
 
 SERVICE_NAME: Final[str] = "ragon-public-web"
 SERVICE_ACCOUNT: Final[str] = f"NT SERVICE\\{SERVICE_NAME}"
@@ -67,18 +69,6 @@ _DENY: Final[str] = "DENY"
 # than read) and the inheritance flags that carry no right.
 _READ_TOKENS: Final[frozenset[str]] = frozenset({"R", "RX", "RD", "REA", "RA", "X", "S", "RC"})
 _FLAG_TOKENS: Final[frozenset[str]] = frozenset({"OI", "CI", "IO", "NP"})
-
-
-class WindowsServiceError(ValueError):
-    """An input the service generators refuse."""
-
-
-class Socket(NamedTuple):
-    """One listening TCP socket from `netstat -ano`."""
-
-    address: str
-    port: int
-    pid: int
 
 
 def _path(value: str, what: str) -> str:
