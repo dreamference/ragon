@@ -20,7 +20,12 @@ OTHER = "git@example.invalid:team/other.git"
 
 
 def payload(origin=ONE, run_id="run-1"):
-    return {"from": origin, "run_id": run_id, "create": {"id": "daily", "prompt": "p"}}
+    return {
+        "from": origin,
+        "run_id": run_id,
+        "cwds": [REPO],
+        "create": {"id": "daily", "prompt": "p"},
+    }
 
 
 def request(origin=ONE, **more):
