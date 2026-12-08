@@ -16,7 +16,6 @@ import csv
 import hashlib
 import io
 import json
-import os
 import random
 import re
 import subprocess
@@ -32,8 +31,8 @@ DATA_URL = (
 )
 DATA_SHA256 = "b5db21155444763543fe31b67e7cf28ce2bb225742a5b889421c5f182e2f92f5"
 PROMPT_FILE = Path(__file__).with_name("simpleqa_verified_grader_prompt.txt")
-OFFICIAL_GRADER = "gpt-4.1-2025-04-14"
-OPENAI, SERVED, WEB, OFF = "openai", "served", "web", "off"
+SERVED, WEB, OFF = "served", "web", "off"
+AGREE_SAMPLE = 100
 LETTERS = {"A": "correct", "B": "incorrect", "C": "not_attempted"}
 LEAK_MARKS = ("simpleqa", "simple-evals", "huggingface.co/datasets", "kaggle.com/benchmarks")
 
@@ -105,14 +104,9 @@ def letter(text: str) -> str:
     return found.group(0) if found else "C"
 
 
-def grade(kind: str, template: str, row: dict, answer: str, model_port: int) -> str:
-    """Grade one answer with the served model or the official OpenAI grader."""
+def grade(template: str, row: dict, answer: str, model_port: int) -> str:
+    """Grade one answer with the served model and the official prompt, unchanged."""
     prompt = grade_prompt(template, row["problem"], row["answer"], answer)
-    if kind == OPENAI:
-        key = os.environ["OPENAI_API_KEY"]
-        return letter(
-            chat("https://api.openai.com/v1/chat/completions", OFFICIAL_GRADER, key, prompt)
-        )
     models = json.load(
         urllib.request.urlopen(f"http://127.0.0.1:{model_port}/v1/models", timeout=30)
     )
@@ -157,38 +151,59 @@ def summarize(records: list[dict], grader: str) -> dict:
     }
 
 
+def load(path: Path) -> list[dict]:
+    """The records of one JSON-lines file."""
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
 def table(out: Path) -> str:
-    """A markdown table of every results file in `out` (one row per column and grader)."""
+    """A markdown table of every results file in `out` (one row per column)."""
     lines = [
         "| column | grader | n | correct | incorrect | not attempted | acc. given attempted | F1 |",
         "|---|---|---|---|---|---|---|---|",
     ]
     for path in sorted(out.glob("results-*.jsonl")):
-        records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-        for grader in ("served", "openai"):
-            graded = [r for r in records if grader in r]
-            if graded:
-                s = summarize(graded, grader)
-                lines.append(
-                    f"| {path.stem[8:]} | {grader} | {s['n']} | {s['correct']:.3f} | {s['incorrect']:.3f} | "
-                    f"{s['not_attempted']:.3f} | {s['accuracy_given_attempted']:.3f} | {s['f1']:.3f} |"
-                )
+        records = load(path)
+        if records:
+            s = summarize(records, SERVED)
+            lines.append(
+                f"| {path.stem[8:]} | served | {s['n']} | {s['correct']:.3f} | {s['incorrect']:.3f} | "
+                f"{s['not_attempted']:.3f} | {s['accuracy_given_attempted']:.3f} | {s['f1']:.3f} |"
+            )
     return "\n".join(lines)
 
 
+def agree_export(out: Path, template: str, rows: list[dict]) -> int:
+    """Write the grading prompts of a fixed 100-item sample for the worker model."""
+    pool = [(path.stem[8:], r) for path in sorted(out.glob("results-*.jsonl")) for r in load(path)]
+    sample = random.Random(1).sample(pool, min(AGREE_SAMPLE, len(pool)))
+    with (out / "agree-prompts.jsonl").open("w") as handle:
+        for column, r in sample:
+            row = rows[r["id"]]
+            prompt = grade_prompt(template, row["problem"], row["answer"], r["answer"])
+            handle.write(json.dumps({"column": column, "id": r["id"], "prompt": prompt}) + "\n")
+    return len(sample)
+
+
 def agreement(out: Path) -> str:
-    """Served-vs-official grader agreement on the questions graded by both."""
-    both = []
-    for path in sorted(out.glob("results-*.jsonl")):
-        both += [
-            r
-            for r in (json.loads(x) for x in path.read_text().splitlines() if x.strip())
-            if SERVED in r and OPENAI in r
-        ]
-    if not both:
-        return "agreement: no question graded by both"
-    same = sum(1 for r in both if r[SERVED] == r[OPENAI])
-    return f"agreement served vs official grader: {same}/{len(both)} = {same / len(both):.3f}"
+    """Served-vs-worker grader agreement on the sample (agree-worker.jsonl: column, id, letter)."""
+    path = out / "agree-worker.jsonl"
+    if not path.exists():
+        return "agreement served vs worker model: no worker grades yet"
+    mine = {
+        (c, r["id"]): r[SERVED]
+        for c in (p.stem[8:] for p in out.glob("results-*.jsonl"))
+        for r in load(out / f"results-{c}.jsonl")
+    }
+    pairs = [
+        (mine[(w["column"], w["id"])], LETTERS[letter(w["letter"])])
+        for w in load(path)
+        if (w["column"], w["id"]) in mine
+    ]
+    same = sum(1 for a, b in pairs if a == b)
+    return (
+        f"agreement served vs worker model: {same}/{len(pairs)} = {same / max(len(pairs), 1):.3f}"
+    )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -206,7 +221,6 @@ def run(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "hashes": hashes,
-                "grader_official": OFFICIAL_GRADER,
                 "limit": args.limit,
                 "airgapped": level,
             },
@@ -228,8 +242,7 @@ def run(args: argparse.Namespace) -> int:
             "leak": any(m in answer.lower() for m in LEAK_MARKS),
             "cites_golden": any(u and u in answer for u in row["urls"].split(",")),
         }
-        for kind in args.grader:
-            record[kind] = LETTERS[grade(kind, template, row, answer, args.model_port)]
+        record[SERVED] = LETTERS[grade(template, row, answer, args.model_port)]
         with results.open("a") as handle:
             handle.write(json.dumps(record) + "\n")
     sys.stdout.write(table(out) + "\n" + agreement(out) + "\n")
@@ -257,11 +270,26 @@ def main(argv: list[str] | None = None) -> int:
         "--model-port", type=int, default=8000, help="model server port (the served grader)"
     )
     parser.add_argument("--ask-limit", type=int, default=600, help="seconds per question")
-    parser.add_argument("--grader", nargs="+", choices=["served", "openai"], default=["served"])
+    parser.add_argument(
+        "--agree-export", metavar="DIR", help="write the 100 worker-model grading prompts and stop"
+    )
+    parser.add_argument(
+        "--agree-import", nargs=2, metavar=("DIR", "FILE"), help="store the worker's grades"
+    )
     parser.add_argument(
         "--summary", metavar="DIR", help="print the table of a results folder and stop"
     )
     args = parser.parse_args(argv)
+    if args.agree_export:
+        rows, template, _ = load_official(Path(args.cache))
+        count = agree_export(Path(args.agree_export), template, rows)
+        sys.stdout.write(f"{count} prompts in {args.agree_export}/agree-prompts.jsonl\n")
+        return 0
+    if args.agree_import:
+        folder, source = Path(args.agree_import[0]), Path(args.agree_import[1])
+        (folder / "agree-worker.jsonl").write_text(source.read_text())
+        sys.stdout.write(agreement(folder) + "\n")
+        return 0
     if args.summary:
         sys.stdout.write(table(Path(args.summary)) + "\n" + agreement(Path(args.summary)) + "\n")
         return 0
