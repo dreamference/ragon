@@ -314,7 +314,7 @@ function Invoke-WslEnable($State, $Hooks, [bool]$DryRun) {
 
 # Phase 2: .wslconfig, then the import and a first command in the distribution. $Tools.Wsl is
 # wsl.exe. A failed import removes what it made (only if the distribution was not there before).
-function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb, $Tools, $Hooks) {
+function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb, $Tools, $Hooks, [string]$ExpectedSha256) {
     $Old = ""
     if (Test-Path -LiteralPath $ConfigPath) { $Old = [IO.File]::ReadAllText($ConfigPath) }
     $New = Set-WslConfigText $Old $MemoryGb
@@ -327,6 +327,13 @@ function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigP
     Invoke-NodeTool $Tools.Wsl @("--set-default-version", "2") | Out-Null
     $Existed = [bool](& $Hooks.DistroPresent $WslDistro)
     if (-not $Existed) {
+        # The tarball was checked against the signed sums long ago and has sat in a user-writable
+        # folder since (an unelevated process of the same user could have swapped it): hash it again
+        # right before wsl.exe reads it, and import nothing that does not match.
+        if ($ExpectedSha256 -notmatch '^[0-9a-f]{64}$') { throw "the WSL tarball has no signed checksum to check; nothing was imported." }
+        if (-not (Test-Path -LiteralPath $Tarball -PathType Leaf) -or ((Get-FileHash -Algorithm SHA256 -LiteralPath $Tarball).Hash.ToLower() -ne $ExpectedSha256)) {
+            throw "the WSL tarball changed after it was checked; nothing was imported."
+        }
         New-Item -ItemType Directory -Force -Path $ImportDir | Out-Null
         try {
             Invoke-NodeTool $Tools.Wsl @("--import", $WslDistro, $ImportDir, $Tarball, "--version", "2") | Out-Null
@@ -1571,7 +1578,7 @@ if ($Role -eq "node") {
     Say ""
     Say "Installing the node under $($NodePaths.Root) (state under $($NodePaths.State))"
     try {
-        $Imported = Invoke-WslImport $WslTarballFile $WslImportDir $WslConfigPath $WslGb $WslTools $WslHooks
+        $Imported = Invoke-WslImport $WslTarballFile $WslImportDir $WslConfigPath $WslGb $WslTools $WslHooks $Signed[$WslTarballName]
         if ($Imported) { Say "WSL: the $WslDistro distribution is imported and answers." }
         else { Say "WSL: the existing $WslDistro distribution was kept and answers." }
         $Binaries = @($Ready | ForEach-Object { Join-Path $InstallDir "$_.exe" })

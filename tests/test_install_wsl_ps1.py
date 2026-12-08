@@ -40,13 +40,15 @@ def test_whatif_belongs_to_a_node_install() -> None:
     assert re.search(r'if \(\$WhatIf -and \(\$Role -ne "node" -or \$Uninstall\)\)', INSTALL)
 
 
-def test_the_restart_comes_before_anything_is_downloaded_and_the_dry_run_before_the_restart() -> None:
+def test_the_restart_comes_before_anything_is_downloaded_and_the_dry_run_before_the_restart() -> (
+    None
+):
     node = _at(INSTALL, "# WSL (W1 to W3): the Ragon distribution")
     dry = _at(INSTALL, "if ($WhatIf) {", node)
     dry_return = _at(INSTALL, "return", dry)
     enable = _at(INSTALL, "Invoke-WslEnable $WslState $WslHooks $false", node)
     restart_return = _at(INSTALL, "return", enable)
-    first_download = _at(INSTALL, '$SumsFile = Get-Asset $SumsName')
+    first_download = _at(INSTALL, "$SumsFile = Get-Asset $SumsName")
     assert node < dry < dry_return < enable < restart_return < first_download
 
 
@@ -54,7 +56,14 @@ def test_the_dry_run_runs_no_changing_hook() -> None:
     node = _at(INSTALL, "# WSL (W1 to W3): the Ragon distribution")
     dry = _at(INSTALL, "if ($WhatIf) {", node)
     dry_block = INSTALL[dry : _at(INSTALL, "return", dry)]
-    for changing in ("Invoke-WslImport", "Invoke-WslEnable", "WslEnable", "Set-Content", "Get-Asset", "Install-RagonNode"):
+    for changing in (
+        "Invoke-WslImport",
+        "Invoke-WslEnable",
+        "WslEnable",
+        "Set-Content",
+        "Get-Asset",
+        "Install-RagonNode",
+    ):
         assert changing not in dry_block
     assert "Get-WslPlan" in dry_block
 
@@ -79,6 +88,21 @@ def test_an_existing_distribution_is_never_imported_over() -> None:
     body = body[: _at(body, "\n}\n")]
     assert "if (-not $Existed)" in body
     assert body.index("--import") > body.index("if (-not $Existed)")
+
+
+def test_the_tarball_is_hashed_again_right_before_it_is_imported() -> None:
+    """Red-team D3: the file sits in %TEMP% between the first check and the import."""
+    body = INSTALL[_at(INSTALL, "function Invoke-WslImport") :]
+    body = body[: _at(body, "\n}\n")]
+    assert "[string]$ExpectedSha256" in body
+    rehash = _at(body, "Get-FileHash -Algorithm SHA256 -LiteralPath $Tarball")
+    assert _at(body, "if (-not $Existed)") < rehash < _at(body, "--import")
+    assert "-ne $ExpectedSha256" in body and "nothing was imported" in body
+    # a missing or malformed expectation fails closed (no hash given, nothing imported)
+    assert "$ExpectedSha256 -notmatch" in body
+    # the call passes the signed sum, never a hash of the file as found
+    call = INSTALL[_at(INSTALL, "Invoke-WslImport $WslTarballFile") :].splitlines()[0]
+    assert call.rstrip().endswith("$Signed[$WslTarballName]")
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
