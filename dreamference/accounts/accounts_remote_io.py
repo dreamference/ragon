@@ -15,7 +15,9 @@ NOT_ADMIN: Final[str] = "Only an admin account can do that."
 
 def is_admin(actor: Mapping[str, Any] | None) -> bool:
     """True for a person's admin account; a node's service account never counts."""
-    return bool(actor) and actor.get("role") == ROLE_ADMIN and not actor.get("service")
+    if not actor:
+        return False
+    return actor.get("role") == ROLE_ADMIN and not actor.get("service")
 
 
 def read_json(path: Path) -> Any:  # noqa: ANN401
