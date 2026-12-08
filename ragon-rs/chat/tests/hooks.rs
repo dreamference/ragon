@@ -152,6 +152,26 @@ async fn anything_else_gets_the_same_fixed_404_and_no_handler_call() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
+// Red-team D3: RFC 9112 forbids whitespace before the colon of a field and a control byte in a value.
+#[tokio::test]
+async fn a_header_with_space_before_the_colon_or_a_control_byte_is_refused() {
+    let dir = scratch("d3");
+    let (handler, calls, _) = counting();
+    let hooks = serve(&dir.0, handler).await;
+    let cases: Vec<Vec<u8>> = vec![
+        format!("POST {} HTTP/1.1\r\nContent-Length : 2\r\n\r\n{{}}", right()).into_bytes(),
+        format!("POST {} HTTP/1.1\r\nContent-Length: 2\r\nX: a\u{0}b\r\n\r\n{{}}", right()).into_bytes(),
+        format!("POST {} HTTP/1.1\r\nContent-Length: 2\r\n X: folded\r\n\r\n{{}}", right()).into_bytes(),
+    ];
+    for (n, raw) in cases.iter().enumerate() {
+        let (reply, _) = exchange(hooks.address, raw).await;
+        assert_eq!(reply, FIXED_404, "case {n}: {}", String::from_utf8_lossy(&reply));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let (reply, _) = exchange(hooks.address, &post(&right(), b"{}")).await;
+    assert_ne!(reply, FIXED_404, "the plain request must still be served");
+}
+
 #[tokio::test]
 async fn the_body_cap_counts_bytes_not_promises() {
     let dir = scratch("cap");
