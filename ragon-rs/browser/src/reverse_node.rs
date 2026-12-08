@@ -37,6 +37,10 @@ const REPLY_KEYS: [&str; 5] = ["call_id", "is_error", "text", "untrusted", "imag
 pub enum TransportError {
     Closed,
     TimedOut,
+    /// The call was ended because the client detached or re-attached: no reply will come.
+    Detached,
+    /// The request cannot go on the wire (no call id, too big, an id already in flight).
+    Refused,
 }
 
 /// The client's remote-session connection, as the node sees it: one request out, one reply in.
@@ -152,6 +156,8 @@ impl<T: Transport> NodeBridge<T> {
                 ToolOutput::error(DETACHED_SENTENCE)
             }
             Err(TransportError::TimedOut) => ToolOutput::error("your own browser did not answer in time"),
+            Err(TransportError::Detached) => ToolOutput::error(DETACHED_SENTENCE),
+            Err(TransportError::Refused) => ToolOutput::error("malformed browser call"),
         }
     }
 }

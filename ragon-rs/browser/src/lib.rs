@@ -22,6 +22,7 @@ pub mod policy;
 pub mod read_tools;
 pub mod reverse;
 pub mod reverse_node;
+pub mod reverse_wire;
 pub mod snapshot;
 pub mod tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

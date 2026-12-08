@@ -109,6 +109,7 @@ pub mod remote_attach;
 pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
+pub mod remote_wait;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
