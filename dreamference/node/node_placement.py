@@ -34,7 +34,7 @@ from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 CA_DIR: Final[str] = "placement"
 KEY_BYTES: Final[int] = 32
-NODE_ID: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+NODE_ID: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
 CGNAT: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
 LOCAL_SUFFIXES: Final[tuple[str, ...]] = (".local", ".lan", ".home.arpa")
 MIN_PORT: Final[int] = 1
