@@ -4,7 +4,7 @@
 set -u
 H=${1:-$HOME/bin/mac-hold}
 T=$(mktemp -d /tmp/mac-hold-keeper-test.XXXXXX)
-export MAC_HOLD_DIR=$T/state MAC_HOLD_LEGACY=$T/ragon-gpu.lock MAC_HOLD_PROCS='fake-engine-mh' MAC_HOLD_WAITERS='fake-waiter-mh'
+export MAC_HOLD_DIR=$T/state MAC_HOLD_LEGACY=$T/scratch-hold.lock MAC_HOLD_PROCS='fake-engine-mh' MAC_HOLD_WAITERS='fake-waiter-mh'
 touch "$MAC_HOLD_LEGACY"
 pass=0; fail=0
 ok() { if [ "$1" = "$2" ]; then pass=$((pass+1)); echo "ok   $3"; else fail=$((fail+1)); echo "FAIL $3 (got $1, want $2)"; fi; }
