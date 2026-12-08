@@ -1640,6 +1640,43 @@ async fn a_phone_thread_is_offered_the_automation_tool_and_its_writes_wait_for_t
     assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
 }
 
+#[tokio::test]
+async fn a_stop_or_the_end_of_the_turn_refuses_a_waiting_automation_question() {
+    let mut rig = rig("auto-tool-stop", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+    settle().await;
+    tool_call(&mut rig, 81, json!({ "mode": "delete", "id": "daily" })).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.inbound.send(text(CHAT, "/stop")).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[0].1["success"].clone()), (json!(81), json!(false)), "{responses:?}");
+    // A late YES finds nothing open and writes nothing.
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
+
+    // The turn ending does the same.
+    tool_call(&mut rig, 82, json!({ "mode": "delete", "id": "daily" })).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[1].0.clone(), responses[1].1["success"].clone()), (json!(82), json!(false)), "{responses:?}");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+}
+
 #[test]
 fn the_tool_arguments_are_read_strictly() {
     use ragon_chat::hub::{AutoOp, ToolCall, parse_tool_call};

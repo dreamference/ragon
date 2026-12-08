@@ -834,6 +834,11 @@ fn duration(ms: u64) -> String {
     }
 }
 
+/// An automation write the model's `automation_update` call is waiting on.
+fn is_tool_question(pending: &Pending) -> bool {
+    matches!(pending.local, Some(Local::AutoWrite { .. })) && !pending.request.is_null()
+}
+
 fn cut(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
@@ -1232,6 +1237,7 @@ impl Hub {
 
     async fn stop(&mut self, chat: &str) {
         let Some(thread) = self.current(chat) else { return };
+        self.drop_tool_questions(&thread, "The conversation was stopped; nothing was changed.");
         let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
             self.notice(chat, "Nothing is running.");
             return;
@@ -1537,7 +1543,7 @@ impl Hub {
             "turn/completed" => self.finish(&thread, &params["turn"]).await,
             "serverRequest/resolved" => {
                 let request = params.get("requestId").cloned().unwrap_or(Value::Null);
-                let resolved: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.request == request).map(|(id, _)| id.clone()).collect();
+                let resolved: Vec<String> = self.approvals.iter().filter(|(_, p)| (p.local.is_none() || is_tool_question(p)) && p.request == request).map(|(id, _)| id.clone()).collect();
                 for id in resolved {
                     if let Some(pending) = self.approvals.remove(&id) {
                         self.close(pending.chat, id, "Answered elsewhere.");
@@ -1750,6 +1756,18 @@ impl Hub {
             },
         );
         self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec!["Yes".to_string(), "No".to_string()] });
+    }
+
+    /// Closes the automation questions a tool call of `thread` is waiting on and refuses the call:
+    /// after a Stop or the turn's end a late YES must not write anything.
+    fn drop_tool_questions(&mut self, thread: &str, why: &str) {
+        let open: Vec<String> = self.approvals.iter().filter(|(_, p)| p.thread == thread && is_tool_question(p)).map(|(id, _)| id.clone()).collect();
+        for id in open {
+            if let Some(pending) = self.approvals.remove(&id) {
+                self.tool_answer(&pending, false, why);
+                self.close(pending.chat, id, "Not changed.");
+            }
+        }
     }
 
     /// Answers the model's tool call a question was asked for, when there was one.
@@ -2389,6 +2407,7 @@ impl Hub {
     async fn after_turn(&mut self, chat: &str, thread: &str) {
         let chat = chat.to_string();
         // Approvals of a finished turn can no longer be answered.
+        self.drop_tool_questions(thread, "The turn ended; nothing was changed.");
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
             if let Some(pending) = self.approvals.remove(&id) {
