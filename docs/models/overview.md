@@ -81,7 +81,7 @@ host would be left without room (the check described in [Troubleshooting](#troub
 
 What this means in practice:
 
-- **64 GB entry tier and 128 GB full tier** (<strong class="new-0910">New in 0.9.10</strong>): nodes with 64 GB of memory run the entry tier (fewer simultaneous long sessions); 128 GB nodes run the full four-session pool.
+- **64 GB entry tier and 128 GB full tier** (<strong class="new-0910">New in 0.9.10</strong>): nodes with 64 GB of memory run the entry tier (fewer simultaneous long sessions); 128 GB nodes run the full pool. On a 128 GB Mac the engine fits the number of conversations to the memory that is free at the start: an idle one starts three conversations of 262,144 tokens and says so on its start line; the same for 256 GB, which fits more. Ask the running server (`/metrics`, the Admin page) for the number it started with.
 - **32 GiB hosts are refused in plain words** (<strong class="new-0910">New in 0.9.10</strong>): starting `ragon-serve` on a 32 GiB machine exits with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
 - Free memory before you start the server for the best result; closing the desktop session on the
   machine recovers the most.

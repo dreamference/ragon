@@ -19,6 +19,10 @@ METAL_GATE_MEMORY_GB: Final[int] = 128
 # Where the vision tower and the sparse head sit; the directory is relative to the model's snapshot.
 METAL_SPARSE_HEAD_DIR: Final[str] = "sparse-head"
 
+# The 128 GB and 256 GB rows carry no "sessions" (and no "batch"): ragon-serve fits the session count
+# to the memory that is free at the start and says so on its start line (three of 262,144 on an idle
+# 128 GB Mac), because an explicit count is refused when it does not fit beside the host reserve.
+# The 36, 48 and 64 GB rows keep their explicit two.
 _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 36,
@@ -47,8 +51,6 @@ _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 128,
         "gpu_cap_gb": 96,
-        "sessions": 4,
-        "batch": 4,
         "max_context": 262144,
         "prefill_chunk": 2048,
         "vision": True,
@@ -56,7 +58,6 @@ _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 256,
         "gpu_cap_gb": 192,
-        "sessions": 8,
         "max_context": 262144,
         "prefill_chunk": 2048,
         "vision": True,

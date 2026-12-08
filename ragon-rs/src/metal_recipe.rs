@@ -10,7 +10,9 @@ use serde::Deserialize;
 pub struct MetalRecipe {
     pub memory_gb: u32,
     pub gpu_cap_gb: u32,
-    pub sessions: u32,
+    /// None: the engine fits the session count to the free memory at the start.
+    #[serde(default)]
+    pub sessions: Option<u32>,
     #[serde(default)]
     pub batch: Option<u32>,
     pub max_context: u32,
@@ -56,7 +58,7 @@ mod tests {
     fn picks_the_64_gb_recipe() {
         let r = fixture();
         let p = r.pick(64).unwrap();
-        assert_eq!((p.sessions, p.max_context, p.vision), (2, 131072, true));
+        assert_eq!((p.sessions, p.max_context, p.vision), (Some(2), 131072, true));
         assert_eq!(r.pick(96).unwrap().memory_gb, 64);
     }
 
@@ -64,7 +66,7 @@ mod tests {
     fn picks_the_128_gb_gate_recipe() {
         let r = fixture();
         let p = r.pick(128).unwrap();
-        assert_eq!((p.sessions, p.batch, p.max_context), (4, Some(4), 262144));
+        assert_eq!((p.sessions, p.batch, p.max_context), (None, None, 262144));
         assert_eq!(Some(p), r.gate());
         assert_eq!(p.sparse_head_dir, "sparse-head");
         assert!(r.weights_sha256.is_none());
