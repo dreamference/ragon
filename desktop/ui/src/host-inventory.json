@@ -28,6 +28,9 @@
   "ask/upload": {
    "ide": "none"
   },
+  "automations/request": {
+   "ide": "none"
+  },
   "board/read": {
    "ide": "none"
   },
@@ -446,6 +449,13 @@
    "note": "approvals show in the editor: the strip shows server requests in every host but the app"
   },
   {
+   "file": "AutomationRunBanner.tsx",
+   "in": "AutomationRunBanner",
+   "text": "const hasTranscriptTab = isNight && Boolean(run.night_task_id) && bridge.host() === \"electron\";",
+   "decision": "keep",
+   "note": "Electron-only: Night Shift raw jsonl transcripts are read via night/details IPC on desktop; Scheduled automations are hidden in ide"
+  },
+  {
    "file": "ExportDialog.tsx",
    "in": "ExportDialog",
    "text": "if (bridge.host() === \"electron\") {",
@@ -759,6 +769,27 @@
    "text": "if (host() === \"electron\") return false;",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "automationsCall",
+   "text": "if (host() === \"electron\") return send<T>({ type: \"automations/request\", method, path, body });",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "automationsCall",
+   "text": "if (host() === \"ide\") throw new Error(\"Scheduled automations are not in the editor.\");",
+   "decision": "ide",
+   "note": "gains the ide branch: the web branch would fetch or open a window, and the ide host answers the message instead"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "automations",
+   "text": "available: () => host() !== \"ide\",",
+   "decision": "keep",
+   "note": "Scheduled automations work in both Electron and ragon web; hidden in the editor webview"
   },
   {
    "file": "main.tsx",

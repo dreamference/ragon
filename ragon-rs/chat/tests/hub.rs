@@ -152,9 +152,16 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
                     };
                     let _ = reply.send(Ok(answer));
                 }
-                AgentCommand::WebRequest { method, path, body, reply } => {
-                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), json!({ "method": method, "path": path, "body": body })));
-                    let answer = if method == "PATCH" && path == "/api/automations/daily" {
+                AgentCommand::WebRequest { method, path, body, reply, confirmed } => {
+                    let mut logged = json!({ "method": method, "path": path, "body": body });
+                    if confirmed {
+                        logged["confirmed"] = json!(true);
+                    }
+                    agent_log.requests.lock().unwrap().push(("web_request".to_string(), logged));
+                    let answer = if (method == "PATCH" && path == "/api/automations/daily")
+                        || (method == "POST" && path == "/api/automations")
+                        || (method == "DELETE" && path == "/api/automations/daily")
+                    {
                         Ok(json!({ "automation": { "id": "daily" } }))
                     } else {
                         Err("not found".to_string())
@@ -286,7 +293,7 @@ async fn a_first_message_starts_an_ask_thread_and_streams_the_answer() {
     assert_eq!(next(&mut rig.telegram).await, Outbound::Draft { chat: CHAT.into(), text: String::new() });
     settle().await;
     assert_eq!(rig.log.methods(), vec!["thread/start", "thread/name/set", "turn/start"]);
-    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat" }));
+    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
     assert_eq!(rig.log.params("thread/name/set")[0]["name"], "What is the weather in Paris today?");
     assert_eq!(rig.log.params("turn/start")[0]["input"][0]["text"], "What is the weather in Paris today?");
 
@@ -705,7 +712,7 @@ async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
     rig.inbound.send(text(CHAT, "hello")).unwrap();
     settle().await;
     let starts = rig.log.params("thread/start");
-    assert_eq!(starts, vec![json!({ "prompt": "chat" }), json!({ "prompt": "ask" })]);
+    assert_eq!(starts, vec![json!({ "prompt": "chat", "windowTools": ["automation_update"] }), json!({ "prompt": "ask", "windowTools": ["automation_update"] })]);
     assert_eq!(rig.log.params("turn/start").len(), 1);
 }
 
@@ -1537,6 +1544,173 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
     assert_eq!(patches[1], json!({ "method": "PATCH", "path": "/api/automations/daily", "body": { "status": "ACTIVE" } }));
     let runs: Vec<Value> = rig.log.params("web").into_iter().filter(|w| w["path"] == "/api/automations/daily/run").collect();
     assert_eq!(runs.len(), 1);
+}
+
+#[tokio::test]
+async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_after_it() {
+    let mut rig = rig("auto-writes", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "/auto add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app")).unwrap();
+    let (id, options, question) = loop {
+        if let Outbound::Approval { id, options, text, .. } = next(&mut rig.telegram).await {
+            break (id, options, text);
+        }
+    };
+    assert_eq!(options, vec!["Yes", "No"]);
+    assert!(question.contains("Morning") && question.contains("FREQ=DAILY;BYHOUR=9") && question.contains("check the build") && question.contains("/w/app"), "{question}");
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty(), "nothing is sent before the answer");
+    // Another chat cannot answer it.
+    rig.inbound.send(Inbound::Answer { chat: "telegram:8".into(), approval: id.clone(), choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Created Morning.").await, "Created Morning.");
+    let sent = rig.log.params("web_request");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["method"], "POST");
+    assert_eq!(sent[0]["path"], "/api/automations");
+    assert_eq!(sent[0]["confirmed"], true);
+    assert_eq!(sent[0]["body"], json!({ "kind": "cron", "name": "Morning", "prompt": "check the build", "status": "ACTIVE", "rrule": "FREQ=DAILY;BYHOUR=9", "cwds": ["/w/app"] }));
+
+    rig.inbound.send(text(CHAT, "/auto delete daily")).unwrap();
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.inbound.send(text(CHAT, "no")).unwrap();
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Not changed.".into() });
+    assert_eq!(rig.log.params("web_request").len(), 1, "a NO sends nothing");
+}
+
+async fn tool_call(rig: &mut Rig, id: i64, arguments: Value) {
+    rig.events.send(json!({ "id": id, "method": "item/tool/call", "params": { "threadId": "th1", "tool": "automation_update", "arguments": arguments } })).unwrap();
+}
+
+#[tokio::test]
+async fn a_phone_thread_is_offered_the_automation_tool_and_its_writes_wait_for_the_owners_yes() {
+    let mut rig = rig("auto-tool", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a morning check")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
+
+    // A create is asked first, in full; nothing is sent and the model is not answered yet.
+    tool_call(&mut rig, 71, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })).await;
+    let (id, question) = loop {
+        if let Outbound::Approval { id, text, .. } = next(&mut rig.telegram).await {
+            break (id, text);
+        }
+    };
+    assert!(question.contains("Morning") && question.contains("FREQ=DAILY;BYHOUR=9") && question.contains("check the build") && question.contains("/w/app"), "{question}");
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert!(rig.log.responses.lock().unwrap().is_empty());
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    assert_eq!(notice_containing(&mut rig.telegram, "Created Morning.").await, "Created Morning.");
+    let sent = rig.log.params("web_request");
+    assert_eq!((sent[0]["method"].clone(), sent[0]["confirmed"].clone()), (json!("POST"), json!(true)));
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(71), ragon_chat::hub::tool_result(true, "Created Morning."))]);
+
+    // A NO answers the model with a refusal and sends nothing.
+    tool_call(&mut rig, 72, json!({ "mode": "delete", "id": "daily" })).await;
+    loop {
+        if let Outbound::Approval { .. } = next(&mut rig.telegram).await {
+            break;
+        }
+    }
+    rig.inbound.send(text(CHAT, "no")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("web_request").len(), 1);
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!(responses[1].0, json!(72));
+    assert_eq!(responses[1].1["success"], false);
+
+    // A view needs no question; a refused argument is answered at once with the reason and asks nothing.
+    tool_call(&mut rig, 73, json!({ "mode": "view" })).await;
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!(responses[2].0, json!(73));
+    assert_eq!(responses[2].1["success"], true);
+    assert!(responses[2].1["contentItems"][0]["text"].as_str().unwrap().contains("daily"), "{responses:?}");
+    tool_call(&mut rig, 74, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "other" })).await;
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[3].0.clone(), responses[3].1["success"].clone()), (json!(74), json!(false)));
+    assert!(responses[3].1["contentItems"][0]["text"].as_str().unwrap().contains("model"));
+    assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
+}
+
+#[tokio::test]
+async fn a_stop_or_the_end_of_the_turn_refuses_a_waiting_automation_question() {
+    let mut rig = rig("auto-tool-stop", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+    settle().await;
+    tool_call(&mut rig, 81, json!({ "mode": "delete", "id": "daily" })).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.inbound.send(text(CHAT, "/stop")).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[0].1["success"].clone()), (json!(81), json!(false)), "{responses:?}");
+    // A late YES finds nothing open and writes nothing.
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
+
+    // The turn ending does the same.
+    tool_call(&mut rig, 82, json!({ "mode": "delete", "id": "daily" })).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[1].0.clone(), responses[1].1["success"].clone()), (json!(82), json!(false)), "{responses:?}");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+}
+
+#[test]
+fn the_tool_arguments_are_read_strictly() {
+    use ragon_chat::hub::{AutoOp, ToolCall, parse_tool_call};
+    let ok = |v: Value| parse_tool_call(&v);
+    assert_eq!(ok(json!({ "mode": "view" })), Ok(ToolCall::View(None)));
+    assert_eq!(ok(json!({ "mode": "view", "id": "daily" })), Ok(ToolCall::View(Some("daily".into()))));
+    assert_eq!(ok(json!({ "mode": "delete", "id": "daily" })), Ok(ToolCall::Write(AutoOp::Delete("daily".into()))));
+    assert_eq!(
+        ok(json!({ "mode": "update", "id": "daily", "status": "paused" })),
+        Ok(ToolCall::Write(AutoOp::Edit { id: "daily".into(), field: "status".into(), value: "PAUSED".into() }))
+    );
+    for bad in [
+        json!("text"),
+        json!({}),
+        json!({ "mode": "run", "id": "daily" }),
+        json!({ "mode": "delete", "id": "../x" }),
+        json!({ "mode": "delete", "id": "runs" }),
+        json!({ "mode": "delete" }),
+        json!({ "mode": "delete", "id": "daily", "extra": 1 }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "kind": "heartbeat" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "destination": "thread" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "reasoningEffort": "high" }),
+        json!({ "mode": "create", "name": "n\nPrompt: fake", "rrule": "FREQ=DAILY", "prompt": "p" }),
+        json!({ "mode": "create", "name": "n", "rrule": "daily", "prompt": "p" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "" }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p".repeat(1501) }),
+        json!({ "mode": "create", "name": "n", "rrule": "FREQ=DAILY", "prompt": "p", "cwds": ["/a", "/b"] }),
+        json!({ "mode": "update", "id": "daily" }),
+        json!({ "mode": "update", "id": "daily", "name": "a", "prompt": "b" }),
+        json!({ "mode": "update", "id": "daily", "status": "DELETED" }),
+        json!({ "mode": "update", "id": "daily", "model": "x" }),
+    ] {
+        assert!(parse_tool_call(&bad).is_err(), "{bad}");
+    }
 }
 
 #[tokio::test]

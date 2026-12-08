@@ -103,6 +103,13 @@ impl Translator {
             }
             // A server request: approvals are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
+                if method == "item/tool/call" {
+                    return vec![Translated::Event(AgentEvent::ToolCall {
+                        id: id.clone(),
+                        tool: params.get("tool").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                    })];
+                }
                 let kind = match method {
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
@@ -363,7 +370,16 @@ pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>)
 /// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`): 2xx
 /// answers return their JSON, and any other status returns its `error`.
 pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
-    let auth = credential_line(cookie);
+    web_request_confirmed(port, cookie, method, path, body, false).await
+}
+
+/// [`web_request`], with the owner's YES on it when `confirmed`: the header an automation create,
+/// edit or delete from the phone needs (AUTOMATIONS §3.3, §5).
+pub async fn web_request_confirmed(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>, confirmed: bool) -> Result<Value, String> {
+    let mut auth = credential_line(cookie);
+    if confirmed {
+        auth.push_str("\r\nX-Ragon-Phone-Confirmed: yes");
+    }
     let request = if method == "GET" && body.is_none() {
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n")
     } else {
