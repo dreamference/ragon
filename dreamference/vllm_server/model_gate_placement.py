@@ -311,7 +311,7 @@ class GatePlacement:
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
         self.used: dict[str, float] = self.load_used()
-        self.answered: dict[tuple[str, str, str], tuple[float, int, dict[str, Any]]] = {}
+        self.answered: dict[tuple[str, str, str, str], tuple[float, int, dict[str, Any]]] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
@@ -920,7 +920,11 @@ class AutomationPlacement:
         payload = document.get("payload")
         if isinstance(payload, dict):
             folders = payload.get("cwds", [])
-            if not isinstance(folders, list) or set(folders) != set(repos):
+            if (
+                not isinstance(folders, list)
+                or not all(isinstance(f, str) for f in folders)
+                or set(folders) != set(repos)
+            ):
                 return None
         return {
             "automation": document["automation"],
@@ -1098,7 +1102,7 @@ class AutomationPlacement:
             return HTTP_FORBIDDEN, {"error": "the run is not the caller's"}
         # The same run asked twice within a ticket's life is answered with the first outcome and
         # handed on once: a replayed request mints no second ticket.
-        key = (user, request["automation"], request["run"])
+        key = (user, caller, request["automation"], request["run"])
         now = self.gate.clock()
         for name in [n for n, held in self.gate.answered.items() if held[0] < now]:
             self.gate.answered.pop(name)

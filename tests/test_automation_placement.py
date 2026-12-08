@@ -321,3 +321,20 @@ def test_the_same_run_placed_twice_is_not_run_twice(tmp_path):
     assert first[0] == 200
     assert len(cluster.received.get(TWO, [])) == 1, f"a replayed place request ran the run {len(cluster.received.get(TWO, []))} times"
     assert second[0] != 200 or cluster.received[TWO] == cluster.received[TWO][:1]
+
+
+def test_an_unhashable_or_mistyped_payload_folder_is_a_refusal_not_an_error(tmp_path):
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    for bad in ([{}], [[REPO]], [5], "x", {"a": 1}):
+        status, _ = primary_place(cluster, None, ONE, doc(account="alice", payload={"from": ONE, "run_id": "run-1", "cwds": bad}))
+        assert status == 400, (bad, status)
+    assert cluster.delivered == [] and cluster.received == {}
+
+
+def test_a_replayed_answer_is_not_given_to_another_node(tmp_path):
+    # The answer cached for one asking node must never be returned to a different one.
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [REPO]}, {ONE: ["alice"], TWO: ["alice"]})
+    first = primary_place(cluster, None, ONE, doc(account="alice"))
+    assert first[1].get("node") == ONE and first[1].get("local") is True
+    other = primary_place(cluster, None, TWO, doc(account="alice", payload={"from": TWO, "run_id": "run-1", "cwds": [REPO]}))
+    assert other[1].get("node") != ONE or other[1].get("local") is not True, other
