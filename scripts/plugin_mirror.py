@@ -26,6 +26,8 @@ import re
 import subprocess
 import sys
 import tarfile
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -57,11 +59,52 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def http_fetch(url: str) -> bytes:
-    """The one place the build step touches the network."""
+HTTPS = "https"
+MAX_BODY_BYTES = 256 * 1024 * 1024
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+class _SameHostHttps(urllib.request.HTTPRedirectHandler):
+    """A redirect may only stay on https and on the same host: nothing else is followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        old, new = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+        if new.scheme != HTTPS or (new.hostname or "").lower() != (old.hostname or "").lower():
+            raise urllib.error.URLError(f"redirect to {new.scheme}://{new.hostname} refused")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _require_https(url: str) -> None:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != HTTPS or not parts.hostname or parts.username or parts.password:
+        raise ValueError("only plain https addresses are fetched")
+
+
+def _opener(https: urllib.request.BaseHandler | None = None) -> urllib.request.OpenerDirector:
+    """An opener with no FileHandler, FTPHandler or DataHandler: https, our redirect rule, errors."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        https or urllib.request.HTTPSHandler(),
+        _SameHostHttps(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+def http_fetch(url: str, opener: urllib.request.OpenerDirector | None = None) -> bytes:
+    """The one place the build step touches the network: https only (no file:, no http:, no ftp:).
+
+    Redirects stay on the same https host, an error status raises, the body is capped.
+    """
+    _require_https(url)
     request = urllib.request.Request(url, headers={"User-Agent": "ragon-release-build"})
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 (build machine only)
-        return response.read()
+    with (opener or _opener()).open(request, timeout=60) as response:
+        body = response.read(MAX_BODY_BYTES + 1)
+    if len(body) > MAX_BODY_BYTES:
+        raise ValueError("response is larger than the cap")
+    return body
 
 
 def _safe_name(name: str) -> bool:
@@ -90,9 +133,17 @@ def collect(
         if not source:
             log(f"dropped {name}: no source address")
             continue
-        body = fetch(source)
+        try:
+            _require_https(str(source))
+        except ValueError:
+            log(f"dropped {name}: source address is not plain https")
+            continue
         want = plugin.get("sha256")
-        if want and sha256(body) != want:
+        if not isinstance(want, str) or not _SHA256_RE.fullmatch(want):
+            log(f"dropped {name}: the catalogue gives no sha256 for the source")
+            continue
+        body = fetch(str(source))
+        if sha256(body) != want:
             log(f"dropped {name}: source does not match the catalogue's checksum")
             continue
         seen.add(name)
@@ -144,6 +195,8 @@ def read_archive(archive: Path) -> dict[str, bytes]:
         for member in tar.getmembers():
             if not member.isfile() or member.name.startswith("/") or ".." in member.name.split("/"):
                 raise ValueError(f"unsafe member {member.name!r}")
+            if member.name in found:
+                raise ValueError(f"repeated member {member.name!r}")
             found[member.name] = tar.extractfile(member).read()
     return found
 
@@ -175,14 +228,15 @@ def verify(archive: Path) -> list[str]:
         if path != MANIFEST_NAME and path not in listed:
             problems.append(f"{path} is present but not listed")
     for plugin in manifest.get("plugins", []):
-        if plugin.get("path") not in listed:
+        path = plugin.get("path")
+        if path not in listed:
             problems.append(f"plugin {plugin.get('name')} points at a file the manifest lacks")
+        elif plugin.get("sha256") != listed[path]:
+            problems.append(f"plugin {plugin.get('name')} checksum differs from its file's")
     return problems
 
 
-def build(
-    catalogue_url: str, pinned_date: str, out_dir: Path, fetch: Fetcher = http_fetch
-) -> Path:
+def build(catalogue_url: str, pinned_date: str, out_dir: Path, fetch: Fetcher = http_fetch) -> Path:
     log_lines: list[str] = []
 
     def log(line: str) -> None:
