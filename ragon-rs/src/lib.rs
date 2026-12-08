@@ -94,6 +94,7 @@ pub mod prompt;
 pub mod proxy;
 pub mod refine;
 pub mod release_signature;
+pub mod relay_cmd;
 pub mod remote_join;
 pub mod sandbox_share;
 #[cfg(target_os = "linux")]
@@ -155,14 +156,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 /// answers at once instead of waiting for a model server that may not be running.
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
-    "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
+    "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads", "relay",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "relay",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -641,6 +642,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             eprintln!("`ragon signal` runs on the Linux node only: the bridge is a system unit there.");
             std::process::exit(2);
         }
+    }
+    // `relay` pairs, lists and revokes the hosts that remote control reaches through the node
+    // (relay_cmd.rs; specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.4).
+    if let Some(index) = subcommand
+        && user_args[index] == "relay"
+    {
+        std::process::exit(relay_cmd::run_cli(&user_args[index + 1..]).await);
     }
     // `compat` shows, chooses or checks the compatibility mode (compat.rs).
     if let Some(index) = subcommand
