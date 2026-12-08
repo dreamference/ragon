@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 4] = ["telegram", "discord", "matrix", "kakao"];
+pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;

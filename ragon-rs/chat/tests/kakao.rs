@@ -920,3 +920,82 @@ async fn kw5_a_group_shaped_request_gets_one_fixed_line_and_reaches_nothing() {
     assert_eq!(direct.status, 200);
     assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "hello".into() }));
 }
+
+// -- KW7 review findings ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_wrong_code_lock_lapses_a_window_after_the_last_wrong_try() {
+    let mut w = world_with(|options, _| options.pairing_window = Duration::from_millis(700)).await;
+    let code = kakao::issue_pairing_code(&w.dir).unwrap();
+    for n in 0..3 {
+        assert_eq!(w.say("mallory", &format!("/pair 1111111{n}"), None).await.status, 200);
+    }
+    assert_eq!(w.say("mallory", &format!("/pair {code}"), None).await.status, 404, "locked: even the right code gets nothing");
+    assert_eq!(w.say("mallory", "/pair 33333333", None).await.status, 404, "a locked try does not extend the lock");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let done = w.say("carol", &format!("/pair {code}"), None).await;
+    assert_eq!(done.texts(), ["Paired. Send a message to start."], "the lock lapsed on its own");
+    assert!(KakaoConfig::load(&w.dir).unwrap().users.contains("carol"));
+    assert_eq!(w.forwarded(), None);
+}
+
+#[tokio::test]
+async fn an_approval_pushed_out_of_the_outbox_cannot_be_answered_any_more() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("old1"));
+    for n in 0..250 {
+        w.hub_says(message(&format!("line {n}")));
+    }
+    w.settle().await;
+    let tap = w.say("alice", "/approve old1", None).await;
+    assert_eq!(tap.texts(), ["Nothing is waiting for your answer."]);
+    assert_eq!(w.forwarded(), None, "the evicted request's nonce answers nothing");
+}
+
+#[tokio::test]
+async fn registered_approvals_are_bounded_and_the_overflow_is_never_answerable() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    for n in 0..33 {
+        w.hub_says(approval(&format!("b{n}")));
+    }
+    w.settle().await;
+    assert_eq!(w.say("alice", "/approve b32", None).await.texts(), ["Nothing is waiting for your answer."], "the 33rd is not registered");
+    assert!(w.forwarded().is_none());
+    w.say("alice", "/approve b0", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "b0".into(), choice: 0 }));
+}
+
+#[tokio::test]
+async fn an_approval_stays_waiting_when_the_hub_was_gone_for_the_tap() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n9"));
+    w.settle().await;
+    w.inbound.close();
+    let tap = w.say("alice", "/approve n9", None).await;
+    assert_eq!(tap.texts(), ["Something went wrong; please try again."]);
+    let again = w.say("alice", "/answer", None).await;
+    assert_eq!(again.quick()[0].1, "/approve n9", "the approval is still there to be tapped");
+}
+
+#[test]
+fn kw6_the_admin_page_reads_what_the_bridge_writes() {
+    use ragon_chat::msglog::{Direction, Log};
+    let home = std::env::temp_dir().join(format!("ragon-kw6-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let log = Log::open(&home.join("chat"));
+    let now = 90 * 24 * 3600;
+    assert!(log.record(now - 31 * 24 * 3600, Direction::In, "kakao:a", "a", "expired"));
+    assert!(log.record(now - 5, Direction::In, "kakao:a", "a", "hi"));
+    assert!(log.record(now - 1, Direction::Out, "wechat:b", "ragon", "hello"));
+    let page = ragon_web_server::admin::messages::list(&home, now);
+    let seen: Vec<(&str, &str, &str, &str)> = page["messages"].as_array().unwrap().iter().map(|m| (m["direction"].as_str().unwrap(), m["chat"].as_str().unwrap(), m["sender"].as_str().unwrap(), m["text"].as_str().unwrap())).collect();
+    assert_eq!(seen, [("in", "kakao:a", "a", "hi"), ("out", "wechat:b", "ragon", "hello")]);
+    assert_eq!(ragon_web_server::admin::messages::KEEP_SECS, ragon_chat::msglog::KEEP_SECS);
+    let _ = std::fs::remove_dir_all(&home);
+}

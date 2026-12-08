@@ -21,9 +21,11 @@
 //!   most once, never after the callback window, never followed through a redirect;
 //! - a failed or late callback loses nothing: the answer stays on the node for the **Answer** and
 //!   **More** quick replies, which need no callback;
-//! - an approval is acted on only through a nonce this adapter showed for this chat; an approval
-//!   nobody has read yet (its callback was spent) is shown first, and the message that finds it
-//!   waiting is not forwarded, so a stray `yes` can never answer a request nobody has seen;
+//! - an approval is acted on only through a nonce this adapter registered for this chat when the hub
+//!   queued it (the nonce is a secret of the node and of the message that carries it, and it is
+//!   dropped again when the approval closes or leaves the outbox); an approval nobody has read yet
+//!   (its callback was spent) is shown first, and the message that finds it waiting is not
+//!   forwarded, so a stray `yes` can never answer a request nobody has seen;
 //! - a duplicate request (Kakao retries) gets the same reply and reaches the hub once.
 //!
 //! Not here: images and files (KW8), the no-edit progress form (KW8) and the shared relay (KW14).
@@ -59,6 +61,8 @@ const APPROVAL_TEXT: usize = 900;
 const MAX_PIECES: usize = 120;
 /// Stored items per chat.
 const MAX_OUTBOX: usize = 240;
+/// The most approvals one chat has registered at once.
+const MAX_APPROVALS: usize = 32;
 /// Unpaired keys remembered for the once-a-day line; past this, strangers get nothing.
 const MAX_STRANGERS: usize = 1024;
 /// Request replies kept for duplicates (§5.2).
@@ -193,6 +197,8 @@ pub struct Options {
     pub tick: Duration,
     /// Wrong pairing codes tolerated before `/pair` stops answering.
     pub pairing_attempts: u32,
+    /// How long after the last wrong code the attempt count is forgotten.
+    pub pairing_window: Duration,
     /// How long a reply waits for the primary to redeem an account pairing code (the listener's deadline is 4 s).
     pub pair_wait: Duration,
     pub callback_ok: CallbackPolicy,
@@ -211,6 +217,7 @@ impl Options {
             duplicate_window: Duration::from_secs(10),
             tick: Duration::from_secs(1),
             pairing_attempts: 10,
+            pairing_window: Duration::from_secs(60 * 60),
             pair_wait: Duration::from_secs(3),
             callback_ok: callback_policy(&config.callback_hosts),
             client: None,
@@ -244,12 +251,47 @@ struct Chat {
     lang: Option<Lang>,
 }
 
+impl Chat {
+    /// Drops one approval nonce that is no longer queued (its text was shown); false when every
+    /// registered nonce is still waiting in the outbox.
+    fn make_room_for_an_approval(&mut self) -> bool {
+        let shown = self.approvals.keys().find(|nonce| !self.outbox.iter().any(|item| matches!(item, Item::Approval { id, .. } if id == *nonce))).cloned();
+        shown.is_some_and(|nonce| self.approvals.remove(&nonce).is_some())
+    }
+}
+
 #[derive(Default)]
 struct State {
     chats: HashMap<String, Chat>,
     strangers: HashMap<String, Instant>,
     seen: VecDeque<(String, Instant, bool, Vec<u8>)>,
     wrong_codes: u32,
+    /// When the last wrong code was tried; the count lapses a pairing window after it.
+    wrong_at: Option<Instant>,
+}
+
+impl State {
+    /// Whether `/pair` has stopped answering: `max` wrong codes inside the window. The lock lapses
+    /// `window` after the last wrong try, so a stranger who holds the path secret and the bot id can
+    /// hold pairing shut for an hour at a time, but not until the node restarts, and ten tries an hour
+    /// is all a guesser gets.
+    fn pairing_locked(&mut self, max: u32, window: Duration) -> bool {
+        if self.wrong_at.is_some_and(|at| at.elapsed() >= window) {
+            self.wrong_codes = 0;
+            self.wrong_at = None;
+        }
+        self.wrong_codes >= max
+    }
+
+    fn wrong_code(&mut self) {
+        self.wrong_codes += 1;
+        self.wrong_at = Some(Instant::now());
+    }
+
+    fn right_code(&mut self) {
+        self.wrong_codes = 0;
+        self.wrong_at = None;
+    }
 }
 
 struct Shared {
@@ -372,6 +414,11 @@ impl Kakao {
                 Outbound::RepoTypedRefusal { .. } => push_text(chat, "Repo work happens in the app."),
                 Outbound::Approval { id, text, options, .. } => {
                     if !valid_nonce(&id) || options.is_empty() {
+                        return;
+                    }
+                    // Bounded: a nonce already shown (no longer in the outbox) makes room first; with none to
+                    // spare the approval is not registered, so it stays answerable in the app only.
+                    if chat.approvals.len() >= MAX_APPROVALS && !chat.make_room_for_an_approval() {
                         return;
                     }
                     chat.approvals.insert(id.clone(), options.len());
@@ -500,15 +547,15 @@ impl Shared {
             // Not a pairing attempt: a stranger like any other, once a day.
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
-        if state.wrong_codes >= self.options.pairing_attempts {
+        if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
             return None;
         }
         let code = code.trim();
         if code.is_empty() || !take_pairing_code(&self.dir, code) {
-            state.wrong_codes += 1;
+            state.wrong_code();
             return say(Line::WrongCode);
         }
-        state.wrong_codes = 0;
+        state.right_code();
         let Some(mut config) = KakaoConfig::load(&self.dir).filter(|config| config.bot_id == self.bot_id) else { return say(Line::Failed) };
         config.users.insert(request.user.clone());
         if config.save(&self.dir).is_err() {
@@ -533,13 +580,13 @@ impl Shared {
         }
         let code = code.trim().to_ascii_uppercase();
         {
-            let state = self.lock();
-            if state.wrong_codes >= self.options.pairing_attempts {
+            let mut state = self.lock();
+            if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
                 return None;
             }
         }
         if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) || KakaoConfig::load(&self.dir).is_none_or(|config| config.bot_id != self.bot_id) {
-            self.lock().wrong_codes += 1;
+            self.lock().wrong_code();
             return say(Line::WrongCode);
         }
         let (dir, user) = (self.dir.clone(), request.user.clone());
@@ -549,11 +596,11 @@ impl Shared {
         });
         match tokio::time::timeout(self.options.pair_wait, task).await {
             Ok(Ok(Ok(_))) => {
-                self.lock().wrong_codes = 0;
+                self.lock().right_code();
                 say(Line::Paired)
             }
             Ok(Ok(Err(crate::bindings::Refused::Invalid))) => {
-                self.lock().wrong_codes += 1;
+                self.lock().wrong_code();
                 say(Line::WrongCode)
             }
             _ => say(Line::Failed),
@@ -618,11 +665,13 @@ impl Shared {
                     (_, Some(count)) => words.next().and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < count),
                 };
                 let Some(choice) = choice else { return reply(&[lines::render(&Line::NothingPending, lang)], &[]) };
-                chat.approvals.remove(nonce);
-                chat.outbox.retain(|item| !matches!(item, Item::Approval { id, .. } if id == nonce));
+                // The nonce is spent only once the hub has the answer: a hub that is gone leaves the
+                // approval waiting, so a tap after it is back still works.
                 if self.hub.send(Inbound::Answer { chat: chat_key(&user), approval: nonce.to_string(), choice }).is_err() {
                     return reply(&[lines::render(&Line::Failed, lang)], &[]);
                 }
+                chat.approvals.remove(nonce);
+                chat.outbox.retain(|item| !matches!(item, Item::Approval { id, .. } if id == nonce));
                 self.started(chat, callback, lang)
             }
             _ => {
@@ -742,9 +791,13 @@ fn push_text(chat: &mut Chat, text: &str) {
     cap(chat);
 }
 
+/// Keeps the outbox bounded. An approval pushed out of it takes its nonce along: a request the user
+/// can no longer be shown is not answerable by a stale entry.
 fn cap(chat: &mut Chat) {
     while chat.outbox.len() > MAX_OUTBOX {
-        chat.outbox.pop_front();
+        if let Some(Item::Approval { id, .. }) = chat.outbox.pop_front() {
+            chat.approvals.remove(&id);
+        }
     }
 }
 

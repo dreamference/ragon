@@ -286,7 +286,7 @@ pub async fn run_cli_with_browse(
                 1
             }
         },
-        Some("status") => status(&dir, &environment.user_config()),
+        Some("status") => status(&dir, &environment.user_config(), &environment.home),
         Some("telegram") => match args.get(1).map(String::as_str) {
             Some("setup") => telegram_setup(&dir).await,
             Some("pair") => telegram_pair(&dir, environment.accounts_mode()),
@@ -306,9 +306,9 @@ pub async fn run_cli_with_browse(
         },
         Some("wechat") => match args.get(1).map(String::as_str) {
             Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
-            Some("users") => wechat_users(&dir),
+            Some("users") => wechat_users(&dir, environment.accounts_mode()),
             Some("remove") => match args.get(2) {
-                Some(which) => wechat_remove(&dir, which),
+                Some(which) => wechat_remove(&dir, which, environment.accounts_mode()),
                 None => {
                     eprintln!("{USAGE}");
                     2
@@ -553,7 +553,7 @@ fn start(environment: &Environment) -> i32 {
     0
 }
 
-fn status(dir: &Path, user_config: &Path) -> i32 {
+fn status(dir: &Path, user_config: &Path, home: &Path) -> i32 {
     let running = std::process::Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", UNIT_NAME])
         .status()
@@ -585,7 +585,18 @@ fn status(dir: &Path, user_config: &Path) -> i32 {
     for line in vendor_status_lines(dir, lang) {
         println!("{line}");
     }
-    0
+    hooks_status_line(home)
+}
+
+/// KW6: while the hooks name is on, the public handshake must present the node's current leaf. Prints
+/// the line and returns the exit status: 1 for another certificate or none on the node (fail closed),
+/// 0 otherwise (nothing answering is a warning: the bridge may simply not be running).
+fn hooks_status_line(home: &Path) -> i32 {
+    let Some(name) = crate::hooks::recorded_name(home) else { return 0 };
+    let cert = crate::hooks::folder(home).join(crate::hooks::CERT_FILE);
+    let leaf = crate::hooks::check_leaf(&format!("{name}:{}", crate::hooks::PUBLIC_PORT), &name, &cert);
+    println!("{}", crate::hooks::leaf_line(&name, leaf));
+    i32::from(matches!(leaf, crate::hooks::Leaf::Other | crate::hooks::Leaf::NoCertificate))
 }
 
 /// The status page's lines for KakaoTalk and WeChat (KW-8). A bridge that is on carries the
@@ -665,28 +676,38 @@ async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
     }
 }
 
-fn wechat_users(dir: &Path) -> i32 {
-    match WechatConfig::load(dir) {
-        Some(config) if !config.users.is_empty() => {
-            config.users.iter().for_each(|user| println!("{user}"));
-            0
-        }
-        Some(_) => {
-            println!("No paired users: run `ragon chat wechat setup` again.");
-            0
-        }
-        None => {
-            println!("WeChat is off.");
-            0
-        }
+fn wechat_users(dir: &Path, accounts: bool) -> i32 {
+    let Some(config) = WechatConfig::load(dir) else {
+        println!("WeChat is off.");
+        return 0;
+    };
+    // With accounts an identity is paired only by its binding; `users` of wechat.json does not count there.
+    let users: Vec<String> = if accounts { crate::bindings::Bindings::load(dir).identities("wechat") } else { config.users.iter().cloned().collect() };
+    if users.is_empty() {
+        println!("{}", if accounts { "No paired users: `ragon pair wechat`." } else { "No paired users: run `ragon chat wechat setup` again." });
     }
+    users.iter().for_each(|user| println!("{user}"));
+    0
 }
 
-fn wechat_remove(dir: &Path, which: &str) -> i32 {
+fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
     let Some(mut config) = WechatConfig::load(dir) else {
         eprintln!("WeChat is off.");
         return 1;
     };
+    if accounts {
+        let mut bindings = crate::bindings::Bindings::load(dir);
+        if !bindings.remove("wechat", which) {
+            eprintln!("{which} is not paired.");
+            return 1;
+        }
+        if let Err(err) = bindings.save(dir) {
+            eprintln!("{err}");
+            return 1;
+        }
+        println!("{which} can no longer use the bot: this bridge dropped its binding and the key with it. The account's session list still shows the binding until it is revoked where you signed in.");
+        return 0;
+    }
     let before = config.users.len();
     config.users.retain(|user| user != which);
     if config.users.len() == before {
@@ -1499,6 +1520,30 @@ mod tests {
         let text = unit_text(Path::new("/home/u/.local/bin/ragon"));
         assert!(text.contains("ExecStart=/home/u/.local/bin/ragon chat serve\n"));
         assert!(text.contains("After=ragon-web.service\n"));
+    }
+
+    #[test]
+    fn wechat_users_and_remove_follow_the_bindings_on_a_node_with_accounts() {
+        let dir = kakao_dir("wechat-users");
+        assert_eq!(wechat_remove(&dir, "u1@im.wechat", true), 1, "off");
+        let config = WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u1@im.wechat".into(), consented: 1, users: vec!["u1@im.wechat".into()] };
+        config.save(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("wechat", "u2@im.wechat", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "wechat:u2@im.wechat".into() });
+        bindings.bind("kakao", "k", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "kakao:k".into() });
+        bindings.save(&dir).unwrap();
+        // With accounts the file's list does not pair anyone: it cannot be removed, only a binding can.
+        assert_eq!(wechat_remove(&dir, "u1@im.wechat", true), 1);
+        assert!(WechatConfig::load(&dir).unwrap().users.contains(&"u1@im.wechat".to_string()));
+        assert_eq!(wechat_remove(&dir, "k", true), 1, "another kind's binding is not touched");
+        assert_eq!(wechat_remove(&dir, "u2@im.wechat", true), 0);
+        let left = crate::bindings::Bindings::load(&dir);
+        assert!(left.get("wechat", "u2@im.wechat").is_none() && left.get("kakao", "k").is_some());
+        assert_eq!(wechat_users(&dir, true), 0);
+        // Without accounts the file's list is the one.
+        assert_eq!(wechat_remove(&dir, "u1@im.wechat", false), 0);
+        assert!(WechatConfig::load(&dir).unwrap().users.is_empty());
+        assert!(crate::bindings::KINDS.contains(&"wechat"), "`ragon pair wechat` asks for a wechat code");
     }
 
     #[test]
