@@ -88,7 +88,7 @@ class WebPublicNameCommand:
         binary = cls.executable()
         if binary is None:
             print(
-                f"{NAME_BINARY} is not installed: build it with `ragon-admin codex build`",
+                f"{NAME_BINARY} is not installed on this machine",
                 file=sys.stderr,
             )
             return REFUSED_EXIT
