@@ -1,4 +1,5 @@
 """Row BX1: the Firefox extension's package gate and its node tests (stand-ins, no browser)."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -12,7 +13,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 EXT = REPO / "browser-extension" / "firefox"
-_spec = importlib.util.spec_from_file_location("build_ff", REPO / "scripts" / "build_firefox_extension.py")
+_spec = importlib.util.spec_from_file_location(
+    "build_ff", REPO / "scripts" / "build_firefox_extension.py"
+)
 build_ff = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(build_ff)
 
@@ -41,12 +44,35 @@ def test_the_manifest_asks_for_no_more_than_it_justifies():
         (lambda m: m["permissions"].append("storage"), "permissions"),
         (lambda m: m["permissions"].append("nativeMessaging"), "permissions"),
         (lambda m: m["host_permissions"].append("file:///*"), "host_permissions"),
-        (lambda m: m.update(content_scripts=[{"matches": ["<all_urls>"], "js": ["src/content.js"]}]), "content_scripts"),
-        (lambda m: m.update(web_accessible_resources=[{"resources": ["*"], "matches": ["<all_urls>"]}]), "web_accessible"),
-        (lambda m: m.update(externally_connectable={"matches": ["*://*/*"]}), "externally_connectable"),
-        (lambda m: m["content_security_policy"].update(extension_pages="script-src 'self' 'unsafe-eval'"), "content_security_policy"),
+        (
+            lambda m: m.update(
+                content_scripts=[{"matches": ["<all_urls>"], "js": ["src/content.js"]}]
+            ),
+            "content_scripts",
+        ),
+        (
+            lambda m: m.update(
+                web_accessible_resources=[{"resources": ["*"], "matches": ["<all_urls>"]}]
+            ),
+            "web_accessible",
+        ),
+        (
+            lambda m: m.update(externally_connectable={"matches": ["*://*/*"]}),
+            "externally_connectable",
+        ),
+        (
+            lambda m: m["content_security_policy"].update(
+                extension_pages="script-src 'self' 'unsafe-eval'"
+            ),
+            "content_security_policy",
+        ),
         (lambda m: m.update(version="9.9.9"), "versions differ"),
-        (lambda m: m["browser_specific_settings"]["gecko"].update(data_collection_permissions={"required": ["browsingActivity"]}), "data_collection"),
+        (
+            lambda m: m["browser_specific_settings"]["gecko"].update(
+                data_collection_permissions={"required": ["browsingActivity"]}
+            ),
+            "data_collection",
+        ),
     ],
 )
 def test_a_widened_manifest_fails_the_lint(tmp_path, edit, expect):
@@ -62,9 +88,16 @@ def test_a_widened_manifest_fails_the_lint(tmp_path, edit, expect):
 @pytest.mark.parametrize(
     "code",
     [
-        "eval('1')", "new Function('x')", "fetch('x')", "const u = 'https://example.org/x.js'",
-        "el.innerHTML = x", "browser.cookies.getAll({})", "browser.history.search({})", "import('./x.js')",
-        "setTimeout('boom()', 1)", "navigator.sendBeacon('x')",
+        "eval('1')",
+        "new Function('x')",
+        "fetch('x')",
+        "const u = 'https://example.org/x.js'",
+        "el.innerHTML = x",
+        "browser.cookies.getAll({})",
+        "browser.history.search({})",
+        "import('./x.js')",
+        "setTimeout('boom()', 1)",
+        "navigator.sendBeacon('x')",
     ],
 )
 def test_forbidden_code_fails_the_lint(tmp_path, code):
@@ -105,5 +138,7 @@ def test_the_extension_node_tests_pass():
     # the real file, so a ~/.local/bin link is not taken for the installed ragon binaries
     node = str(Path(found).resolve())
     tests = sorted(str(p) for p in (EXT / "test").glob("*.test.mjs"))
-    r = subprocess.run([node, "--test", *tests], capture_output=True, text=True, timeout=120, cwd=EXT)
+    r = subprocess.run(
+        [node, "--test", *tests], capture_output=True, text=True, timeout=120, cwd=EXT
+    )
     assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
