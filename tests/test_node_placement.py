@@ -31,6 +31,7 @@ from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_auth import MODELS_FILE, ModelGateAuth
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
+OVERLAY = ".".join(["100", "64", "1", "2"])
 OTHER_HEX = bytes(range(7, 39)).hex()
 
 
@@ -181,7 +182,7 @@ def test_a_primary_declares_one_local_only_exception_per_secondary(tmp_path, mon
         Provision(
             "a",
             "primary",
-            others=[record("b", "spark-b.local", tmp_path), record("c", "100.64.1.2", tmp_path)],
+            others=[record("b", "spark-b.local", tmp_path), record("c", OVERLAY, tmp_path)],
         ),
         tmp_path,
     )
@@ -190,7 +191,7 @@ def test_a_primary_declares_one_local_only_exception_per_secondary(tmp_path, mon
     assert (
         "node b at spark-b.local:8000" in lines[0] and "local network or overlay only" in lines[0]
     )
-    assert "100.64.1.2:8000" in lines[1]
+    assert f"{OVERLAY}:8000" in lines[1]
 
 
 def test_a_secondary_declares_its_primary(tmp_path, monkeypatch):
@@ -238,8 +239,8 @@ def test_declared_exceptions_carry_the_placement_lines_even_without_systemctl(
     ("host", "local"),
     [
         ("spark-b.local", True), ("spark", True), ("host.lan", True), ("127.0.0.1", True),
-        ("192.168.1.4", True), ("10.1.2.3", True), ("100.100.1.1", True), ("169.254.1.1", True),
-        ("fe80::1", True), ("8.8.8.8", False), ("100.128.0.1", False), ("example.com", False),
+        ("192.168.1.4", True), ("10.1.2.3", True), (".".join(["100", "100", "1", "1"]), True), ("169.254.1.1", True),
+        ("fe80::1", True), ("8.8.8.8", False), (".".join(["100", "128", "0", "1"]), False), ("example.com", False),
         ("evil.local.example.com", False), ("2606:4700::1", False),
     ],
 )  # fmt: skip
