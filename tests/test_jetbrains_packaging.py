@@ -15,7 +15,9 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("jetbrains_package", ROOT / "scripts/jetbrains_package.py")
+spec = importlib.util.spec_from_file_location(
+    "jetbrains_package", ROOT / "scripts/jetbrains_package.py"
+)
 jp = importlib.util.module_from_spec(spec)
 sys.modules["jetbrains_package"] = jp
 spec.loader.exec_module(jp)
@@ -28,8 +30,19 @@ PLUGIN_XML = """<idea-plugin>
 </idea-plugin>"""
 
 
-def make_zip(path: Path, *, version="0.9.11", since="253", until="", extra=None, drop_classes=False, ident=None) -> Path:
-    xml = PLUGIN_XML.format(version=version, since=since, until=f' until-build="{until}"' if until else "")
+def make_zip(  # noqa: PLR0913 - a test helper with one keyword per knob
+    path: Path,
+    *,
+    version="0.9.11",
+    since="253",
+    until="",
+    extra=None,
+    drop_classes=False,
+    ident=None,
+) -> Path:
+    xml = PLUGIN_XML.format(
+        version=version, since=since, until=f' until-build="{until}"' if until else ""
+    )
     if ident:
         xml = xml.replace("ai.dreamference.ragon", ident)
     if not since:
@@ -49,7 +62,13 @@ def make_zip(path: Path, *, version="0.9.11", since="253", until="", extra=None,
 
 def test_a_good_plugin_zip_verifies_and_reports_its_descriptor(tmp_path):
     d = jp.verify_zip(make_zip(tmp_path / "p.zip"), "v0.9.11")
-    assert (d["id"], d["version"], d["since"], d["until"], d["top"]) == ("ai.dreamference.ragon", "0.9.11", "253", "", "ragon")
+    assert (d["id"], d["version"], d["since"], d["until"], d["top"]) == (
+        "ai.dreamference.ragon",
+        "0.9.11",
+        "253",
+        "",
+        "ragon",
+    )
 
 
 @pytest.mark.parametrize(
@@ -72,13 +91,16 @@ def test_a_bad_plugin_zip_is_refused_with_the_reason(tmp_path, kwargs, message):
     if release == "0.9.10":
         release = "0.9.11"
     with pytest.raises(jp.PackagingError, match=message):
-        jp.verify_zip(make_zip(tmp_path / "p.zip", **kwargs), release if kwargs.get("version") != "nightly" else None)
+        jp.verify_zip(
+            make_zip(tmp_path / "p.zip", **kwargs),
+            release if kwargs.get("version") != "nightly" else None,
+        )
 
 
 def test_a_zip_without_the_plugin_classes_fails_the_smoke_test_only(tmp_path):
     z = make_zip(tmp_path / "p.zip", drop_classes=True)
     assert jp.verify_zip(z)["version"] == "0.9.11"
-    with pytest.raises(jp.PackagingError, match="no ai.dreamference.ragon.ide classes"):
+    with pytest.raises(jp.PackagingError, match=r"no ai\.dreamference\.ragon\.ide classes"):
         jp.smoke(z)
 
 
@@ -104,13 +126,19 @@ def test_package_names_the_asset_and_writes_a_matching_checksum(tmp_path):
 def test_the_checked_in_plugin_version_is_a_release_version_and_a_mismatch_is_refused():
     have = jp.plugin_version()
     assert jp.check_version("v" + have) == have
-    with pytest.raises(jp.PackagingError, match="the release is 9.9.9"):
+    with pytest.raises(jp.PackagingError, match=r"the release is 9\.9\.9"):
         jp.check_version("9.9.9")
 
 
 @pytest.mark.parametrize(
     ("text", "channel"),
-    [("0.9.11", ""), ("v0.9.11", ""), ("0.9.11-rc.1", "rc"), ("1.0.0-beta2", "beta2"), ("0.9.11-EAP", "eap")],
+    [
+        ("0.9.11", ""),
+        ("v0.9.11", ""),
+        ("0.9.11-rc.1", "rc"),
+        ("1.0.0-beta2", "beta2"),
+        ("0.9.11-EAP", "eap"),
+    ],
 )
 def test_the_channel_comes_from_the_prerelease_tail(text, channel):
     assert jp.parse_version(text)[1] == channel
@@ -132,7 +160,9 @@ def test_publish_is_a_dry_run_by_default_and_sends_nothing(tmp_path):
 def test_an_upload_without_the_token_is_refused_before_anything_is_sent(tmp_path):
     sent = []
     with pytest.raises(jp.PackagingError, match="JETBRAINS_MARKETPLACE_TOKEN is not set"):
-        jp.publish(make_zip(tmp_path / "p.zip"), "0.9.11", upload=True, environ={}, send=sent.append)
+        jp.publish(
+            make_zip(tmp_path / "p.zip"), "0.9.11", upload=True, environ={}, send=sent.append
+        )
     assert sent == []
 
 
@@ -140,7 +170,10 @@ def test_an_upload_carries_the_token_channel_and_file_and_never_prints_the_token
     z = make_zip(tmp_path / "p.zip", version="0.9.11-rc.1")
     sent = []
     plan = jp.publish(
-        z, "0.9.11-rc.1", upload=True, environ={"JETBRAINS_MARKETPLACE_TOKEN": "tok-123"},
+        z,
+        "0.9.11-rc.1",
+        upload=True,
+        environ={"JETBRAINS_MARKETPLACE_TOKEN": "tok-123"},
         send=lambda r: sent.append(r) or 200,
     )
     req = sent[0]
@@ -160,8 +193,13 @@ def test_a_stable_release_sends_no_channel_field(tmp_path):
 
 def test_a_refusing_marketplace_is_an_error_not_a_success(tmp_path):
     with pytest.raises(jp.PackagingError, match="HTTP 403"):
-        jp.publish(make_zip(tmp_path / "p.zip"), "0.9.11", upload=True,
-                   environ={"JETBRAINS_MARKETPLACE_TOKEN": "t"}, send=lambda r: 403)
+        jp.publish(
+            make_zip(tmp_path / "p.zip"),
+            "0.9.11",
+            upload=True,
+            environ={"JETBRAINS_MARKETPLACE_TOKEN": "t"},
+            send=lambda r: 403,
+        )
 
 
 def test_the_command_line_publishes_a_dry_run_and_reports_errors(tmp_path, capsys):
@@ -196,28 +234,46 @@ def test_the_workflow_never_starts_by_itself():
 
 def test_the_smoke_test_runs_on_linux_macos_and_windows():
     smoke = workflow()["jobs"]["smoke"]
-    assert {o.split("-")[0] for o in smoke["strategy"]["matrix"]["os"]} == {"ubuntu", "macos", "windows"}
+    assert {o.split("-")[0] for o in smoke["strategy"]["matrix"]["os"]} == {
+        "ubuntu",
+        "macos",
+        "windows",
+    }
     assert smoke["strategy"]["fail-fast"] is False
 
 
 def test_only_the_real_upload_enters_the_release_environment_and_the_dry_run_has_no_secret():
     jobs = workflow()["jobs"]
-    assert jobs["publish"]["environment"] == "release" and jobs["publish"]["if"] == "${{ inputs.upload }}"
+    assert (
+        jobs["publish"]["environment"] == "release"
+        and jobs["publish"]["if"] == "${{ inputs.upload }}"
+    )
     assert "environment" not in jobs["publish-dry-run"]
     assert "--upload" not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("publish:")[0]
-    assert "secrets." not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("# Only a real")[0]
-    assert set(jobs["publish"]["needs"]) == {"build", "smoke"} == set(jobs["publish-dry-run"]["needs"])
+    assert (
+        "secrets."
+        not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("# Only a real")[0]
+    )
+    assert (
+        set(jobs["publish"]["needs"]) == {"build", "smoke"} == set(jobs["publish-dry-run"]["needs"])
+    )
 
 
 def test_no_input_is_interpolated_into_a_shell_line():
     for number, line in enumerate(WORKFLOW.read_text().splitlines(), 1):
         if "${{ inputs." in line:
-            assert re.match(r"\s+(VERSION|UPLOAD): \$\{\{ inputs\.\w+", line) or line.lstrip().startswith(("group:", "if:", "#", "description")), number
+            assert re.match(
+                r"\s+(VERSION|UPLOAD): \$\{\{ inputs\.\w+", line
+            ) or line.lstrip().startswith(("group:", "if:", "#", "description")), number
 
 
 def test_the_signing_secrets_are_read_from_the_environment_only():
     gradle = (ROOT / "ide/jetbrains/plugin/build.gradle.kts").read_text()
-    for name in ("JETBRAINS_CERTIFICATE_CHAIN", "JETBRAINS_PRIVATE_KEY", "JETBRAINS_PRIVATE_KEY_PASSWORD"):
+    for name in (
+        "JETBRAINS_CERTIFICATE_CHAIN",
+        "JETBRAINS_PRIVATE_KEY",
+        "JETBRAINS_PRIVATE_KEY_PASSWORD",
+    ):
         assert f'environmentVariable("{name}")' in gradle
     assert "BEGIN" not in gradle
     assert 'id = "ai.dreamference.ragon"' in gradle and jp.PLUGIN_ID == "ai.dreamference.ragon"
