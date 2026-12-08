@@ -17,6 +17,7 @@ from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
+from dreamference.remote.remote_windows_service import RemoteWindowsService
 
 __all__ = [
     "RemoteAccess",
@@ -31,4 +32,5 @@ __all__ = [
     "RemoteRelayCertificate",
     "RemoteSettings",
     "RemoteTunnel",
+    "RemoteWindowsService",
 ]
