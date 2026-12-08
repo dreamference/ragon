@@ -472,11 +472,15 @@ impl Service {
     /// exists, is not barred (PW-6) and has the password epoch the session was made under.
     pub async fn session_for(&self, cookie_values: &[String]) -> Option<View> {
         let now = self.now();
-        let mut found = None;
+        let mut found: Option<View> = None;
         for id in cookie_values {
-            found = lock(&self.store).lookup(id, now);
-            if found.is_some() {
-                break;
+            if let Some(v) = lock(&self.store).lookup(id, now) {
+                match &found {
+                    // Two different valid sessions in one request: refuse, never pick one.
+                    Some(first) if first.key != v.key => return None,
+                    Some(_) => {}
+                    None => found = Some(v),
+                }
             }
         }
         let view = match found {
@@ -640,6 +644,13 @@ async fn change_password(
     if n < svc.cfg.min_password_chars || n > MAX_PASSWORD_CHARS {
         return json_body(StatusCode::BAD_REQUEST, json!({ "error": "password_too_short", "min_chars": svc.cfg.min_password_chars }));
     }
+    // One check at a time per account for the whole call (the sign-in rule): without it a thief
+    // holding a session could fire parallel wrong "old" passwords past the failure limit.
+    let Some(_guard) = InFlight::take(&svc.in_flight, &name_key(&view.account)) else {
+        let mut resp = json_body(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "refused" }));
+        resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(1u64));
+        return resp;
+    };
     let now = svc.now();
     if let Decision::Refuse(r) = lock(&svc.limiter).check_signin(addr, &view.account, now) {
         let mut resp = json_body(StatusCode::from_u16(r.public_status()).unwrap_or(StatusCode::TOO_MANY_REQUESTS), json!({ "error": "refused" }));
