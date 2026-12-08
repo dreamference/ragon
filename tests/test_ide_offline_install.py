@@ -12,7 +12,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-spec = importlib.util.spec_from_file_location("ide_offline_install", ROOT / "scripts/ide_offline_install.py")
+spec = importlib.util.spec_from_file_location(
+    "ide_offline_install", ROOT / "scripts/ide_offline_install.py"
+)
 oi = importlib.util.module_from_spec(spec)
 sys.modules["ide_offline_install"] = oi
 spec.loader.exec_module(oi)
@@ -32,7 +34,10 @@ def no_network(monkeypatch):
 def make_vsix(path: Path, version="0.9.11", publisher="dreamference", name="ragon") -> Path:
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("extension.vsixmanifest", "<PackageManifest/>")
-        z.writestr("extension/package.json", json.dumps({"name": name, "publisher": publisher, "version": version}))
+        z.writestr(
+            "extension/package.json",
+            json.dumps({"name": name, "publisher": publisher, "version": version}),
+        )
     return path
 
 
@@ -41,7 +46,9 @@ def make_release(d: Path, vsix_version="0.9.11", zip_version="0.9.11", sums=True
     v = make_vsix(d / f"ragon-{vsix_version}.vsix", vsix_version)
     z = make_zip(d / f"ragon-jetbrains-{zip_version}.zip", version=zip_version)
     if sums:
-        (d / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in (v, z)))
+        (d / "SHA256SUMS").write_text(
+            "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in (v, z))
+        )
     return d
 
 
@@ -50,7 +57,17 @@ def test_a_good_release_verifies(tmp_path):
     assert r.version == "0.9.11" and r.vsix.name.endswith(".vsix")
 
 
-@pytest.mark.parametrize("case", ["no_sums", "tampered_vsix", "tampered_zip", "version_split", "wrong_extension", "missing_line"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no_sums",
+        "tampered_vsix",
+        "tampered_zip",
+        "version_split",
+        "wrong_extension",
+        "missing_line",
+    ],
+)
 def test_a_bad_release_is_refused_before_anything_installs(tmp_path, case):
     d = tmp_path / "rel"
     if case == "no_sums":
@@ -65,7 +82,13 @@ def test_a_bad_release_is_refused_before_anything_installs(tmp_path, case):
         (d / "ragon-jetbrains-0.9.11.zip").write_bytes(b"x")
     if case == "wrong_extension":
         make_vsix(d / "ragon-0.9.11.vsix", publisher="other")
-        (d / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in d.iterdir() if f.suffix in (".vsix", ".zip")))
+        (d / "SHA256SUMS").write_text(
+            "".join(
+                f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+                for f in d.iterdir()
+                if f.suffix in (".vsix", ".zip")
+            )
+        )
     if case == "missing_line":
         (d / "SHA256SUMS").write_text((d / "SHA256SUMS").read_text().splitlines()[0] + "\n")
     calls = []
@@ -80,9 +103,15 @@ def test_find_editors_sees_vscode_clis_and_jetbrains_dirs(tmp_path):
     (home / ".local/share/JetBrains/IntelliJIdea2025.3").mkdir(parents=True)
     (home / ".local/share/JetBrains/consent").mkdir()
     (home / ".local/share/JetBrains/PyCharm2025.2").mkdir()
-    eds = oi.find_editors({}, lambda c: f"/bin/{c}" if c in ("code", "codium") else None, home, "linux")
+    eds = oi.find_editors(
+        {}, lambda c: f"/bin/{c}" if c in ("code", "codium") else None, home, "linux"
+    )
     assert [(e.kind, e.name) for e in eds] == [
-        ("vscode", "code"), ("vscode", "codium"), ("jetbrains", "IntelliJIdea2025.3"), ("jetbrains", "PyCharm2025.2")]
+        ("vscode", "code"),
+        ("vscode", "codium"),
+        ("jetbrains", "IntelliJIdea2025.3"),
+        ("jetbrains", "PyCharm2025.2"),
+    ]
     assert eds[2].target == str(home / ".local/share/JetBrains/IntelliJIdea2025.3/plugins")
 
 
@@ -99,7 +128,10 @@ def test_install_asks_each_editor_and_a_no_installs_nothing_there(tmp_path):
     d = make_release(tmp_path / "rel")
     plugins = tmp_path / "jb/plugins"
     calls, asked = [], []
-    eds = [oi.Editor("vscode", "code", "/x/code"), oi.Editor("jetbrains", "IdeaIC2025.3", str(plugins))]
+    eds = [
+        oi.Editor("vscode", "code", "/x/code"),
+        oi.Editor("jetbrains", "IdeaIC2025.3", str(plugins)),
+    ]
 
     def ask(q):
         asked.append(q)
@@ -115,14 +147,21 @@ def test_install_asks_each_editor_and_a_no_installs_nothing_there(tmp_path):
 def test_vscode_install_runs_the_cli_on_the_shipped_vsix(tmp_path):
     d = make_release(tmp_path / "rel")
     calls = []
-    oi.install(d, [oi.Editor("vscode", "code", "/x/code")], lambda q: True, run=lambda c: calls.append(c) or 0)
+    oi.install(
+        d,
+        [oi.Editor("vscode", "code", "/x/code")],
+        lambda q: True,
+        run=lambda c: calls.append(c) or 0,
+    )
     assert calls == [["/x/code", "--install-extension", str(d / "ragon-0.9.11.vsix"), "--force"]]
 
 
 def test_a_failing_cli_is_reported_and_does_not_count_as_installed(tmp_path):
     d = make_release(tmp_path / "rel")
     out = []
-    done = oi.install(d, [oi.Editor("vscode", "code", "/x/code")], lambda q: True, run=lambda c: 3, out=out.append)
+    done = oi.install(
+        d, [oi.Editor("vscode", "code", "/x/code")], lambda q: True, run=lambda c: 3, out=out.append
+    )
     assert done == [] and "exited 3" in out[0]
 
 
