@@ -21,7 +21,6 @@ certificate is never in it.
 At `/airgapped on`, or when the level cannot be read, nothing here resolves or asks (PW-27).
 """
 
-import dataclasses
 import ipaddress
 import socket
 from collections.abc import Callable, Iterable
@@ -29,6 +28,8 @@ from typing import Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
+from dreamference.remote.remote_public_web_domain_refused_error import DomainRefusedError
+from dreamference.remote.remote_public_web_served import Served
 from dreamference.remote.remote_public_web_store import PublicWebStore, valid_name
 
 AIRGAPPED_OFF: Final[str] = "off"
@@ -53,10 +54,6 @@ MIN_LABELS: Final[int] = 2
 KIND_OWN: Final[str] = "own"
 
 Resolver = Callable[[str], Iterable[str]]
-
-
-class DomainRefusedError(PublicRouteError):
-    """A name the node will not ask a certificate for."""
 
 
 def system_resolver(name: str) -> list[str]:
@@ -133,15 +130,6 @@ def check_resolution(name: str, box: Iterable[str], resolver: Resolver) -> froze
             f"{len(resolved)}); point its record at the box and try again"
         )
     return frozenset(resolved)
-
-
-@dataclasses.dataclass(frozen=True)
-class Served:
-    """One served name: which kind, and where its key and chain are."""
-
-    name: str
-    kind: str
-    pair: str
 
 
 class PublicNames:
