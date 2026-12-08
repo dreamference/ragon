@@ -417,8 +417,54 @@ pub enum ToolCall {
     Write(AutoOp),
 }
 
+/// A character the owner cannot see or that reorders what is shown: zero-width and direction
+/// marks, bidi embeddings, overrides and isolates, line and paragraph separators, the byte order
+/// mark. The question the owner confirms is their only defence, so none of these may be in it.
+fn hidden_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
+}
+
 fn plain_line(text: &str, limit: usize) -> bool {
-    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(|c| c.is_control() || hidden_char(c))
+}
+
+/// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
+/// itself, and a plain line.
+fn plain_folder(dir: &str) -> bool {
+    let dir = dir.trim();
+    let rest = if let Some(rest) = dir.strip_prefix('/') {
+        rest
+    } else {
+        let mut chars = dir.chars();
+        match (chars.next(), chars.next(), chars.next()) {
+            (Some(letter), Some(':'), Some('/' | '\\')) if letter.is_ascii_alphabetic() => &dir[3..],
+            _ => return false,
+        }
+    };
+    plain_line(dir, 500) && !rest.trim_matches(['/', '\\']).is_empty() && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
+}
+
+/// An RFC 5545 rule the store reads: `KEY=VALUE` parts joined by `;`, one `FREQ=` among them
+/// with a frequency of an hour or longer: a phone-confirmed rule never runs more often than hourly
+/// (the safer reading; a faster rule is made in Work).
+fn plain_rrule(rule: &str) -> bool {
+    if !plain_line(rule, 500) {
+        return false;
+    }
+    let mut freq = 0;
+    for part in rule.trim().split(';') {
+        let Some((key, value)) = part.split_once('=') else { return false };
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic()) || value.is_empty() || !value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'+' | b'-' | b':' | b'/')) {
+            return false;
+        }
+        if key.eq_ignore_ascii_case("FREQ") {
+            freq += 1;
+            if !["YEARLY", "MONTHLY", "WEEKLY", "DAILY", "HOURLY"].iter().any(|f| value.eq_ignore_ascii_case(f)) {
+                return false;
+            }
+        }
+    }
+    freq == 1
 }
 
 /// Reads the tool's arguments. Strict on purpose: a key the phone may not set (model, effort,
@@ -452,7 +498,7 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Array(list)) if list.len() <= 1 => match list.first() {
                 None => Ok(None),
-                Some(Value::String(dir)) if plain_line(dir, 500) => Ok(Some(dir.trim().to_string())),
+                Some(Value::String(dir)) if plain_folder(dir) => Ok(Some(dir.trim().to_string())),
                 Some(_) => Err("cwds must hold one plain folder path.".to_string()),
             },
             Some(_) => Err("cwds may hold one folder from the phone.".to_string()),
@@ -462,10 +508,10 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
         if plain_line(value, 80) { Ok(value.trim().to_string()) } else { Err("name must be one plain line of at most 80 characters.".to_string()) }
     };
     let rrule = |value: &str| -> Result<String, String> {
-        if plain_line(value, 500) && value.to_ascii_uppercase().contains("FREQ=") { Ok(value.trim().to_string()) } else { Err("rrule must be an RFC 5545 rule with FREQ=.".to_string()) }
+        if plain_rrule(value) { Ok(value.trim().to_string()) } else { Err("rrule must be an RFC 5545 rule with FREQ=.".to_string()) }
     };
     let prompt = |value: &str| -> Result<String, String> {
-        if value.trim().is_empty() || value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        if value.trim().is_empty() || value.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || hidden_char(c)) {
             return Err("prompt must be text.".to_string());
         }
         if value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
