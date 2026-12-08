@@ -128,6 +128,7 @@ end_shared_keeper_if_idle() {  # no shared hold left: end the shared keeper too
 sweep_orphans() {  # keepers whose hold file is gone (a hold dropped by expiry, a dead pid or a crashed caller): end them
   local line pid mode id dead=""
   while read -r pid line; do
+    [ -n "$pid" ] || continue
     mode=$(echo "$line" | awk '{for(i=1;i<NF;i++) if($i=="_keep"){print $(i+1); exit}}'); id=$(echo "$line" | awk '{print $(NF-1)}')
     # only keepers of THIS state dir (the dir is their last argument; an older keeper without it is left alone)
     [ "$(echo "$line" | awk '{print $NF}')" = "$D" ] || continue
