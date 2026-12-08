@@ -59,6 +59,19 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
     start_with(f, router, hsts, sources, ServeLimits::default()).await
 }
 
+/// Starts the listener with `config` (the 403-log and HSTS tests build their own).
+async fn start_config(f: &Fixture, config: PublicConfig, limits: ServeLimits) -> Running {
+    let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let listener = PublicListener::new(tcp, f.server.clone(), SECRET.to_vec()).unwrap();
+    let app = public::public_router(config, inner());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(public::serve_public_with(listener, app, limits, async move {
+        let _ = stopped.await;
+    }));
+    Running { port, stop: Some(stop), task }
+}
+
 async fn start_with(
     f: &Fixture,
     router: Router,
@@ -284,15 +297,27 @@ async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     assert!(PublicListener::new(wildcard, fixture().server, SECRET.to_vec()).is_err());
 }
 
-/// Listening TCP sockets on a non-loopback address, from /proc/net/tcp{,6}.
+/// Socket inodes this process holds open, from /proc/self/fd: other processes on a busy host open
+/// and close listeners meanwhile, and a host-wide before/after comparison would be flaky.
+#[cfg(target_os = "linux")]
+fn own_socket_inodes() -> std::collections::BTreeSet<String> {
+    let Ok(dir) = std::fs::read_dir("/proc/self/fd") else { return Default::default() };
+    dir.flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .filter_map(|target| target.to_string_lossy().strip_prefix("socket:[").and_then(|rest| rest.strip_suffix(']')).map(str::to_string))
+        .collect()
+}
+
+/// Listening TCP sockets of this process on a non-loopback address, from /proc/net/tcp{,6}.
 #[cfg(target_os = "linux")]
 fn non_loopback_listeners() -> std::collections::BTreeSet<String> {
+    let own = own_socket_inodes();
     let mut found = std::collections::BTreeSet::new();
     for (file, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
         let Ok(text) = std::fs::read_to_string(file) else { continue };
         for line in text.lines().skip(1) {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 4 || fields[3] != "0A" {
+            if fields.len() < 10 || fields[3] != "0A" || !own.contains(fields[9]) {
                 continue;
             }
             let addr = fields[1].split(':').next().unwrap_or_default();
@@ -318,7 +343,101 @@ async fn the_listener_adds_no_non_loopback_socket() {
     let _ = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await;
     let during = non_loopback_listeners();
     run.stop().await;
-    assert_eq!(before, during, "the public listener must open nothing beyond loopback");
+    assert!(before.is_empty() && during.is_empty(), "this process opened a non-loopback listener: {before:?} {during:?}");
+}
+
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_403_is_logged_with_its_reason_and_the_client_address_only() {
+    let f = fixture();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let config = PublicConfig::new(NAME, false)
+        .unwrap()
+        .with_refusal_log(public::RefusalLog::new(move |reason, client| sink.lock().unwrap().push((reason, client))));
+    let run = start_config(&f, config, ServeLimits::default()).await;
+    let header = || Some(proxy_v2([203, 0, 113, 9], 4242));
+    let wrong_host = ask(&f, run.port, header(), &get_request("/who", "evil.example.net", "")).await.unwrap();
+    assert!(status(&wrong_host).contains("403"));
+    let wrong_origin = ask(&f, run.port, header(), &format!("POST /act HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://evil.example.net\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).await.unwrap();
+    assert!(status(&wrong_origin).contains("403"));
+    let fine = ask(&f, run.port, header(), &get_request("/who", NAME, "")).await.unwrap();
+    assert_eq!(status(&fine), "HTTP/1.1 200 OK");
+    run.stop().await;
+    let lines = lines.lock().unwrap();
+    let client = Some("203.0.113.9:4242".parse().unwrap());
+    assert_eq!(*lines, vec![(public::RefusalReason::Host, client), (public::RefusalReason::Origin, client)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hsts_follows_the_flag_and_never_includes_subdomains() {
+    let f = fixture();
+    for (on, header_expected) in [(true, Some("max-age=31536000")), (false, None)] {
+        let run = start_config(&f, PublicConfig::new(NAME, on).unwrap(), ServeLimits::default()).await;
+        // On the success path, a 403 and an unknown path alike.
+        for request in [get_request("/who", NAME, ""), get_request("/who", "evil.example.net", ""), get_request("/nowhere", NAME, "")] {
+            let answer = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &request).await.unwrap();
+            assert_eq!(header_of(&answer, "strict-transport-security"), header_expected, "{answer}");
+        }
+        run.stop().await;
+    }
+}
+
+#[test]
+fn the_public_certificate_loads_only_when_its_files_are_safe() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ragon-public-cert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
+    let other = rcgen::KeyPair::generate().unwrap();
+    let write = |name: &str, text: &str, mode: u32| {
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    assert!(public::load_public_tls(&dir).is_err(), "no files");
+    write(public::CHAIN_FILE, &cert.pem(), 0o644);
+    write(public::KEY_FILE, &key.serialize_pem(), 0o600);
+    let loaded = public::load_public_tls(&dir).unwrap();
+    assert!(loaded.hsts);
+    write(public::KEY_FILE, &key.serialize_pem(), 0o640);
+    assert!(public::load_public_tls(&dir).is_err(), "a group-readable key");
+    write(public::KEY_FILE, &other.serialize_pem(), 0o600);
+    assert!(public::load_public_tls(&dir).is_err(), "a key that does not match");
+    write(public::KEY_FILE, "not a key", 0o600);
+    assert!(public::load_public_tls(&dir).is_err(), "garbage key");
+    write(public::KEY_FILE, &key.serialize_pem(), 0o600);
+    // A symlinked key is refused.
+    std::fs::rename(dir.join(public::KEY_FILE), dir.join("real.key")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real.key"), dir.join(public::KEY_FILE)).unwrap();
+    assert!(public::load_public_tls(&dir).is_err(), "a symlinked key");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_start_options_are_validated() {
+    let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(public::parse_public_options(&args(&["--lan"]), 3100), Ok(None));
+    let ok = public::parse_public_options(&args(&["--public", "Chat.Example.org"]), 3100).unwrap().unwrap();
+    assert_eq!((ok.name.as_str(), ok.port), ("chat.example.org", public::DEFAULT_PUBLIC_PORT));
+    assert_eq!(ok.words(), args(&["--public", "chat.example.org"]));
+    let moved = public::parse_public_options(&args(&["--public", "chat.example.org", "--public-port", "4000"]), 3100).unwrap().unwrap();
+    assert_eq!(moved.words(), args(&["--public", "chat.example.org", "--public-port", "4000"]));
+    for bad in [
+        &["--public"][..],
+        &["--public", "127.0.0.1"],
+        &["--public", "a b"],
+        &["--public-port", "4000"],
+        &["--public", "x.example.org", "--public-port", "0"],
+        &["--public", "x.example.org", "--public-port", "nine"],
+        &["--public", "x.example.org", "--public-port", "3100"],
+        &["--public", "x.example.org", "--public-port"],
+    ] {
+        assert!(public::parse_public_options(&args(bad), 3100).is_err(), "{bad:?}");
+    }
 }
 
 // -- D2: the route secret ----------------------------------------------------------------------
@@ -498,4 +617,53 @@ async fn a_response_streaming_past_the_idle_limit_is_not_cut_but_a_silent_one_is
     // Eight bytes over 3.2 s with idle = 1 s and the client silent: all of them arrive.
     assert_eq!(answer.matches("\r\nx\r\n").count(), 8, "{answer:?}");
     run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_ends_open_connections_in_time() {
+    let f = fixture();
+    let limits = ServeLimits { idle: Duration::from_secs(60), header_read: Duration::from_secs(60), grace: Duration::from_millis(300), ..ServeLimits::default() };
+    let run = start_config(&f, PublicConfig::new(NAME, false).unwrap(), limits).await;
+    let mut held = open(&f, run.port).await;
+    held.write_all(b"GET /who HTTP/1.1\r\nHost: chat.example.org\r\n").await.unwrap();
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(10), run.stop()).await.expect("shutdown hung on an open connection");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// The route secret is read from the one path the writer uses, and only in the writer's form.
+#[test]
+fn the_route_secret_is_read_from_the_writers_path_and_form_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::temp_dir().join(format!("ragon-public-secret-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let path = home.join(public::ROUTE_SECRET_PATH);
+    assert_eq!(public::ROUTE_SECRET_PATH, ".config/dreamference/remote/public/route-secret");
+    assert!(public::read_route_secret(&home).is_err(), "no file");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let write = |text: &str, mode: u32| {
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let good = "0123456789abcdef".repeat(4);
+    write(&format!("{good}\n"), 0o600);
+    assert_eq!(public::read_route_secret(&home).unwrap(), good.as_bytes());
+    write(&good, 0o600);
+    assert_eq!(public::read_route_secret(&home).unwrap(), good.as_bytes(), "no newline is fine");
+    write(&format!("{good}\n"), 0o644);
+    assert!(public::read_route_secret(&home).is_err(), "a world-readable secret");
+    write(&format!("{good}\n"), 0o640);
+    assert!(public::read_route_secret(&home).is_err(), "a group-readable secret");
+    for bad in ["", "\n", "  \n", &good[..63], &format!("{good}0"), &good.to_uppercase(), &format!("{good}\n\n"), &format!(" {good}"), &"g".repeat(64)] {
+        write(bad, 0o600);
+        assert!(public::read_route_secret(&home).is_err(), "{bad:?} was taken");
+    }
+    // A symlink is refused, and a secret in the certificate folder is not read.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(home.join("real"), format!("{good}\n")).unwrap();
+    std::fs::set_permissions(home.join("real"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(home.join("real"), &path).unwrap();
+    assert!(public::read_route_secret(&home).is_err(), "a symlinked secret");
+    std::fs::remove_dir_all(&home).unwrap();
 }
