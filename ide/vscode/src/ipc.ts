@@ -23,6 +23,8 @@ export const MAX_FRAME_BYTES = 1024 * 1024;
 
 /** A peer that sends nothing for this long is dropped, so a local process cannot hold a socket open forever. */
 export const IDLE_TIMEOUT_MS = 30_000;
+/** A frame must be complete this long after its first byte arrived; a peer that dribbles it is dropped. */
+export const FRAME_DEADLINE_MS = 5_000;
 /** At most this many local peers at once; further connections are refused by the listener. */
 export const MAX_CONNECTIONS = 8;
 /** A peer that does not read its answers is dropped once this many bytes wait unsent for it. */
@@ -54,17 +56,43 @@ export function encodeFrame(message: unknown): Buffer {
 
 /** Reassembles frames from a byte stream; `push` returns every complete message so far. */
 export class FrameDecoder {
-  private buffer: Buffer = Buffer.alloc(0);
+  /** Received bytes not yet consumed, kept as chunks so a dribbled frame is not re-copied on every byte. */
+  private chunks: Buffer[] = [];
+  private size = 0;
+
+  /** Bytes held for a frame that is not complete yet. */
+  get pending(): number {
+    return this.size;
+  }
+
+  /** The length header, read from the first four bytes without joining the chunks. */
+  private header(): number {
+    if (this.chunks[0].length >= 4) return this.chunks[0].readUInt32LE(0);
+    const head = Buffer.alloc(4);
+    let filled = 0;
+    for (const chunk of this.chunks) {
+      filled += chunk.copy(head, filled, 0, Math.min(chunk.length, 4 - filled));
+      if (filled === 4) break;
+    }
+    return head.readUInt32LE(0);
+  }
 
   push(chunk: Buffer): unknown[] {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
+    if (chunk.length > 0) {
+      this.chunks.push(chunk);
+      this.size += chunk.length;
+    }
     const out: unknown[] = [];
-    while (this.buffer.length >= 4) {
-      const length = this.buffer.readUInt32LE(0);
+    while (this.size >= 4) {
+      const length = this.header();
       if (length > MAX_FRAME_BYTES) throw new Error("frame too large");
-      if (this.buffer.length < 4 + length) break;
-      const body = this.buffer.subarray(4, 4 + length).toString("utf8");
-      this.buffer = this.buffer.subarray(4 + length);
+      if (this.size < 4 + length) break;
+      // Joined once, when the frame is complete.
+      const flat = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks, this.size);
+      const body = flat.subarray(4, 4 + length).toString("utf8");
+      const rest = flat.subarray(4 + length);
+      this.chunks = rest.length > 0 ? [rest] : [];
+      this.size = rest.length;
       out.push(JSON.parse(body));
     }
     return out;
@@ -152,6 +180,8 @@ export interface ContextSocketOptions {
   /** The window's open workspace roots; read per request. Absent means no check (tests of the transport). */
   roots?: () => readonly string[];
   idleTimeoutMs?: number;
+  /** Time allowed from the first byte of a frame to its last (default FRAME_DEADLINE_MS). */
+  frameDeadlineMs?: number;
   maxConnections?: number;
 }
 
@@ -241,9 +271,22 @@ export class ContextSocket {
     const server = net.createServer((socket) => {
       const decoder = new FrameDecoder();
       socket.setTimeout(this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS, () => socket.destroy());
+      // An absolute deadline per frame: the idle timer restarts on every byte, so a peer sending one byte
+      // at a time would otherwise hold its slot for ever.
+      let deadline: NodeJS.Timeout | null = null;
+      const clearDeadline = () => {
+        if (deadline) clearTimeout(deadline);
+        deadline = null;
+      };
+      socket.on("close", clearDeadline);
       socket.on("data", (chunk) => {
         try {
-          for (const message of decoder.push(chunk)) {
+          const messages = decoder.push(chunk);
+          if (messages.length > 0 || decoder.pending === 0) clearDeadline(); // a new frame gets its own clock
+          if (decoder.pending > 0 && !deadline) {
+            deadline = setTimeout(() => socket.destroy(), this.options.frameDeadlineMs ?? FRAME_DEADLINE_MS);
+          }
+          for (const message of messages) {
             // A peer that does not read its answers is cut off before its backlog grows past the cap.
             if (socket.writableLength > MAX_OUTBOUND_BYTES) {
               socket.destroy();
@@ -335,7 +378,7 @@ export function startContextSocket(
   const full = { ...api, workspace } as EditorApi;
   const socket = new ContextSocket(
     options.socketPath ?? defaultSocketPath(),
-    () => collectContext(full),
+    (root) => collectContext(full, root),
     { ...options, roots: () => (workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath) },
   );
   context.subscriptions.push({ dispose: () => socket.dispose() });

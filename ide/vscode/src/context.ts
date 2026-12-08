@@ -10,6 +10,8 @@
  * tests need no editor.
  */
 
+import * as nodePath from "node:path";
+
 export const MAX_SELECTION_CHARS = 40_000;
 export const MAX_OPEN_TABS = 100;
 export const MAX_OPEN_TABS_BYTES = 20_000;
@@ -190,10 +192,21 @@ function tabUri(input: unknown): UriLike | null {
   return uri && typeof uri.fsPath === "string" ? uri : null;
 }
 
+/** True when `file` is `root` or lies under it, compared as resolved paths. */
+export function pathInside(file: unknown, root: string): boolean {
+  if (typeof file !== "string" || file === "" || root === "") return false;
+  const base = nodePath.resolve(root);
+  const target = nodePath.resolve(file);
+  return target === base || target.startsWith(base.endsWith(nodePath.sep) ? base : base + nodePath.sep);
+}
+
 /** Reads the editor and builds Codex's data model, plus the diagnostics of N1. */
-export function collectContext(api: EditorApi): IdeContext {
+export function collectContext(api: EditorApi, root?: string): IdeContext {
   const relative = (uri: UriLike) => api.workspace.asRelativePath(uri, false);
-  const editor = api.window.activeTextEditor;
+  // In a multi-root window a request names one root: nothing outside it is described (fail closed
+  // when a file's path cannot be told).
+  const inRoot = (uri: UriLike) => root === undefined || pathInside(uri.fsPath, root);
+  const editor = api.window.activeTextEditor && inRoot(api.window.activeTextEditor.document.uri) ? api.window.activeTextEditor : undefined;
   let activeFile: ActiveFile | null = null;
   if (editor) {
     const path = relative(editor.document.uri);
@@ -210,7 +223,7 @@ export function collectContext(api: EditorApi): IdeContext {
   for (const group of api.window.tabGroups.all) {
     for (const tab of group.tabs) {
       const uri = tabUri(tab.input);
-      if (!uri) continue;
+      if (!uri || !inRoot(uri)) continue;
       const path = relative(uri);
       if (seen.has(path)) continue;
       seen.add(path);
@@ -221,7 +234,7 @@ export function collectContext(api: EditorApi): IdeContext {
   const sources: EditorLike[] = [];
   if (editor) sources.push(editor);
   for (const visible of api.window.visibleTextEditors ?? []) {
-    if (visible !== editor && visible.selections.some((range) => !emptyRange(range))) sources.push(visible);
+    if (visible !== editor && inRoot(visible.document.uri) && visible.selections.some((range) => !emptyRange(range))) sources.push(visible);
   }
   const diagnostics: DiagnosticLine[] = [];
   const done = new Set<string>();

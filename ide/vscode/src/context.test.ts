@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
-import { applyContext, collectContext, renderContext, type EditorApi, type IdeContext } from "./context";
+import { applyContext, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
 
 type Json = unknown;
 
@@ -96,5 +96,32 @@ describe("the collector", () => {
     const one = [{ severity: 1, message: "w", range: { start: at(0, 0), end: at(0, 1) } }];
     const api = fakeApi({ activeTextEditor: active, visibleTextEditors: [active, selected, plain] }, { "/w/b.ts": one, "/w/c.ts": one });
     expect(collectContext(api).diagnostics.map((d) => d.path)).toEqual(["b.ts"]);
+  });
+});
+
+describe("the collector with a requested root (red-team D8)", () => {
+  test("only the root's active file, tabs and diagnostics are described", () => {
+    const other = { fsPath: "/other/x.ts", toString: () => "file:///other/x.ts" };
+    const sel = { start: at(0, 0), end: at(0, 2) };
+    const inside = fakeEditor("a.ts", "ab", sel);
+    const outside = { document: { uri: other, getText: () => "zz" }, selection: sel, selections: [sel] };
+    const tabs = { all: [{ tabs: [{ label: "x.ts", input: { uri: other } }, { label: "a.ts", input: { uri: uri("a.ts") } }] }] };
+    const diag = { "/other/x.ts": [{ severity: 0, message: "secret", range: sel }] };
+    const api = (active: unknown) => fakeApi({ activeTextEditor: active as never, visibleTextEditors: [outside as never], tabGroups: tabs }, diag);
+    const forW = collectContext(api(outside), "/w");
+    expect(forW.activeFile).toBeNull();
+    expect(forW.openTabs.map((t) => t.path)).toEqual(["a.ts"]);
+    expect(forW.diagnostics).toEqual([]);
+    expect(collectContext(api(inside), "/w").activeFile?.descriptor.path).toBe("a.ts");
+    expect(collectContext(api(outside)).activeFile).not.toBeNull(); // no root named: unchanged
+  });
+
+  test("pathInside compares resolved paths and refuses prefixes and junk", () => {
+    expect(pathInside("/w/a/b.ts", "/w/a")).toBe(true);
+    expect(pathInside("/w/a", "/w/a/")).toBe(true);
+    expect(pathInside("/w/ab/b.ts", "/w/a")).toBe(false);
+    expect(pathInside("/w/a/../b/x", "/w/a")).toBe(false);
+    for (const junk of [undefined, null, 7, "", {}]) expect(pathInside(junk, "/w/a")).toBe(false);
+    expect(pathInside("/w/a/x", "")).toBe(false);
   });
 });
