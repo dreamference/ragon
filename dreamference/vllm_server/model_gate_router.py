@@ -56,7 +56,7 @@ import secrets
 import struct
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, cast
 
 INVALID_REQUEST: Final[int] = -32600
 INVALID_PARAMS: Final[int] = -32602
@@ -821,8 +821,8 @@ class Router:
             return
         await self.end_browser(session)
         if method == BROWSER_ATTACH:
-            self.browser[session] = (node_id, epoch)
-            self.browser_epoch[session] = epoch
+            self.browser[session] = (node_id, cast(int, epoch))
+            self.browser_epoch[session] = cast(int, epoch)
         try:
             held = await self.upstream(node_id)
         except NETWORK_ERRORS:
@@ -894,6 +894,7 @@ class Router:
         if method != BROWSER_CALL or not self.browser_call_valid(params):
             await self.send_to(held, error_of(reply, INVALID_PARAMS, "Invalid params"))
             return
+        params = cast("dict[str, Any]", params)
         session = params["session_id"]
         owner = self.browser.get(session)
         busy = sum(1 for name in self.browser_calls.values() if name == session)
@@ -958,7 +959,8 @@ class Router:
             text = "The browser's answer was not usable."
             await self.send_to(held, error_of(upstream_id, INTERNAL_ERROR, text))
         else:
-            clean = {name: result[name] for name in BROWSER_ANSWER_KEYS if name in result}
+            answer = cast("dict[str, Any]", result)
+            clean = {name: answer[name] for name in BROWSER_ANSWER_KEYS if name in answer}
             await self.send_to(held, {"id": upstream_id, "result": clean})
 
     @staticmethod
