@@ -1015,9 +1015,10 @@ class EgressAudit:
         Returns:
             List[str]: One line per enabled exception; empty when there is none.
         """
+        lines = cls.placement_lines()
         if shutil.which("systemctl") is None:
-            return []
-        lines = cls._bridge_exceptions()
+            return lines
+        lines += cls._bridge_exceptions()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
 
@@ -1029,6 +1030,44 @@ class EgressAudit:
             )
         lines += cls.forge_lines()
         return lines
+
+    @classmethod
+    def placement_lines(cls) -> list[str]:
+        """Name the node-to-node dials of placed sessions (REMOTE_SESSIONS §7.2, owner answer 10).
+
+        With `placement.json` in the gate's state folder the gate itself dials the other nodes (a
+        primary its secondaries, a secondary its primary) over TLS under their CA. The dial is made
+        by the gate's container, so no traced session shows it; it is a declared local-only
+        exception, one line per node. A node that is not on the local network or the overlay is
+        named as a failure of the exception, not as an allowed one. No file, or one the gate
+        cannot use (it then dials nobody), gives no line.
+
+        Returns:
+            List[str]: One line per node dialled; empty without placement.
+        """
+        from dreamference.node.node_placement import NodePlacement
+
+        lines: list[str] = []
+        for node_id, host, port, local in NodePlacement.destinations(cls.gate_state_dir()):
+            if local:
+                lines.append(
+                    f"Placed sessions: the gate dials node {node_id} at {host}:{port} over TLS "
+                    "under that node's CA, local network or overlay only, outside this trace. "
+                    "Removing `placement.json` from the gate state turns it off."
+                )
+            else:
+                lines.append(
+                    f"Placed sessions name node {node_id} at {host}:{port}, which is NOT on the "
+                    "local network or the overlay: this is not an allowed exception."
+                )
+        return lines
+
+    @classmethod
+    def gate_state_dir(cls) -> Path:
+        """The gate's state folder on this host (where `placement.json` lives)."""
+        from dreamference.vllm_server.model_gate import GATE_DIR
+
+        return GATE_DIR
 
     @classmethod
     def forge_lines(cls) -> list[str]:
