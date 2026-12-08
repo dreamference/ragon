@@ -56,6 +56,16 @@ pub enum Line<'a> {
     LabelApprove,
     /// A quick-reply label: decline the request.
     LabelDecline,
+    /// The adapter takes text only (files and images are KW5).
+    TextOnly,
+    /// The standing warning on a bridge's status page (KW-8): the vendor reads every message.
+    VendorReadsKakao,
+    /// As above, for WeChat.
+    VendorReadsWeChat,
+    /// This messenger does not deliver group chats to the bot: one-to-one chats only (KW-5).
+    GroupsUnsupported,
+    /// An approval with more than two options: pick one by number.
+    PickNumber { request: &'a str, code: &'a str },
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -146,5 +156,20 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelDecline, En) => "Decline".into(),
         (Line::LabelDecline, Ko) => "거절".into(),
         (Line::LabelDecline, Zh) => "拒绝".into(),
+        (Line::TextOnly, En) => "Only text messages work in this chat for now.".into(),
+        (Line::TextOnly, Ko) => "지금은 이 대화에서 텍스트 메시지만 사용할 수 있습니다.".into(),
+        (Line::TextOnly, Zh) => "目前此对话只支持文字消息。".into(),
+        (Line::VendorReadsKakao, En) => "Warning: KakaoTalk reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsKakao, Ko) => "경고: 카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsKakao, Zh) => "警告:KakaoTalk 会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::VendorReadsWeChat, En) => "Warning: Tencent reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsWeChat, Ko) => "경고: 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsWeChat, Zh) => "警告:腾讯会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::GroupsUnsupported, En) => "Group chats do not work with this messenger: Ragon answers in one-to-one chats only.".into(),
+        (Line::GroupsUnsupported, Ko) => "이 메신저에서는 단체 채팅을 사용할 수 없습니다. Ragon은 1:1 대화에서만 답합니다.".into(),
+        (Line::GroupsUnsupported, Zh) => "此通讯服务不支持群聊:Ragon 只在一对一对话中回答。".into(),
+        (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
+        (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
+        (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
     }
 }
