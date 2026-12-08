@@ -124,6 +124,46 @@ def test_key_acl_refuses_extra_or_inherited_entries(extra: str) -> None:
     assert Service.key_acl_violations(GOOD_KEY.replace("\n\nSuccess", f"\n{extra}\n\nSuccess"), KEY)
 
 
+@pytest.mark.parametrize(
+    "rights",
+    [
+        "(R,W)",
+        "(R,WD)",
+        "(RX,WD,AD)",
+        "(DE)",
+        "(R,DC)",
+        "(F)",
+        "(M)",
+        "(WDAC)",
+        "(OI)(CI)(R,WEA)",
+        "(DENY)(R)",
+    ],
+)
+def test_key_acl_allow_lists_read_for_the_service_account(rights: str) -> None:
+    text = f"{KEY} {SERVICE_ACCOUNT}:{rights}\n BUILTIN\\Administrators:(F)\n"
+    assert Service.key_acl_violations(text, KEY)
+
+
+@pytest.mark.parametrize("rights", ["(R)", "(RX)", "(R,RA)", "(OI)(CI)(RX)", "(RD,REA,RA,RC)"])
+def test_key_acl_accepts_read_forms(rights: str) -> None:
+    assert (
+        Service.key_acl_violations(
+            f"{KEY} {SERVICE_ACCOUNT}:{rights}\n BUILTIN\\Administrators:(F)\n", KEY
+        )
+        == []
+    )
+
+
+def test_script_line_endings_are_all_crlf_and_owner_is_checked() -> None:
+    for text in (
+        Service.install_script(BOX, "tunnel"),
+        Service.uninstall_script(),
+        Service.uninstall_script(purge_key=True),
+    ):
+        assert "\n" not in text.replace("\r\n", "")
+    assert ").Owner -ne 'BUILTIN" in Service.install_script(BOX, "tunnel")
+
+
 def test_key_acl_refuses_write_for_the_service_and_unreadable_output() -> None:
     assert Service.key_acl_violations(
         f"{KEY} {SERVICE_ACCOUNT}:(F)\n BUILTIN\\Administrators:(F)\n", KEY

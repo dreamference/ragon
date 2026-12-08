@@ -83,6 +83,12 @@ foreach ($item in @($dir, $key)) {
     }
   }
 }
+foreach ($item in @($dir, $key)) {
+  if ((Get-Acl -LiteralPath $item).Owner -ne 'BUILTIN\Administrators') {
+    & sc.exe delete $name | Out-Null
+    throw ('unexpected owner on ' + $item)
+  }
+}
 Start-Service -Name $name
 Write-Output 'ragon-public-web-ready'
 Write-Output (Get-Content -LiteralPath ($key + '.pub'))
