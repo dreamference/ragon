@@ -109,15 +109,13 @@ pub fn pair_with(home: &Path, wait: Duration, out: &mut impl Write, err: &mut im
         }
         match server.accept(deadline) {
             Ok(link) => break link,
-            Err(LinkError::Locked) => {
-                let _ = writeln!(err, "ragon browser pair: too many wrong codes; run it again for a new code");
-                return 1;
-            }
             Err(LinkError::Closed("no connection before the deadline")) => {
                 let _ = writeln!(err, "ragon browser pair: no extension connected in time");
                 return 1;
             }
-            Err(LinkError::BadProof) => {
+            // Any local process can send wrong codes, so they never end the run: the genuine
+            // extension can still pair until the deadline.
+            Err(LinkError::BadProof | LinkError::Locked) => {
                 let _ = writeln!(err, "a connection did not know the code and was refused");
             }
             Err(_) => {}
@@ -321,6 +319,35 @@ mod tests {
         assert!(o.text().contains("Pairing code: rgx1."));
         assert!(!e.text().contains("rgx1."), "the code is on stdout only");
         assert!(!crate::ext_broker::socket_path(home.path()).exists());
+    }
+
+    /// RT-12 through the real pairing loop: more wrong proofs than the limit, then the right one.
+    #[test]
+    fn wrong_codes_past_the_limit_do_not_end_the_pairing_and_the_right_one_still_pairs() {
+        let home = tempfile::tempdir().unwrap();
+        let (out, err) = (Buf::default(), Buf::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (o2, e2, s2, h2) = (out.clone(), err.clone(), stop.clone(), home.path().to_path_buf());
+        let pairing = std::thread::spawn(move || {
+            let (mut o, mut e) = (o2, e2);
+            pair_with(&h2, Duration::from_secs(30), &mut o, &mut e, &|| s2.load(Ordering::SeqCst))
+        });
+        wait_until(|| out.text().contains("Pairing code: "));
+        let code = out.text().split("Pairing code: ").nth(1).unwrap().lines().next().unwrap().trim().to_owned();
+        let mut parts = code.split('.').skip(1);
+        let port: u16 = parts.next().unwrap().parse().unwrap();
+        let token = parts.next().unwrap().to_owned();
+        for _ in 0..8 {
+            let mut forged = Ext::connect(port, Some("moz-extension://forged"), None, WS_PATH).unwrap();
+            assert!(!forged.handshake(&"00".repeat(32)));
+        }
+        assert!(!pairing.is_finished(), "the pairing run ended on wrong codes: {}", err.text());
+        let mut ext = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+        assert!(ext.handshake(&token));
+        wait_until(|| out.text().contains("Paired."));
+        drop(ext);
+        stop.store(true, Ordering::SeqCst);
+        let _ = pairing.join();
     }
 
     /// The whole route over a real loopback link: pair, paste, tool call, link ends.
