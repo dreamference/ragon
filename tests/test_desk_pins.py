@@ -199,7 +199,7 @@ def test_node_package_pins() -> None:
 
 
 def test_the_undo_workspace_does_not_use_the_rustix_symlink_flag() -> None:
-    """rustix 1.1.4 (the launcher's lockfile) has no OFlags::SYMLINK, so macOS would not build."""
+    """Rustix 1.1.4 (the launcher's lockfile) has no OFlags::SYMLINK, so macOS would not build."""
     source = (PINS.parents[1] / "desk" / "src" / "undo" / "workspace.rs").read_text()
     assert "OFlags::SYMLINK" not in source
     assert "libc::O_SYMLINK" in source
