@@ -282,7 +282,9 @@ def recipes_file():
 
 
 @pytest.mark.parametrize("gb", [8, 16, 32, 35])
-def test_a_mac_below_the_smallest_recipe_starts_with_the_launchers_warning(tmp_path, release_server, gb):
+def test_a_mac_below_the_smallest_recipe_starts_with_the_launchers_warning(
+    tmp_path, release_server, gb
+):
     """The owner's ruling (12-08): a small Mac is warned, never refused, and the text is the launcher's."""
     result = dry_run(tmp_path, release_server, FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -300,9 +302,10 @@ def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
 
 def test_the_installers_threshold_is_the_recipes_and_the_launchers_warning_cases_agree():
     recipes = recipes_file()
-    assert int(re.search(r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(), re.MULTILINE).group(1)) == recipes[
-        "small_memory_below_gb"
-    ]
+    assert (
+        int(re.search(r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(), re.MULTILINE).group(1))
+        == recipes["small_memory_below_gb"]
+    )
     # The launcher's own cases (ragon-rs/src/metal_recipe.rs): 32 warns, 36 does not.
     assert recipes["small_memory_below_gb"] == min(r["memory_gb"] for r in recipes["recipes"])
 
