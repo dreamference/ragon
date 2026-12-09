@@ -2,13 +2,19 @@
 //! the launcher (`ragon server ...` on Windows) and the `ragon-supervisor` drill binary.
 //!
 //! - `run [--service] [options] -- <engine> [args]` supervises in the foreground; `--service` is the
-//!   form the Windows service starts (src/windows_service.rs).
-//! - `start` starts the `ragon-node` service when it is installed (Windows), otherwise a detached
-//!   `run` with the same options; `stop` stops the service, otherwise asks the running supervisor
-//!   to stop through a `stop` file in the state directory.
+//!   form the Windows service starts (src/windows_service.rs). On Unix SIGTERM and SIGINT stop it
+//!   cleanly (the engine first), which is how launchd stops the Mac daemon.
+//! - `start` starts the `ragon-node` service when it is installed (the Windows service, the macOS
+//!   LaunchDaemon), otherwise a detached `run` with the same options; `stop` stops the service,
+//!   otherwise asks the running supervisor to stop through a `stop` file in the state directory.
 //! - `status` prints stable `key: value` lines (see [`status_report`]); exit 0 when healthy, 3 not.
-//! - `install` / `uninstall` (Windows, administrator): the service under `NT SERVICE\ragon-node`,
-//!   a virtual account that is not an administrator.
+//!   On macOS one more line follows the shared ones: `power: mains|battery|unknown`. On battery the
+//!   state of a serving engine is `battery` (exit 0 too) and `charge` and `admission` follow
+//!   `updated` (src/macos_power.rs).
+//! - `install` / `uninstall` (administrator / root): on Windows the service under
+//!   `NT SERVICE\ragon-node`, a virtual account that is not an administrator; on macOS the
+//!   LaunchDaemon `ai.dreamference.ragon-node` as the role account `_ragon` (src/macos_launchd.rs),
+//!   with the mains power settings (src/macos_power.rs) set at install and restored at uninstall.
 //!
 //! The running supervisor writes `status.txt` in the state directory on every tick; the engine's
 //! output goes to `engine.log` there.
@@ -18,6 +24,7 @@
 //! - `job <verb> ...` is the node's job commands (src/job_cli.rs).
 
 use std::path::{Path, PathBuf};
+#[cfg(not(unix))]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,7 +45,7 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[-- <engine> [args...]]\n       server job <verb> ... (server job --help)";
+[--launchd daemon|agent] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -53,10 +60,17 @@ pub struct Options {
     pub service: bool,
     /// The node's jobs folder; when set, `run` runs the job queue there too.
     pub jobs_dir: Option<PathBuf>,
+    /// macOS `install`: `daemon` (MN4 a) or `agent` (MN4 b); `None` follows `MN4_DAEMON`.
+    pub launchd: Option<String>,
     pub engine: Vec<String>,
 }
 
 pub fn default_state_dir() -> PathBuf {
+    // macOS: the daemon's directory for root (install) and whenever the daemon is installed.
+    #[cfg(target_os = "macos")]
+    if mac::is_root() || crate::macos_launchd::installed_kind(DEFAULT_SERVICE_NAME, |p| p.exists(), None).is_some() {
+        return PathBuf::from(crate::macos_launchd::STATE_DIR);
+    }
     if cfg!(windows) {
         let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
         return base.join("Ragon").join("node");
@@ -85,6 +99,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         account: None,
         service: false,
         jobs_dir: None,
+        launchd: None,
         engine: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -106,9 +121,15 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             "--account" => opts.account = Some(value("--account")?),
             "--service" => opts.service = true,
             "--jobs-dir" => opts.jobs_dir = Some(PathBuf::from(value("--jobs-dir")?)),
+            "--launchd" => opts.launchd = Some(value("--launchd")?),
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown option {other:?}\n{USAGE}")),
         }
+    }
+    // The job runner caps a job's memory and stops its process tree through /proc, which macOS has
+    // not: on a Mac a job would run uncapped, unsandboxed and leave its children behind.
+    if cfg!(target_os = "macos") && opts.jobs_dir.is_some() {
+        return Err("--jobs-dir: the Mac node runs no jobs yet (the job runner reads /proc, which macOS has not)".into());
     }
     let needs_engine = matches!(opts.command.as_str(), "run" | "install");
     if needs_engine && opts.engine.is_empty() {
@@ -118,7 +139,37 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
 }
 
 /// Runs `server <args>` and returns the exit code.
+/// What the launcher adds to `server run` on a Mac node (its src/supervisor_macos.rs): the
+/// processes held beside the engine and what follows a change of the reported state (the Bonjour
+/// registration). The drill binary and the Windows service use [`NoHooks`].
+pub trait NodeHooks {
+    /// `(name, command line)` of each process held beside the engine (`ragon web serve --lan`):
+    /// started with it, under the same guard, restarted with the core's backoff (exit 3 is not
+    /// retried), logging to `<name>.log`. Its state never changes the engine's.
+    fn sidecars(&self) -> Vec<(String, Vec<String>)> {
+        Vec::new()
+    }
+    /// The reported state (`healthy`, `battery`, `starting`, `waiting`, `refused`, `stopped`) and
+    /// whether new sessions are admitted; called once per change, and with `stopped` at the end.
+    fn on_state(&mut self, _state: &str, _admitting: bool) {}
+    /// Whether to run the tool-call canary ([`crate::canary`]) after each start of the engine: in a
+    /// thread, never gating it; the verdict is logged (`server run: canary: ...`).
+    fn canary(&self) -> bool {
+        false
+    }
+}
+
+/// No sidecars, nothing on a state change.
+pub struct NoHooks;
+
+impl NodeHooks for NoHooks {}
+
 pub fn run(args: &[String]) -> i32 {
+    run_with(args, &mut NoHooks)
+}
+
+/// [`run`] with the launcher's hooks (used by `run` only; the other commands ignore them).
+pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
         return crate::job_cli::run(&args[1..]);
     }
@@ -130,7 +181,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     match opts.command.as_str() {
-        "run" => run_command(&opts),
+        "run" => run_command(&opts, hooks),
         "start" => start(&opts),
         "stop" => stop(&opts),
         "status" => status(&opts),
@@ -165,7 +216,7 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
     args
 }
 
-fn run_command(opts: &Options) -> i32 {
+fn run_command(opts: &Options, hooks: &mut dyn NodeHooks) -> i32 {
     if opts.service {
         #[cfg(windows)]
         {
@@ -185,18 +236,57 @@ fn run_command(opts: &Options) -> i32 {
             return 2;
         }
     }
-    supervise(opts, &Arc::new(AtomicBool::new(false)))
+    #[cfg(unix)]
+    {
+        unix_stop::install();
+        supervise_with(opts, &unix_stop::STOP, hooks)
+    }
+    #[cfg(not(unix))]
+    supervise_with(opts, &Arc::new(AtomicBool::new(false)), hooks)
+}
+
+/// SIGTERM (launchd's stop, `kill`) and SIGINT (Ctrl-C) set a flag the supervision loop polls, so
+/// the supervisor stops the engine before it exits instead of dying with the engine still running.
+#[cfg(unix)]
+mod unix_stop {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub static STOP: AtomicBool = AtomicBool::new(false);
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+
+    extern "C" fn on_stop(_sig: i32) {
+        // An atomic store is async-signal-safe.
+        STOP.store(true, Ordering::SeqCst);
+    }
+
+    pub fn install() {
+        // SAFETY: the handler only stores to an atomic.
+        unsafe {
+            signal(SIGTERM, on_stop);
+            signal(SIGINT, on_stop);
+        }
+    }
 }
 
 /// The supervision loop: tick, write the status file, sleep until the next tick or a stop request
 /// (the flag, set by the service's stop control, or the `stop` file).
 pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
-    let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop) };
+    supervise_with(opts, stop, &mut NoHooks)
+}
+
+/// [`supervise`] with the processes and the state hook of [`NodeHooks`].
+pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+    let Some(jobs_dir) = opts.jobs_dir.clone() else { return supervise_engine(opts, stop, hooks) };
     // The job runner stops with the supervisor: the service's stop control or the stop file.
     let runner_stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let runner = crate::job_cli::spawn_runner_thread(scope, jobs_dir, &runner_stop);
-        let code = supervise_engine(opts, stop);
+        let code = supervise_engine(opts, stop, hooks);
         runner_stop.store(true, Ordering::SeqCst);
         if let Some(runner) = runner {
             let _ = runner.join();
@@ -205,7 +295,16 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
     })
 }
 
-fn supervise_engine(opts: &Options, stop: &AtomicBool) -> i32 {
+/// A sidecar is up while its process runs: it has no health endpoint the supervisor knows.
+struct Alive;
+
+impl core::Probe for Alive {
+    fn healthy(&mut self) -> bool {
+        true
+    }
+}
+
+fn supervise_engine(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
     if let Err(e) = std::fs::create_dir_all(&opts.state_dir) {
         eprintln!("server run: cannot create {}: {e}", opts.state_dir.display());
         return 1;
@@ -228,19 +327,105 @@ fn supervise_engine(opts: &Options, stop: &AtomicBool) -> i32 {
     }
     let mut sup = Supervisor::new(engine, probe, policy);
     let me = std::process::id();
+    let mut power = PowerWatch::default();
+    let mut sidecars = Vec::new();
+    for (name, argv) in hooks.sidecars() {
+        let Some((program, args)) = argv.split_first() else { continue };
+        let log = opts.state_dir.join(format!("{name}.log"));
+        match ChildEngine::new(PathBuf::from(program), args.to_vec(), Some(log)) {
+            Ok(child) => sidecars.push((name, Supervisor::new(child, Alive, Policy::default()), String::new())),
+            Err(e) => eprintln!("server run: {name}: {e}"),
+        }
+    }
+    let mut reported = (String::new(), true);
+    let mut engine_was_healthy = false;
+    let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
         if stop.load(Ordering::SeqCst) || stop_file.exists() {
+            for (_, sidecar, _) in &mut sidecars {
+                sidecar.stop();
+            }
             sup.stop();
             let _ = std::fs::remove_file(&stop_file);
-            write_status(opts, &url, &sup.snapshot(Instant::now()), None);
+            write_status(opts, &url, &sup.snapshot(Instant::now()), None, None);
+            hooks.on_state("stopped", false);
             return 0;
         }
-        let wait = sup.tick(Instant::now());
-        write_status(opts, &url, &sup.snapshot(Instant::now()), Some(me));
+        let mut wait = sup.tick(Instant::now());
+        for (name, sidecar, last) in &mut sidecars {
+            wait = wait.min(sidecar.tick(Instant::now()));
+            let snap = sidecar.snapshot(Instant::now());
+            if snap.state.as_str() != last.as_str() {
+                *last = snap.state.as_str().to_string();
+                eprintln!("server run: {name}: {last} (pid {})", opt(snap.engine_pid));
+            }
+        }
+        let battery = power.poll(Instant::now());
+        let snap = sup.snapshot(Instant::now());
+        let healthy = snap.state.as_str() == "healthy";
+        if healthy && !engine_was_healthy && hooks.canary() && canary.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (host, port) = (opts.host.clone(), opts.port);
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::canary::run(&host, port, Duration::from_secs(crate::canary::TIMEOUT_S)));
+            });
+            canary = Some(rx);
+        }
+        engine_was_healthy = healthy;
+        if let Some(verdict) = canary.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            canary = None;
+            match verdict {
+                Ok(took) => eprintln!("server run: canary: ok ({} ms)", took.as_millis()),
+                Err(e) => eprintln!("server run: canary: failed: {e}"),
+            }
+        }
+        let now_reported = (
+            crate::macos_power::reported_state(snap.state.as_str(), battery.as_ref()).to_string(),
+            battery.is_none_or(|b| b.admitting),
+        );
+        if now_reported != reported {
+            reported = now_reported;
+            hooks.on_state(&reported.0, reported.1);
+        }
+        write_status(opts, &url, &snap, Some(me), battery.as_ref());
         let due = Instant::now() + wait;
         while Instant::now() < due && !stop.load(Ordering::SeqCst) && !stop_file.exists() {
             std::thread::sleep(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
         }
+    }
+}
+
+/// The power source as the supervision loop sees it: `pmset -g batt` every
+/// [`POLL_S`](crate::macos_power::POLL_S) on macOS, never elsewhere. A change is logged once.
+#[derive(Default)]
+struct PowerWatch {
+    read_at: Option<Instant>,
+    battery: Option<crate::macos_power::Battery>,
+}
+
+impl PowerWatch {
+    fn poll(&mut self, now: Instant) -> Option<crate::macos_power::Battery> {
+        #[cfg(target_os = "macos")]
+        if self.read_at.is_none_or(|t| now.duration_since(t).as_secs() >= crate::macos_power::POLL_S) {
+            use crate::macos_power as power;
+            self.read_at = Some(now);
+            let read = mac::output("pmset", &["-g".into(), "batt".into()])
+                .and_then(|text| power::battery(&text, power::MIN_CHARGE_PCT));
+            if read != self.battery {
+                match read {
+                    Some(b) => eprintln!(
+                        "server run: on battery ({}%): admission {}",
+                        b.charge.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                        if b.admitting { "open" } else { "closed" }
+                    ),
+                    None => eprintln!("server run: off battery"),
+                }
+            }
+            self.battery = read;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (now, &mut self.read_at);
+        self.battery
     }
 }
 
@@ -265,8 +450,17 @@ pub fn status_file_text(name: &str, url: &str, snap: &Snapshot, supervisor_pid: 
     ])
 }
 
-fn write_status(opts: &Options, url: &str, snap: &Snapshot, supervisor_pid: Option<u32>) {
-    let text = status_file_text(&opts.name, url, snap, supervisor_pid, unix_now());
+fn write_status(
+    opts: &Options,
+    url: &str,
+    snap: &Snapshot,
+    supervisor_pid: Option<u32>,
+    battery: Option<&crate::macos_power::Battery>,
+) {
+    let mut text = status_file_text(&opts.name, url, snap, supervisor_pid, unix_now());
+    if let Some(b) = battery {
+        text = crate::macos_power::status_on_battery(&text, b);
+    }
     let path = opts.state_dir.join(STATUS_FILE);
     let tmp = opts.state_dir.join(format!("{STATUS_FILE}.tmp"));
     if std::fs::write(&tmp, text).is_ok() {
@@ -277,7 +471,8 @@ fn write_status(opts: &Options, url: &str, snap: &Snapshot, supervisor_pid: Opti
 
 /// What `server status` prints. `service_state` is the service manager's view (`not installed`,
 /// or `n/a` off Windows), `file` the supervisor's status file, `probe` a live probe's HTTP code.
-/// Always the same 13 keys in the same order. Exit code 0 when the engine is healthy, 3 otherwise.
+/// Always the same 13 keys in the same order; a running supervisor on battery adds `charge` and
+/// `admission` after them. Exit code 0 when the engine is healthy (or serving on battery), 3 otherwise.
 pub fn status_report(
     name: &str,
     service_state: &str,
@@ -321,7 +516,12 @@ pub fn status_report(
         ("last_error", get("last_error")),
         ("updated", get("updated")),
     ]);
-    let code = if state == "healthy" && probe == Some(200) { 0 } else { 3 };
+    let mut text = text;
+    if running && fields.iter().any(|(k, _)| k == "admission") {
+        text.push_str(&core::render_status(&[("charge", get("charge")), ("admission", get("admission"))]));
+    }
+    let serving = state == "healthy" || state == "battery";
+    let code = if serving && probe == Some(200) { 0 } else { 3 };
     (text, code)
 }
 
@@ -338,7 +538,17 @@ fn service_state(opts: &Options) -> String {
             Err(e) => format!("unknown ({e})"),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let Some(kind) = mac::installed(opts) else {
+            return "not installed".to_string();
+        };
+        match mac::output("launchctl", &crate::macos_launchd::print_args(kind, &opts.name)) {
+            Some(text) => crate::macos_launchd::parse_print_state(&text).to_string(),
+            None => "unknown".to_string(),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = opts;
         "n/a".to_string()
@@ -358,16 +568,28 @@ fn status(opts: &Options) -> i32 {
     let (text, code) =
         status_report(&opts.name, &service_state(opts), file.as_deref(), unix_now(), live.status_code(), &probe.url());
     print!("{text}");
+    #[cfg(target_os = "macos")]
+    {
+        let source = mac::output("pmset", &["-g".into(), "batt".into()])
+            .map(|t| crate::macos_power::parse_batt(&t))
+            .unwrap_or(crate::macos_power::PowerSource::Unknown);
+        println!("power: {}", source.as_str());
+    }
     code
 }
 
-/// True when the service is installed (Windows); `start`/`stop` then go through the service manager.
+/// True when the service is installed (the Windows service, the macOS LaunchDaemon's plist);
+/// `start`/`stop` then go through the service manager.
 fn service_installed(opts: &Options) -> bool {
     #[cfg(windows)]
     {
         matches!(crate::windows_service::query(&opts.name), Ok(Some(_)))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::installed(opts).is_some()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = opts;
         false
@@ -400,6 +622,10 @@ fn start(opts: &Options) -> i32 {
             eprintln!("server start: {e}");
             return 1;
         }
+        #[cfg(target_os = "macos")]
+        if let Err(code) = mac::start_daemon(opts) {
+            return code;
+        }
     } else {
         if supervisor_running(opts) {
             println!("server start: already running");
@@ -416,7 +642,7 @@ fn start(opts: &Options) -> i32 {
     }
     wait_for(opts.wait_s.max(5), || supervisor_running(opts));
     let healthy = wait_for(opts.wait_s, || {
-        read_status_file(opts).is_some_and(|t| t.contains("\nstate: healthy\n"))
+        read_status_file(opts).is_some_and(|t| t.contains("\nstate: healthy\n") || t.contains("\nstate: battery\n"))
     });
     let code = status(opts);
     if healthy || supervisor_running(opts) { 0 } else { code.max(1) }
@@ -480,6 +706,10 @@ fn stop(opts: &Options) -> i32 {
             eprintln!("server stop: {e}");
             return 1;
         }
+        #[cfg(target_os = "macos")]
+        if let Err(code) = mac::stop_daemon(opts) {
+            return code;
+        }
     } else {
         if !supervisor_running(opts) {
             println!("server stop: not running");
@@ -525,10 +755,14 @@ fn install(opts: &Options) -> i32 {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::install(opts)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = opts;
-        eprintln!("server install is Windows only");
+        eprintln!("server install is Windows and macOS only");
         2
     }
 }
@@ -547,11 +781,222 @@ fn uninstall(opts: &Options) -> i32 {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::uninstall(opts)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = opts;
-        eprintln!("server uninstall is Windows only");
+        eprintln!("server uninstall is Windows and macOS only");
         2
+    }
+}
+
+/// macOS: the LaunchDaemon and the power settings through `launchctl` and `pmset`. Changing either
+/// needs root; reading them (`server status`) does not.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use super::{Options, run_args, supervisor_running, wait_for};
+    use crate::macos_launchd::{self as launchd, Kind};
+    use crate::macos_power as power;
+
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+
+    pub fn is_root() -> bool {
+        // SAFETY: a plain system call.
+        unsafe { geteuid() == 0 }
+    }
+
+    /// A command's stdout and stderr together, or `None` when it cannot be run.
+    pub fn output(program: &str, args: &[String]) -> Option<String> {
+        let out = Command::new(program).args(args).output().ok()?;
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        Some(text)
+    }
+
+    fn run(program: &str, args: &[String]) -> Result<(), String> {
+        let out = Command::new(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        Err(format!("{program} {} failed: {}", args.join(" "), said.trim()))
+    }
+
+    /// The uid of the account logged in at the console (an agent's session), if any.
+    fn console_uid() -> Option<u32> {
+        output("stat", &["-f".into(), "%u".into(), "/dev/console".into()])?.trim().parse().ok()
+    }
+
+    /// The installed kind (MN4 a or b), from the plist that exists.
+    pub fn installed(opts: &Options) -> Option<Kind> {
+        launchd::installed_kind(&opts.name, |p| p.exists(), console_uid())
+    }
+
+    fn uid_of(account: &str) -> Option<u32> {
+        output("id", &["-u".into(), account.to_string()])?.trim().parse().ok()
+    }
+
+    fn loaded(kind: Kind, opts: &Options) -> bool {
+        output("launchctl", &launchd::print_args(kind, &opts.name))
+            .is_some_and(|t| launchd::parse_print_state(&t) != "not loaded")
+    }
+
+    fn need_root(kind: Kind, opts: &Options, what: &str) -> Result<(), String> {
+        // SAFETY: a plain system call.
+        let me = unsafe { geteuid() };
+        if me == 0 || kind == Kind::Agent(me) {
+            return Ok(());
+        }
+        Err(format!(
+            "the {} daemon is installed and only root can {what} it: sudo ragon server {what}",
+            launchd::label_for(&opts.name)
+        ))
+    }
+
+    /// `server start` with the daemon installed: load it (RunAtLoad starts it), or start a loaded one.
+    pub fn start_daemon(opts: &Options) -> Result<(), i32> {
+        let kind = installed(opts).unwrap_or(Kind::Daemon);
+        let started = need_root(kind, opts, "start").and_then(|()| {
+            let args = if loaded(kind, opts) {
+                launchd::kickstart_args(kind, &opts.name)
+            } else {
+                launchd::bootstrap_args(kind, &opts.name)
+            };
+            run("launchctl", &args)
+        });
+        started.map_err(|e| {
+            eprintln!("server start: {e}");
+            1
+        })
+    }
+
+    /// `server stop` with the daemon installed: unload it. launchd sends the supervisor SIGTERM and
+    /// it stops the engine; the daemon stays stopped until `server start` or the next boot.
+    pub fn stop_daemon(opts: &Options) -> Result<(), i32> {
+        let kind = installed(opts).unwrap_or(Kind::Daemon);
+        let stopped = need_root(kind, opts, "stop").and_then(|()| {
+            if loaded(kind, opts) { run("launchctl", &launchd::bootout_args(kind, &opts.name)) } else { Ok(()) }
+        });
+        if let Err(e) = stopped {
+            eprintln!("server stop: {e}");
+            return Err(1);
+        }
+        if !wait_for(opts.wait_s.max(30), || !supervisor_running(opts)) {
+            eprintln!("server stop: the supervisor did not stop");
+            return Err(1);
+        }
+        Ok(())
+    }
+
+    pub fn install(opts: &Options) -> i32 {
+        match install_steps(opts) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("server install: {e}");
+                1
+            }
+        }
+    }
+
+    fn install_steps(opts: &Options) -> Result<(), String> {
+        if !is_root() {
+            return Err("needs root: sudo ragon server install -- <engine> [args...]".into());
+        }
+        // MN4 (a): the role account, never a person's (the installer creates it, a hidden system
+        // user). MN4 (b): the login account whose session runs the agent (automatic login).
+        let agent = opts.launchd.as_deref() == Some("agent") || (opts.launchd.is_none() && !launchd::MN4_DAEMON);
+        let default_account =
+            if agent { std::env::var("SUDO_USER").unwrap_or_default() } else { launchd::ROLE_ACCOUNT.to_string() };
+        let account = opts.account.clone().unwrap_or(default_account);
+        let Some(uid) = uid_of(&account) else {
+            return Err(format!("the account {account:?} does not exist; the installer creates the role account"));
+        };
+        let kind = launchd::kind_to_install(opts.launchd.as_deref(), Some(uid))?;
+        let state = &opts.state_dir;
+        let fail = |what: &str, e: std::io::Error| format!("{what} {}: {e}", state.display());
+        std::fs::create_dir_all(state).map_err(|e| fail("cannot create", e))?;
+        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).map_err(|e| fail("cannot chmod", e))?;
+        run("chown", &[account.clone(), state.display().to_string()])?;
+        // The mains settings from before the first install, kept (root's file) for the uninstall;
+        // a reinstall keeps the original values.
+        let saved = state.join(power::SAVED_FILE);
+        if !saved.exists() {
+            let current = output("pmset", &["-g".into(), "custom".into()]).ok_or("pmset -g custom failed")?;
+            std::fs::write(&saved, power::saved_text(&power::parse_custom_ac(&current)))
+                .map_err(|e| fail("cannot save the power settings in", e))?;
+        }
+        run("pmset", &power::set_args())?;
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+        let mut words = vec![exe.display().to_string()];
+        words.extend(run_args(opts, false));
+        let state_text = state.display().to_string();
+        let daemon = match kind {
+            Kind::Daemon => launchd::Daemon { user_name: account.clone(), ..launchd::Daemon::new(&opts.name, words, &state_text) },
+            Kind::Agent(_) => launchd::Daemon::agent(&opts.name, words, &state_text),
+        };
+        // A reinstall, also from the other kind: unload and remove what is there first.
+        if let Some(old) = installed(opts) {
+            if loaded(old, opts) {
+                run("launchctl", &launchd::bootout_args(old, &opts.name))?;
+            }
+            if old != kind {
+                let _ = std::fs::remove_file(launchd::plist_path(old, &opts.name));
+            }
+        }
+        let path = launchd::plist_path(kind, &opts.name);
+        std::fs::write(&path, launchd::plist(&daemon)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .map_err(|e| format!("cannot chmod {}: {e}", path.display()))?;
+        if kind != Kind::Agent(uid) || console_uid() == Some(uid) {
+            run("launchctl", &launchd::bootstrap_args(kind, &opts.name))?;
+        } else {
+            println!("{account} is not logged in: the agent starts at its next (automatic) login");
+        }
+        println!("installed {} as {account}: {}", daemon.label, path.display());
+        println!("power on mains: pmset {}", power::set_args().join(" "));
+        Ok(())
+    }
+
+    pub fn uninstall(opts: &Options) -> i32 {
+        match uninstall_steps(opts) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("server uninstall: {e}");
+                1
+            }
+        }
+    }
+
+    fn uninstall_steps(opts: &Options) -> Result<(), String> {
+        if !is_root() {
+            return Err("needs root: sudo ragon server uninstall".into());
+        }
+        // Whichever kind is installed (MN4 a or b); the saved power settings are restored either way.
+        if let Some(kind) = installed(opts) {
+            if loaded(kind, opts) {
+                run("launchctl", &launchd::bootout_args(kind, &opts.name))?;
+            }
+            let path = launchd::plist_path(kind, &opts.name);
+            std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+        }
+        let saved = opts.state_dir.join(power::SAVED_FILE);
+        if let Ok(text) = std::fs::read_to_string(&saved) {
+            if let Some(args) = power::restore_args(&power::parse_saved(&text)) {
+                run("pmset", &args)?;
+                println!("power on mains restored: pmset {}", args.join(" "));
+            }
+            let _ = std::fs::remove_file(&saved);
+        }
+        println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
+        Ok(())
     }
 }
 
@@ -616,6 +1061,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn the_mac_node_refuses_a_jobs_dir() {
+        let args: Vec<String> =
+            ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
+        assert!(parse(&args).unwrap_err().contains("runs no jobs yet"));
+    }
+
+    #[test]
     fn parses_options_and_the_engine_after_the_separator() {
         let o = parse(&args(&["run", "--state-dir", "/tmp/s", "--port", "18123", "--", "engine", "--port", "18123"]))
             .unwrap();
@@ -632,12 +1085,16 @@ mod tests {
 
     #[test]
     fn run_args_round_trip_through_parse() {
-        let o = parse(&args(&[
-            "start", "--state-dir", "/x y/s", "--port", "9", "--start-timeout", "20", "--jobs-dir", "/j d", "--", "e", "a b",
-        ]))
-        .unwrap();
+        // The Mac node refuses a jobs folder (it runs no jobs yet).
+        let jobs = (!cfg!(target_os = "macos")).then(|| PathBuf::from("/j d"));
+        let mut words = vec!["start", "--state-dir", "/x y/s", "--port", "9", "--start-timeout", "20"];
+        if jobs.is_some() {
+            words.extend(["--jobs-dir", "/j d"]);
+        }
+        words.extend(["--", "e", "a b"]);
+        let o = parse(&args(&words)).unwrap();
         let again = parse(&run_args(&o, true)[1..]).unwrap();
-        assert_eq!(again.jobs_dir, Some(PathBuf::from("/j d")));
+        assert_eq!(again.jobs_dir, jobs);
         assert_eq!(again.command, "run");
         assert!(again.service);
         assert_eq!(again.state_dir, o.state_dir);
@@ -714,5 +1171,21 @@ mod tests {
             status_report("ragon-node", "n/a", Some(&file(State::Healthy, Some(77), NOW)), NOW, Some(401), "u");
         assert!(unhealthy_probe.contains("\nprobe: http 401\n"));
         assert_eq!(code, 3);
+    }
+
+    #[test]
+    fn on_battery_the_engine_still_serves_and_the_status_says_so() {
+        use crate::macos_power::{Battery, status_on_battery};
+        let low = Battery { charge: Some(12), admitting: false };
+        let on_battery = status_on_battery(&file(State::Healthy, Some(77), NOW), &low);
+        let (text, code) = status_report("ragon-node", "running", Some(&on_battery), NOW, Some(200), "u");
+        assert_eq!(code, 0, "serving on battery is not a failure");
+        assert!(text.contains("\nsupervisor: running\nstate: battery\n"), "{text}");
+        assert!(text.ends_with("\nupdated: 2026-11-25T10:00:00Z\ncharge: 12\nadmission: closed\n"), "{text}");
+        let (_, code) = status_report("ragon-node", "running", Some(&on_battery), NOW, None, "u");
+        assert_eq!(code, 3, "the probe still decides");
+        // A stale file from a supervisor on battery: the 13 shared keys only.
+        let (stale, _) = status_report("ragon-node", "n/a", Some(&on_battery), NOW + 60, None, "u");
+        assert!(stale.ends_with("\nupdated: 2026-11-25T10:00:00Z\n"), "{stale}");
     }
 }
