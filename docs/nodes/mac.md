@@ -10,7 +10,7 @@ The speed table below is generated from dated measurements and shows how Ragon o
 | --- | --- |
 | Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** |
 | Unified memory | **64 GB** (entry tier) or **128 GB** (full tier) |
-| Operating system | macOS 15 or newer (`arm64`) |
+| Operating system | macOS 26 or newer (`arm64`) |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning (expect one short conversation at a time, and requests refused while other apps use memory); they are not refused |
 
 Run the pre-install hardware check before downloading the model ([Will it run on your machine?](../get-started/will-it-run.md)):
@@ -26,7 +26,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
-The install checks the Mac first: an Apple M5 or later, the macOS version, the memory, FileVault and Remote Login. With 36 to 63 GB it warns and the node starts with fewer conversations at once; below 36 GB it installs nothing. Then it asks for your password once, for everything outside your home folder:
+The install checks the Mac first: an Apple M5 or later, the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
 
 - the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. The engine package is ad hoc signed in 0.9.10, not notarised by Apple;
 - a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
