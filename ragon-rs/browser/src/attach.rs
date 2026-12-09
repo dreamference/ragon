@@ -10,9 +10,12 @@
 //! BU1) and never asks for `Target.getTargets`: it works only in a window it creates itself.
 
 use crate::devtools::DevToolsPipe;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::read_tools::BrowserRuntime;
 use crate::websocket::WebSocket;
+#[cfg(unix)]
 use rustix::fs::{Mode, OFlags, fstat, openat};
+#[cfg(unix)]
 use rustix::io::Errno;
 use serde_json::{Value, json};
 use std::fmt;
@@ -48,6 +51,15 @@ const PROFILE_ROOTS: &[(&str, &str)] = &[
     ),
     ("Chromium", "Library/Application Support/Chromium"),
 ];
+/// On Windows the directories sit below the user's `LocalAppData` folder (`BX7`); Edge comes
+/// with every Windows install, so it follows Chrome.
+#[cfg(windows)]
+const PROFILE_ROOTS: &[(&str, &str)] = &[
+    ("Google Chrome", r"Google\Chrome\User Data"),
+    ("Microsoft Edge", r"Microsoft\Edge\User Data"),
+    ("Brave", r"BraveSoftware\Brave-Browser\User Data"),
+    ("Chromium", r"Chromium\User Data"),
+];
 
 /// A user-data directory to look in.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -56,13 +68,19 @@ pub struct Candidate {
     pub root: PathBuf,
 }
 
-/// The default candidates below `home`, in priority order.
+/// The default candidates below `home`, in priority order. On Windows they sit below the
+/// `LocalAppData` known folder, or `home\AppData\Local` when it cannot be asked.
 pub fn default_candidates(home: &Path) -> Vec<Candidate> {
+    #[cfg(windows)]
+    let base = crate::config::windows_local_app_data_dir()
+        .unwrap_or_else(|| home.join("AppData").join("Local"));
+    #[cfg(not(windows))]
+    let base = home.to_path_buf();
     PROFILE_ROOTS
         .iter()
         .map(|(browser, relative)| Candidate {
             browser: (*browser).to_owned(),
-            root: home.join(relative),
+            root: base.join(relative),
         })
         .collect()
 }
@@ -106,8 +124,14 @@ impl fmt::Display for AttachReason {
             Self::NoProfile => f.write_str("no user-data directory"),
             Self::Unsafe(why) => write!(f, "not trusted: {why}"),
             Self::LocalStateUnreadable => f.write_str("`Local State` is missing or unreadable"),
+            #[cfg(not(windows))]
             Self::NotEnabled => f.write_str(
                 "remote debugging is not switched on (chrome://inspect/#remote-debugging)",
+            ),
+            #[cfg(windows)]
+            Self::NotEnabled => f.write_str(
+                "remote debugging is not switched on (chrome://inspect/#remote-debugging, \
+                 edge://inspect in Edge)",
             ),
             Self::NotRunning => f.write_str("the browser is not running"),
             Self::BadEndpoint(why) => write!(f, "the endpoint file is invalid: {why}"),
@@ -157,6 +181,7 @@ fn unsafe_file(why: &str) -> AttachReason {
     AttachReason::Unsafe(why.to_owned())
 }
 
+#[cfg(unix)]
 fn open_directory(root: &Path) -> Result<File, AttachReason> {
     let flags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -179,6 +204,7 @@ fn open_directory(root: &Path) -> Result<File, AttachReason> {
 }
 
 /// Reads `name` in `directory` with `O_NOFOLLOW`: `Ok(None)` when absent.
+#[cfg(unix)]
 fn read_file(directory: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>, AttachReason> {
     let flags = OFlags::RDONLY
         .union(OFlags::NOFOLLOW)
@@ -207,6 +233,56 @@ fn read_file(directory: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>
     let mut bytes = Vec::new();
     File::from(fd)
         .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unsafe_file(&format!("`{name}` cannot be read")))?;
+    if bytes.len() as u64 > limit {
+        return Err(unsafe_file(&format!("`{name}` is too large")));
+    }
+    Ok(Some(bytes))
+}
+
+/// An opened user-data directory on Windows: held open without delete sharing, so the path its
+/// files are opened by cannot be renamed or replaced while they are read.
+#[cfg(windows)]
+struct Directory {
+    _handle: File,
+    path: PathBuf,
+}
+
+#[cfg(windows)]
+fn open_directory(root: &Path) -> Result<Directory, AttachReason> {
+    use crate::windows_files::{Problem, open_checked};
+    match open_checked(root, true) {
+        Ok((handle, _)) => Ok(Directory {
+            _handle: handle,
+            path: root.to_path_buf(),
+        }),
+        Err(Problem::Absent) => Err(AttachReason::NoProfile),
+        Err(Problem::CannotOpen) => {
+            Err(unsafe_file("the user-data directory cannot be opened safely"))
+        }
+        Err(problem) => Err(unsafe_file(&format!("the user-data directory {problem}"))),
+    }
+}
+
+/// Reads `name` in `directory` without following a reparse point: `Ok(None)` when absent.
+#[cfg(windows)]
+fn read_file(
+    directory: &Directory,
+    name: &str,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, AttachReason> {
+    use crate::windows_files::{Problem, open_checked};
+    let (file, size) = match open_checked(&directory.path.join(name), false) {
+        Ok(opened) => opened,
+        Err(Problem::Absent) => return Ok(None),
+        Err(problem) => return Err(unsafe_file(&format!("`{name}` {problem}"))),
+    };
+    if size > limit {
+        return Err(unsafe_file(&format!("`{name}` is too large")));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| unsafe_file(&format!("`{name}` cannot be read")))?;
     if bytes.len() as u64 > limit {
@@ -325,19 +401,30 @@ impl AttachOptions {
 /// Whether a person is at this session: a live managed turn (the launcher sets the channel only
 /// when the browser server serves an interactive session) and a screen to show the dialog on.
 pub fn session_is_interactive(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
-    set(crate::turn::CHANNEL_ENV) && session_has_screen(&var)
+    #[cfg(unix)]
+    {
+        let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+        set(crate::turn::CHANNEL_ENV) && session_has_screen(&var)
+    }
+    // The managed-turn channel is a Unix socket; a Windows client has no live turn to answer
+    // the dialog in yet, so nothing attaches there unattended.
+    #[cfg(not(unix))]
+    {
+        let _ = var;
+        false
+    }
 }
 
 /// Whether this session has a screen to show a browser and its dialog on: a display on Linux, a
-/// login that is not over SSH on macOS. A node, an SSH session and a headless box have none.
+/// login that is not over SSH on macOS and Windows. A node, an SSH session and a headless box
+/// have none.
 pub fn session_has_screen(var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
     let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         !(set("SSH_CONNECTION") || set("SSH_TTY"))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         set("DISPLAY") || set("WAYLAND_DISPLAY")
     }
@@ -350,7 +437,12 @@ pub struct AttachedBrowser {
     pub product: String,
     /// An attached runtime: `is_attached()` holds, `Browser.close` is never sent, and the first
     /// tab it opens is a new window (`BrowserSession::create_agent_tab`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub runtime: BrowserRuntime,
+    /// On Windows the read tools are not built yet (a later row): the attached connection
+    /// itself, already marked attached, so every command goes through the attached scope.
+    #[cfg(windows)]
+    pub pipe: DevToolsPipe,
 }
 
 impl fmt::Debug for AttachedBrowser {
@@ -381,9 +473,16 @@ pub fn attach(options: &AttachOptions) -> Result<AttachedBrowser, AttachError> {
                 return Ok(AttachedBrowser {
                     browser: check.browser.clone(),
                     product,
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     runtime: BrowserRuntime::Pipe {
                         pipe,
                         attached: true,
+                    },
+                    #[cfg(windows)]
+                    pipe: {
+                        let mut pipe = pipe;
+                        pipe.mark_attached();
+                        pipe
                     },
                 });
             }
@@ -450,11 +549,13 @@ fn classify(error: io::Error, connecting: bool) -> AttachError {
 mod tests {
     use super::*;
     use crate::websocket::test_server as server;
+    #[cfg(unix)]
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::thread;
 
     fn profile(enabled: Option<bool>, endpoint: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         if let Some(enabled) = enabled {
             let state = json!({"devtools": {"remote_debugging": {"user-enabled": enabled}}});
@@ -492,6 +593,18 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert_eq!(names, ["Google Chrome", "Brave", "Chromium"]);
+        #[cfg(windows)]
+        {
+            assert_eq!(names, ["Google Chrome", "Microsoft Edge", "Brave", "Chromium"]);
+            assert!(
+                roots[0].root.ends_with(r"Google\Chrome\User Data"),
+                "{:?}",
+                roots[0].root
+            );
+            assert!(roots[1].root.ends_with(r"Microsoft\Edge\User Data"));
+            let base = roots[0].root.parent().unwrap().parent().unwrap().parent().unwrap();
+            assert!(roots.iter().all(|root| root.root.starts_with(base)));
+        }
     }
 
     #[test]
@@ -528,6 +641,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlinks_and_unsafe_files_are_refused() {
         let port = "9222\n/devtools/browser/abc\n";
@@ -567,6 +681,104 @@ mod tests {
         std::fs::remove_dir(&file).unwrap();
         std::fs::write(&file, "9".repeat(5000)).unwrap();
         assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+    }
+
+    /// Runs a Windows tool that ships with every install and asserts it succeeded.
+    #[cfg(windows)]
+    fn run(program: &str, args: &[&std::ffi::OsStr]) {
+        let status = std::process::Command::new(program)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{program} {args:?}");
+    }
+
+    /// Gives the Everyone group (S-1-1-0) Modify on `path`: the Windows form of mode 0o666.
+    #[cfg(windows)]
+    fn grant_everyone_modify(path: &Path) {
+        run(
+            "icacls",
+            &[path.as_os_str(), "/grant".as_ref(), "*S-1-1-0:(M)".as_ref()],
+        );
+    }
+
+    #[cfg(windows)]
+    fn remove_everyone(path: &Path) {
+        run(
+            "icacls",
+            &[path.as_os_str(), "/remove:g".as_ref(), "*S-1-1-0".as_ref()],
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_links_and_unsafe_files_are_refused_on_windows() {
+        let port = "9222\n/devtools/browser/abc\n";
+        assert!(check_root(profile(Some(true), Some(port)).path()).is_ok());
+        // A junction in place of the user-data directory: a user can make one without any
+        // privilege, so it is the link an attacker would use.
+        let real = profile(Some(true), Some(port));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let junction = elsewhere.path().join("junction");
+        run(
+            "cmd",
+            &[
+                "/c".as_ref(),
+                "mklink".as_ref(),
+                "/J".as_ref(),
+                junction.as_os_str(),
+                real.path().as_os_str(),
+            ],
+        );
+        let result = check_root(&junction);
+        assert!(matches!(&result, Err(AttachReason::Unsafe(why)) if why.contains("link")), "{result:?}");
+        std::fs::remove_dir(&junction).unwrap();
+        // A file symlink needs a privilege or developer mode; where it can be made, it is
+        // refused too.
+        let dir = profile(Some(true), None);
+        std::fs::write(elsewhere.path().join("port"), port).unwrap();
+        match std::os::windows::fs::symlink_file(
+            elsewhere.path().join("port"),
+            dir.path().join("DevToolsActivePort"),
+        ) {
+            Ok(()) => assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_)))),
+            Err(error) => eprintln!("file symlink case not run: {error}"),
+        }
+        // Writable by everyone: the file, then the directory.
+        let dir = profile(Some(true), Some(port));
+        let file = dir.path().join("DevToolsActivePort");
+        grant_everyone_modify(&file);
+        let result = check_root(dir.path());
+        assert!(
+            matches!(&result, Err(AttachReason::Unsafe(why)) if why.contains("writable by everyone")),
+            "{result:?}"
+        );
+        remove_everyone(&file);
+        assert!(check_root(dir.path()).is_ok());
+        grant_everyone_modify(dir.path());
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        remove_everyone(dir.path());
+        assert!(check_root(dir.path()).is_ok());
+        // A directory in place of the file, a file in place of the directory, an oversized file.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+        std::fs::remove_dir(&file).unwrap();
+        assert!(matches!(
+            check_root(&dir.path().join("Local State")),
+            Err(AttachReason::Unsafe(_))
+        ));
+        std::fs::write(&file, "9".repeat(5000)).unwrap();
+        assert!(matches!(check_root(dir.path()), Err(AttachReason::Unsafe(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_not_enabled_hint_names_edge_on_windows() {
+        let text = AttachReason::NotEnabled.to_string();
+        assert!(text.contains("chrome://inspect/#remote-debugging"), "{text}");
+        assert!(text.contains("edge://inspect"), "{text}");
     }
 
     #[test]
@@ -615,9 +827,19 @@ mod tests {
         };
         assert!(!session_is_interactive(env(&[])));
         assert!(!session_is_interactive(env(&["DISPLAY"])));
+        #[cfg(unix)]
         assert!(!session_is_interactive(env(&[crate::turn::CHANNEL_ENV])) || cfg!(target_os = "macos"));
         #[cfg(target_os = "linux")]
         assert!(session_is_interactive(env(&[crate::turn::CHANNEL_ENV, "WAYLAND_DISPLAY"])));
+        // No managed turn reaches a Windows client yet: whatever the environment says, nobody
+        // can answer the dialog, so the default options never attach.
+        #[cfg(windows)]
+        {
+            assert!(!session_is_interactive(env(&["RAGON_BROWSER_TURN_CHANNEL", "SESSIONNAME"])));
+            assert!(session_has_screen(&env(&[])));
+            assert!(!session_has_screen(&env(&["SSH_CONNECTION"])));
+            assert!(!AttachOptions::for_home(Path::new(r"C:\absent")).interactive);
+        }
     }
 
     fn browser_dir(port: u16) -> tempfile::TempDir {
@@ -663,10 +885,13 @@ mod tests {
         let attached = attach(&options(dir.path(), Duration::from_secs(10))).unwrap();
         assert_eq!(attached.browser, "Test Browser");
         assert_eq!(attached.product, "Chrome/158.0.8127.107");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         assert!(matches!(
             attached.runtime,
             BrowserRuntime::Pipe { attached: true, .. }
         ));
+        #[cfg(windows)]
+        assert!(attached.pipe.is_attached());
         drop(attached);
         assert_eq!(handle.join().unwrap(), ["Browser.getVersion"]);
     }
