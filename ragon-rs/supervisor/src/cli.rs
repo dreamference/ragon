@@ -126,6 +126,11 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown option {other:?}\n{USAGE}")),
         }
     }
+    // The job runner caps a job's memory and stops its process tree through /proc, which macOS has
+    // not: on a Mac a job would run uncapped, unsandboxed and leave its children behind.
+    if cfg!(target_os = "macos") && opts.jobs_dir.is_some() {
+        return Err("--jobs-dir: the Mac node runs no jobs yet (the job runner reads /proc, which macOS has not)".into());
+    }
     let needs_engine = matches!(opts.command.as_str(), "run" | "install");
     if needs_engine && opts.engine.is_empty() {
         return Err(format!("`server {}` needs the engine after `--`\n{USAGE}", opts.command));
@@ -1056,6 +1061,14 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn the_mac_node_refuses_a_jobs_dir() {
+        let args: Vec<String> =
+            ["run", "--jobs-dir", "/j", "--", "/e"].iter().map(|a| a.to_string()).collect();
+        assert!(parse(&args).unwrap_err().contains("runs no jobs yet"));
+    }
+
+    #[test]
     fn parses_options_and_the_engine_after_the_separator() {
         let o = parse(&args(&["run", "--state-dir", "/tmp/s", "--port", "18123", "--", "engine", "--port", "18123"]))
             .unwrap();
@@ -1072,12 +1085,16 @@ mod tests {
 
     #[test]
     fn run_args_round_trip_through_parse() {
-        let o = parse(&args(&[
-            "start", "--state-dir", "/x y/s", "--port", "9", "--start-timeout", "20", "--jobs-dir", "/j d", "--", "e", "a b",
-        ]))
-        .unwrap();
+        // The Mac node refuses a jobs folder (it runs no jobs yet).
+        let jobs = (!cfg!(target_os = "macos")).then(|| PathBuf::from("/j d"));
+        let mut words = vec!["start", "--state-dir", "/x y/s", "--port", "9", "--start-timeout", "20"];
+        if jobs.is_some() {
+            words.extend(["--jobs-dir", "/j d"]);
+        }
+        words.extend(["--", "e", "a b"]);
+        let o = parse(&args(&words)).unwrap();
         let again = parse(&run_args(&o, true)[1..]).unwrap();
-        assert_eq!(again.jobs_dir, Some(PathBuf::from("/j d")));
+        assert_eq!(again.jobs_dir, jobs);
         assert_eq!(again.command, "run");
         assert!(again.service);
         assert_eq!(again.state_dir, o.state_dir);

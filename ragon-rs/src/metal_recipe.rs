@@ -84,6 +84,15 @@ impl MetalRecipes {
         self.recipes.iter().filter(|r| r.memory_gb <= memory_gb).max_by_key(|r| r.memory_gb)
     }
 
+    /// The warning a Mac with `memory_gb` of RAM starts with: below `small_memory_below_gb`, None at
+    /// or above it and for an unknown size (0), as the Python `MetalRecipes.small_memory_warning`.
+    pub fn small_memory_warning(&self, memory_gb: u32) -> Option<&str> {
+        match self.small_memory_below_gb {
+            Some(below) if memory_gb > 0 && memory_gb < below => self.small_memory_warning.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The gate recipe (MN5).
     pub fn gate(&self) -> Option<&MetalRecipe> {
         self.recipes.iter().find(|r| r.memory_gb == self.gate_memory_gb)
@@ -116,16 +125,18 @@ mod tests {
         assert!(r.weights_sha256.is_none());
     }
 
-    // The sparse head's path is joined with the host's separator: Unix only (the node is a Mac).
-    #[cfg(unix)]
     #[test]
     fn the_256_gb_recipe_keeps_the_tables_eight_and_small_macs_get_a_warning() {
         let r = fixture();
         assert_eq!(r.pick(256).unwrap().sessions, Some(8));
         assert_eq!(r.small_memory_below_gb, Some(36));
-        assert!(r.small_memory_warning.as_deref().is_some_and(|w| w.contains("starts")));
+        assert!(r.small_memory_warning(32).is_some_and(|w| w.contains("starts")));
+        assert_eq!(r.small_memory_warning(36), None);
+        assert_eq!(r.small_memory_warning(0), None, "an unknown size gets no warning");
     }
 
+    // The sparse head's path is joined with the host's separator: Unix only (the node is a Mac).
+    #[cfg(unix)]
     #[test]
     fn serve_args_carry_a_session_count_only_when_the_recipe_names_one() {
         let r = fixture();

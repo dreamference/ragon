@@ -65,12 +65,15 @@ pub fn engine_binary(state_dir: &Path, exists: impl Fn(&Path) -> bool) -> Result
 
 /// The recipe a node with `memory_gb` of RAM serves: the registry's for that size, as it is (the
 /// 64 and 128 GB recipes name no session count: an explicit `--sessions` the engine cannot fit at
-/// the start is refused, so the node leaves the count to the engine).
+/// the start is refused, so the node leaves the count to the engine). A Mac below the smallest
+/// recipe gets the smallest one: it starts with the recipes' small-memory warning, it is not
+/// refused (owner ruling 2026-12-08).
 pub fn node_recipe(recipes: &MetalRecipes, memory_gb: u32) -> Result<MetalRecipe, String> {
-    recipes.pick(memory_gb).cloned().ok_or_else(|| {
-        let floor = recipes.recipes.iter().map(|r| r.memory_gb).min().unwrap_or(0);
-        format!("{memory_gb} GB of memory is below the smallest Metal recipe ({floor} GB)")
-    })
+    recipes
+        .pick(memory_gb)
+        .or_else(|| recipes.recipes.iter().min_by_key(|r| r.memory_gb))
+        .cloned()
+        .ok_or_else(|| "the Metal recipes list no recipe".to_string())
 }
 
 /// The engine command line (program first) for a node: `env RAGON_METAL_PROJ=<proj>`, the engine,
@@ -97,6 +100,9 @@ pub fn engine_command(
         }
     }
     let recipe = node_recipe(recipes, memory_gb)?;
+    if let Some(warning) = recipes.small_memory_warning(memory_gb) {
+        eprintln!("ragon server: {warning}");
+    }
     let head = drafter.join(&recipe.sparse_head_dir);
     if !exists(&head) {
         return Err(format!("no sparse head: {} does not exist", head.display()));
@@ -208,6 +214,16 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_below_the_smallest_recipe_starts_with_it() {
+        let recipes = MetalRecipes::bundled();
+        for gb in [16, 32] {
+            let argv = engine_command(Path::new("/n"), "h", 1, gb, "q4", &recipes, present(&NODE)).unwrap();
+            assert_eq!(value(&argv, "--max-context"), Some("32768"), "{gb} GB");
+            assert_eq!(value(&argv, "--sessions"), Some("2"), "{gb} GB");
+        }
+    }
+
+    #[test]
     fn what_is_missing_is_named() {
         let recipes = MetalRecipes::bundled();
         let err = |paths: &[&str], gb| engine_command(Path::new("/n"), "h", 1, gb, "q4", &recipes, present(paths)).unwrap_err();
@@ -215,7 +231,6 @@ mod tests {
         assert!(err(&[NODE[0], NODE[2], NODE[3]], 128).contains("no weights: /n/model"));
         assert!(err(&[NODE[0], NODE[1], NODE[3]], 128).contains("no drafter: /n/drafter"));
         assert!(err(&NODE[..3], 128).contains("no sparse head"));
-        assert!(err(&NODE, 16).contains("below the smallest Metal recipe (36 GB)"));
         let bad = engine_command(Path::new("/n"), "h", 1, 128, "q8", &recipes, present(&NODE)).unwrap_err();
         assert!(bad.contains("RAGON_METAL_PROJ=q8"), "{bad}");
     }

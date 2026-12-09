@@ -9,6 +9,9 @@
 //! The job's commands are the fake `ragon` (ragon-job-standin); a job process that does not stop
 //! is the same binary in place of `server job exec`.
 
+// Not on macOS: the Mac node runs no jobs yet (`server run` refuses `--jobs-dir` there).
+#![cfg(not(target_os = "macos"))]
+
 use std::io::Write;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
