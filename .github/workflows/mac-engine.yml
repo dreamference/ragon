@@ -116,7 +116,12 @@ jobs:
         env:
           CMAKE_GENERATOR: Ninja
           INPUT_VERSION: ${{ inputs.version }}
+          SIGN: ${{ inputs.sign }}
         run: |
+          if [[ "$SIGN" == "true" && -z "$INPUT_VERSION" ]]; then
+            echo "::error::a release build needs a version for the tarball's name."
+            exit 1
+          fi
           version="${INPUT_VERSION:-0.0.0-dev}"
           python3 scripts/mac_engine_tarball.py build --engine-src engine-src --version "$version" --out dist
           ls -l dist
