@@ -35,4 +35,20 @@ The question set with its right answers is stored **once** in `~/.local/share/dr
 .venv/bin/python scripts/ask_benchmark/simpleqa_verified.py --agree-export RUN_DIR        # then --agree-import RUN_DIR worker.jsonl
 ```
 
-A question takes about 20 s with search, so a column is several hours; it needs the model server and `ragon web` up and is not a GPU-exclusive job. Release gate: no column's F1 may fall more than the sampling spread (about three points at 1,000 questions) below the previous release's baseline.
+A question takes about 17 s without search and 20 to 60 s with it, so a column is several hours (the web column more than ten); it needs the model server and `ragon web` up and is not a GPU-exclusive job. Release gate: no column's F1 may fall more than the sampling spread (about three points at 1,000 questions) below the previous release's baseline.
+
+Run the two columns one after the other and stop the first column's `ragon web` server (and its `app-server`) before starting the second: the second server reuses a running app-server, which keeps the first column's `/airgapped on`, so the "web" answers say web access is off (this happened in the first baseline, whose web column was discarded).
+
+## First baseline (the production model, served-model grader)
+
+| column | n | correct | incorrect | not attempted | accuracy given attempted | F1 |
+|---|---|---|---|---|---|---|
+| airgapped (no search) | 1000 | 16.7 | 71.0 | 12.3 | 19.0 | 17.8 |
+| airgapped, the first 372 questions | 372 | 15.3 | 72.6 | 12.1 | 17.4 | 16.3 |
+| web (search on) | 372 | 84.9 | 5.9 | 9.1 | 93.5 | 89.0 |
+
+The grader agreement with a second (worker) model on a fixed 100-answer sample is 92 of 100. The web column stopped at its time limit after 372 of 1,000 questions (about a minute each), so its figures are compared with the airgapped column on the same questions; the sampling spread at 372 is about four points. The airgapped F1 of 17.8 sits near the paper's Claude Sonnet 4 (18.7) and below Claude Opus 4 (28.3) and GPT-4.1 (39.9), with the caveat that the grader differs from the official one.
+
+What search adds: accuracy given attempted rises from 17 to 94 points and F1 from 16 to 89, in line with the paper's finding that the benchmark is nearly solved with tools. 227 of the 372 web answers cite a golden-answer URL, against 19 of the same questions without search. The web column is therefore a measure of the product as used, not comparable with the published no-tools scores.
+
+Proposed release-gate rule: report both columns, gate each on its own previous baseline, and fail a release when either F1 falls more than three points (the airgapped column at n=1,000; the web column on a fixed 372-question prefix until a full run exists) below the previous release.
