@@ -11,7 +11,7 @@ The speed table below is generated from dated measurements and shows how Ragon o
 | Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** |
 | Unified memory | **64 GB** (entry tier) or **128 GB** (full tier) |
 | Operating system | macOS 15 or newer (`arm64`) |
-| 32 GiB Macs | Client-only; starting `ragon-serve` on a 32 GiB host is refused in plain words naming the installed memory, the host reserve and what the model needs |
+| Macs below 36 GB | The installer and `ragon server` start with a clear warning (expect one short conversation at a time, and requests refused while other apps use memory); they are not refused |
 
 Run the pre-install hardware check before downloading the model ([Will it run on your machine?](../get-started/will-it-run.md)):
 
