@@ -196,3 +196,10 @@ def test_node_package_pins() -> None:
         if path == "node_modules/jszip" and license_expression == "(MIT OR GPL-3.0-or-later)":
             license_expression = "MIT"
         _check_license(license_expression)
+
+
+def test_the_undo_workspace_does_not_use_the_rustix_symlink_flag() -> None:
+    """Rustix 1.1.4 (the launcher's lockfile) has no OFlags::SYMLINK, so macOS would not build."""
+    source = (PINS.parents[1] / "desk" / "src" / "undo" / "workspace.rs").read_text()
+    assert "OFlags::SYMLINK" not in source
+    assert "libc::O_SYMLINK" in source
