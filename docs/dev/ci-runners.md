@@ -13,6 +13,10 @@ Unset the variable when the machine is offline: a job waiting for a self-hosted 
 day. The x86-64 macOS client and the dmg jobs (mac-preview.yml, which opens a window) stay on
 GitHub's runners.
 
+## The launcher's tests on macOS
+
+`launcher-macos.yml` runs `cargo test --release -p ragon-launcher -p ragon-supervisor` in the Codex export on GitHub's hosted `macos-15` for every pull request that touches `ragon-rs/` or `codex-patches/` (and on main). It never uses the self-hosted Mac (see below). A hosted macOS minute costs ten times a Linux one and the export's first build is long, so the job runs only while the repository variable `LAUNCHER_MACOS_CI` is `true`; unset it to stop the spend.
+
 ## Never from a pull request
 
 The repository is public, and a fork's pull request runs the workflow as the fork wrote it. None
