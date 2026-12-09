@@ -22,7 +22,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh
 Once 0.9.10 is tagged, install the node on an M5 Max or M5 Pro with 64 GB or more of unified memory:
 
 ```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | sh -s -- --role node
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
 ## What works in 0.9.10
@@ -108,8 +108,9 @@ In 0.9.10 the Metal backend serves text requests only and refuses image attachme
 ```bash
 ragon server status
 ragon server start
-ragon audit egress
 ```
+
+There is no egress audit on a Mac yet: `ragon audit egress` is the Windows audit, and the Linux one traces with strace.
 
 ## Related pages
 
