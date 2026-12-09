@@ -448,7 +448,7 @@ mac_plan() {
     say "  4. unpack it, root-owned, under $MAC_PREFIX, with a root-owned copy of ragon"
     say "  5. create the hidden role account $MAC_ROLE_USER (no shell, no password) and $MAC_STATE"
     if [ "$MODEL" = 1 ]; then
-        say "  6. download the model into $MAC_STATE/state: $MAC_MODEL_REPO at $MAC_MODEL_REVISION,"
+        say "  6. download the model into $MAC_STATE/node: $MAC_MODEL_REPO at $MAC_MODEL_REVISION,"
         say "     the DFlash2 drafter and its sparse head (the free space is checked first; a stopped"
         say "     download resumes when this is run again)"
     else
@@ -522,7 +522,7 @@ for e in json.load(sys.stdin):
 
 # The bytes still to download: what is not on disk complete, minus what a stopped run left in .part.
 mac_model_needed() {  # reads the list on stdin
-    local dir="$MAC_STATE/state" path url sha size have total=0
+    local dir="$MAC_STATE/node" path url sha size have total=0
     while IFS=$'\t' read -r path url sha size; do
         have=0
         if [ "$(mac_size "$dir/$path")" = "$size" ]; then continue; fi
@@ -538,7 +538,7 @@ mac_model_needed() {  # reads the list on stdin
 # then renamed. A .part that is too big or does not match is removed, so the next run starts it again.
 # Owned by the role account at the end.
 mac_model_fetch() {
-    local dir="$MAC_STATE/state" path url sha size got have
+    local dir="$MAC_STATE/node" path url sha size got have
     while IFS=$'\t' read -r path url sha size; do
         if [ "$(mac_size "$dir/$path")" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_sha "$dir/$path")" = "$sha" ]; }; then
             continue
@@ -1490,9 +1490,9 @@ if [ "$MAC_NODE" = 1 ]; then
     fi
 
     # The role account runs the daemon and has no shell; a re-run keeps what exists.
-    if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/state" \
+    if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/node" \
         && mac_root install -d -m 0755 -o root -g wheel "$MAC_STATE" \
-        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/state" "$MAC_STATE/state/logs"; then
+        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" "$MAC_STATE/node/logs"; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
     else
         MAC_BROKEN="$MAC_BROKEN account"
@@ -1501,10 +1501,10 @@ if [ "$MAC_NODE" = 1 ]; then
 
     MAC_MODEL_OK=0
     if [ "$MODEL" = 1 ]; then
-        say "📥 Downloading the model into $MAC_STATE/state (resumable; run this again if it stops) ..."
+        say "📥 Downloading the model into $MAC_STATE/node (resumable; run this again if it stops) ..."
         if mac_model_fetch < "$MODEL_LIST"; then
             MAC_MODEL_OK=1
-            step done "model: $MAC_MODEL_REPO, the DFlash2 drafter and its sparse head, in $MAC_STATE/state"
+            step done "model: $MAC_MODEL_REPO, the DFlash2 drafter and its sparse head, in $MAC_STATE/node"
         else
             step failed "model: the download stopped or a file did not match its checksum, see $LOG; run this again to resume"
         fi

@@ -392,7 +392,7 @@ def test_the_model_is_downloaded_checked_and_owned_by_the_role_account(tmp_path,
     env = serve_model(tmp_path)
     result = installed(tmp_path, release_server, **env)
     assert result.returncode == 0, result.stdout + result.stderr
-    state = tmp_path / "mac/state-root/state"
+    state = tmp_path / "mac/state-root/node"
     assert (state / "model/model.safetensors").read_bytes() == b"w" * 4096
     assert (state / "model/config.json").read_bytes() == b"{}"
     assert not (state / "model/.gitattributes").exists()
@@ -407,7 +407,7 @@ def test_a_stopped_download_resumes_and_a_finished_file_is_not_fetched_again(
     tmp_path, release_server
 ):
     env = serve_model(tmp_path)
-    state = tmp_path / "mac/state-root/state"
+    state = tmp_path / "mac/state-root/node"
     (state / "model").mkdir(parents=True)
     (state / "model/model.safetensors.part").write_bytes(b"w" * 1000)
     (state / "model/config.json").write_bytes(b"{}")
@@ -420,7 +420,7 @@ def test_a_stopped_download_resumes_and_a_finished_file_is_not_fetched_again(
 
 def test_an_oversized_part_file_is_dropped_and_the_file_fetched_whole(tmp_path, release_server):
     env = serve_model(tmp_path)
-    state = tmp_path / "mac/state-root/state"
+    state = tmp_path / "mac/state-root/node"
     (state / "model").mkdir(parents=True)
     (state / "model/model.safetensors.part").write_bytes(b"z" * 9000)
     result = installed(tmp_path, release_server, **env)
@@ -436,7 +436,7 @@ def test_a_download_that_does_not_match_its_checksum_is_removed_and_reported(
     (tmp_path / "serve/model.safetensors").write_bytes(b"v" * 4096)
     result = installed(tmp_path, release_server, **env)
     assert result.returncode == 1
-    state = tmp_path / "mac/state-root/state"
+    state = tmp_path / "mac/state-root/node"
     assert not (state / "model/model.safetensors").exists()
     assert not (state / "model/model.safetensors.part").exists()
     assert "❌ model:" in result.stdout
@@ -480,3 +480,21 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     expected += [f"drafter/sparse-head/{n} {i['url']} {i['sha256']}" for n, i in head.items()]
     block = re.search(r'^MAC_ASSETS="\$\{RAGON_MAC_ASSETS:-(.*?)\}"$', text, re.M | re.S).group(1)
     assert block.split("\n") == expected
+
+
+def test_the_model_goes_where_the_daemon_looks():
+    """The installer's model folder is the state directory `ragon server install` gives the daemon.
+
+    The daemon runs with `--state-dir` = `STATE_DIR` (ragon-rs/supervisor/src/macos_launchd.rs) and
+    looks for `model` and `drafter` there (ragon-rs/src/mac_engine.rs), so a model downloaded
+    anywhere else leaves `server install` refusing "no weights" after a good download.
+    """
+    launchd = (REPO_ROOT / "ragon-rs/supervisor/src/macos_launchd.rs").read_text()
+    state_dir = re.search(r'pub const STATE_DIR: &str = "([^"]+)";', launchd).group(1)
+    installer = INSTALL_SH.read_text()
+    root = re.search(r'^MAC_STATE="\$\{RAGON_MAC_STATE:-([^}]+)\}"$', installer, re.M).group(1)
+    assert f"{root}/node" == state_dir
+    assert '"$MAC_STATE/node"' in installer and "$MAC_STATE/state" not in installer
+    engine = (REPO_ROOT / "ragon-rs/src/mac_engine.rs").read_text()
+    assert 'pub const MODEL_DIR: &str = "model";' in engine
+    assert 'pub const DRAFTER_DIR: &str = "drafter";' in engine
