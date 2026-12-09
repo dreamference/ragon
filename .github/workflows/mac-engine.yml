@@ -1,0 +1,152 @@
+# The Mac node's engine: ragon-engine-macos-arm64-<version>.tar.gz, the Metal ragon-serve with the
+# libraries it loads, which install.sh --role node checks against SHA256SUMS and unpacks under
+# /usr/local/lib/ragon (specs/DREAMFERENCE_MAC_NODE.md §6; scripts/mac_engine_tarball.py).
+#
+# Called by release-build.yml (`build_mac_engine`). The engine source is the ragon-engine commit this
+# repository pins as its submodule (or `engine_ref`), fetched with a read token because the
+# repository is private. Built on the macOS runner (the MACOS_RUNNER variable's, else macos-15) with
+# Ninja and Homebrew's ICU, PCRE2 and nlohmann-json.
+#
+# Signing follows the clients (docs/dev/macos-signing.md): when a release asks for it (`sign`) and
+# the Apple secrets are in the `release` environment, the serve and its libraries are signed with
+# the Developer ID and the hardened runtime and the tarball's contents notarised; with no secret the
+# files stay signed ad hoc, which still runs on the machine that unpacks them. SHA256SUMS lists the
+# tarball because release.yml sums every file the builds upload.
+name: Mac engine
+
+on:
+  workflow_call:
+    inputs:
+      macos_runner:
+        description: "mac (the MACOS_RUNNER variable's runner, if set) or github (macos-15)"
+        type: string
+        default: mac
+      version:
+        description: "Release version in the tarball's name; empty for a source build"
+        type: string
+        default: ""
+      engine_ref:
+        description: "ragon-engine commit or tag to build; empty for the commit this repository pins"
+        type: string
+        default: ""
+      sign:
+        description: "Sign and notarise with the Developer ID when the release environment has the Apple secrets"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Mac engine (Apple silicon)
+    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-15"') }}
+    # The Apple secrets live only in the release environment (main and release/* only); asked for
+    # only when signing is.
+    environment: ${{ inputs.sign && 'release' || '' }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The engine repository is private: without its read token a dry run says so and builds no
+      # tarball; a release (sign) refuses, since install.sh would find nothing to install.
+      - name: Engine read token
+        id: engine
+        env:
+          ENGINE_TOKEN: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
+          SIGN: ${{ inputs.sign }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          if [[ -z "$ENGINE_TOKEN" ]]; then
+            if [[ "$SIGN" == "true" ]]; then
+              echo "::error::The RAGON_ENGINE_READ_TOKEN secret is not set: a release cannot build the Mac engine."
+              exit 1
+            fi
+            echo "::warning::RAGON_ENGINE_READ_TOKEN is not set: the Mac engine tarball is not built."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ref="$ENGINE_REF"
+          if [[ -z "$ref" ]]; then
+            ref="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
+          fi
+          [[ -n "$ref" ]] || { echo "::error::no ragon-engine commit is pinned"; exit 1; }
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+      - name: Check out the engine
+        if: ${{ steps.engine.outputs.build == 'true' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: dreamference/ragon-engine
+          ref: ${{ steps.engine.outputs.ref }}
+          token: ${{ secrets.RAGON_ENGINE_READ_TOKEN }}
+          path: engine-src
+      - name: Build tools
+        if: ${{ steps.engine.outputs.build == 'true' }}
+        run: |
+          brew install --quiet ninja
+          for formula in cmake pkg-config nlohmann-json pcre2 icu4c; do
+            brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"
+          done
+      # Signed or not (scripts/macos/signing_gate.sh): signing asked for and all six Apple secrets
+      # set. Before the build, so the tarball's files are signed as they are packed.
+      - name: Apple signing
+        id: apple
+        if: ${{ steps.engine.outputs.build == 'true' }}
+        env:
+          SIGN: ${{ inputs.sign }}
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: scripts/macos/signing_gate.sh
+      - name: Import the Developer ID
+        if: ${{ steps.apple.outputs.sign == 'true' }}
+        env:
+          APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/macos/import_identity.sh
+      # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
+      # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
+      # writes its SHA256SUMS line beside it.
+      - name: Build and pack the engine
+        if: ${{ steps.engine.outputs.build == 'true' }}
+        env:
+          CMAKE_GENERATOR: Ninja
+          INPUT_VERSION: ${{ inputs.version }}
+          SIGN: ${{ inputs.sign }}
+        run: |
+          if [[ "$SIGN" == "true" && -z "$INPUT_VERSION" ]]; then
+            echo "::error::a release build needs a version for the tarball's name."
+            exit 1
+          fi
+          version="${INPUT_VERSION:-0.0.0-dev}"
+          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --version "$version" --out dist
+          ls -l dist
+      # Apple's notary knows each file from here on. Notarising does not change the files, so the
+      # tarball built above is the one released; a bare binary cannot carry a stapled ticket.
+      - name: Notarise the engine
+        if: ${{ steps.apple.outputs.sign == 'true' }}
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          staging="$RUNNER_TEMP/ragon-engine-notary"
+          mkdir -p "$staging"
+          tar -xzf dist/ragon-engine-macos-arm64-*.tar.gz -C "$staging"
+          ditto -c -k --keepParent "$staging" "$staging.zip"
+          scripts/macos/notarize.sh "$staging.zip"
+          rm -rf "$staging" "$staging.zip"
+      # Only the tarball: SHA256SUMS lists it with every other release file.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.engine.outputs.build == 'true' }}
+        with:
+          name: ragon-engine-macos-arm64
+          path: dist/ragon-engine-macos-arm64-*.tar.gz
+          if-no-files-found: error
+      - name: Remove the Developer ID
+        if: ${{ always() && steps.apple.outputs.sign == 'true' }}
+        run: scripts/macos/remove_identity.sh

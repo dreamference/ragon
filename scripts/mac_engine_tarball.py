@@ -242,7 +242,22 @@ def otool_rpaths(path: Path) -> list[str]:
     return re.findall(r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (\S+)", text)
 
 
-def stage_serve(serve: Path, stage: Path) -> None:
+def codesign_cmd(target: Path, identity: str = "-", keychain: str | None = None) -> list[str]:
+    """The codesign call for one file: ad hoc by default, a Developer ID with the hardened runtime.
+
+    A Developer ID signature carries a secure timestamp and the hardened runtime, which Apple's
+    notary requires; the libraries are signed with the same identity as the serve so library
+    validation lets it load them.
+    """
+    cmd = ["codesign", "--force", "--sign", identity]
+    if identity != "-":
+        if keychain:
+            cmd += ["--keychain", keychain]
+        cmd += ["--timestamp", "--options", "runtime"]
+    return [*cmd, str(target)]
+
+
+def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | None = None) -> None:
     (stage / "bin").mkdir(parents=True)
     (stage / LIB_DIR).mkdir()
     shutil.copy2(serve, stage / SERVE)
@@ -258,7 +273,7 @@ def stage_serve(serve: Path, stage: Path) -> None:
     for cmd in rewrite_plan(otool_deps(serve, False), lib_deps, names_by_load):
         run(cmd, cwd=stage)
     for target in [stage / SERVE, *sorted((stage / LIB_DIR).iterdir())]:
-        run(["codesign", "--force", "--sign", "-", str(target)])
+        run(codesign_cmd(target, identity, keychain))
     (stage / SERVE).chmod(0o755)
 
 
@@ -335,12 +350,14 @@ def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
     return serve
 
 
-def pack_serve(serve: Path, version: str, out: Path) -> Path:
+def pack_serve(
+    serve: Path, version: str, out: Path, identity: str = "-", keychain: str | None = None
+) -> Path:
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / asset_name(version)
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
-        stage_serve(serve, stage)
+        stage_serve(serve, stage, identity, keychain)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)
     (out / f"{tarball.name}.sha256").write_text(line)
@@ -361,6 +378,12 @@ def main(argv: list[str] | None = None) -> int:
     for s in (b, p):
         s.add_argument("--version", required=True)
         s.add_argument("--out", type=Path, required=True)
+        s.add_argument(
+            "--identity",
+            default=os.environ.get("MAC_SIGN_IDENTITY", "-"),
+            help="codesign identity (default: MAC_SIGN_IDENTITY, else ad hoc)",
+        )
+        s.add_argument("--keychain", default=os.environ.get("MAC_SIGN_KEYCHAIN"))
     v = sub.add_parser("verify", help="check a tarball as install.sh and dyld will")
     v.add_argument("tarball", type=Path)
     v.add_argument("--sums", type=Path, help="SHA256SUMS (default: <tarball>.sha256)")
@@ -375,7 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         serve = build(args.engine_src, build_dir, args.jobs)
     else:
         serve = args.serve
-    pack_serve(serve, args.version, args.out)
+    pack_serve(serve, args.version, args.out, args.identity, args.keychain)
     return 0
 
 
