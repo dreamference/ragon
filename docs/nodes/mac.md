@@ -118,7 +118,7 @@ ragon server status
 ragon server start
 ```
 
-There is no egress audit on a Mac yet: `ragon audit egress` is the Windows audit, and the Linux one traces with strace.
+There is no egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows audit, and the Linux one traces with strace. A macOS audit is planned for 0.9.11.
 
 ## Related pages
 
