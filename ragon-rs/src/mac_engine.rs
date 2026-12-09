@@ -66,14 +66,21 @@ pub fn engine_binary(state_dir: &Path, exists: impl Fn(&Path) -> bool) -> Result
 /// The recipe a node with `memory_gb` of RAM serves: the registry's for that size, as it is (the
 /// 64 and 128 GB recipes name no session count: an explicit `--sessions` the engine cannot fit at
 /// the start is refused, so the node leaves the count to the engine). A Mac below the smallest
-/// recipe gets the smallest one: it starts with the recipes' small-memory warning, it is not
-/// refused (owner ruling 2026-12-08).
+/// recipe gets the smallest one without its session count (the engine fits what the memory
+/// allows): it starts with the recipes' small-memory warning, it is not refused (owner ruling
+/// 2026-12-08).
 pub fn node_recipe(recipes: &MetalRecipes, memory_gb: u32) -> Result<MetalRecipe, String> {
-    recipes
-        .pick(memory_gb)
-        .or_else(|| recipes.recipes.iter().min_by_key(|r| r.memory_gb))
+    if let Some(recipe) = recipes.pick(memory_gb) {
+        return Ok(recipe.clone());
+    }
+    let mut smallest = recipes
+        .recipes
+        .iter()
+        .min_by_key(|r| r.memory_gb)
         .cloned()
-        .ok_or_else(|| "the Metal recipes list no recipe".to_string())
+        .ok_or_else(|| "the Metal recipes list no recipe".to_string())?;
+    smallest.sessions = None;
+    Ok(smallest)
 }
 
 /// The engine command line (program first) for a node: `env RAGON_METAL_PROJ=<proj>`, the engine,
@@ -216,10 +223,12 @@ mod tests {
     #[test]
     fn a_mac_below_the_smallest_recipe_starts_with_it() {
         let recipes = MetalRecipes::bundled();
+        // The 36 GB recipe names two sessions; a smaller Mac leaves the count to the engine.
+        assert_eq!(node_recipe(&recipes, 36).unwrap().sessions, Some(2));
         for gb in [16, 32] {
             let argv = engine_command(Path::new("/n"), "h", 1, gb, "q4", &recipes, present(&NODE)).unwrap();
             assert_eq!(value(&argv, "--max-context"), Some("32768"), "{gb} GB");
-            assert_eq!(value(&argv, "--sessions"), Some("2"), "{gb} GB");
+            assert_eq!(value(&argv, "--sessions"), None, "{gb} GB: the engine fits the count");
         }
     }
 
