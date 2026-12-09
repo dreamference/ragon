@@ -220,7 +220,7 @@ def test_a_dry_run_on_an_m5_checks_prints_every_step_and_changes_nothing(tmp_pat
         "ai.dreamference.ragon-node",
         "Qwen3.8-27B-NVFP4",
         "sparse head",
-        "egress audit",
+        "no egress audit on a Mac yet",
         "Nothing was changed.",
     ):
         assert step in out, step
@@ -325,7 +325,8 @@ def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, re
     assert f"{prefix / 'bin/ragon'} server install" in sudo
     assert "chown -R root:wheel" in sudo
     assert "✅ node daemon ai.dreamference.ragon-node" in result.stdout
-    assert "✅ egress audit: passed" in result.stdout
+    assert "⚪ egress audit: not on a Mac yet" in result.stdout
+    assert result.returncode == 0, result.stdout
     assert "⚪ model: --no-model" in result.stdout
     # One sudo for the lot: none of it asked again.
     assert not (tmp_path / "sudo-could-ask.log").exists()

@@ -437,8 +437,12 @@ mac_node_checks() {
 mac_plan() {
     say ""
     say "📋 An install (RAGON_MAC_NODE_PREVIEW=1 bash install.sh --role node) would:"
-    say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
-    say "  2. ask for sudo once, now, for steps 4 to 8 (over SSH, on its terminal)"
+    if [ "$APP" = 1 ]; then
+        say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin, the desktop app"
+    else
+        say "  1. install the client: ragon and its commands in $INSTALL_DIR/bin (--no-app: no desktop app)"
+    fi
+    say "  2. ask for sudo once, now, for steps 4 to 7 (over SSH, on its terminal)"
     say "  3. download the engine (ragon-engine-macos-arm64-<version>.tar.gz) and check it against SHA256SUMS"
     say "     before anything is placed; a release without it installs nothing"
     say "  4. unpack it, root-owned, under $MAC_PREFIX, with a root-owned copy of ragon"
@@ -451,7 +455,7 @@ mac_plan() {
         say "  6. (--no-model: no model)"
     fi
     say "  7. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER"
-    say "  8. run the egress audit once and print its verdict"
+    say "  (no egress audit on a Mac yet: \`ragon audit egress\` is the Windows one, strace is Linux's)"
     say ""
     say "Nothing was changed."
 }
@@ -1509,30 +1513,18 @@ if [ "$MAC_NODE" = 1 ]; then
     fi
 
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
-    MAC_DAEMON=0
     if [ -n "$MAC_BROKEN" ]; then
         step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
     elif mac_root "$MAC_PREFIX/bin/ragon" server install; then
-        MAC_DAEMON=1
         step done "node daemon $MAC_LABEL (ragon server install), started at every boot as $MAC_ROLE_USER"
     else
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
     fi
 
-    # The audit runs a real session against the node's own engine, so it needs the daemon.
-    if [ "$MAC_DAEMON" = 1 ]; then
-        say "🔎 Egress audit ..."
-        if "$INSTALL_DIR/bin/ragon" audit egress > "$WORK/audit.log" 2>&1; then audit_ok=1; else audit_ok=0; fi
-        cat "$WORK/audit.log" >> "$LOG"
-        tail -n 3 "$WORK/audit.log" | while IFS= read -r line; do say "   $line"; done
-        if [ "$audit_ok" = 1 ]; then
-            step done "egress audit: passed"
-        else
-            step failed "egress audit: failed ($(tail -n 1 "$WORK/audit.log")); see $LOG"
-        fi
-    else
-        step failed "egress audit: not run, there is no node daemon to audit"
-    fi
+    # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this
+    # one is for Windows" and exit 2 anywhere else) and `ragon-admin audit egress` traces with strace,
+    # which macOS has not. Said as off, not failed, so a good install ends with exit 0.
+    step off "egress audit: not on a Mac yet (the audits are strace on Linux and the Windows one)"
 fi
 
 # -- system updates, installed if asked --------------------------------------------------------
