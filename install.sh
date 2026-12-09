@@ -37,7 +37,7 @@
 # prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": an Apple M5 or later (an M1 or M2 is refused, as the
 # engine refuses it), macOS 26 or later (the engine's release floor), memory by the Metal
-# recipes (64 GB and more as they are, 36 and 48 GB with the recipes' warning, less refused), the
+# recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
 # against SHA256SUMS) unpacked root-owned under /usr/local/lib/ragon, the hidden role account
@@ -326,8 +326,7 @@ MAC_LABEL="ai.dreamference.ragon-node"
 MAC_ROLE_USER="_ragon"
 MAC_MIN_CHIP=5          # Apple M5 or later; an M1 or M2 is refused, as the engine does
 MAC_MIN_MACOS=26        # the engine release's floor (the fit table's min_os)
-MAC_FLOOR_GB=36         # the smallest Metal recipe
-MAC_OK_GB=64            # from here the recipes need no warning
+MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
 # test keeps them equal), and the release-hosted drafter and sparse head: <path under the state
@@ -379,12 +378,14 @@ mac_node_checks() {
     case "$value" in ''|*[!0-9]*) value=0 ;; esac
     gb=$((value / 1073741824))
     MAC_MEM_GB="$gb"
-    if [ "$gb" -ge "$MAC_OK_GB" ]; then
-        say "  ✅ memory: $gb GB"
-    elif [ "$gb" -ge "$MAC_FLOOR_GB" ]; then
+    # The launcher's rule (ragon-rs/src/metal_recipe.rs): from MAC_SMALL_BELOW_GB up no warning, below
+    # it the same warning and the install goes on; only a size the Mac does not report is refused.
+    if [ "$gb" -le 0 ]; then
+        refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
+    elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
     else
-        refuse_mac "memory: $gb GB, below the $MAC_FLOOR_GB GB the smallest Metal recipe needs"
+        say "  ✅ memory: $gb GB"
     fi
 
     cap="$(probe sysctl -n iogpu.wired_limit_mb)"

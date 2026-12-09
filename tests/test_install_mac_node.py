@@ -252,7 +252,7 @@ def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, relea
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
         ({"FAKE_MACOS": "15.4"}, "the engine needs macOS 26 or later"),
-        ({"FAKE_MEM_GB": "32"}, "below the 36 GB the smallest Metal recipe needs"),
+        ({"FAKE_MEM_GB": "0"}, "memory: the size is unknown"),
         ({"FAKE_NO_CLT": "1"}, "the Command Line Tools are missing"),
     ],
 )
@@ -277,19 +277,34 @@ def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, releas
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
-@pytest.mark.parametrize("gb", [36, 48])
-def test_a_small_mac_is_warned_with_the_recipes_own_words_and_not_refused(
-    tmp_path, release_server, gb
-):
+def recipes_file():
+    return json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
+
+
+@pytest.mark.parametrize("gb", [8, 16, 32, 35])
+def test_a_mac_below_the_smallest_recipe_starts_with_the_launchers_warning(tmp_path, release_server, gb):
+    """The owner's ruling (12-08): a small Mac is warned, never refused, and the text is the launcher's."""
     result = dry_run(tmp_path, release_server, FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
-    recipes = json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
-    assert f"memory: {gb} GB. {recipes['small_memory_warning']}" in result.stdout
+    assert f"⚠️  memory: {gb} GB. {recipes_file()['small_memory_warning']}" in result.stdout
+    assert "❌" not in result.stdout and "Nothing was installed" not in result.stdout
 
 
-def test_a_64_gb_mac_is_not_warned(tmp_path, release_server):
-    result = dry_run(tmp_path, release_server, FAKE_MEM_GB="64")
-    assert "✅ memory: 64 GB" in result.stdout and "less memory" not in result.stdout
+@pytest.mark.parametrize("gb", [36, 48, 64, 128, 256])
+def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
+    result = dry_run(tmp_path, release_server, FAKE_MEM_GB=str(gb))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"✅ memory: {gb} GB" in result.stdout
+    assert "less memory" not in result.stdout and "⚠️  memory" not in result.stdout
+
+
+def test_the_installers_threshold_is_the_recipes_and_the_launchers_warning_cases_agree():
+    recipes = recipes_file()
+    assert int(re.search(r"^MAC_SMALL_BELOW_GB=(\d+)", INSTALL_SH.read_text(), re.MULTILINE).group(1)) == recipes[
+        "small_memory_below_gb"
+    ]
+    # The launcher's own cases (ragon-rs/src/metal_recipe.rs): 32 warns, 36 does not.
+    assert recipes["small_memory_below_gb"] == min(r["memory_gb"] for r in recipes["recipes"])
 
 
 def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
@@ -461,8 +476,7 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
         return re.search(rf'^{name}="?([^"\s#]+)"?', text, re.MULTILINE).group(1)
 
     recipes = json.loads((REPO_ROOT / "ragon-rs/vectors/metal-recipes.json").read_text())
-    assert int(value("MAC_FLOOR_GB")) == min(r["memory_gb"] for r in recipes["recipes"])
-    assert int(value("MAC_OK_GB")) == 64
+    assert int(value("MAC_SMALL_BELOW_GB")) == recipes["small_memory_below_gb"]
     assert (
         re.search(r'^MAC_SMALL_WARNING="(.*)"$', text, re.MULTILINE).group(1)
         == recipes["small_memory_warning"]
