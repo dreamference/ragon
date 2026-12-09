@@ -22,7 +22,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh
 Once 0.9.10 is tagged, install the node on an M5 Max or M5 Pro with 64 GB or more of unified memory:
 
 ```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | sh -s -- --role node
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
 ## What works in 0.9.10
