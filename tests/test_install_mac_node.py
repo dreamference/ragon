@@ -106,6 +106,12 @@ exec "$@"
 """
 
 
+@pytest.fixture(autouse=True)
+def mac_sudo(monkeypatch):
+    """This file's tests use the sudo above, not the Linux tests' (restored after each test)."""
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", MAC_SUDO)
+
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -115,8 +121,12 @@ def engine_tarball(members=None):
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         for name, body in (members or {"bin/ragon-serve": b"#!/bin/sh\n"}).items():
             info = tarfile.TarInfo(name)
-            info.size = len(body)
             info.mode = 0o755
+            if isinstance(body, tuple):  # ("link", target): a symbolic link member
+                info.type, info.linkname = tarfile.SYMTYPE, body[1]
+                tar.addfile(info)
+                continue
+            info.size = len(body)
             tar.addfile(info, io.BytesIO(body))
     return buffer.getvalue()
 
@@ -142,7 +152,7 @@ def prepare(home, **env):
     """Writes the Mac stand-ins and the model's files; returns the env for run_install."""
     bin_dir = Path(home) / "fakebin"
     bin_dir.mkdir(exist_ok=True)
-    for name, script in {**MAC_TOOLS, "sudo": MAC_SUDO}.items():
+    for name, script in MAC_TOOLS.items():
         (bin_dir / name).write_text(f"#!/bin/bash\n{script.strip()}\n")
         (bin_dir / name).chmod(0o755)
     return {
@@ -321,14 +331,16 @@ def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, re
     assert not (tmp_path / "sudo-could-ask.log").exists()
 
 
-def test_an_existing_account_is_kept_on_a_second_run(tmp_path, release_server):
+def run_with_dscl(tmp_path, release_server, answers):
+    """A node install whose dscl answers `-read /Users/_ragon <property>` from `answers`."""
     env = prepare(tmp_path)
+    cases = "".join(f'    {name}) echo "{name}: {value}";;\n' for name, value in answers.items())
     (tmp_path / "fakebin/dscl").write_text(
         '#!/bin/bash\necho "dscl $*" >> "$HOME/dscl.log"\n'
-        '[ "$2" = -read ] && echo "UniqueID: 401"\nexit 0\n'
+        f'if [ "$2" = -read ]; then case "$4" in\n{cases}    esac; fi\nexit 0\n'
     )
     (tmp_path / "fakebin/dscl").chmod(0o755)
-    result = run_install(
+    return run_install(
         tmp_path,
         release_server(mac_release()),
         "--role",
@@ -339,8 +351,20 @@ def test_an_existing_account_is_kept_on_a_second_run(tmp_path, release_server):
         uname_m="arm64",
         env_extra=env,
     )
+
+
+def test_an_existing_account_is_kept_on_a_second_run(tmp_path, release_server):
+    result = run_with_dscl(tmp_path, release_server, {"UniqueID": "401", "IsHidden": "1"})
     assert result.returncode == 0, result.stdout + result.stderr
     assert "-create" not in logged(tmp_path, "dscl.log")
+
+
+def test_a_half_made_account_is_finished_with_its_own_id(tmp_path, release_server):
+    result = run_with_dscl(tmp_path, release_server, {"UniqueID": "433"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    log = logged(tmp_path, "dscl.log")
+    assert "-create /Users/_ragon IsHidden 1" in log
+    assert "-create /Users/_ragon UniqueID 433" in log
 
 
 @pytest.mark.parametrize(
@@ -350,6 +374,7 @@ def test_an_existing_account_is_kept_on_a_second_run(tmp_path, release_server):
         ({"listed": False}, "has no checksum for"),
         ({"corrupt": True}, "does not match its checksum"),
         ({"tarball": engine_tarball({"../evil": b"x"})}, "member outside its own folder"),
+        ({"tarball": engine_tarball({"bin/ragon-serve": ("link", "/etc/passwd")})}, "link member"),
     ],
 )
 def test_a_release_without_a_good_engine_installs_nothing(
@@ -390,6 +415,16 @@ def test_a_stopped_download_resumes_and_a_finished_file_is_not_fetched_again(
     assert (state / "model/model.safetensors").read_bytes() == b"w" * 4096
     fetched = logged(tmp_path, "curl.log")
     assert "config.json" not in fetched and "model.safetensors" in fetched
+
+
+def test_an_oversized_part_file_is_dropped_and_the_file_fetched_whole(tmp_path, release_server):
+    env = serve_model(tmp_path)
+    state = tmp_path / "mac/state-root/state"
+    (state / "model").mkdir(parents=True)
+    (state / "model/model.safetensors.part").write_bytes(b"z" * 9000)
+    result = installed(tmp_path, release_server, **env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "model/model.safetensors").read_bytes() == b"w" * 4096
 
 
 def test_a_download_that_does_not_match_its_checksum_is_removed_and_reported(

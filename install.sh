@@ -469,8 +469,10 @@ free_id() {
 }
 mac_account() {
     local id
-    [ -z "$(probe dscl . -read "/Users/$1" UniqueID)" ] || return 0
-    id="$(free_id)" || return 1
+    id="$(probe dscl . -read "/Users/$1" UniqueID | awk '{print $2; exit}')"
+    if [ -n "$id" ] && [ "$(probe dscl . -read "/Users/$1" IsHidden | awk '{print $2; exit}')" = 1 ]; then return 0; fi
+    # A half-made account (an earlier run stopped) is finished with its own id; the sets are idempotent.
+    [ -n "$id" ] || id="$(free_id)" || return 1
     mac_root dscl . -create "/Groups/$1" PrimaryGroupID "$id" \
         && mac_root dscl . -create "/Groups/$1" Password '*' \
         && mac_root dscl . -create "/Users/$1" UniqueID "$id" \
@@ -483,7 +485,10 @@ mac_account() {
 }
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
-mac_root() { $SUDO "$@" >> "$LOG" 2>&1; }
+mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+# The state folder belongs to the role account (0750): this user reads its files through sudo.
+mac_size() { $SUDO sh -c '[ -f "$1" ] && wc -c < "$1" | tr -d " "' sh "$1" 2>/dev/null < /dev/null || true; }
+mac_sha() { $SUDO cat "$1" 2>/dev/null | sha256 /dev/stdin; }
 
 # The model's file list: "<path under the state folder> <url> <sha256, or - when none> <bytes>" per
 # line. The snapshot's own list is the Hub's (one request, its revision pinned above); the drafter
@@ -502,7 +507,10 @@ for e in json.load(sys.stdin):
 ' "$MAC_MODEL_REPO" "$MAC_MODEL_REVISION" "$MAC_HF" || return 1
     while read -r path url sha; do
         [ -n "$path" ] || continue
-        size="$(curl -fsSIL "$url" | awk 'tolower($1) == "content-length:" {if ($2 + 0 > 0) n = $2 + 0} END {print n + 0}')" || return 1
+        size="$(curl -fsSIL "$url" 2>/dev/null | awk 'tolower($1) == "content-length:" {if ($2 + 0 > 0) n = $2 + 0} END {print n + 0}')" || size=0
+        if [ "${size:-0}" -le 0 ]; then  # a store that refuses HEAD: the first byte, and its Content-Range
+            size="$(curl -fsSL -r 0-0 -D - -o /dev/null "$url" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-range:" {n = $2; sub(/.*\//, "", n)} END {print n + 0}')" || size=0
+        fi
         [ "$size" -gt 0 ] || return 1
         printf '%s\t%s\t%s\t%s\n' "$path" "$url" "$sha" "$size"
     done <<< "$MAC_ASSETS"
@@ -513,8 +521,9 @@ mac_model_needed() {  # reads the list on stdin
     local dir="$MAC_STATE/state" path url sha size have total=0
     while IFS=$'\t' read -r path url sha size; do
         have=0
-        if [ -f "$dir/$path" ] && [ "$(wc -c < "$dir/$path" | tr -d ' ')" = "$size" ]; then continue; fi
-        [ -f "$dir/$path.part" ] && have="$(wc -c < "$dir/$path.part" | tr -d ' ')"
+        if [ "$(mac_size "$dir/$path")" = "$size" ]; then continue; fi
+        have="$(mac_size "$dir/$path.part")"; have="${have:-0}"
+        [ "$have" -le "$size" ] || have=0
         total=$((total + size - have))
     done
     echo "$total"
@@ -522,23 +531,25 @@ mac_model_needed() {  # reads the list on stdin
 
 # mac_model_fetch: downloads what is missing into the state folder as root, each file to .part, resumed
 # where a stopped run left it, checked against its sha256 (the Hub's LFS id, the registry's) and only
-# then renamed. Owned by the role account at the end.
+# then renamed. A .part that is too big or does not match is removed, so the next run starts it again.
+# Owned by the role account at the end.
 mac_model_fetch() {
-    local dir="$MAC_STATE/state" path url sha size got
+    local dir="$MAC_STATE/state" path url sha size got have
     while IFS=$'\t' read -r path url sha size; do
-        if [ -f "$dir/$path" ] && [ "$(wc -c < "$dir/$path" | tr -d ' ')" = "$size" ] \
-            && { [ "$sha" = - ] || [ "$(sha256 "$dir/$path")" = "$sha" ]; }; then
+        if [ "$(mac_size "$dir/$path")" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_sha "$dir/$path")" = "$sha" ]; }; then
             continue
         fi
         mac_root install -d -m 0750 "$(dirname "$dir/$path")" || return 1
+        have="$(mac_size "$dir/$path.part")"
+        if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_root rm -f "$dir/$path.part"; fi
         say "   ↓ $path ($((size / 1048576)) MB)"
         mac_root curl -fL --retry 3 -C - -o "$dir/$path.part" "$url" || {
             # A .part that is already whole answers a resume with an error: it is checked below.
-            [ "$(wc -c < "$dir/$path.part" 2>/dev/null | tr -d ' ')" = "$size" ] || return 1
+            [ "$(mac_size "$dir/$path.part")" = "$size" ] || return 1
         }
-        [ "$(wc -c < "$dir/$path.part" | tr -d ' ')" = "$size" ] || { mac_root rm -f "$dir/$path.part"; return 1; }
+        [ "$(mac_size "$dir/$path.part")" = "$size" ] || { mac_root rm -f "$dir/$path.part"; return 1; }
         if [ "$sha" != - ]; then
-            got="$(sha256 "$dir/$path.part")"
+            got="$(mac_sha "$dir/$path.part")"
             [ "$got" = "$sha" ] || { mac_root rm -f "$dir/$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
         fi
         mac_root mv "$dir/$path.part" "$dir/$path" || return 1
@@ -984,6 +995,9 @@ if [ "$MAC_NODE" = 1 ]; then
         || fail "$engine is not a readable tarball. Nothing was installed."
     if grep -Eq '^/|(^|/)\.\.(/|$)' "$WORK/engine.list"; then
         fail "$engine has a member outside its own folder ($(grep -Em 1 '^/|(^|/)\.\.(/|$)' "$WORK/engine.list")). Nothing was installed."
+    fi
+    if tar -tvzf "$WORK/$engine" 2>/dev/null | grep -Eq '^[lh]'; then
+        fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
     fi
     ENGINE="$engine"
     if [ "$MODEL" = 1 ]; then
@@ -1445,10 +1459,12 @@ if [ "$MAC_NODE" = 1 ]; then
     say "🍎 Setting this Mac up as a node (log: $LOG) ..."
 
     # The engine and a root-owned ragon: the daemon runs nothing a user can rewrite.
+    MAC_BROKEN=""
     if mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
         && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon"; then
         step done "ragon for the node daemon, root-owned, in $MAC_PREFIX/bin"
     else
+        MAC_BROKEN="ragon"
         step failed "ragon for the node daemon: could not copy it into $MAC_PREFIX/bin, see $LOG"
     fi
     engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
@@ -1457,11 +1473,15 @@ if [ "$MAC_NODE" = 1 ]; then
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
         && mac_root tar -xzf "$WORK/$ENGINE" -C "$staged" \
         && mac_root chown -R root:wheel "$staged" \
-        && mac_root rm -rf "$MAC_PREFIX/engine-$engine_version" \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
+        && { [ ! -e "$MAC_PREFIX/engine-$engine_version" ] \
+            || mac_root mv "$MAC_PREFIX/engine-$engine_version" "$MAC_PREFIX/.engine-$engine_version.old"; } \
         && mac_root mv "$staged" "$MAC_PREFIX/engine-$engine_version" \
-        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine"; then
+        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine" \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old"; then
         step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"
     else
+        MAC_BROKEN="$MAC_BROKEN engine"
         step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
     fi
 
@@ -1471,6 +1491,7 @@ if [ "$MAC_NODE" = 1 ]; then
         && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/state" "$MAC_STATE/state/logs"; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
     else
+        MAC_BROKEN="$MAC_BROKEN account"
         step failed "account: could not create $MAC_ROLE_USER or $MAC_STATE, see $LOG"
     fi
 
@@ -1489,7 +1510,9 @@ if [ "$MAC_NODE" = 1 ]; then
 
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
     MAC_DAEMON=0
-    if mac_root "$MAC_PREFIX/bin/ragon" server install; then
+    if [ -n "$MAC_BROKEN" ]; then
+        step failed "node daemon: not installed, a step before it failed ($MAC_BROKEN); run this again"
+    elif mac_root "$MAC_PREFIX/bin/ragon" server install; then
         MAC_DAEMON=1
         step done "node daemon $MAC_LABEL (ragon server install), started at every boot as $MAC_ROLE_USER"
     else
