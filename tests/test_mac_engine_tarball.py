@@ -213,3 +213,13 @@ def test_dyld_output_gives_image_paths_only():
         "/private/tmp/e/bin/ragon-serve",
         "/private/tmp/e/lib/libpcre2-8.0.dylib",
     ]
+
+
+def test_codesign_is_ad_hoc_by_default_and_hardened_with_an_identity(tmp_path):
+    target = tmp_path / "ragon-serve"
+    assert met.codesign_cmd(target) == ["codesign", "--force", "--sign", "-", str(target)]
+    cmd = met.codesign_cmd(target, "ABCDEF", "/tmp/ragon.keychain")
+    assert cmd[:5] == ["codesign", "--force", "--sign", "ABCDEF", "--keychain"]
+    assert "--timestamp" in cmd and cmd[cmd.index("--options") + 1] == "runtime"
+    assert cmd[-1] == str(target)
+    assert "--keychain" not in met.codesign_cmd(target, "ABCDEF")
