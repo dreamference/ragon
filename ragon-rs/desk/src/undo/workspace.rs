@@ -69,8 +69,8 @@ fn entry_mount(dir: &File, name: &OsStr) -> Result<u64, UndoError> {
     #[cfg(target_vendor = "apple")]
     {
         // O_SYMLINK opens the link itself. O_EVTONLY avoids data access.
-        let flags = OFlags::from_bits_retain(libc::O_EVTONLY as _)
-            | OFlags::SYMLINK
+        // Both come from libc: rustix 1.1.4 (the launcher's lockfile) has no symlink open flag.
+        let flags = OFlags::from_bits_retain((libc::O_EVTONLY | libc::O_SYMLINK) as _)
             | OFlags::NONBLOCK
             | OFlags::CLOEXEC;
         mount_id(&File::from(openat(dir, name, flags, Mode::empty())?))
@@ -919,5 +919,23 @@ impl Drop for Temporary {
         {
             let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
+mod mount_tests {
+    use super::*;
+
+    /// A final symlink is never followed: a dangling one still has a mount id (its own), and a
+    /// link to another directory reports the link's filesystem, not the target's.
+    #[test]
+    fn entry_mount_does_not_follow_a_final_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("no-such-target", root.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink("/", root.path().join("to-root")).unwrap();
+        let dir = File::open(root.path()).unwrap();
+        let here = mount_id(&dir).unwrap();
+        assert_eq!(entry_mount(&dir, OsStr::new("dangling")).unwrap(), here);
+        assert_eq!(entry_mount(&dir, OsStr::new("to-root")).unwrap(), here);
     }
 }
