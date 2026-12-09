@@ -19,18 +19,26 @@ Run the pre-install hardware check before downloading the model ([Will it run on
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh
 ```
 
-Once 0.9.10 is tagged, install the node on an M5 Max or M5 Pro with 64 GB or more of unified memory:
+Once 0.9.10 is tagged, install the node on an M5 Max or M5 Pro with 64 GB or more of unified memory; run it once with `--dry-run` first to see every step without changing anything:
 
 ```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node --dry-run
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
+
+The install checks the Mac first: an Apple M5 or later, the macOS version, the memory, FileVault and Remote Login. With 36 to 63 GB it warns and the node starts with fewer conversations at once; below 36 GB it installs nothing. Then it asks for your password once, for everything outside your home folder:
+
+- the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. The engine package is ad hoc signed in 0.9.10, not notarised by Apple;
+- a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
+- the model, about 22 GB, downloaded into that folder; a stopped download resumes when you run the install again (`--no-model` leaves it out);
+- the node service: the LaunchDaemon `ai.dreamference.ragon-node`, run as `_ragon` and started at every boot, so the node comes back by itself after a restart. With FileVault on, it waits until someone unlocks the disk.
 
 ## What works in 0.9.10
 
 - **Native Metal serving (`ragon-serve`)**: runs directly on the Mac's GPU through Metal with speculative decoding and the sparse drafter head — no container runtime or virtual machine.
 - **Q4 projections by default**: 4-bit quantized projections are the Mac default (`103.1 tok/s` vs `77.7 tok/s` with FP8 projections on M5 Max short writing, with paired quality parity at `28/39` vs `26/39`). Set `RAGON_METAL_PROJ=fp8` in the server environment to run FP8 projections instead.
 - **Neural Engine on by default**: Apple's Neural Engine assists long-prompt prefill alongside the GPU (paired quality check `28/39`), with Neural Engine slices compiled at model load (`65.00 s` first token on a 32K prompt on M5 Pro vs `79.28 s` before load-time slice compilation). Set `RAGON_METAL_ANE=0` to run on the GPU alone.
-- **Same node services**: the terminal agent (`ragon`), the web UI (`ragon web`), the desktop app, local accounts, `ragon server start|stop|status`, `ragon audit egress` and node discovery work like on any Ragon node. Other computers connect the same way: [Using a DGX Spark from another computer](connect.md).
+- **Same node services**: the terminal agent (`ragon`), the web UI (`ragon web`), the desktop app, local accounts, `ragon server start|stop|status` and node discovery work like on any Ragon node (there is no egress audit on a Mac in 0.9.10, see below). Other computers connect the same way: [Using a DGX Spark from another computer](connect.md).
 - **Image input**: arrives in **0.9.11**. In 0.9.10 a Mac node answers any request containing an image with a clear HTTP 400 refusal (`"images are not supported on the Metal backend"`); text requests are unaffected.
 - **Structured JSON output and the 64 GB serving pressure gate**: in final testing on Metal.
 
