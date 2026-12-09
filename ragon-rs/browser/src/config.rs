@@ -308,16 +308,27 @@ pub(crate) fn system_requirements_file() -> PathBuf {
 
 #[cfg(windows)]
 fn windows_program_data_dir() -> Option<PathBuf> {
+    windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+}
+
+/// The user's `LocalAppData` folder, where browsers on Windows keep their user-data directories.
+#[cfg(windows)]
+pub(crate) fn windows_local_app_data_dir() -> Option<PathBuf> {
+    windows_known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+}
+
+#[cfg(windows)]
+fn windows_known_folder(folder: &windows_sys::core::GUID) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
 
     let mut path = std::ptr::null_mut::<u16>();
     // SAFETY: path is a valid out pointer. The API returns a NUL-terminated
     // UTF-16 string on success and requires freeing any returned allocation.
     unsafe {
-        let result = SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, 0, &mut path);
+        let result = SHGetKnownFolderPath(folder, 0, 0, &mut path);
         if path.is_null() {
             return None;
         }

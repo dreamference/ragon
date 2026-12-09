@@ -170,6 +170,8 @@
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
+/ragon-rs/browser/src/windows_files.rs           @dreamference/agent
+/ragon-rs/browser/tests/real_windows_attach.rs  @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
