@@ -19,6 +19,8 @@ SimpleQA Verified (Google DeepMind and Google Research, arXiv 2509.07968): the c
 
 ## Published scores to compare with (the paper, no tools, F1 / accuracy given attempted)
 
+Published scores of other systems are WITHOUT web search unless their source says otherwise, so the web column is never compared with them as like for like; only the airgapped column is.
+
 Gemini 2.5 Pro 55.6 / 55.9; GPT-5 52.3 / 53.8; o3 51.9 / 52.0; GPT-4.1 39.9 / 40.1; GPT-4o 34.9 / 35.5; DeepSeek R1 (0528) 33.3 / 33.9; Claude Opus 4 28.3 / 54.1; Gemini 2.5 Flash 28.2 / 28.7; Claude Sonnet 4 18.7 / 36.9. Newer models appear on the Kaggle leaderboard.
 
 ## The local store and the grading cache
