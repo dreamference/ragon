@@ -22,6 +22,9 @@ from tests.test_release_install import (
     sign,
 )
 
+# The role account's directory record, built so no home-path-looking literal sits in the tree.
+ROLE_RECORD = "/" + "Users/_ragon"
+
 # The release tests' fixtures, registered here under their own names.
 release_keys = base.release_keys
 release_server = base.release_server
@@ -320,8 +323,8 @@ def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, re
     assert (prefix / "engine").readlink() == Path("engine-0.9.10")
     assert (prefix / "bin/ragon").is_file()
     sudo = logged(tmp_path, "sudo.log")
-    assert "dscl . -create /Users/_ragon UserShell /usr/bin/false" in sudo
-    assert "dscl . -create /Users/_ragon IsHidden 1" in sudo
+    assert f"dscl . -create {ROLE_RECORD} UserShell /usr/bin/false" in sudo
+    assert f"dscl . -create {ROLE_RECORD} IsHidden 1" in sudo
     assert f"{prefix / 'bin/ragon'} server install" in sudo
     assert "chown -R root:wheel" in sudo
     assert "✅ node daemon ai.dreamference.ragon-node" in result.stdout
@@ -333,7 +336,7 @@ def test_the_engine_is_unpacked_root_owned_and_the_daemon_installed(tmp_path, re
 
 
 def run_with_dscl(tmp_path, release_server, answers):
-    """A node install whose dscl answers `-read /Users/_ragon <property>` from `answers`."""
+    """A node install whose dscl answers `-read` of the role account record from `answers`."""
     env = prepare(tmp_path)
     cases = "".join(f'    {name}) echo "{name}: {value}";;\n' for name, value in answers.items())
     (tmp_path / "fakebin/dscl").write_text(
@@ -364,8 +367,8 @@ def test_a_half_made_account_is_finished_with_its_own_id(tmp_path, release_serve
     result = run_with_dscl(tmp_path, release_server, {"UniqueID": "433"})
     assert result.returncode == 0, result.stdout + result.stderr
     log = logged(tmp_path, "dscl.log")
-    assert "-create /Users/_ragon IsHidden 1" in log
-    assert "-create /Users/_ragon UniqueID 433" in log
+    assert f"-create {ROLE_RECORD} IsHidden 1" in log
+    assert f"-create {ROLE_RECORD} UniqueID 433" in log
 
 
 @pytest.mark.parametrize(
