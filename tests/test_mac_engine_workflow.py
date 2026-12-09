@@ -91,3 +91,9 @@ def test_the_release_environment_is_asked_for_only_when_signing_is():
     assert data["jobs"]["build"]["environment"] == "${{ inputs.sign && 'release' || '' }}"
     sign = data[True]["workflow_call"]["inputs"]["sign"]
     assert sign["type"] == "boolean" and sign["default"] is False
+
+
+def test_a_signed_build_without_a_version_fails():
+    run = step("Build and pack the engine")["run"]
+    assert '"$SIGN" == "true" && -z "$INPUT_VERSION"' in run
+    assert step("Build and pack the engine")["env"]["SIGN"] == "${{ inputs.sign }}"
