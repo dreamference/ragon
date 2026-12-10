@@ -12,7 +12,7 @@ use axum::extract::Path;
 use axum::routing::delete;
 use axum::routing::get;
 use ragon_chat::agent::AgentCommand;
-use ragon_chat::agent::AgentHandle;
+use ragon_chat::agent::{AgentHandle, LinkEvent};
 use ragon_chat::agent::CONNECTED;
 use ragon_chat::agent::FORBIDDEN_ERROR;
 use ragon_chat::agent::FORBIDDEN_EVENT;
@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 /// What one stand-in link saw, and whether the hub dropped it (its command channel closed).
 #[derive(Clone, Default)]
 struct Link {
+    emit: Option<Arc<dyn Fn(Value) + Send + Sync>>,
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<bool>>,
     /// Tool-call answers the hub gave on this link: `(call id, result)`.
@@ -96,7 +97,7 @@ struct Rig {
     owner_link: Link,
     links: Arc<Mutex<Vec<(String, Link)>>>,
     inbound: mpsc::UnboundedSender<Inbound>,
-    events: mpsc::UnboundedSender<Value>,
+    events: mpsc::UnboundedSender<LinkEvent>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     telegram: mpsc::UnboundedReceiver<Outbound>,
 }
@@ -128,12 +129,16 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
     config.draft_interval = Duration::from_millis(10);
     tweak(&mut config);
     let owner = owner.map(str::to_string);
+    let (events, events_rx) = mpsc::unbounded_channel();
+    let per_link_events = events.clone();
     let hub = Hub::new(config, owner_handle, Box::new(|| false))
         .with_owner_account(Box::new(move || owner.clone()))
         .with_user_links(Box::new(move |key| {
-            let link = Link::default();
+            let mut link = Link::default();
+            let handle = serve_link(&link, replies.clone());
+            link.emit = Some(Arc::new(handle.event_sink(per_link_events.clone())));
             factory_links.lock().unwrap().push((key.to_string(), link.clone()));
-            serve_link(&link, replies.clone())
+            handle
         }));
     let mut hub = hub;
     let (mx_tx, matrix) = mpsc::unbounded_channel();
@@ -141,8 +146,7 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
     hub.add_adapter("matrix", mx_tx);
     hub.add_adapter("telegram", tg_tx);
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
-    let (events, events_rx) = mpsc::unbounded_channel();
-    tokio::spawn(hub.run(inbound_rx, events_rx));
+    tokio::spawn(hub.run_events(inbound_rx, events_rx));
     Rig { dir, owner_link, links, inbound, events, matrix, telegram }
 }
 
@@ -202,7 +206,7 @@ async fn a_reconnect_resumes_a_chats_thread_on_its_own_link_and_not_the_owners()
     let rig = rig("resume", Some("ada"), &BOUND, ok_script(), |_| {});
     rig.inbound.send(text("matrix:!b:x", "hello")).unwrap();
     pause(300).await;
-    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    rig.events.send(json!({ "method": CONNECTED }).into()).unwrap();
     pause(300).await;
     assert!(!rig.owner_link.requests.lock().unwrap().iter().any(|m| m == "thread/resume" || m == "thread/turns/list"), "the owner's link stays out of another account's thread");
     let bob = rig.link("key-bob").unwrap();
@@ -227,7 +231,7 @@ async fn a_chat_whose_account_ragon_web_refuses_is_told_once_a_day() {
     let mut rig = rig("forbidden", Some("ada"), &BOUND, refuse, |_| {});
     rig.inbound.send(text("matrix:!b:x", "hello")).unwrap();
     pause(300).await;
-    rig.events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": "key-bob" } })).unwrap();
+    rig.events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": BOUND[1].2 } }).into()).unwrap();
     pause(200).await;
     let before = rig.link("key-bob").unwrap().requests.lock().unwrap().len();
     rig.inbound.send(text("matrix:!b:x", "hello again")).unwrap();
@@ -297,11 +301,12 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
 async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_either_account() {
     let base = ok_script();
     let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
-    let mut rig = rig("repair-tool", Some("ada"), &[("telegram:7", "ada", "key-ada", "telegram:7")], script, |_| {});
+    let mut rig = rig("repair-tool", Some("account-one"), &[("telegram:7", "account-one", "initial-key", "telegram:7")], script, |_| {});
     rig.inbound.send(text("telegram:7", "make me a check")).unwrap();
     pause(300).await;
     let call = json!({ "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
-    rig.events.send(json!({ "id": 41, "method": "item/tool/call", "params": call })).unwrap();
+    let asked = rig.link("initial-key").expect("the asking link");
+    asked.emit.as_ref().unwrap()(json!({ "id": 41, "method": "item/tool/call", "params": call }));
     pause(300).await;
     let approval = all(&mut rig.telegram)
         .into_iter()
@@ -312,18 +317,17 @@ async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_eit
         .expect("the delete is asked first");
     // The chat is paired again, to the same account name with a new binding key.
     let mut bindings = Bindings::load(&rig.dir);
-    bindings.bind("telegram", "7", Binding { username: "ada".into(), key: "key-ada-2".into(), chat: "telegram:7".into() });
+    bindings.bind("telegram", "7", Binding { username: "account-one".into(), key: "replacement-key".into(), chat: "telegram:7".into() });
     bindings.save(&rig.dir).unwrap();
     rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
     pause(400).await;
     for (key, link) in rig.links.lock().unwrap().iter() {
         assert!(!link.requests.lock().unwrap().iter().any(|r| r == "web_request"), "link {key} got a write");
     }
-    let asked = rig.link("key-ada").expect("the asking link");
     let answers = asked.responses.lock().unwrap().clone();
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!((answers[0].0.clone(), answers[0].1["success"].clone()), (json!(41), json!(false)));
-    if let Some(new) = rig.link("key-ada-2") {
+    if let Some(new) = rig.link("replacement-key") {
         assert!(new.responses.lock().unwrap().is_empty(), "the replacement link never answers the old call");
     }
 }

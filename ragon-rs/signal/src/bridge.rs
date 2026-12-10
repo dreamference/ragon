@@ -965,6 +965,12 @@ impl Bridge {
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
+                        Some(Local::AutoWrite { call, .. }) if now >= approval.deadline_ms => {
+                            if !call.is_null() {
+                                actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The question expired; nothing was changed.") });
+                            }
+                            actions.push(Action::Notice("The automation is unchanged.".to_string()));
+                        }
                         Some(Local::AutoWrite { method, path, body, done, call, thread, turn }) if input == Input::Yes => {
                             // A tool call's write only runs while its own turn is still the running one.
                             if !call.is_null() && !self.turn_is_live(&thread, Some(&turn)) {
@@ -2759,6 +2765,15 @@ mod tests {
         let capped_inline = auto_report_text(&inline_link_only).unwrap();
         assert_eq!(capped_inline.chars().count(), AUTO_REPORT_CHARS);
         assert!(capped_inline.ends_with("…\nragon://automations/run-9"), "{capped_inline}");
+    }
+
+    #[test]
+    fn an_automation_confirmation_expires_before_the_next_timer_tick() {
+        let mut bridge = connected();
+        bridge.on_message(msg("/auto delete daily-1", 1), 10);
+        let late = bridge.on_message(msg("yes", 2), 10 + APPROVAL_MS);
+        assert!(!late.iter().any(|a| matches!(a, Action::AutoWrite { .. })));
+        assert!(notices(&late).iter().any(|line| line.contains("unchanged")));
     }
 
     #[test]

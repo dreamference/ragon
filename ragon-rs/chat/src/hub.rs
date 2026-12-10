@@ -16,7 +16,8 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::agent::AgentHandle;
+use crate::agent::{AgentHandle, LinkEvent, LinkId};
+use crate::bindings::Binding;
 use crate::agent::CONNECTED;
 use crate::attachments;
 use crate::attachments::Media;
@@ -215,6 +216,7 @@ impl HubConfig {
 
 /// One turn the bridge started, until it completes.
 struct Turn {
+    link: LinkId,
     chat: String,
     id: Option<String>,
     /// Agent messages in order: (item id, text, phase).
@@ -770,7 +772,7 @@ struct Pending {
 }
 
 /// What the bridge itself asks the user to confirm.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum Local {
     /// A file the agent made, to send into the chat (MOONSHOT §3.7).
     SendFile { thread: String, name: String },
@@ -778,13 +780,20 @@ enum Local {
     NightAdd { task: String },
     /// An automation create, edit or delete the owner must answer YES to before it is sent
     /// (AUTOMATIONS §3.3, §5).
-    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String, key: String },
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String, link: PhoneLink },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
     /// to this bridge's session, the thread, the intent and the commit and target it was issued
     /// for; it is sent only when the user presses the button.
     RepoConfirm { action: RefusedAction, thread: String, confirm: String, repo: RepoName, notified: bool },
+}
+
+/// The binding and command channel selected together when the question was asked.
+#[derive(Clone)]
+struct PhoneLink {
+    binding: Option<Binding>,
+    agent: AgentHandle,
 }
 
 pub struct Hub {
@@ -820,7 +829,7 @@ pub struct Hub {
     /// Threads this connection is subscribed to (started or resumed since it was made).
     subscribed: HashSet<String>,
     /// What the requirements read for each thread allowed for the in-app automation tool; a thread without an entry has none.
-    automation: HashMap<String, bool>,
+    automation: HashMap<String, LinkId>,
     airgap: Box<dyn Fn() -> bool + Send>,
     airgapped: bool,
     airgap_read: Instant,
@@ -946,6 +955,10 @@ impl Hub {
         let Some(factory) = &self.factory else { return self.agent.clone() };
         let bindings = crate::bindings::Bindings::load(&self.config.dir);
         let Some(binding) = bindings.for_chat(base_of(chat)) else { return AgentHandle::channel().0 };
+        self.bound_agent(binding, factory.as_ref())
+    }
+
+    fn bound_agent(&self, binding: &Binding, factory: &(dyn Fn(&str) -> AgentHandle + Send + Sync)) -> AgentHandle {
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
@@ -999,7 +1012,11 @@ impl Hub {
     }
 
     /// Runs until both channels close.
-    pub async fn run(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>) {
+    pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
+        self.run_events(inbound, events).await;
+    }
+
+    pub async fn run_events<E: Into<LinkEvent>>(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<E>) {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -1018,7 +1035,7 @@ impl Hub {
                     None => break,
                 },
                 event = events.recv() => match event {
-                    Some(event) => self.on_event(event).await,
+                    Some(event) => self.on_link_event(event.into()).await,
                     None => break,
                 },
                 _ = tick.tick() => self.on_tick(),
@@ -1310,14 +1327,15 @@ impl Hub {
 
     /// Reads the requirements for `thread` (on its chat's link) and records whether the tool may run
     /// in it; unreadable or malformed answers record "no".
-    async fn read_automation(&mut self, chat: &str, thread: &str) {
+    async fn read_automation(&mut self, agent: &AgentHandle, thread: &str) {
         self.automation.remove(thread);
-        let allowed = match self.agent_for(chat).request("configRequirements/read", Value::Null).await {
+        let allowed = match agent.request("configRequirements/read", Value::Null).await {
             Ok(result) => automation_allowed(&result),
             Err(_) => false,
         };
-        self.automation.insert(thread.to_string(), allowed);
-        if !allowed {
+        if allowed {
+            self.automation.insert(thread.to_string(), agent.id());
+        } else {
             self.drop_tool_questions(thread, "Scheduled automations were turned off; nothing was changed.");
         }
     }
@@ -1326,27 +1344,33 @@ impl Hub {
         if let Some(thread) = self.current(chat) {
             if !self.subscribed.contains(&thread) {
                 // A resumed thread's tool gate is read afresh: requirements may have changed.
-                self.read_automation(chat, &thread).await;
-                self.agent_for(chat).request("thread/resume", json!({ "threadId": thread })).await?;
+                let agent = self.agent_for(chat);
+                self.read_automation(&agent, &thread).await;
+                agent.request("thread/resume", json!({ "threadId": thread })).await?;
                 self.subscribed.insert(thread.clone());
             }
             return Ok(thread);
         }
         // `chat`: Ask with the phone block (RAGON_CHAT §16.3); `ask` from a `ragon web` without it.
         // Requirements that turn in-app automation off keep the tool out of the thread; an unreadable answer does too.
-        let automation = match self.agent_for(chat).request("configRequirements/read", Value::Null).await {
+        let agent = self.agent_for(chat);
+        let automation = match agent.request("configRequirements/read", Value::Null).await {
             Ok(result) => automation_allowed(&result),
             Err(_) => false,
         };
-        let started = match self.agent_for(chat).request("thread/start", thread_start_params("chat", automation)).await {
-            Err(err) if err.contains("no prompt named") => self.agent_for(chat).request("thread/start", thread_start_params("ask", automation)).await?,
+        let started = match agent.request("thread/start", thread_start_params("chat", automation)).await {
+            Err(err) if err.contains("no prompt named") => agent.request("thread/start", thread_start_params("ask", automation)).await?,
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
         self.subscribed.insert(thread.clone());
-        self.automation.insert(thread.clone(), automation);
+        if automation {
+            self.automation.insert(thread.clone(), agent.id());
+        } else {
+            self.automation.remove(&thread);
+        }
         let name = thread_name(first);
-        let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
+        let _ = agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         if topic_of(chat).is_some() {
             self.send(Outbound::ThreadNamed { chat: chat.to_string(), name: name.clone() });
         }
@@ -1505,9 +1529,11 @@ impl Hub {
     }
 
     async fn start_turn(&mut self, chat: &str, thread: &str, input: Value) {
+        let agent = self.agent_for(chat);
         self.turns.insert(
             thread.to_string(),
             Turn {
+                link: agent.id(),
                 chat: chat.to_string(),
                 id: None,
                 items: Vec::new(),
@@ -1521,7 +1547,7 @@ impl Hub {
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
-        match self.agent_for(chat).request("turn/start", json!({ "threadId": thread, "input": input })).await {
+        match agent.request("turn/start", json!({ "threadId": thread, "input": input })).await {
             Ok(result) => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(thread), result.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id.get_or_insert_with(|| id.to_string());
@@ -1540,6 +1566,10 @@ impl Hub {
     }
 
     pub async fn on_event(&mut self, event: Value) {
+        self.on_link_event(event.into()).await;
+    }
+
+    async fn on_link_event(&mut self, LinkEvent { message: event, source }: LinkEvent) {
         let method = event.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
         let params = event.get("params").cloned().unwrap_or(Value::Null);
         if method == CONNECTED {
@@ -1557,7 +1587,7 @@ impl Hub {
             return;
         }
         if let Some(id) = event.get("id").cloned() {
-            self.server_request(id, &method, params);
+            self.server_request(id, &method, params, source);
             return;
         }
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -1748,7 +1778,11 @@ impl Hub {
         }
         if let Some((method, path, body, text)) = auto_write_request(&op) {
             let thread = self.current(chat).unwrap_or_default();
-            self.auto_ask(chat, &thread, "", method, path, body, text, &op, Value::Null);
+            let Some(link) = self.phone_link(chat) else {
+                self.other_account(chat);
+                return;
+            };
+            self.auto_ask(link, chat, &thread, "", method, path, body, text, &op, Value::Null);
             return;
         }
         let agent = self.agent_for(chat);
@@ -1789,7 +1823,7 @@ impl Hub {
     /// The write is sent only on the answer, with the owner's YES on it; a chat that is not the
     /// owner's never gets here (`chat_refused`).
     #[allow(clippy::too_many_arguments)]
-    fn auto_ask(&mut self, chat: &str, thread: &str, turn: &str, method: &'static str, path: String, body: Option<Value>, text: String, op: &AutoOp, call: Value) {
+    fn auto_ask(&mut self, link: PhoneLink, chat: &str, thread: &str, turn: &str, method: &'static str, path: String, body: Option<Value>, text: String, op: &AutoOp, call: Value) {
         let done = match op {
             AutoOp::Add { name, .. } => format!("Created {name}."),
             AutoOp::Edit { id, .. } => format!("Updated {id}."),
@@ -1802,7 +1836,7 @@ impl Hub {
         self.approvals.insert(
             id.clone(),
             Pending {
-                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string(), key: self.binding_key(chat) }),
+                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string(), link }),
                 chat: chat.to_string(),
                 thread,
                 request: call,
@@ -1838,48 +1872,42 @@ impl Hub {
 
     /// Whether a confirmed tool write may still be sent: the requirements for its thread still allow
     /// the tool, the owner's chat still holds, and the turn that asked is still the live one.
-    fn tool_write_allowed(&self, pending: &Pending, turn: &str) -> bool {
-        self.automation.get(&pending.thread) == Some(&true) && !self.chat_refused(&pending.chat) && self.live_turn(&pending.thread, &pending.chat, Some(turn)).is_some()
+    fn tool_write_allowed(&self, thread: &str, chat: &str, turn: &str, agent: &AgentHandle) -> bool {
+        self.automation.get(thread).is_some_and(|link| link.matches(agent))
+            && self.turns.get(thread).is_some_and(|running| running.link.matches(agent))
+            && self.live_turn(thread, chat, Some(turn)).is_some()
     }
 
-    /// The binding key a chat's link signs in with now ("" without accounts or when unbound).
-    fn binding_key(&self, chat: &str) -> String {
-        if self.factory.is_none() {
-            return String::new();
+    /// Only a current binding for the served owner can originate or confirm a phone write.
+    fn phone_link(&self, chat: &str) -> Option<PhoneLink> {
+        let Some(factory) = &self.factory else { return Some(PhoneLink { binding: None, agent: self.agent.clone() }) };
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let binding = bindings.for_chat(base_of(chat))?;
+        let owner = self.owner.as_ref().and_then(|owner| owner())?;
+        if binding.username != owner || binding.key.is_empty() || self.refused.get(&binding.key).is_some_and(|at| at.elapsed() < crate::agent::FORBIDDEN_RETRY) {
+            return None;
         }
-        crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).map(|b| b.key.clone()).unwrap_or_default()
+        Some(PhoneLink { binding: Some(binding.clone()), agent: self.bound_agent(binding, factory.as_ref()) })
     }
 
-    /// Answers the model's tool call a question was asked for, when there was one. The answer goes
-    /// back on the link that asked, never on a replacement the chat was re-paired to.
     fn tool_answer(&self, pending: &Pending, success: bool, text: &str) {
-        if pending.request.is_null() {
-            return;
+        if let Some(Local::AutoWrite { link, .. }) = &pending.local
+            && !pending.request.is_null()
+        {
+            link.agent.respond(pending.request.clone(), tool_result(success, text));
         }
-        let agent = match &pending.local {
-            Some(Local::AutoWrite { key, .. }) if self.factory.is_some() => {
-                let agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                match agents.get(key) {
-                    Some(agent) => agent.clone(),
-                    None => return,
-                }
-            }
-            _ => self.agent_for(&pending.chat),
-        };
-        agent.respond(pending.request.clone(), tool_result(success, text));
     }
 
     /// A call of `automation_update` in a phone thread (AUTOMATIONS §5). Only the owner's chat
     /// reaches it; every create, update and delete is asked YES/NO first, exactly as `/auto` does,
     /// and the model gets the answer after it. Anything unreadable is refused with the reason.
-    fn tool_call(&mut self, id: Value, chat: &str, params: &Value) {
-        let agent = self.agent_for(chat).clone();
+    fn tool_call(&mut self, id: Value, chat: &str, params: &Value, agent: AgentHandle) {
         if params.get("tool").and_then(Value::as_str) != Some(AUTOMATION_TOOL) {
             agent.respond(id, tool_result(false, "That tool is not available here."));
             return;
         }
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
-        if self.automation.get(thread) != Some(&true) {
+        if !self.automation.get(thread).is_some_and(|link| link.matches(&agent)) {
             agent.respond(id, tool_result(false, "Scheduled automations are not available here: this machine's requirements are off or unread."));
             return;
         }
@@ -1887,14 +1915,18 @@ impl Hub {
             agent.respond(id, tool_result(false, "Scheduled automations are available only while the turn that asked is running."));
             return;
         };
-        if self.chat_refused(chat) {
+        let Some(link) = self.phone_link(chat).filter(|link| link.agent.same_link(&agent)) else {
             agent.respond(id, tool_result(false, "Scheduled automations are managed from the owner's own account."));
+            return;
+        };
+        if !self.turns.get(thread).is_some_and(|running| running.link.matches(&agent)) {
+            agent.respond(id, tool_result(false, "The connection that started this turn has changed."));
             return;
         }
         match parse_tool_call(params.get("arguments").unwrap_or(&Value::Null)) {
             Err(why) => agent.respond(id, tool_result(false, &why)),
             Ok(ToolCall::Write(op)) => match auto_write_request(&op) {
-                Some((method, path, body, text)) => self.auto_ask(chat, thread, &turn, method, path, body, text, &op, id),
+                Some((method, path, body, text)) => self.auto_ask(link, chat, thread, &turn, method, path, body, text, &op, id),
                 None => agent.respond(id, tool_result(false, "Nothing to ask.")),
             },
             Ok(ToolCall::View(which)) => {
@@ -1912,9 +1944,13 @@ impl Hub {
         }
     }
 
-    fn auto_write(&self, chat: &str, method: &'static str, path: &str, body: Option<Value>, done: &str, call: Value) {
-        let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
-        let (agent, chat, path, done) = (self.agent_for(chat).clone(), chat.to_string(), path.to_string(), done.to_string());
+    /// Dispatches a validated question using only the link captured in that question.
+    fn auto_write(&self, pending: &Pending) {
+        let Some(Local::AutoWrite { link, method, path, body, done, .. }) = pending.local.clone() else { return };
+        let Some(adapter) = self.adapters.get(adapter_of(&pending.chat)).cloned() else { return };
+        let agent = link.agent;
+        let chat = pending.chat.clone();
+        let call = pending.request.clone();
         tokio::spawn(async move {
             let (ok, text) = match agent.web_request_confirmed(method, &path, body, true).await {
                 Ok(_) => (true, done),
@@ -2529,10 +2565,9 @@ impl Hub {
         self.automation.clear();
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
-            let chat = self.turns.get(&thread).map(|t| t.chat.clone()).unwrap_or_default();
-            self.read_automation(&chat, &thread).await;
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
             let agent = self.agent_for_thread(&thread);
+            self.read_automation(&agent, &thread).await;
             if agent.request("thread/resume", json!({ "threadId": thread })).await.is_ok() {
                 self.subscribed.insert(thread.clone());
             }
@@ -2547,12 +2582,14 @@ impl Hub {
         }
     }
 
-    fn server_request(&mut self, id: Value, method: &str, params: Value) {
+    fn server_request(&mut self, id: Value, method: &str, params: Value, source: Option<AgentHandle>) {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
         if method == "item/tool/call" {
-            self.tool_call(id, &chat, &params);
+            if let Some(source) = source.or_else(|| self.factory.is_none().then(|| self.agent.clone())) {
+                self.tool_call(id, &chat, &params, source);
+            }
             return;
         }
         let (text, options, replies, free_text) = match method {
@@ -2684,18 +2721,23 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
-                (Local::AutoWrite { method, path, body, done, turn, key }, Reply::Approve) => {
-                    if *key != self.binding_key(&pending.chat) {
+                (Local::AutoWrite { turn, link, .. }, Reply::Approve) => {
+                    if pending.deadline <= Instant::now() {
+                        self.tool_answer(&pending, false, "The question expired; nothing was changed.");
+                        self.close(pending.chat, approval.to_string(), "Not changed: the question expired.");
+                        return;
+                    }
+                    if !self.phone_link(&pending.chat).is_some_and(|current| current.binding == link.binding && current.agent.same_link(&link.agent)) {
                         self.tool_answer(&pending, false, "The chat was paired again since the question was asked; nothing was changed.");
                         self.close(pending.chat, approval.to_string(), "Not changed: the pairing changed.");
                         return;
                     }
-                    if is_tool_question(&pending) && !self.tool_write_allowed(&pending, turn) {
+                    if is_tool_question(&pending) && !self.tool_write_allowed(&pending.thread, &pending.chat, turn, &link.agent) {
                         self.tool_answer(&pending, false, "Scheduled automations are no longer available in this turn; nothing was changed.");
                         self.close(pending.chat, approval.to_string(), "Not changed.");
                         return;
                     }
-                    self.auto_write(&pending.chat, method, path, body.clone(), done, pending.request.clone());
+                    self.auto_write(&pending);
                     "Sending it."
                 }
                 (Local::AutoWrite { .. }, _) => {
@@ -2840,6 +2882,7 @@ mod tests {
 
     fn turn(items: &[(&str, &str, Option<&str>)]) -> Turn {
         Turn {
+            link: AgentHandle::channel().0.id(),
             chat: "telegram:1".to_string(),
             id: None,
             items: items.iter().map(|(id, text, phase)| (id.to_string(), text.to_string(), phase.map(str::to_string))).collect(),
@@ -2851,6 +2894,70 @@ mod tests {
             started_ms: 0,
             stopping: false,
         }
+    }
+
+    /// One in-memory automation turn with an affirmative requirements read on its own link.
+    fn automation_hub() -> (Hub, mpsc::UnboundedReceiver<crate::agent::AgentCommand>) {
+        let (agent, commands) = AgentHandle::channel();
+        let dir = std::env::temp_dir().join(ragon_web_server::auth::random_hex(16));
+        let mut hub = Hub::new(HubConfig::new(dir), agent.clone(), Box::new(|| false));
+        let mut running = turn(&[]);
+        running.id = Some("turn-one".into());
+        running.link = agent.id();
+        hub.turns.insert("thread-one".into(), running);
+        hub.automation.insert("thread-one".into(), agent.id());
+        let (adapter, _) = mpsc::unbounded_channel();
+        hub.add_adapter("telegram", adapter);
+        (hub, commands)
+    }
+
+    fn automation_call(hub: &mut Hub, source: AgentHandle) {
+        let params = json!({ "tool": AUTOMATION_TOOL, "threadId": "thread-one", "turnId": "turn-one",
+            "arguments": { "mode": "delete", "id": "daily" } });
+        hub.tool_call(json!(41), "telegram:1", &params, source);
+    }
+
+    #[tokio::test]
+    async fn dispatch_and_response_stay_on_the_approved_link() {
+        use crate::agent::AgentCommand;
+        let (mut hub, mut original) = automation_hub();
+        let source = hub.agent.clone();
+        automation_call(&mut hub, source);
+        let question = hub.approvals.drain().next().unwrap().1;
+        // The channel available for new work changes at the validation/dispatch boundary.
+        let (replacement, mut other) = AgentHandle::channel();
+        hub.agent = replacement;
+        hub.auto_write(&question);
+        let limit = Duration::from_secs(2);
+        let write = tokio::time::timeout(limit, original.recv()).await.expect("write on original link");
+        let Some(AgentCommand::WebRequest { confirmed: true, reply, .. }) = write else { panic!("expected confirmed request") };
+        reply.send(Ok(json!({}))).unwrap();
+        let response = tokio::time::timeout(limit, original.recv()).await.expect("answer on original link");
+        assert!(matches!(response, Some(AgentCommand::Respond { id, result }) if id == json!(41) && result["success"] == true));
+        assert!(other.try_recv().is_err(), "the replacement received an old command");
+    }
+
+    #[test]
+    fn another_channel_cannot_use_the_running_turns_permission() {
+        let (mut hub, mut original) = automation_hub();
+        let (other, mut refused) = AgentHandle::channel();
+        automation_call(&mut hub, other);
+        assert!(hub.approvals.is_empty());
+        assert!(original.try_recv().is_err());
+        assert!(matches!(refused.try_recv(), Ok(crate::agent::AgentCommand::Respond { id, result }) if id == json!(41) && result["success"] == false));
+    }
+
+    #[tokio::test]
+    async fn a_yes_at_the_deadline_cannot_dispatch_before_the_expiry_tick() {
+        let (mut hub, mut original) = automation_hub();
+        hub.config.approval_timeout = Duration::ZERO;
+        let source = hub.agent.clone();
+        automation_call(&mut hub, source);
+        let id = hub.approvals.keys().next().unwrap().clone();
+        hub.resolve(&id, Reply::Approve);
+        tokio::task::yield_now().await;
+        assert!(matches!(original.try_recv(), Ok(crate::agent::AgentCommand::Respond { result, .. }) if result["success"] == false));
+        assert!(original.try_recv().is_err());
     }
 
     fn pending(method: &str, params: Value) -> Pending {
