@@ -187,9 +187,17 @@ def office_command() -> Path | None:
         for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
             if base := os.environ.get(folder):
                 candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
-    return next(
+    found = next(
         (path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None
     ) or native_command("soffice", "libreoffice")
+    if WINDOWS and found is not None:
+        # soffice.exe is a GUI program: --version and --help open a dialog that never closes
+        # in a headless session, and conversions print nothing. soffice.com beside it is the
+        # console launcher LibreOffice ships for command lines; it waits and forwards output.
+        console = found.with_suffix(".com")
+        if console.is_file():
+            return console
+    return found
 
 
 OFFICE_FLAGS = {
@@ -325,6 +333,14 @@ def _apply_limit(cap: int) -> None:
         apply_address_limit(cap)
 
 
+def _utf8_output() -> None:
+    """Write the report as UTF-8: under -I Windows ignores PYTHONUTF8 and a pipe gets the ANSI code page."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(name: str, args: list[str]) -> int:
     """Dispatch a known alias or the private bounded worker."""
     if name in {"_exec", "_pdf", "_inspect", "_preview"}:
@@ -340,6 +356,8 @@ def main(name: str, args: list[str]) -> int:
         return execute(args[1:])
     if name == "check":
         from desk_check import check
+
+        _utf8_output()
 
         return check(args, root=ROOT, worker_command=_worker, docs_command=docs_command())
     if name == "_check_office":

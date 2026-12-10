@@ -61,7 +61,8 @@ mod tests {
         let got = overrides(&strings(&["exec", "hi"]), home.path(), desk.path(), false, Some("/usr/bin"), Platform::Unix);
         assert_eq!(got.len(), 2);
         assert_eq!(got[0], "-c");
-        let root = home.path().join("desk").to_string_lossy().into_owned();
+        // The value is a TOML string, so a Windows temp directory's backslashes come out escaped.
+        let root = home.path().join("desk").to_string_lossy().replace('\\', "\\\\");
         assert_eq!(got[1], format!("shell_environment_policy.set.PATH=\"{root}/bin:{root}/extra/bin:/usr/bin\""));
         assert!(overrides(&strings(&["exec", "hi"]), home.path(), code.path(), false, Some("/usr/bin"), Platform::Unix).is_empty());
     }
