@@ -10,6 +10,7 @@ account, no model.
 import asyncio
 import contextlib
 import json
+import os
 import struct
 import time
 
@@ -118,6 +119,31 @@ def test_a_ticket_works_once_and_a_forged_one_is_refused(tmp_path):
     assert placement.verify_ticket(None, mint()) is None  # no placement: nothing is accepted
     # A secondary does not hand an attach on, whatever the ticket says.
     assert placement.verify_ticket(config, mint(to="Q")) is None
+
+
+def test_a_ticket_is_not_accepted_when_the_ledger_cannot_be_written(tmp_path, monkeypatch):
+    placement = mgp.GatePlacement(str(tmp_path))
+    config = secondary_config(tmp_path)
+    token = mint()
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("disk full")))
+    assert placement.verify_ticket(config, token) is None  # no durable spend, no acceptance
+    monkeypatch.setattr(os, "fsync", real)
+    # Nothing was left half-spent in memory, and a restart sees no spend either way.
+    assert placement.verify_ticket(config, token) == ("alice", None)
+    reborn = mgp.GatePlacement(str(tmp_path))
+    assert reborn.verify_ticket(config, token) is None
+
+
+def test_a_corrupt_ledger_refuses_every_ticket_until_it_reads_again(tmp_path):
+    config = secondary_config(tmp_path)
+    (tmp_path / mgp.USED_FILE).write_text("{not json")
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.verify_ticket(config, mint()) is None
+    (tmp_path / mgp.USED_FILE).write_text("[]")  # wrong shape is as bad
+    assert mgp.GatePlacement(str(tmp_path)).verify_ticket(config, mint()) is None
+    (tmp_path / mgp.USED_FILE).write_text("{}")
+    assert placement.verify_ticket(config, mint()) == ("alice", None)
 
 
 def test_the_primary_accepts_only_a_ticket_it_issued_for_that_secondary(tmp_path):

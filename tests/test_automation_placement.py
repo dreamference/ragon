@@ -291,11 +291,14 @@ def doc(**more):
 
 
 def test_a_place_request_whose_repos_differ_from_its_payload_folders_is_refused(tmp_path):
-    # The asker's `repos` is its own claim (the scheduler sets it to the automation's folders, payload["cwds"]). A request that
-    # claims no repository while its payload names one must not land on a node without it.
+    # The asker's `repos` is its own claim (the scheduler sets it to the automation's folders,
+    # payload["cwds"]). A request that claims no repository while its payload names one
+    # must not land on a node without it.
     cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
     status, answer = primary_place(cluster, None, ONE, doc(repos=[], account="alice"))
-    assert (status, answer.get("node")) != (200, PRIMARY), f"placed on a node without the repo: {status} {answer}"
+    assert (status, answer.get("node")) != (200, PRIMARY), (
+        f"placed on a node without the repo: {status} {answer}"
+    )
     assert cluster.delivered == [], cluster.delivered
 
 
@@ -304,14 +307,23 @@ def test_a_ticket_replayed_after_a_node_restart_is_refused(tmp_path):
     payload = {"x": 1}
     ticket, _ = mgp.Ticket.mint(
         KEYS[ONE],
-        {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1", "own": PRIMARY, "ph": AP.payload_hash(payload)},
+        {
+            "aud": ONE,
+            "sub": "alice",
+            "aut": "daily",
+            "run": "run-1",
+            "own": PRIMARY,
+            "ph": AP.payload_hash(payload),
+        },
         cluster.now,
     )
     document = {"ticket": ticket, "automation": "daily", "run": "run-1", "payload": payload}
     assert AP(cluster.gates[ONE]).accept(cluster.configs[ONE], document) is not None
     # The node restarts: a new gate over the same state directory (the used-nonce table is memory only).
     reborn = mgp.GatePlacement(str(tmp_path / ONE), clock=lambda: cluster.now)
-    assert AP(reborn).accept(cluster.configs[ONE], document) is None, "a restart re-opens a spent ticket within its 30 s life"
+    assert AP(reborn).accept(cluster.configs[ONE], document) is None, (
+        "a restart re-opens a spent ticket within its 30 s life"
+    )
 
 
 def test_the_same_run_placed_twice_is_not_run_twice(tmp_path):
@@ -319,22 +331,80 @@ def test_the_same_run_placed_twice_is_not_run_twice(tmp_path):
     first = primary_place(cluster, None, ONE, doc(account="alice"))
     second = primary_place(cluster, None, ONE, doc(account="alice"))
     assert first[0] == 200
-    assert len(cluster.received.get(TWO, [])) == 1, f"a replayed place request ran the run {len(cluster.received.get(TWO, []))} times"
+    assert len(cluster.received.get(TWO, [])) == 1, (
+        f"a replayed place request ran the run {len(cluster.received.get(TWO, []))} times"
+    )
     assert second[0] != 200 or cluster.received[TWO] == cluster.received[TWO][:1]
 
 
 def test_an_unhashable_or_mistyped_payload_folder_is_a_refusal_not_an_error(tmp_path):
     cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
     for bad in ([{}], [[REPO]], [5], "x", {"a": 1}):
-        status, _ = primary_place(cluster, None, ONE, doc(account="alice", payload={"from": ONE, "run_id": "run-1", "cwds": bad}))
+        status, _ = primary_place(
+            cluster,
+            None,
+            ONE,
+            doc(account="alice", payload={"from": ONE, "run_id": "run-1", "cwds": bad}),
+        )
         assert status == 400, (bad, status)
     assert cluster.delivered == [] and cluster.received == {}
 
 
 def test_a_replayed_answer_is_not_given_to_another_node(tmp_path):
     # The answer cached for one asking node must never be returned to a different one.
-    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [REPO]}, {ONE: ["alice"], TWO: ["alice"]})
+    cluster = placed(
+        tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [REPO]}, {ONE: ["alice"], TWO: ["alice"]}
+    )
     first = primary_place(cluster, None, ONE, doc(account="alice"))
     assert first[1].get("node") == ONE and first[1].get("local") is True
-    other = primary_place(cluster, None, TWO, doc(account="alice", payload={"from": TWO, "run_id": "run-1", "cwds": [REPO]}))
+    other = primary_place(
+        cluster,
+        None,
+        TWO,
+        doc(account="alice", payload={"from": TWO, "run_id": "run-1", "cwds": [REPO]}),
+    )
     assert other[1].get("node") != ONE or other[1].get("local") is not True, other
+
+
+# -- cross-family review of the replay table and the spent-ticket ledger ----------------------
+
+
+def slow_cluster(tmp_path):
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+
+    async def deliver(payload):
+        cluster.delivered.append(payload)
+        await asyncio.sleep(0.05)
+        return True
+
+    cluster.deliver = deliver
+    return cluster
+
+
+def test_concurrent_duplicate_place_requests_dispatch_once_and_share_the_answer(tmp_path):
+    cluster = slow_cluster(tmp_path)
+    placement = AP(cluster.gates[PRIMARY], cluster.deliver)
+
+    async def both():
+        def ask():
+            return placement.answer_place(cluster.configs[PRIMARY], ONE, None, doc(account="alice"))
+
+        return await asyncio.gather(ask(), ask(), ask())
+
+    answers = asyncio.run(both())
+    assert len(cluster.received.get(TWO, [])) == 1, cluster.received
+    assert all(a == answers[0] for a in answers) and answers[0][0] == 200
+    assert cluster.gates[PRIMARY].inflight == {}
+
+
+def test_a_full_replay_table_refuses_instead_of_dispatching_uncached(tmp_path, monkeypatch):
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    monkeypatch.setattr(mgp, "TABLE_LIMIT", 1)
+    assert primary_place(cluster, None, ONE, doc(account="alice"))[0] == 200
+    second = primary_place(
+        cluster,
+        None,
+        ONE,
+        doc(account="alice", run="run-2", payload={"from": ONE, "run_id": "run-2", "cwds": [REPO]}),
+    )
+    assert second[0] == 503 and len(cluster.received.get(TWO, [])) == 1, second

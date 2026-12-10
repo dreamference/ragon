@@ -398,7 +398,7 @@ fn a_placed_run_names_only_plain_absolute_folders() {
     let store = AutomationStore::new(dir.path());
     let control = Arc::new(Control::default());
     let api = api_for(&store, "box-b", &control);
-    for (n, cwd) in ["../../etc", "relative/path", "", "/srv/a\nb", "/srv/../etc", "/", "//", "C:", "/a/..", "D:\\..\\x"].iter().enumerate() {
+    for (n, cwd) in ["../../etc", "relative/path", "", "/srv/a\nb", "/srv/../etc", "/", "//", "C:", "/a/..", "D:\\..\\x", "/.", "/./", "/.//.", "C:/.", "C:\\.\\.", "D:/./"].iter().enumerate() {
         let mut body: Value = serde_json::from_slice(&placed_body(&format!("r{n}"), "box-a", Some("node"))).unwrap();
         body["cwds"] = json!([cwd]);
         assert_eq!(post(&api, "/api/automations/placed", &serde_json::to_vec(&body).unwrap()).0, 400, "accepted {cwd:?}");

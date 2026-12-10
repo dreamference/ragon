@@ -310,34 +310,58 @@ class GatePlacement:
         self.parsed: tuple[tuple[float, int], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
+        self.ledger_bad = False
         self.used: dict[str, float] = self.load_used()
         self.answered: dict[tuple[str, str, str, str], tuple[float, int, dict[str, Any]]] = {}
+        self.inflight: dict[
+            tuple[str, str, str, str], asyncio.Future[tuple[int, dict[str, Any]]]
+        ] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
     def load_used(self) -> dict[str, float]:
-        """The spent ticket nonces still within their life, so a restart does not re-open them."""
+        """The spent ticket nonces still within their life, so a restart does not re-open them.
+
+        A missing ledger is empty; one that is there but cannot be read or parsed sets
+        `ledger_bad` (no ticket is then accepted: a lost ledger would re-open spent tickets).
+        """
+        self.ledger_bad = False
         try:
             data = json.loads((self.state_dir / USED_FILE).read_text())
+        except FileNotFoundError:
+            return {}
         except (OSError, ValueError):
+            self.ledger_bad = True
             return {}
         now = self.clock()
         if not isinstance(data, dict):
+            self.ledger_bad = True
             return {}
         kept = {
             k: float(v)
             for k, v in data.items()
-            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and v >= now
+            if isinstance(k, str)
+            and isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and v >= now
         }
         return dict(list(kept.items())[:TABLE_LIMIT])
 
-    def remember_used(self) -> None:
-        """Writes the spent nonces atomically (best effort, like the last-node table)."""
+    def remember_used(self) -> bool:
+        """Writes the spent nonces atomically and durably; False when the write failed."""
         target = self.state_dir / USED_FILE
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        with contextlib.suppress(OSError):
-            staging.write_text(json.dumps(self.used))
+        try:
+            with staging.open("w") as handle:
+                handle.write(json.dumps(self.used))
+                handle.flush()
+                os.fsync(handle.fileno())
             staging.replace(target)
+        except OSError:
+            with contextlib.suppress(OSError):
+                staging.unlink()
+            return False
+        return True
 
     # -- the file --------------------------------------------------------------------------
 
@@ -643,10 +667,15 @@ class GatePlacement:
             if held is None or not same or held[1].get("iss") != issuer:
                 return False
             self.issued.pop(nonce)
-        if not self.room(self.used) or nonce in self.used:
+        if self.ledger_bad:
+            self.used = self.load_used()
+        if self.ledger_bad or not self.room(self.used) or nonce in self.used:
             return False
         self.used[nonce] = float(valid["exp"])
-        self.remember_used()
+        if not self.remember_used():
+            # Not durable: the spend is not granted (a restart would re-open the ticket).
+            self.used.pop(nonce, None)
+            return False
         return True
 
     def forward_ticket(self, config: Config, node_id: str, user: str) -> tuple[Target, str] | None:
@@ -910,10 +939,12 @@ class AutomationPlacement:
             isinstance(r, str) and 0 < len(r) <= REPO_NAME_LIMIT and r.isprintable() for r in repos
         ):
             return None
-        if not cls.name_ok(document.get("automation")) or not cls.name_ok(document.get("run")):
-            return None
         model = document.get("model")
-        if model is not None and not cls.name_ok(model):
+        if (
+            not cls.name_ok(document.get("automation"))
+            or not cls.name_ok(document.get("run"))
+            or (model is not None and not cls.name_ok(model))
+        ):
             return None
         # `repos` is the asker's own claim: it must be the payload's own folders, or a run that
         # names a repository could be placed on a node without it (the scheduler sends `cwds`).
@@ -1108,9 +1139,44 @@ class AutomationPlacement:
             self.gate.answered.pop(name)
         if key in self.gate.answered:
             return self.gate.answered[key][1], dict(self.gate.answered[key][2])
-        status, answer = await self.place(config, user, request, caller)
-        if status == HTTP_OK and len(self.gate.answered) < TABLE_LIMIT:
-            self.gate.answered[key] = (now + TICKET_TTL_S, status, dict(answer))
+        return await self.place_once(config, user, request, caller, key)
+
+    async def place_once(
+        self,
+        config: Config,
+        user: str,
+        request: dict[str, Any],
+        caller: str,
+        key: tuple[str, str, str, str],
+    ) -> tuple[int, dict[str, Any]]:
+        """One dispatch per run key: a concurrent duplicate waits for and shares the first answer.
+
+        The key is reserved before anything is awaited; with no room left to remember it the
+        request is refused (503), never dispatched uncached.
+        """
+        waiting = self.gate.inflight.get(key)
+        if waiting is not None:
+            shared = await asyncio.shield(waiting)
+            return shared[0], dict(shared[1])
+        if len(self.gate.answered) + len(self.gate.inflight) >= TABLE_LIMIT:
+            # No room to remember the answer: refuse rather than dispatch uncached.
+            return HTTP_UNAVAILABLE, {"error": "too many placements in flight", "code": "busy"}
+        # Reserve the key before awaiting, so a concurrent duplicate shares this one dispatch.
+        pending: asyncio.Future[tuple[int, dict[str, Any]]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self.gate.inflight[key] = pending
+        try:
+            status, answer = await self.place(config, user, request, caller)
+        except BaseException as error:
+            self.gate.inflight.pop(key, None)
+            pending.set_exception(error if isinstance(error, Exception) else OSError("cancelled"))
+            pending.exception()  # mark retrieved when nobody waits
+            raise
+        self.gate.inflight.pop(key, None)
+        if status == HTTP_OK:
+            self.gate.answered[key] = (self.gate.clock() + TICKET_TTL_S, status, dict(answer))
+        pending.set_result((status, dict(answer)))
         return status, answer
 
     async def answer_run(

@@ -44,7 +44,7 @@ fn reply(status: u16, body: Value) -> ApiResponse {
 }
 
 /// One absolute project folder: from the root or a drive, no `..` step, no control character, not
-/// the root itself.
+/// the root itself (empty and `.` steps are dropped first, so `/.` and `C:/./` are the root).
 fn plain_project_folder(dir: &str) -> bool {
     let rest = match dir.strip_prefix('/') {
         Some(rest) => rest,
@@ -53,7 +53,7 @@ fn plain_project_folder(dir: &str) -> bool {
             _ => return false,
         },
     };
-    dir.len() <= 1024 && !dir.chars().any(char::is_control) && !rest.trim_matches(['/', '\\']).is_empty() && !rest.split(['/', '\\']).any(|part| part == "..")
+    dir.len() <= 1024 && !dir.chars().any(char::is_control) && rest.split(['/', '\\']).any(|part| !part.is_empty() && part != ".") && !rest.split(['/', '\\']).any(|part| part == "..")
 }
 
 fn error(status: u16, message: impl Into<String>) -> ApiResponse {
