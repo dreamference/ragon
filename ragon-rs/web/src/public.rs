@@ -408,7 +408,7 @@ fn plain_file(path: &std::path::Path, private: bool) -> Result<(), String> {
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o777 != 0o600 {
+        if meta.permissions().mode() & 0o7777 != 0o600 {
             return Err(format!("{} must have mode exactly 0600", path.display()));
         }
     }

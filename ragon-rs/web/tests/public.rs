@@ -386,9 +386,8 @@ async fn hsts_follows_the_flag_and_never_includes_subdomains() {
 #[test]
 fn the_public_certificate_loads_only_when_its_files_are_safe() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("ragon-public-cert-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = ScratchDir::new("cert");
+    let dir = scratch.path().to_path_buf();
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
     let other = rcgen::KeyPair::generate().unwrap();
@@ -418,7 +417,6 @@ fn the_public_certificate_loads_only_when_its_files_are_safe() {
     std::fs::rename(dir.join(public::KEY_FILE), dir.join("real.key")).unwrap();
     std::os::unix::fs::symlink(dir.join("real.key"), dir.join(public::KEY_FILE)).unwrap();
     assert!(public::load_public_tls(&dir).is_err(), "a symlinked key");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -639,8 +637,8 @@ async fn shutdown_ends_open_connections_in_time() {
 #[test]
 fn the_route_secret_is_read_from_the_writers_path_and_form_only() {
     use std::os::unix::fs::PermissionsExt;
-    let home = std::env::temp_dir().join(format!("ragon-public-secret-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let scratch = ScratchDir::new("secret");
+    let home = scratch.path().to_path_buf();
     let path = home.join(public::ROUTE_SECRET_PATH);
     assert_eq!(public::ROUTE_SECRET_PATH, ".config/dreamference/remote/public/route-secret");
     assert!(public::read_route_secret(&home).is_err(), "no file");
@@ -673,5 +671,75 @@ fn the_route_secret_is_read_from_the_writers_path_and_form_only() {
     std::fs::set_permissions(home.join("real"), std::fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(home.join("real"), &path).unwrap();
     assert!(public::read_route_secret(&home).is_err(), "a symlinked secret");
-    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// A test directory this run created itself: `create_dir` fails on a path that already exists, so a
+/// predictable name planted by someone else is never adopted or removed. Removed on drop.
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn new(tag: &str) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..64 {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "ragon-public-{tag}-{}-{nanos:x}-{}",
+                std::process::id(),
+                COUNT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("scratch directory: {err}"),
+            }
+        }
+        panic!("no fresh scratch directory name");
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The private-file check counts every permission bit, the special ones included: a secret and a
+/// key whose mode is 0o4600 or 0o1600 are refused, and the filesystem really kept the bit.
+#[test]
+fn the_private_file_check_counts_the_special_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = ScratchDir::new("bits");
+    let home = scratch.path();
+    let target = home.join(public::ROUTE_SECRET_PATH);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let good = "0123456789abcdef".repeat(4);
+    for mode in [0o4600, 0o1600] {
+        std::fs::write(&target, format!("{good}\n")).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        let kept = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(kept, mode, "the filesystem dropped the special bit; the test proves nothing");
+        assert!(public::read_route_secret(home).is_err(), "secret mode {mode:o} was taken");
+    }
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
+    let certs = scratch.path().join("certs");
+    std::fs::create_dir(&certs).unwrap();
+    let put = |name: &str, text: &str, mode: u32| {
+        let path = certs.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    put(public::CHAIN_FILE, &cert.pem(), 0o644);
+    put(public::KEY_FILE, &key.serialize_pem(), 0o600);
+    assert!(public::load_public_tls(&certs).is_ok(), "the control: exactly 0600 loads");
+    for mode in [0o4600, 0o1600] {
+        std::fs::set_permissions(certs.join(public::KEY_FILE), std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(public::load_public_tls(&certs).is_err(), "key mode {mode:o} was taken");
+    }
 }
