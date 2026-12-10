@@ -453,3 +453,41 @@ def test_saved_platform_evidence_can_be_combined_without_a_local_run(tmp_path):
     assert data["verdict"] == rc.GREEN and data["here"] == []
     with pytest.raises(ValueError):
         rc.load_import(tmp_path / "out/conformance.json")
+
+
+def test_combined_gate_uses_each_sources_own_cell_and_preserves_its_diagnosis(tmp_path):
+    args = ["--aggregate", "--out", str(tmp_path / "combined")]
+    for plat in rc.PLATFORMS:
+        matrix = _full()
+        if plat == "macos":
+            matrix["T17"][plat] = rc.Cell(
+                rc.MISSING, "router suite unavailable", 1.25, ["missing target"]
+            )
+        if plat == "windows-rtx":
+            del matrix["T13"][plat]
+        # Each other report has a passing copy of both cells.
+        report = tmp_path / f"{plat}.json"
+        report.write_text(json.dumps(rc.to_json(matrix, [plat])), encoding="utf-8")
+        args += ["--import", str(report)]
+
+    def unexpected(*args):
+        pytest.fail("combining reports started a local command")
+
+    assert rc.main(args, execute=unexpected) == rc.OPEN
+    output = tmp_path / "combined"
+    data = json.loads((output / "conformance.json").read_text(encoding="utf-8"))
+    cells = [cell for row in data["tests"].values() for cell in row["cells"].values()]
+    assert len(cells) == 90
+    assert sum(cell["status"] == rc.PASS for cell in cells) == 88
+    assert data["verdict"] == "red"
+    assert data["tests"]["T13"]["cells"]["windows-rtx"]["status"] == rc.SKIPPED
+    assert data["tests"]["T17"]["cells"]["macos"] == {
+        "status": rc.MISSING,
+        "detail": "router suite unavailable",
+        "seconds": 1.25,
+        "tail": ["missing target"],
+    }
+    md = (output / "conformance.md").read_text(encoding="utf-8")
+    assert "Verdict: **red**" in md
+    assert "T17 on macos: missing: router suite unavailable" in md
+    assert "missing target" in md
