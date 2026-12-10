@@ -3,6 +3,7 @@
 `launchctl`, `lsof` and `pmset` never run: the class's `_run` seam is replaced, HOME is the test's own.
 """
 
+import json
 import plistlib
 import subprocess
 from pathlib import Path
@@ -29,7 +30,8 @@ def _not_found(argv):
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr("shutil.which", lambda word: "/usr/bin/ssh")
+    monkeypatch.setattr("dreamference.remote.remote_launchd.NodeSettings.role", lambda: "primary")
+    monkeypatch.setattr(RemoteLaunchd, "wait_for_listener", lambda port: True)
     return tmp_path
 
 
@@ -63,7 +65,8 @@ def test_the_plist_matches_its_golden_and_is_a_user_agent_started_at_sign_in(_ho
     record = plistlib.loads(RemoteLaunchd.render_plist(NAME))
     assert record["RunAtLoad"] is True and record["KeepAlive"] is True
     assert record["LimitLoadToSessionType"] == "Aqua" and "UserName" not in record
-    args = record["ProgramArguments"]
+    assert record["ProgramArguments"][0] == str(_home / ".local/bin/ragon-admin")
+    args = RemoteLaunchd.arguments(NAME)
     assert "StrictHostKeyChecking=yes" in args and "ExitOnForwardFailure=yes" in args
 
 
@@ -203,6 +206,7 @@ def test_the_listener_is_its_own_user_agent_started_at_sign_in():
 
 def test_readiness_is_a_loopback_connection_to_the_public_port(monkeypatch):
     ports = []
+    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: True)
     monkeypatch.setattr(
         RemoteLaunchd, "_connect", classmethod(lambda cls, port: ports.append(port) or False)
     )
@@ -319,40 +323,15 @@ def _scripted(monkeypatch, fail_verb=None, fail_label=None, loaded=()):
 
 def test_the_listener_agent_runs_the_foreground_public_serve_with_the_configured_name(monkeypatch):
     words = RemoteLaunchd.listener_arguments(PUBLIC)
-    assert words[1:] == ["web", "serve", "--public", PUBLIC, "--public-port", "3443"]
+    vector = Path(__file__).parents[1] / "ragon-rs/web/vectors/launchd-public.json"
+    assert words[0] == str(Path.home() / ".local/bin/ragon")
+    assert words[1:] == json.loads(vector.read_text())
     record = plistlib.loads(RemoteLaunchd.render_listener_plist(PUBLIC))
     assert record["ProgramArguments"] == words
     assert "public-listener" not in " ".join(words)
     for bad in ("", "a b.example", "-oFoo.bar", "10.0.0.1", "x.example\n--lan"):
         with pytest.raises(LaunchdError):
             RemoteLaunchd.listener_arguments(bad)
-
-
-def _web_parser_accepts(command: str, argv: list[str]) -> bool:
-    """A stand-in for `unexpected_argument` built from the Rust parser's own table in cli.rs."""
-    import re
-
-    source = (Path(__file__).parents[1] / "ragon-rs/web/src/cli.rs").read_text()
-    row = re.search(r'"serve" \| "start" => \(&\[(?P<s>[^\]]*)\], &\[(?P<v>[^\]]*)\]\)', source)
-    assert row, "the serve/start row of the web parser moved"
-    switches, valued = (re.findall(r'"([^"]+)"', row.group(k)) for k in ("s", "v"))
-    words = iter(argv)
-    for word in words:
-        if word in valued:
-            if next(words, None) is None:
-                return False
-        elif word not in switches:
-            return False
-    return True
-
-
-def test_the_listener_argv_is_accepted_by_the_web_commands_own_parser(monkeypatch):
-    words = RemoteLaunchd.listener_arguments(PUBLIC)
-    assert words[1:3] == ["web", "serve"]
-    assert _web_parser_accepts("serve", words[3:])
-    # the stand-in is not vacuous: a flag the parser does not list, or a bare one, is refused
-    assert not _web_parser_accepts("serve", [*words[3:], "--public-listener"])
-    assert not _web_parser_accepts("serve", ["--public"])
 
 
 def test_the_public_name_must_differ_from_the_boxs_name(monkeypatch):
@@ -627,3 +606,221 @@ def test_restore_write_error_still_rolls_back_the_other_label(monkeypatch):
         RemoteLaunchd.install(NAME, "other.example.org")
     assert LISTENER_LABEL in loaded
     assert RemoteLaunchd.plist_path(LISTENER_LABEL).read_bytes() == before[LISTENER_LABEL]
+
+
+def test_only_the_launchd_listeners_own_socket_can_be_ready(monkeypatch):
+    def run(argv):
+        if argv[0] == "launchctl":
+            return 0, "state = running\npid = 777\n", ""
+        assert argv == ["lsof", "-nP", "-a", "-p", "777", "-iTCP:3443", "-sTCP:LISTEN"]
+        return 1, "", ""
+
+    _calls(monkeypatch, script=run)
+    monkeypatch.setattr(RemoteLaunchd, "_connect", lambda port: True)
+    assert not RemoteLaunchd.ready()
+
+
+def test_listener_bind_failure_never_starts_the_tunnel(monkeypatch):
+    _key()
+    log = _stateful(monkeypatch, set())
+    monkeypatch.setattr(RemoteLaunchd, "wait_for_listener", lambda port: False)
+    assert not RemoteLaunchd.install(NAME, PUBLIC)
+    assert ("bootstrap", LABEL) not in log
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+
+
+@pytest.mark.parametrize("role", ["single", "secondary"])
+def test_secondary_or_unconfigured_node_starts_no_agents(monkeypatch, role):
+    _key()
+    log = _stateful(monkeypatch, set())
+    monkeypatch.setattr("dreamference.remote.remote_launchd.NodeSettings.role", lambda: role)
+    with pytest.raises(LaunchdError, match="primary"):
+        RemoteLaunchd.install(NAME, PUBLIC)
+    assert not log
+
+
+def test_mac_setup_records_only_a_successful_box_result(monkeypatch):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.remote.remote_public_route import RemotePublicRoute
+    from dreamference.remote.remote_settings import RemoteSettings
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    parser = DreamferenceCLIController.build_parser()
+    args = parser.parse_args(["web", "public", "setup", PUBLIC, "--box", NAME, "--yes"])
+    codes = iter([1, 0, 1])
+    seen = []
+
+    def setup(box, name, **options):
+        seen.append((box, name, options))
+        return next(codes)
+
+    monkeypatch.setattr(RemotePublicRoute, "setup_command", setup)
+    assert DreamferenceCLIController._web_public(args) == 1 and RemoteSettings.read() is None
+    assert DreamferenceCLIController._web_public(args) == 0
+    assert RemoteSettings.read()["public_route_name"] == PUBLIC
+    assert RemoteSettings.read()["public_route_ready"]
+    assert (
+        DreamferenceCLIController._web_public(args) == 1
+        and not RemoteSettings.read()["public_route_ready"]
+    )
+    assert all(
+        call == (NAME, PUBLIC, {"ssh_to": None, "box_log": True, "yes": True}) for call in seen
+    )
+
+
+def test_certificate_receipt_requires_the_live_owner_and_exact_leaf(monkeypatch):
+    import hashlib
+
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+
+    digest = hashlib.sha256(b"issued").hexdigest()
+    receipt = MacPublicWebTunnel.receipt_path()
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({"name": PUBLIC, "pid": 42, "leaf": digest}))
+    receipt.chmod(0o600)
+    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: "42")
+    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: port == 3443)
+    assert MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
+    assert not MacPublicWebTunnel._reported_leaf(NAME, digest)
+    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, "wrong")
+    receipt.chmod(0o644)
+    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
+    receipt.chmod(0o600)
+    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: "43")
+    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
+    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: "42")
+    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: False)
+    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
+
+
+def _mac_service_manager(monkeypatch):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    routes = []
+    loaded = set()
+
+    def launch(argv):
+        assert argv[0] == "launchctl"
+        verb = argv[1]
+        label = argv[-1].rsplit("/", 1)[-1].removesuffix(".plist")
+        if verb == "print":
+            return (0, "state = running", "") if label in loaded else _not_found(argv)
+        if verb == "bootstrap":
+            loaded.add(label)
+            if label == LABEL:
+                words = plistlib.loads(RemoteLaunchd.plist_path(label).read_bytes())[
+                    "ProgramArguments"
+                ]
+                parsed = DreamferenceCLIController.build_parser().parse_args(words[1:])
+                assert parsed.public_command == "activate-tunnel" and parsed.box == NAME
+                words = RemoteLaunchd.arguments(parsed.box, challenge_only=parsed.challenge_only)
+                routes.append([words[i + 1] for i, word in enumerate(words) if word == "-R"])
+        if verb == "bootout":
+            loaded.discard(label)
+        return 0, "", ""
+
+    _calls(monkeypatch, script=launch)
+    return routes, loaded
+
+
+@pytest.mark.parametrize("valid_cert", [True, False])
+def test_mac_enable_only_adds_tls_after_verified_issuance(monkeypatch, tmp_path, valid_cert):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.remote.mac_public_web_timer import MacPublicWebTimer
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+    from dreamference.remote.remote_public_web_settings import PublicWebSettings
+    from dreamference.remote.remote_settings import RemoteSettings
+    from tests.test_remote_public_web_admin import Setup
+    from tests.test_remote_public_web_certificate import NAME as CERTIFICATE_NAME
+
+    _key()
+    rig = Setup(tmp_path)
+    monkeypatch.setattr("sys.platform", "darwin")
+    selected = PublicWebAdmin.for_platform()
+    assert selected.tunnel is MacPublicWebTunnel and selected.timer is MacPublicWebTimer
+    selected.first_notice = rig.admin.first_notice
+    selected.certificate = rig.admin.certificate
+    selected.accounts = rig.admin.accounts
+    selected.airgapped = rig.admin.airgapped
+    selected.setup = lambda: True
+    selected.dns_name = lambda: NAME
+    selected.serves = lambda name, leaf: valid_cert and name == CERTIFICATE_NAME and bool(leaf)
+    selected.listening = lambda port: port == 3480
+    monkeypatch.setattr(RemoteLaunchd, "ready", lambda: True)
+    RemoteSettings.write(
+        {"dns_name": NAME, "public_route_ready": True, "public_route_name": CERTIFICATE_NAME}
+    )
+    monkeypatch.setattr(PublicWebAdmin, "for_platform", lambda: selected)
+    routes, loaded = _mac_service_manager(monkeypatch)
+    args = DreamferenceCLIController.build_parser().parse_args(
+        ["web", "public", "enable", "--name", CERTIFICATE_NAME, "--staging"]
+    )
+    assert DreamferenceCLIController._web_public(args) == (0 if valid_cert else 1)
+    assert len(routes[0]) == 1 and routes[0][0].endswith(":3480")
+    if valid_cert:
+        assert len(routes) == 2 and any(f.endswith(":3443") for f in routes[1])
+        assert PublicWebSettings().read() == (CERTIFICATE_NAME, True)
+    else:
+        assert len(routes) == 1 and not loaded
+        assert PublicWebSettings().read() is None
+
+
+def test_mac_status_uses_observed_sleep_and_reports_sign_in(monkeypatch):
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+
+    _calls(monkeypatch, out="2026-01-02 Sleep Entering Sleep state")
+    monkeypatch.setattr(RemoteLaunchd, "ready", lambda: True)
+    monkeypatch.setattr(RemoteLaunchd, "state", lambda label=LABEL: "running")
+    status = MacPublicWebTunnel.state()
+    assert "unreachable while this Mac sleeps" in status and "sign in" in status
+
+
+@pytest.mark.parametrize(
+    ("role", "airgap", "owned", "succeeds"),
+    [
+        ("primary", "off", True, True),
+        ("secondary", "off", True, False),
+        ("primary", "on", True, False),
+        ("primary", "off", False, False),
+    ],
+)
+def test_launchd_rechecks_policy_and_socket_ownership_on_wake(
+    monkeypatch, role, airgap, owned, succeeds
+):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+    from dreamference.remote.remote_public_web_first_notice import PublicWebFirstNotice
+    from dreamference.remote.remote_public_web_settings import PublicWebSettings
+    from dreamference.remote.remote_settings import RemoteSettings
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    _key()
+    RemoteSettings.write(
+        {"dns_name": NAME, "public_route_ready": True, "public_route_name": PUBLIC}
+    )
+    PublicWebSettings().write(PUBLIC, staging=True)
+    monkeypatch.setattr("dreamference.remote.mac_public_web_tunnel.NodeSettings.role", lambda: role)
+    monkeypatch.setattr(
+        "dreamference.remote.mac_public_web_tunnel.AirgappedResolver.level", lambda: airgap
+    )
+    monkeypatch.setattr(PublicWebFirstNotice, "accepted", lambda self: True)
+    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: owned)
+    monkeypatch.setattr(RemoteLaunchd, "ready", lambda: owned)
+    executed = []
+
+    def stand_in(program, args):
+        executed.append((program, args))
+        raise SystemExit(0)
+
+    monkeypatch.setattr("os.execv", stand_in)
+    argv = plistlib.loads(RemoteLaunchd.render_plist(NAME))["ProgramArguments"]
+    parsed = DreamferenceCLIController.build_parser().parse_args(argv[1:])
+    if succeeds:
+        with pytest.raises(SystemExit) as result:
+            MacPublicWebTunnel.command(parsed)
+        assert result.value.code == 0
+        assert executed == [("/usr/bin/ssh", RemoteLaunchd.arguments(NAME))]
+    else:
+        assert MacPublicWebTunnel.command(parsed) == 1
+        assert not executed
