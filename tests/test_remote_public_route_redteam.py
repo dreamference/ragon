@@ -65,24 +65,31 @@ def test_rt_route_names_never_equal_after_case_or_tld_tricks():
 
 
 def test_rt_route_haproxy_limits_connections_per_source():
-    """Both box listeners hold a table, track the source and reject past the cap (not just mention it)."""
+    """Both box listeners track ONE shared table and reject past the cap (PW-46: one allowance per source)."""
     cfg = R.haproxy_config("box.example.org", "pub.example.org")
+    table = "stick-table type ipv6 size 100k expire 30s store conn_cur,conn_rate(10s)"
+    assert cfg.count("stick-table") == 1, cfg  # never a table per frontend
     frontends = cfg.split("\nfrontend ")[1:]
     assert len(frontends) == 2
     for text in frontends:
         head = text.split("\nbackend ")[0]
-        assert "stick-table type ipv6 size 100k expire 30s store conn_cur,conn_rate(10s)" in head, (
-            head
-        )
-        assert "tcp-request connection track-sc0 src" in head, head
+        assert "stick-table" not in head, head
+        assert "tcp-request connection track-sc0 src table per_source" in head, head
         assert "tcp-request connection reject if { sc0_conn_cur ge 50 }" in head, head
         # PW-46: also at most 100 new connections per 10 seconds from one source
         assert "tcp-request connection reject if { sc0_conn_rate gt 100 }" in head, head
+    assert f"backend per_source\n    {table}\n" in cfg
     parsed = StandInHaproxy(cfg)
-    assert [f.max_per_source for f in parsed.frontends.values()] == [50, 50]
-    assert all(f.stick_table and f.tracks_src for f in parsed.frontends.values())
-    assert [f.max_rate_per_source for f in parsed.frontends.values()] == [100, 100]
-    assert all(f.rate_table for f in parsed.frontends.values())
+    fronts = list(parsed.frontends.values())
+    assert [f.max_per_source for f in fronts] == [50, 50]
+    assert [f.max_rate_per_source for f in fronts] == [100, 100]
+    assert all(f.tracks_src for f in fronts)
+    # both reference the same table, and that table counts connections and their rate
+    assert {f.table_name for f in fronts} == {"per_source"}
+    held = parsed.table_of(fronts[0])
+    assert held is parsed.table_of(fronts[1])
+    assert held is not None and "conn_cur" in held.table_store and "conn_rate(10s)" in held.table_store
+    assert not held.server and not held.proxy_v2  # the table backend forwards nothing
 
 
 def _hdr(src="203.0.113.9", extra=b""):

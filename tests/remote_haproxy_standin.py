@@ -27,6 +27,7 @@ class Frontend:
     hello_only: bool = False
     # The per-source cap: the table, the tracking rule and the reject threshold (None = no cap).
     stick_table: bool = False
+    table_name: str = ""  # the backend whose table the frontend tracks
     tracks_src: bool = False
     max_per_source: int | None = None
     rate_table: bool = False
@@ -38,6 +39,7 @@ class Backend:
     server: str = ""
     proxy_v2: bool = False
     reject: bool = False
+    table_store: list[str] = field(default_factory=list)  # a stick-table held by this backend
 
 
 @dataclass
@@ -112,6 +114,8 @@ class StandInHaproxy:
     def _line(section, line, words):
         if isinstance(section, Frontend):
             StandInHaproxy._frontend_line(section, line, words)
+        elif words[:2] == ["stick-table", "type"]:
+            section.table_store = words[words.index("store") + 1].split(",") if "store" in words else []
         elif words[0] == "server":
             section.server = words[2]
             extra = words[3:]
@@ -132,12 +136,10 @@ class StandInHaproxy:
             section.rules.append((words[1], words[6]))
         elif words[0] == "default_backend":
             section.default = words[1]
-        elif words[:2] == ["stick-table", "type"]:
-            store = words[words.index("store") + 1].split(",") if "store" in words else []
-            section.stick_table = "conn_cur" in store
-            section.rate_table = "conn_rate(10s)" in store
-        elif words == ["tcp-request", "connection", "track-sc0", "src"]:
+        elif words[:4] == ["tcp-request", "connection", "track-sc0", "src"]:
+            assert words[4:5] in ([], ["table"]) and len(words) in (4, 6), line
             section.tracks_src = True
+            section.table_name = words[5] if len(words) == 6 else ""
         elif words[:5] == ["tcp-request", "connection", "reject", "if", "{"] and words[5:6] == [
             "sc0_conn_cur"
         ]:
@@ -150,6 +152,10 @@ class StandInHaproxy:
             section.max_rate_per_source = int(words[7])
         else:
             raise ValueError(f"unknown frontend line: {line}")
+
+    def table_of(self, frontend: Frontend) -> Backend | None:
+        """The table the frontend tracks (a backend's own), or None when it has none of its own."""
+        return self.backends.get(frontend.table_name)
 
     def route(
         self, port: int, first: bytes, client=("203.0.113.9", 51000), dest=("198.51.100.1", None)

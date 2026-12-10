@@ -87,9 +87,15 @@ MAX_CONNECTIONS_PER_SOURCE = 50
 #: (the connection that would be the 101st is refused); the concurrency cap above stays.
 MAX_CONNECTION_RATE_PER_SOURCE = 100
 RATE_WINDOW = "10s"
-PER_SOURCE_CAP = (
+#: One table for every frontend (PW-46: one allowance per source, not one per port): a backend that
+#: holds the table and serves no connection, tracked by name from each frontend.
+PER_SOURCE_TABLE = "per_source"
+PER_SOURCE_TABLE_SECTION = (
+    f"backend {PER_SOURCE_TABLE}",
     f"    stick-table type ipv6 size 100k expire 30s store conn_cur,conn_rate({RATE_WINDOW})",
-    "    tcp-request connection track-sc0 src",
+)
+PER_SOURCE_CAP = (
+    f"    tcp-request connection track-sc0 src table {PER_SOURCE_TABLE}",
     f"    tcp-request connection reject if {{ sc0_conn_cur ge {MAX_CONNECTIONS_PER_SOURCE} }}",
     f"    tcp-request connection reject if {{ sc0_conn_rate gt {MAX_CONNECTION_RATE_PER_SOURCE} }}",
 )
@@ -194,6 +200,7 @@ class RemotePublicRoute:
                 *PER_SOURCE_CAP,
                 "    timeout client 30s",
                 "    default_backend public_http",
+                *PER_SOURCE_TABLE_SECTION,
                 "backend node",
                 f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
                 "backend public",
