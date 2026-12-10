@@ -16,6 +16,7 @@ without its rules. IPv6 and a hostname for the primary are refused until a later
 import ipaddress
 import re
 import subprocess
+import threading
 from collections.abc import Callable
 from typing import Final
 
@@ -26,9 +27,18 @@ SLOTS: Final[int] = 1024
 BASE: Final[str] = "10.200"  # slot n gets 10.200.(n // 64).(n % 64 * 4)/30
 COMMAND_TIMEOUT_S: Final[float] = 30.0
 TABLE: Final[str] = "ragon_task"
-INSIDE_POLICY: Final[str] = "policy drop"
-ACCEPT_POLICY: Final[str] = "policy accept"
 FORWARD_ON: Final[str] = "1"
+TABLE_WORDS: Final[int] = 4  # table inet name {
+CHAIN_WORDS: Final[int] = 3  # chain name {
+TYPE_WORDS: Final[int] = 6  # type filter hook input priority 0
+POLICY_WORDS: Final[int] = 2
+HOOK_KEYS: Final[tuple[str, str]] = ("hook", "priority")
+TYPE_KEY: Final[str] = "type"
+POLICY_KEY: Final[str] = "policy"
+SEMI: Final[str] = ";"
+CLOSE: Final[str] = "}"
+PRIORITIES: Final[dict[str, str]] = {"filter": "0", "dstnat": "-100", "srcnat": "100"}
+_LOCK: Final[threading.RLock] = threading.RLock()  # one slot table decision at a time per process
 FORWARD_FILE: Final[str] = "/proc/sys/net/ipv4/ip_forward"  # the node install turns it on
 
 
@@ -48,6 +58,86 @@ def subprocess_runner(argv: list[str], stdin: str = "") -> tuple[int, str]:
     except (subprocess.TimeoutExpired, OSError):
         return 124, ""
     return done.returncode, done.stdout
+
+
+Chains = dict[str, tuple[str, tuple[str, ...]]]  # chain -> (type, hook, priority, policy; rules)
+Ruleset = dict[tuple[str, str], Chains]  # (family, table) -> chains
+
+
+def _lines(text: str) -> list[str]:
+    """Split nftables text so every brace, semicolon and rule is on a line of its own."""
+    flat = re.sub(r"([{};])", r"\1\n", text)
+    lines = [" ".join(raw.split()) for raw in flat.splitlines()]
+    return [line for line in lines if line and line != SEMI]
+
+
+def _chain(lines: list[str], start: int) -> tuple[tuple[str, tuple[str, ...]], int] | None:
+    """One chain body from `start` up to its closing brace: ((type hook priority policy, rules), next)."""
+    head: dict[str, str] = {}
+    rules: list[str] = []
+    for index in range(start, len(lines)):
+        line = lines[index]
+        words = line.rstrip(SEMI).split()
+        if line == CLOSE:
+            kind = " ".join(
+                f"{k}={head.get(k, '')}" for k in ("type", "hook", "priority", "policy")
+            )
+            return (kind, tuple(rules)), index + 1
+        if line.endswith("{"):
+            return None
+        if line.startswith("type ") and line.endswith(SEMI):
+            if len(words) != TYPE_WORDS or TYPE_KEY in head or (words[2], words[4]) != HOOK_KEYS:
+                return None
+            head.update(type=words[1], hook=words[3], priority=PRIORITIES.get(words[5], words[5]))
+        elif line.startswith("policy ") and line.endswith(SEMI):
+            if len(words) != POLICY_WORDS or POLICY_KEY in head:
+                return None
+            head[POLICY_KEY] = words[1]
+        elif line.endswith(SEMI):
+            return None
+        else:
+            rules.append(line)
+    return None
+
+
+def parse_ruleset(text: str) -> Ruleset | None:
+    """Parse nftables text (the rules we write, or `nft list` output) into tables, chains, rules.
+
+    Whitespace, line breaks and the named priorities are normalised; the order of the rules in a
+    chain is kept. Anything that does not fit the shape (a stray line, an unbalanced brace, a
+    repeated table or chain, text after the last table) is None: an unreadable ruleset is never
+    accepted.
+    """
+    lines = _lines(text)
+    tables: Ruleset = {}
+    index = 0
+    while index < len(lines):
+        done = _table(lines, index)
+        if done is None or done[0] in tables:
+            return None
+        key, chains, index = done
+        tables[key] = chains
+    return tables or None
+
+
+def _table(lines: list[str], start: int) -> tuple[tuple[str, str], Chains, int] | None:
+    """One table from its opening line to its closing brace: (family and name, chains, next)."""
+    words = lines[start].split()
+    if len(words) != TABLE_WORDS or [words[0], words[3]] != ["table", "{"]:
+        return None
+    chains: Chains = {}
+    index = start + 1
+    while index < len(lines) and lines[index] != CLOSE:
+        head = lines[index].split()
+        done = _chain(lines, index + 1)
+        if len(head) != CHAIN_WORDS or [head[0], head[2]] != ["chain", "{"] or done is None:
+            return None
+        if head[1] in chains:
+            return None
+        chains[head[1]], index = done
+    if index >= len(lines):
+        return None
+    return (words[1], words[2]), chains, index + 1
 
 
 class TaskEgress:
@@ -131,7 +221,8 @@ class TaskEgress:
         _, host_ip, task_ip = self.addresses(slot)
         inside = ["ip", "netns", "exec", name]
         return [
-            (["ip", "netns", "add", name], ""),
+            (["nft", "create", "table", "ip", f"{TABLE}_{slot}"], ""),  # fails if it exists
+            (["ip", "netns", "add", name], ""),  # fails if it exists
             (["ip", "link", "add", host_dev, "type", "veth", "peer", "name", task_dev], ""),
             (["ip", "link", "set", task_dev, "netns", name], ""),
             (["ip", "addr", "add", f"{host_ip}/30", "dev", host_dev], ""),
@@ -143,6 +234,14 @@ class TaskEgress:
             ([*inside, "nft", "-f", "-"], self.inside_rules()),
             (["nft", "-f", "-"], self.host_rules(slot)),
         ]
+
+    def undo_commands(self, name: str, slot: int) -> dict[int, tuple[list[str], str]]:
+        """What undoes each creating step of `setup_commands`, by its index (only these own anything)."""
+        return {
+            0: (["nft", "delete", "table", "ip", f"{TABLE}_{slot}"], ""),
+            1: (["ip", "netns", "delete", name], ""),
+            2: (["ip", "link", "delete", self.devices(slot)[0]], ""),
+        }
 
     def verify_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
         """The read-backs: the rules are really in place (checked by `verified`)."""
@@ -163,49 +262,82 @@ class TaskEgress:
     # -- the seams `Isolation` takes -------------------------------------------------------------
 
     def make(self, name: str) -> bool:
-        """Make the namespace and prove its rules; False (and nothing left behind) on any failure."""
-        if not isinstance(name, str) or not NAME_RE.match(name) or name in self.slots:
+        """Make the namespace and prove its rules; False on any failure.
+
+        The first three steps each create something and fail when it already exists (another
+        task's namespace, veth or table), so a collision is a refusal and only what this call
+        made is removed again. A full teardown follows only a failed read-back.
+        """
+        if not isinstance(name, str) or not NAME_RE.match(name):
             return False
-        free = next((n for n in range(SLOTS) if n not in self.slots.values()), None)
-        if free is None:
-            return False
-        self.slots[name] = free
+        with _LOCK:
+            if name in self.slots:
+                return False
+            free = next((n for n in range(SLOTS) if n not in self.slots.values()), None)
+            if free is None:
+                return False
+            self.slots[name] = free
+            ok, owned = self._create(name, free)
+            if not ok:
+                del self.slots[name]
+                self._undo(name, free, owned)
+            return ok
+
+    def _undo(self, name: str, slot: int, owned: list[int]) -> None:
+        """Run the undo of each creating step this call completed, last first, whatever fails."""
+        undo = self.undo_commands(name, slot)
+        for index in reversed(owned):
+            try:
+                self.run(*undo[index])
+            except (OSError, ValueError):
+                continue
+
+    def _create(self, name: str, slot: int) -> tuple[bool, list[int]]:
+        """Run the setup and the read-back; (success, the indexes of the creating steps that ran)."""
+        undo = self.undo_commands(name, slot)
+        owned: list[int] = []
         try:
-            ok = all(
-                self.run(argv, stdin)[0] == 0 for argv, stdin in self.setup_commands(name, free)
-            )
-            ok = ok and self.verified(name, free)
+            for index, (argv, stdin) in enumerate(self.setup_commands(name, slot)):
+                if self.run(argv, stdin)[0] != 0:
+                    return False, owned
+                if index in undo:
+                    owned.append(index)
+            return self.verified(name, slot), owned
         except (OSError, ValueError):
-            ok = False
-        if not ok:
-            self.drop(name)
-        return ok
+            return False, owned
 
     def verified(self, name: str, slot: int) -> bool:
-        """True when both read-backs show the default drop and the single allowed destination."""
+        """True when both installed rulesets are exactly the expected ones and forwarding is on.
+
+        Both read-backs are parsed into tables, chains, policies and ordered rules and compared
+        whole, so a missing rule, an extra rule, another order, another policy or another table
+        fails; text that does not parse fails.
+        """
         (inside_argv, _), (host_argv, _), (forward_argv, _) = self.verify_commands(name, slot)
         code_in, inside = self.run(inside_argv, "")
         code_host, host = self.run(host_argv, "")
         code_fwd, forward = self.run(forward_argv, "")
-        allowed = f"ip daddr {self.primary} tcp dport {self.port} accept"
+        if code_in != 0 or code_host != 0 or code_fwd != 0 or forward.strip() != FORWARD_ON:
+            return False
+        want_in = parse_ruleset(self.inside_rules())
+        want_host = parse_ruleset(self.host_rules(slot))
+        got_in = parse_ruleset(inside)
+        got_host = parse_ruleset(host)
         return (
-            code_in == 0
-            and code_host == 0
-            and code_fwd == 0
-            and forward.strip() == FORWARD_ON
-            and inside.count(INSIDE_POLICY) >= 3  # noqa: PLR2004 (input, forward, output)
-            and ACCEPT_POLICY not in inside
-            and allowed in inside
-            and allowed in host
+            want_in is not None
+            and want_host is not None
+            and got_in == want_in
+            and got_host == want_host
         )
 
     def drop(self, name: str) -> None:
         """Remove the namespace's rules, namespace and veth; the slot is free again."""
-        slot = self.slots.pop(name, None)
-        if slot is None:
-            return
-        for argv, stdin in self.teardown_commands(name, slot):
-            try:
-                self.run(argv, stdin)
-            except (OSError, ValueError):
-                continue
+        with _LOCK:
+            slot = self.slots.pop(name, None)
+            if slot is None:
+                return
+            for argv, stdin in self.teardown_commands(name, slot):
+                try:
+                    self.run(argv, stdin)
+                except (OSError, ValueError):
+                    continue

@@ -28,6 +28,29 @@ class Kernel:
         self.fail_on = fail_on
         self.forward = forward
         self.hide_rules = hide_rules
+        self.existing: set[str] = (
+            set()
+        )  # resources another job owns: "netns:x", "link:x", "table:x"
+        self.owned: set[str] = set()  # what our commands created
+        self.deleted: list[str] = []
+
+    def resources(self, argv):
+        """Claims (create fails on an existing resource) and releases; None for other commands."""
+        key = " ".join(argv[:3])
+        names = {"nft create table": "table", "ip netns add": "netns", "ip link add": "link"}
+        if key in names:
+            claim = f"{names[key]}:{argv[-1] if key != 'ip link add' else argv[3]}"
+            claim = claim.replace("table:ip", "table:" + argv[-1])
+            if claim in self.existing | self.owned:
+                return 1, "exists"
+            self.owned.add(claim)
+            return 0, ""
+        gone = {"nft delete table": "table", "ip netns delete": "netns", "ip link delete": "link"}
+        if key in gone:
+            item = f"{gone[key]}:{argv[-1]}"
+            self.deleted.append(item)
+            self.owned.discard(item)
+        return None
 
     def __call__(self, argv, stdin=""):
         self.log.append(argv)
@@ -38,6 +61,9 @@ class Kernel:
         ):
             return 1, ""
         joined = " ".join(argv)
+        verdict = self.resources(argv)
+        if verdict is not None:
+            return verdict
         if argv[:3] == ["ip", "netns", "exec"] and argv[4:7] == ["nft", "-f", "-"]:
             self.inside[argv[3]] = stdin
         elif argv[:3] == ["nft", "-f", "-"]:
@@ -124,27 +150,51 @@ def test_a_made_namespace_has_both_layers_and_is_proved_by_reading_them_back():
     node, kernel = egress()
     assert node.make("ragon-task-a") and node.make("ragon-task-b")
     assert node.slots == {"ragon-task-a": 0, "ragon-task-b": 1}
-    first = kernel.log[0]
-    assert first == ["ip", "netns", "add", "ragon-task-a"]
+    assert kernel.log[0] == ["nft", "create", "table", "ip", "ragon_task_0"]
+    assert kernel.log[1] == ["ip", "netns", "add", "ragon-task-a"]
     assert PRIMARY in kernel.inside["ragon-task-a"] and "ragon_task_1" in kernel.host["1"]
     # The rules go in before the read-back, and the namespace rules before the host's forward rule.
-    flat = [" ".join(c) for c in kernel.log[:14]]
+    flat = [" ".join(c) for c in kernel.log[:15]]
     assert flat.index("ip netns exec ragon-task-a nft -f -") < flat.index("nft -f -")
     assert flat.index("nft -f -") < flat.index("ip netns exec ragon-task-a nft list ruleset")
 
 
-def test_every_failing_command_leaves_nothing_behind():
-    node, kernel = egress()
+def test_every_failing_command_removes_only_what_it_made():
+    node, _ = egress()
     steps = [argv for argv, _ in node.setup_commands("ragon-task-x", 0)]
-    for step in steps:
+    for index, step in enumerate(steps):
         node, kernel = egress(Kernel(fail_on=" ".join(step)))
         assert node.make("ragon-task-x") is False
         assert node.slots == {}
-        deleted = [
-            " ".join(c) for c in kernel.log if c[1:3] in (["netns", "delete"], ["link", "delete"])
-        ]
-        assert "ip netns delete ragon-task-x" in deleted and "ip link delete rth0" in deleted
-        assert ["nft", "delete", "table", "ip", "ragon_task_0"] in kernel.log
+        assert kernel.owned == set()  # everything this call created is gone again
+        undone = {
+            1: ["table:ragon_task_0"],
+            2: ["table:ragon_task_0", "netns:ragon-task-x"],
+        }
+        want = undone.get(index, ["table:ragon_task_0", "netns:ragon-task-x", "link:rth0"])
+        if index == 0:
+            want = []
+        assert sorted(kernel.deleted) == sorted(want), step
+
+
+@pytest.mark.parametrize("taken", ["table:ragon_task_0", "netns:ragon-task-x", "link:rth0"])
+def test_a_resource_that_already_exists_survives_a_failed_make(taken):
+    kernel = Kernel()
+    kernel.existing.add(taken)
+    node, _ = egress(kernel)
+    assert node.make("ragon-task-x") is False and node.slots == {}
+    assert taken not in kernel.deleted
+    assert kernel.owned == set()
+
+
+def test_the_second_worker_on_the_same_slot_is_refused_and_leaves_the_first_alone():
+    kernel = Kernel()
+    first, _ = egress(kernel)
+    second, _ = egress(kernel)
+    assert first.make("ragon-task-a")
+    assert second.make("ragon-task-b") is False  # same slot 0: the table claim collides
+    assert {"table:ragon_task_0", "netns:ragon-task-a", "link:rth0"} <= kernel.owned
+    assert "ragon_task_0" in kernel.host["0"] and "ragon-task-a" in kernel.inside
 
 
 @pytest.mark.parametrize("what", ["rules_missing", "no_forwarding"])
@@ -157,18 +207,73 @@ def test_a_namespace_whose_rules_cannot_be_read_back_is_refused_and_removed(what
     assert node.slots == {} and ["ip", "netns", "delete", "ragon-task-a"] in kernel.log
 
 
-def test_a_rule_that_allows_more_than_the_primary_fails_the_read_back():
+def _tamper(edit_inside=None, edit_host=None):
     kernel = Kernel()
     node, _ = egress(kernel)
     original = kernel.__call__
 
-    def widened(argv, stdin=""):
-        if argv[:3] == ["ip", "netns", "exec"] and argv[4:7] == ["nft", "-f", "-"]:
-            stdin = stdin.replace("policy drop", "policy accept")
+    def run(argv, stdin=""):
+        if argv[:3] == ["ip", "netns", "exec"] and argv[4:7] == ["nft", "-f", "-"] and edit_inside:
+            stdin = edit_inside(stdin)
+        if argv[:3] == ["nft", "-f", "-"] and edit_host:
+            stdin = edit_host(stdin)
         return original(argv, stdin)
 
-    node.run = widened
-    assert node.make("ragon-task-a") is False
+    node.run = run
+    return node, kernel
+
+
+INSIDE_ALLOW = f"    ip daddr {PRIMARY} tcp dport {PORT} accept\n"
+HOST_DROP = '    iifname "rth0" drop\n'
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda t: t.replace("policy drop", "policy accept"),
+        lambda t: t.replace(INSIDE_ALLOW, ""),
+        lambda t: t.replace(INSIDE_ALLOW, INSIDE_ALLOW + "    ip daddr 8.8.8.8 accept\n"),
+        lambda t: t.replace(INSIDE_ALLOW, "    ip daddr 8.8.8.8 accept\n" + INSIDE_ALLOW),
+        lambda t: t.replace(
+            '    oif "lo" accept\n', '    oif "lo" accept\n    ip daddr 0.0.0.0/0 accept\n'
+        ),
+        lambda t: t + "table ip extra { chain c { accept } }\n",
+        lambda t: t.replace("{", "{{", 1),
+    ],
+)
+def test_the_inside_ruleset_must_be_exactly_the_expected_one(edit):
+    node, _ = _tamper(edit_inside=edit)
+    assert node.make("ragon-task-a") is False and node.slots == {}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda t: t.replace(HOST_DROP, ""),  # a missing host drop
+        lambda t: t.replace(HOST_DROP, HOST_DROP + '    iifname "rth0" accept\n'),  # an extra allow
+        lambda t: t.replace(HOST_DROP, '    iifname "rth0" accept\n' + HOST_DROP),
+        lambda t: t.replace(
+            f'    iifname "rth0" ip daddr {PRIMARY}', f'    iifname "rth0" ip daddr {PRIMARY} '
+        ).replace("masquerade", "masquerade\n    accept"),
+        lambda t: t.replace("policy accept", "policy drop", 1),
+        lambda t: t.replace("priority -10", "priority 10"),
+    ],
+)
+def test_the_host_ruleset_must_be_exactly_the_expected_one(edit):
+    node, _ = _tamper(edit_host=edit)
+    assert node.make("ragon-task-a") is False and node.slots == {}
+
+
+def test_a_reformatted_but_identical_ruleset_is_accepted():
+    # `nft list` prints names and layout its own way; the same rules in the same order pass.
+    node, _ = _tamper(
+        edit_inside=lambda t: (
+            t.replace("priority 0", "priority filter")
+            .replace("; ", ";\n\t\t")
+            .replace("\n  ", "\n\t")
+        )
+    )
+    assert node.make("ragon-task-a") is True
 
 
 @pytest.mark.parametrize(
