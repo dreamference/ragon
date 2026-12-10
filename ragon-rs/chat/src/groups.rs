@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use serde_json::json;
 
@@ -53,6 +55,7 @@ pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner a
 pub struct Groups {
     allowed: BTreeMap<String, Group>,
     unreadable: bool,
+    inline_history: bool,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -70,14 +73,31 @@ impl Groups {
     }
 
     fn read(dir: &Path) -> std::io::Result<Groups> {
-        #[derive(serde::Deserialize)]
+        let Some(file) = crate::group_history::existing_file(&path(dir))? else {
+            return Ok(Self::default());
+        };
+        Self::from_file(file)
+    }
+
+    fn read_for_update(dir: &Path) -> std::io::Result<Groups> {
+        match crate::group_history::open_policy(dir) {
+            Ok(file) => Self::from_file(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn from_file(file: std::fs::File) -> std::io::Result<Groups> {
+        fn present<'de, D: serde::Deserializer<'de>>(field: D) -> Result<bool, D::Error> {
+            IgnoredAny::deserialize(field).map(|_| true)
+        }
+        #[derive(Deserialize)]
         struct Config {
             #[serde(default)]
             allowed: Value,
+            #[serde(default, rename = "told", deserialize_with = "present")]
+            inline_history: bool,
         }
-        let Some(file) = crate::group_history::existing_file(&path(dir))? else {
-            return Ok(Groups::default());
-        };
         let config: Config = serde_json::from_reader(std::io::BufReader::new(file))?;
         let strings = |item: &Value, field: &str| -> BTreeSet<String> {
             item.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
@@ -89,7 +109,7 @@ impl Groups {
                 allowed.insert(chat.clone(), Group { name, members: strings(item, "members") });
             }
         }
-        Ok(Groups { allowed, unreadable: false })
+        Ok(Groups { allowed, unreadable: false, inline_history: config.inline_history })
     }
 
     /// Saves the groups, mode 0600.
@@ -97,14 +117,54 @@ impl Groups {
     /// # Errors
     /// The file cannot be written.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        Self::update(dir, false, |policy| {
+            policy.allowed.clone_from(&self.allowed);
+            Some(())
+        }).map(|_| ())
+    }
+
+    // Keep policy edits and compaction serialized. A migration takes the policy lock itself,
+    // so release it and re-apply the edit to the latest policy after the one migration attempt.
+    fn update<T>(
+        dir: &Path, revoking: bool, edit: impl Fn(&mut Self) -> Option<T>,
+    ) -> std::io::Result<Option<(std::fs::File, T)>> {
+        let mut migration = None;
+        loop {
+            let lock = crate::group_history::policy_lock(dir)?;
+            let mut current = Self::read_for_update(dir)?;
+            let Some(result) = edit(&mut current) else { return Ok(None) };
+            if current.inline_history {
+                match migration {
+                    None => {
+                        drop(lock);
+                        migration = Some(crate::group_history::record(dir, None));
+                        continue;
+                    }
+                    Some(status) if !revoking => {
+                        status?;
+                        return Err(std::io::Error::other("group notice history still needs migration"));
+                    }
+                    Some(_) => {}
+                }
+            }
+            current.write_policy(dir)?;
+            return Ok(Some((lock, result)));
+        }
+    }
+
+    fn write_policy(&self, dir: &Path) -> std::io::Result<()> {
         let allowed: serde_json::Map<String, Value> = self
             .allowed
             .iter()
             .map(|(chat, group)| (chat.clone(), json!({ "name": group.name, "members": group.members })))
             .collect();
-        crate::group_history::record(dir, None)?;
-        let text = serde_json::to_string_pretty(&json!({ "allowed": allowed }))?;
-        crate::bindings::write_private(&path(dir), &text)
+        crate::group_history::replace_config(dir, |out| {
+            if self.inline_history {
+                crate::group_history::replace_legacy_allowed(dir, out, &allowed)
+            } else {
+                serde_json::to_writer_pretty(out, &json!({ "allowed": allowed })).map_err(Into::into)
+            }
+        })
     }
 
     /// Whether the bot answers in `chat` (GR-1). Anything not listed is not allowed.
@@ -174,18 +234,26 @@ impl Groups {
     /// # Errors
     /// The groups cannot be saved.
     pub fn apply(dir: &Path, change: &Change<'_>) -> std::io::Result<bool> {
-        let mut groups = Groups::read(dir)?;
-        let (done, label, chat, user) = match *change {
-            Change::Allow { chat, name } => (groups.allow(chat, name), "allow", chat, ""),
-            Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
-            Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
-            Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+        let revoking = matches!(change, Change::Disallow { .. } | Change::RemoveMember { .. });
+        let edit = |groups: &mut Groups| {
+            let (done, label, chat, user) = match *change {
+                Change::Allow { chat, name } => (groups.allow(chat, name), "allow", chat, ""),
+                Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
+                Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
+                Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+            };
+            done.then_some((label, chat, user))
         };
-        if done {
-            groups.save(dir)?;
-            log_change(dir, label, chat, user);
+        // A no-op needs neither a state directory nor a lock file. Check real edits again
+        // under the lock in case another bridge changed the policy in the meantime.
+        if edit(&mut Self::read_for_update(dir)?).is_none() {
+            return Ok(false);
         }
-        Ok(done)
+        if let Some((_lock, (label, chat, user))) = Self::update(dir, revoking, edit)? {
+            log_change(dir, label, chat, user);
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 
@@ -270,6 +338,130 @@ mod tests {
         assert_eq!(changes, ["allow", "member-add", "member-remove", "disallow"]);
         assert!(log.contains("@u:node") && !log.contains("Room"));
         assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
+    }
+
+    #[test]
+    fn current_policy_edits_do_not_open_the_notice_index() {
+        let scratch = Scratch::new("policy-only");
+        let dir = &scratch.0;
+        let db = dir.join("groups-told.sqlite");
+        let chat = "matrix:!room";
+        let absent = dir.join("absent");
+        assert!(!Groups::apply(&absent, &Change::Disallow { chat }).unwrap());
+        assert!(!absent.exists());
+        assert!(Groups::apply(dir, &Change::Allow { chat, name: "Room" }).unwrap());
+        assert!(!db.exists());
+        std::fs::write(&db, b"broken index").unwrap();
+        assert!(Groups::apply(dir, &Change::AddMember { chat, user: "member" }).unwrap());
+        assert!(Groups::apply(dir, &Change::RemoveMember { chat, user: "member" }).unwrap());
+        assert_eq!(Groups::load(dir).role(chat, "member", false), Role::AnswersOnly);
+        assert!(Groups::apply(dir, &Change::Disallow { chat }).unwrap());
+        assert!(!Groups::load(dir).is_allowed(chat));
+        assert!(!Groups::load(dir).mark_told(dir, chat));
+        assert_eq!(std::fs::read(db).unwrap(), b"broken index");
+    }
+
+    #[test]
+    fn both_revocations_take_effect_after_a_current_index_breaks() {
+        let scratch = Scratch::new("revoke-current");
+        let dir = &scratch.0;
+        let chat = "matrix:!room";
+        assert!(Groups::apply(dir, &Change::Allow { chat, name: "Room" }).unwrap());
+        assert!(Groups::apply(dir, &Change::AddMember { chat, user: "member" }).unwrap());
+        assert!(Groups::load(dir).mark_told(dir, "matrix:!unknown"));
+        std::fs::write(dir.join("groups-told.sqlite"), b"broken index").unwrap();
+        let removed = Groups::apply(dir, &Change::RemoveMember { chat, user: "member" });
+        let role = Groups::load(dir).role(chat, "member", false);
+        let revoked = Groups::apply(dir, &Change::Disallow { chat });
+        assert!(matches!((removed, revoked), (Ok(true), Ok(true))));
+        assert_eq!(role, Role::AnswersOnly);
+        assert!(!Groups::load(dir).is_allowed(chat));
+        assert!(!Groups::load(dir).mark_told(dir, chat));
+    }
+
+    #[test]
+    fn revocations_preserve_inline_history_when_migration_fails() {
+        let scratch = Scratch::new("revoke-legacy");
+        let dir = &scratch.0;
+        let chat = "matrix:!room";
+        let told: Vec<_> = (0..400).map(|i| format!("matrix:!old{i}")).collect();
+        let config = json!({"told": told, "allowed": {chat: {"members": ["member"]}}});
+        // Put a large array and a scalar before the policy, and another field after it.
+        let original = format!(r#"{{"told": {}, "version":17, "allow\u0065d": {}, "extra":true}}"#, config["told"], config["allowed"]);
+        std::fs::write(path(dir), original).unwrap();
+        let db = dir.join("groups-told.sqlite");
+        std::fs::write(&db, b"broken index").unwrap();
+        assert!(Groups::apply(dir, &Change::AddMember { chat, user: "other" }).is_err());
+        assert_eq!(Groups::load(dir).role(chat, "other", false), Role::AnswersOnly);
+        assert!(Groups::apply(dir, &Change::RemoveMember { chat, user: "member" }).unwrap());
+        assert_eq!(Groups::load(dir).role(chat, "member", false), Role::AnswersOnly);
+        assert!(Groups::apply(dir, &Change::Disallow { chat }).unwrap());
+        assert!(!Groups::load(dir).is_allowed(chat));
+        let saved: Value = serde_json::from_slice(&std::fs::read(path(dir)).unwrap()).unwrap();
+        assert_eq!(saved["told"], config["told"]);
+        assert!(!Groups::load(dir).mark_told(dir, "matrix:!new"));
+        std::fs::remove_file(db).unwrap();
+        assert!(!Groups::load(dir).mark_told(dir, "matrix:!old399"));
+        assert!(Groups::load(dir).mark_told(dir, "matrix:!new"));
+        assert!(!Groups::load(dir).is_allowed(chat));
+    }
+
+    #[test]
+    fn malformed_inline_history_cannot_block_a_revoke_or_authorize_a_notice() {
+        let scratch = Scratch::new("malformed-history");
+        let dir = &scratch.0;
+        let chat = "matrix:!room";
+        let config = json!({"told":{"invalid":true}, "allowed": {chat: {}}});
+        std::fs::write(path(dir), config.to_string()).unwrap();
+        assert!(!Groups::apply(dir, &Change::Allow { chat, name: "same" }).unwrap());
+        assert!(!dir.join("groups-told.sqlite").exists());
+        assert!(Groups::apply(dir, &Change::Disallow { chat }).unwrap());
+        assert!(!Groups::load(dir).is_allowed(chat));
+        assert!(!Groups::load(dir).mark_told(dir, chat));
+        let saved: Value = serde_json::from_slice(&std::fs::read(path(dir)).unwrap()).unwrap();
+        assert_eq!(saved["told"], config["told"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_edits_refuse_linked_files_and_replace_the_regular_file_atomically() {
+        let scratch = Scratch::new("policy-files");
+        let dir = &scratch.0;
+        let chat = "matrix:!room";
+        let config = json!({"allowed": {chat: {}}}).to_string();
+        let other = dir.join("original");
+        std::fs::write(&other, &config).unwrap();
+        std::os::unix::fs::symlink(&other, path(dir)).unwrap();
+        assert!(Groups::apply(dir, &Change::Disallow { chat }).is_err());
+        assert!(path(dir).is_symlink());
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), config);
+        std::fs::remove_file(path(dir)).unwrap();
+        std::fs::hard_link(&other, path(dir)).unwrap();
+        let lock = dir.join("groups-policy.lock");
+        std::os::unix::fs::symlink(&other, &lock).unwrap();
+        assert!(Groups::apply(dir, &Change::Disallow { chat }).is_err());
+        assert!(Groups::load(dir).is_allowed(chat));
+        std::fs::remove_file(lock).unwrap();
+        assert!(Groups::apply(dir, &Change::Disallow { chat }).unwrap());
+        assert!(!Groups::load(dir).is_allowed(chat));
+        assert_eq!(std::fs::read_to_string(other).unwrap(), config);
+    }
+
+    #[test]
+    fn notice_id_limit_counts_bytes_before_recording_a_claim() {
+        let scratch = Scratch::new("id-limit");
+        let dir = &scratch.0;
+        let groups = Groups::default();
+        let boundary = "é".repeat(256);
+        let oversized = format!("{boundary}a");
+        crate::group_history::record(dir, None).unwrap();
+        let db = rusqlite::Connection::open(dir.join("groups-told.sqlite")).unwrap();
+        let count = || db.query_row("SELECT count(*) FROM told", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert!(!groups.mark_told(dir, &oversized));
+        assert_eq!(count(), 0);
+        assert!(groups.mark_told(dir, &boundary));
+        assert!(!Groups::load(dir).mark_told(dir, &boundary));
+        assert_eq!(count(), 1);
     }
 
     #[test]

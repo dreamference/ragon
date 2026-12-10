@@ -2,7 +2,7 @@
 //! independent of the number of earlier notices. Commit the claim before returning it to the hub.
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -110,18 +110,108 @@ fn compact_config(dir: &Path) -> io::Result<()> {
         #[serde(flatten)]
         fields: serde_json::Map<String, serde_json::Value>,
     }
-    let path = dir.join("groups.json");
-    if std::fs::symlink_metadata(&path)?.is_symlink() {
-        return Err(io::Error::other("cannot replace a linked legacy group config"));
+    let _lock = policy_lock(dir)?;
+    let config: Config = serde_json::from_reader(BufReader::new(open_policy(dir)?))?;
+    replace_config(dir, |out| Ok(serde_json::to_writer_pretty(out, &config.fields)?))
+}
+
+fn open_regular(dir: &Path, name: &str, lock: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(lock).create(lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let config: Config = serde_json::from_reader(BufReader::new(File::open(&path)?))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(dir.join(name))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected regular group state file"));
+    }
+    Ok(file)
+}
+
+pub(super) fn open_policy(dir: &Path) -> io::Result<File> {
+    open_regular(dir, "groups.json", false)
+}
+
+pub(super) fn policy_lock(dir: &Path) -> io::Result<File> {
+    std::fs::create_dir_all(dir)?;
+    let lock = open_regular(dir, "groups-policy.lock", true)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+pub(super) fn replace_config(dir: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut replacement = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut replacement, &config.fields)?;
+    write(replacement.as_file_mut())?;
     replacement.as_file().sync_all()?;
-    replacement.persist(&path)?;
+    replacement.persist(dir.join("groups.json"))?;
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+// The caller holds the policy lock and has validated the document. On a failed migration, splice
+// only the allowed value. Even malformed or very large history stays verbatim for recovery.
+pub(super) fn replace_legacy_allowed(
+    dir: &Path, out: &mut File, allowed: &serde_json::Map<String, serde_json::Value>,
+) -> io::Result<()> {
+    let mut input = BufReader::new(open_policy(dir)?);
+    let next_delimiter = |input: &mut BufReader<File>| -> io::Result<u8> {
+        loop {
+            let mut byte = [0];
+            input.read_exact(&mut byte)?;
+            if !byte[0].is_ascii_whitespace() {
+                return Ok(byte[0]);
+            }
+        }
+    };
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "expected allowed group policy");
+    // StreamDeserializer counts the value itself, excluding any lookahead on the next token.
+    let skip_value = |input: &mut BufReader<File>| -> io::Result<std::ops::Range<u64>> {
+        let start = input.stream_position()?;
+        let mut values = serde_json::Deserializer::from_reader(&mut *input).into_iter::<IgnoredAny>();
+        values.next().ok_or_else(invalid)??;
+        let end = start + values.byte_offset() as u64;
+        input.seek(SeekFrom::Start(end))?;
+        Ok(start..end)
+    };
+    let mut delimiter = next_delimiter(&mut input)?;
+    while matches!(delimiter, b'{' | b',') {
+        if next_delimiter(&mut input)? != b'"' {
+            return Err(invalid());
+        }
+        input.seek_relative(-1)?;
+        let key = skip_value(&mut input)?;
+        // Seven ASCII characters, even as JSON Unicode escapes, occupy at most 44 bytes.
+        let key_len = key.end - key.start;
+        let is_allowed = if key_len <= 44 {
+            input.seek(SeekFrom::Start(key.start))?;
+            serde_json::from_reader::<_, String>((&mut input).take(key_len))? == "allowed"
+        } else {
+            false
+        };
+        if next_delimiter(&mut input)? != b':' {
+            return Err(invalid());
+        }
+        let value = skip_value(&mut input)?;
+        if is_allowed {
+            input.rewind()?;
+            io::copy(&mut (&mut input).take(value.start), out)?;
+            serde_json::to_writer(&mut *out, allowed)?;
+            input.seek(SeekFrom::Start(value.end))?;
+            io::copy(&mut input, out)?;
+            return Ok(());
+        }
+        delimiter = next_delimiter(&mut input)?;
+    }
+    Err(invalid())
 }
 
 // The pre-cache groups.json can contain more than 256 told IDs. Read each ID directly into the
