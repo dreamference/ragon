@@ -711,9 +711,16 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
                 return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "query");
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-            let body = messages::list(&server.config.codex_home, now);
-            server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: None });
-            answer(StatusCode::OK, body)
+            match messages::list(&server.config.codex_home, now) {
+                Ok(body) => {
+                    server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: None });
+                    answer(StatusCode::OK, body)
+                }
+                Err(_) => {
+                    server.admin.write(&caller, Record { node: "-", action: &path, inputs: json!({}), risk: "read", step_up: false, result: "error".to_string(), job: None });
+                    failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+                }
+            }
         }
         // Known to the catalogue, built by later rows: answered after every check above.
         (&Method::GET, "audit") => {

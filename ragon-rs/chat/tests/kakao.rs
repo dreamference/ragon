@@ -993,7 +993,7 @@ fn kw6_the_admin_page_reads_what_the_bridge_writes() {
     assert!(log.record(now - 31 * 24 * 3600, Direction::In, "kakao:a", "a", "expired"));
     assert!(log.record(now - 5, Direction::In, "kakao:a", "a", "hi"));
     assert!(log.record(now - 1, Direction::Out, "wechat:b", "ragon", "hello"));
-    let page = ragon_web_server::admin::messages::list(&home, now);
+    let page = ragon_web_server::admin::messages::list(&home, now).unwrap();
     let seen: Vec<(&str, &str, &str, &str)> = page["messages"].as_array().unwrap().iter().map(|m| (m["direction"].as_str().unwrap(), m["chat"].as_str().unwrap(), m["sender"].as_str().unwrap(), m["text"].as_str().unwrap())).collect();
     assert_eq!(seen, [("in", "kakao:a", "a", "hi"), ("out", "wechat:b", "ragon", "hello")]);
     assert_eq!(ragon_web_server::admin::messages::KEEP_SECS, ragon_chat::msglog::KEEP_SECS);
