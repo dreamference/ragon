@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod key_actions;
 pub mod keys;
 mod lock;
+pub mod message_log;
 pub mod placement;
 pub mod runtime;
 mod seams;
@@ -669,6 +670,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             };
             run(&server, &caller, &headers, &bytes).await
         }
+        (&Method::GET, "messageLog") => message_log_page(&server, &head.uri).await,
         (&Method::GET, "jobs") => jobs::list(&server, &head.uri).await,
         (&Method::GET, "job") => jobs::one(&server, &caller, &head.uri).await,
         (&Method::POST, "jobs" | "job") => {
@@ -747,6 +749,35 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
             }
         }
         _ => not_found(),
+    }
+}
+
+/// `GET messageLog?after=<offset>&limit=<n>` (KW-6): one page of the 30-day message log. Only an
+/// admin reaches it (`admit` ran); a malformed query is a 400 and a log that cannot be read is a 500
+/// with no detail, never a partial answer.
+async fn message_log_page(server: &Arc<Server>, uri: &axum::http::Uri) -> Response {
+    let query = match Query::<std::collections::HashMap<String, String>>::try_from_uri(uri) {
+        Ok(Query(pairs)) => pairs,
+        Err(_) => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    if query.keys().any(|key| key != "after" && key != "limit") {
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
+    let after = match query.get("after").map(|value| value.parse::<u64>()) {
+        None => 0,
+        Some(Ok(value)) => value,
+        Some(Err(_)) => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    let limit = match query.get("limit").map(|value| value.parse::<usize>()) {
+        None => message_log::DEFAULT_PAGE,
+        Some(Ok(value)) if (1..=message_log::MAX_PAGE).contains(&value) => value,
+        _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    let dir = server.config.codex_home.join("chat");
+    let now = server.admin.clock.now();
+    match tokio::task::spawn_blocking(move || message_log::page(&dir, now, after, limit)).await {
+        Ok(Ok(page)) => answer(StatusCode::OK, page),
+        _ => failure(StatusCode::INTERNAL_SERVER_ERROR, text::BAD_REQUEST, json!({})),
     }
 }
 

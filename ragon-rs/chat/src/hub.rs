@@ -2459,9 +2459,9 @@ impl Hub {
         if let Some(log) = &self.message_log {
             let seconds = crate::store::now_secs();
             if seconds.saturating_sub(self.log_purged) >= crate::msglog::PURGE_EVERY_SECS {
-                self.log_purged = seconds;
-                if log.purge(seconds).is_err() {
-                    eprintln!("ragon chat: the message log could not be purged; expired records stay hidden");
+                // On a thread of its own: a large log never holds up the message loop (KW-6).
+                if log.purge_in_background(seconds).is_some() {
+                    self.log_purged = seconds;
                 }
             }
         }

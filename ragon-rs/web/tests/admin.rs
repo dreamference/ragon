@@ -2095,3 +2095,38 @@ async fn a53_cert_list_binds_selected_node_uuid_merges_primary_keys_and_parks_ce
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn kw6_the_message_log_route_answers_an_admin_only_and_pages_the_log() {
+    let env = env("kw6-log", true, &[]).await;
+    let chat = env.server.config.codex_home.join("chat");
+    std::fs::create_dir_all(&chat).unwrap();
+    let now = env.server.admin.clock.now();
+    let mut body = String::new();
+    for (t, text) in [(1, "expired"), (now, "one"), (now, "two"), (now, "three")] {
+        body.push_str(&format!("{}\n", json!({ "t": t, "dir": "in", "chat": "wechat:u", "sender": "u", "text": text })));
+    }
+    std::fs::write(chat.join("message-log.jsonl"), body).unwrap();
+    // An admin reads a page and follows the cursor; the expired record is never returned.
+    let (status, text) = send(&env, &Spec::get("messageLog?limit=2")).await;
+    assert_eq!(status, StatusCode::OK);
+    let first = json_of(&text);
+    let texts: Vec<&str> = first["records"].as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap()).collect();
+    assert_eq!(texts, ["one", "two"]);
+    let next = first["next"].as_u64().unwrap();
+    let (_, text) = send(&env, &Spec::get(&format!("messageLog?limit=2&after={next}"))).await;
+    assert_eq!(json_of(&text)["records"][0]["text"], "three");
+    // A user (not an admin) and an anonymous caller get the 404 of any unknown path, with no content.
+    let (status, body) = send(&env, &Spec::get("messageLog").as_token(CY)).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    let anonymous = Spec { token: None, ..Spec::get("messageLog") };
+    let (status, body) = send(&env, &anonymous).await;
+    assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    // A bad query is refused, not guessed at.
+    for query in ["messageLog?limit=0", "messageLog?limit=9999", "messageLog?after=x", "messageLog?other=1"] {
+        assert_eq!(send(&env, &Spec::get(query)).await.0, StatusCode::BAD_REQUEST, "{query}");
+    }
+    // A demoted admin loses it on the next request.
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "ana", "user"));
+    assert_eq!(send(&env, &Spec::get("messageLog")).await.0, StatusCode::NOT_FOUND);
+}
