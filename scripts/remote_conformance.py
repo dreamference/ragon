@@ -10,12 +10,18 @@ of:
 * ``skipped``: the cell cannot run here, with its reason (a platform with no machine in this run,
   a T that needs a node set, a T the platform does not host). Skips are never green.
 
-The verdict is ``green`` only when every cell passes, ``incomplete`` when nothing failed or is
-missing but some cell is skipped, and ``red`` otherwise. Machine-free by itself: the runner starts
+One machine stands for exactly one platform column (the first of ``--here``; ``--here`` takes one
+platform): its result is never copied into another column. Another column is filled only from that
+platform's own report, given with ``--import FILE`` (a ``conformance.json`` written by a run whose
+``here`` is exactly that one platform); a column with no such report stays skipped.
+
+The verdict is ``green`` only when ALL of T1 to T18 on ALL five platforms are present and pass (a
+subset, an ``--only`` run or an empty matrix is never green), ``incomplete`` when nothing failed or
+is missing but some cell is skipped or absent, and ``red`` otherwise. Machine-free by itself: the runner starts
 only the commands in ``MANIFEST`` (pytest and cargo against stand-ins on loopback), never a model
 server, an account or the network; ``--dry-run`` starts nothing and reports what would run.
 
-    remote_conformance.py [--here PLATFORM[,PLATFORM]] [--only T1,T13] [--out DIR] [--dry-run]
+    remote_conformance.py [--here PLATFORM] [--only T1,T13] [--import FILE ...] [--out DIR] [--dry-run]
 
 Exit codes: 0 green, 1 red or incomplete, 2 bad input.
 """
@@ -28,7 +34,7 @@ import platform as _platform
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -138,7 +144,7 @@ Executor = Callable[[Sequence[str], Path, int], Outcome]
 class Run:
     """How this invocation runs: the platforms it stands for, the tree, the executor."""
 
-    here: Sequence[str]
+    here: Sequence[str]  # the one platform this machine stands for
     root: Path
     execute: Executor
     dry_run: bool
@@ -171,8 +177,8 @@ def _argv(spec: Spec) -> list[str]:
     return [sys.executable if a == PY_SLOT else a for a in spec.argv]
 
 
-def evaluate(t: str, plat: str, run: Run, cache: dict[str, Cell]) -> Cell:
-    """One cell: skipped, missing, or the result of the T's command (run once per T)."""
+def evaluate(t: str, plat: str, run: Run) -> Cell:
+    """One cell: skipped, missing, or the result of the T's command on this machine's platform."""
     here, root, execute, dry_run = run.here, run.root, run.execute, run.dry_run
     spec = MANIFEST[t]
     if plat not in spec.platforms and spec.argv:
@@ -189,17 +195,14 @@ def evaluate(t: str, plat: str, run: Run, cache: dict[str, Cell]) -> Cell:
         return Cell(MISSING, f"{why} (row {spec.row} has not landed)")
     if dry_run:
         return Cell(SKIPPED, "dry run: would run " + " ".join(spec.argv[2:]))
-    # One command per T is run once; its result stands for every platform this machine covers.
-    if t not in cache:
-        started = time.monotonic()
-        out = execute(_argv(spec), root, DEFAULT_TIMEOUT_S)
-        cache[t] = Cell(
-            PASS if out.code == 0 else FAIL,
-            f"exit {out.code}",
-            round(time.monotonic() - started, 2),
-            out.tail if out.code else [],
-        )
-    return cache[t]
+    started = time.monotonic()
+    out = execute(_argv(spec), root, DEFAULT_TIMEOUT_S)
+    return Cell(
+        PASS if out.code == 0 else FAIL,
+        f"exit {out.code}",
+        round(time.monotonic() - started, 2),
+        out.tail if out.code else [],
+    )
 
 
 def run_matrix(
@@ -208,19 +211,47 @@ def run_matrix(
     root: Path = ROOT,
     execute: Executor = run_command,
     dry_run: bool = False,
+    imported: Mapping[str, Mapping[str, Cell]] | None = None,
 ) -> dict[str, dict[str, Cell]]:
-    """Every T on every platform."""
-    run = Run(here, root, execute, dry_run)
-    cache: dict[str, Cell] = {}
-    return {t: {p: evaluate(t, p, run, cache) for p in PLATFORMS} for t in only}
+    """Every T on every platform. Only here[0] runs locally; other columns need their own report."""
+    run = Run(tuple(here[:1]), root, execute, dry_run)
+    theirs = imported or {}
+
+    def cell(t: str, p: str) -> Cell:
+        if p not in run.here and p in theirs and t in theirs[p]:
+            return theirs[p][t]  # a result the platform's own machine produced
+        return evaluate(t, p, run)
+
+    return {t: {p: cell(t, p) for p in PLATFORMS} for t in only}
+
+
+def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
+    """One platform's own report: (platform, its cells). Refuses a report that is not single-platform."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    here = data.get("here")
+    if not isinstance(here, list) or len(here) != 1 or here[0] not in PLATFORMS:
+        raise ValueError("an imported report must be from a run of exactly one known platform")
+    plat = here[0]
+    cells: dict[str, Cell] = {}
+    for t, body in data.get("tests", {}).items():
+        raw = body.get("cells", {}).get(plat)
+        if t in TESTS and isinstance(raw, dict) and raw.get("status") in (PASS, FAIL):
+            cells[t] = Cell(
+                raw["status"],
+                str(raw.get("detail", "")),
+                float(raw.get("seconds", 0.0)),
+                [str(x) for x in raw.get("tail", [])],
+            )
+    return plat, cells
 
 
 def verdict(matrix: dict[str, dict[str, Cell]]) -> str:
-    """green, incomplete or red."""
+    """green, incomplete or red; green needs every T1 to T18 on every platform, present and passing."""
     cells = [c for row in matrix.values() for c in row.values()]
     if any(c.status in (FAIL, MISSING) for c in cells):
         return "red"
-    return "green" if all(c.status == PASS for c in cells) else "incomplete"
+    whole = all(t in matrix and p in matrix[t] for t in TESTS for p in PLATFORMS)
+    return "green" if whole and all(c.status == PASS for c in cells) else "incomplete"
 
 
 def to_json(matrix: dict[str, dict[str, Cell]], here: Sequence[str]) -> dict[str, object]:
@@ -278,7 +309,15 @@ def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> 
     """Run the matrix, write the report, return the exit code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument(
-        "--here", help="platforms this machine stands for (default: by operating system)"
+        "--here", help="the one platform this machine stands for (default: by operating system)"
+    )
+    ap.add_argument(
+        "--import",
+        dest="imports",
+        action="append",
+        default=[],
+        type=Path,
+        help="another platform's own conformance.json (a run with exactly that one platform)",
     )
     ap.add_argument("--only", help="comma-separated T ids (default: all)")
     ap.add_argument("--out", type=Path, help="directory for conformance.md and conformance.json")
@@ -286,11 +325,24 @@ def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> 
     args = ap.parse_args(argv)
     here = tuple(x for x in (args.here or "").split(",") if x) or detect_here()
     only = tuple(x for x in (args.only or "").split(",") if x) or TESTS
+    if len(here) != 1:
+        print("--here takes exactly one platform: one machine is one column", file=sys.stderr)  # noqa: T201
+        return ERROR
+    imported: dict[str, dict[str, Cell]] = {}
+    try:
+        for path in args.imports:
+            plat, cells = load_import(path)
+            if plat in here or plat in imported:
+                raise ValueError(f"two reports for {plat}")
+            imported[plat] = cells
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"bad --import: {exc}", file=sys.stderr)  # noqa: T201
+        return ERROR
     bad = [x for x in (*here, *only) if x not in PLATFORMS and x not in TESTS]
     if bad or any(p not in PLATFORMS for p in here) or any(t not in TESTS for t in only):
         print(f"unknown platform or test: {', '.join(bad) or 'see --help'}", file=sys.stderr)  # noqa: T201
         return ERROR
-    matrix = run_matrix(here, only, ROOT, execute, args.dry_run)
+    matrix = run_matrix(here, only, ROOT, execute, args.dry_run, imported)
     md = _scrub(to_markdown(matrix, here), ROOT)
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
