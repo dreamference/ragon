@@ -63,7 +63,9 @@ pub trait Outbound: Send + Sync {
     fn send(&self, frame: &str) -> Result<(), SendFailed>;
     /// Tears the connection down. Called when a frame could not be written, so the far end's
     /// reader sees the connection drop and ends its calls; it is not left to notice by itself.
-    fn close(&self) {}
+    /// Required, with no default: an implementation that cannot wake the peer would leave its
+    /// calls waiting.
+    fn close(&self);
 }
 
 impl<T: Outbound + ?Sized> Outbound for Arc<T> {
@@ -345,7 +347,11 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
     /// The client detaches: calls running here end at once; the node is told if the wire is up.
     pub fn detach(&self) {
         self.host.detach();
-        let _ = self.out.send(&json!({ TAG: "detach" }).to_string());
+        // A detach that cannot be written means the node never hears it: tear the connection
+        // down so its reader ends the node's calls.
+        if self.out.send(&json!({ TAG: "detach" }).to_string()).is_err() {
+            self.out.close();
+        }
     }
 
     /// The connection dropped.
@@ -412,6 +418,58 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         }
         Ok(())
     }
+}
+
+/// A real byte stream as the session wire: one frame per line (`\n`, no `\n` inside a frame).
+/// Writes are serialized; [`close`](Outbound::close) shuts the socket both ways, so the peer's
+/// reader sees the end of the stream at once.
+pub struct SocketOutbound {
+    stream: Mutex<std::net::TcpStream>,
+}
+
+impl SocketOutbound {
+    pub fn new(stream: std::net::TcpStream) -> Self {
+        Self {
+            stream: Mutex::new(stream),
+        }
+    }
+}
+
+impl Outbound for SocketOutbound {
+    fn send(&self, frame: &str) -> Result<(), SendFailed> {
+        use std::io::Write;
+        if frame.contains('\n') {
+            return Err(SendFailed);
+        }
+        let mut s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+        s.write_all(frame.as_bytes())
+            .and_then(|()| s.write_all(b"\n"))
+            .and_then(|()| s.flush())
+            .map_err(|_| SendFailed)
+    }
+    fn close(&self) {
+        let s = self.stream.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// The frames a socket delivers, one per line, ending at end of stream, a read error, a line over
+/// [`MAX_REPLY_FRAME`] or invalid UTF-8 (a stream that breaks the framing is a dropped connection).
+pub fn socket_frames(stream: std::net::TcpStream) -> impl Iterator<Item = String> {
+    use std::io::{BufRead, Read};
+    let mut reader = std::io::BufReader::new(stream);
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        let n = (&mut reader)
+            .take(MAX_REPLY_FRAME as u64 + 2)
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        if n == 0 || line.last() != Some(&b'\n') {
+            return None;
+        }
+        line.pop();
+        String::from_utf8(line).ok()
+    })
 }
 
 /// One end of the channel, as the session's connection sees it.
@@ -1498,5 +1556,93 @@ mod tests {
             conn.dispatch(&format!("{{\"{TAG}\":\"attach\"}}")),
             Routed::Taken(Err(FrameError::Refused))
         );
+    }
+
+    /// The real socket route: both ends over a loopback TCP connection, the reader loop is the
+    /// only entry, and a failed detach write tears the socket down so pending calls complete.
+    #[test]
+    fn over_a_real_socket_a_failed_detach_wakes_the_peer_and_pending_calls_complete() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_sock = TcpStream::connect(addr).unwrap();
+        let (node_sock, _) = listener.accept().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (gate_tx, gate_rx) = channel();
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: Arc::new(AtomicUsize::new(0)),
+            },
+            Person {
+                asked: asked.clone(),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(Some(gate_rx)),
+            },
+        ));
+        let node_out = Arc::new(SocketOutbound::new(node_sock.try_clone().unwrap()));
+        let client_out = Arc::new(SocketOutbound::new(client_sock.try_clone().unwrap()));
+        let node = Arc::new(SessionConnection::open(NodeSession::new(
+            "s1",
+            node_out,
+            false,
+            Duration::from_secs(30),
+        )));
+        let nr = {
+            let node = node.clone();
+            std::thread::spawn(move || node.run(socket_frames(node_sock), |_| {}))
+        };
+        let client = Arc::new(SessionConnection::open(ClientSession::new(
+            "s1",
+            host.clone(),
+            client_out.clone(),
+        )));
+        let cr = {
+            let client = client.clone();
+            std::thread::spawn(move || client.run(socket_frames(client_sock), |_| {}))
+        };
+        until(|| host.is_attached() && node.end().is_attached());
+        let n1 = node.clone();
+        let call = std::thread::spawn(move || {
+            n1.end()
+                .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
+        });
+        until(|| asked.load(Ordering::SeqCst) != 0);
+        // The write side is gone (peer closed under us): the detach cannot be written.
+        client_out.close();
+        client.end().detach();
+        let out = call.join().unwrap();
+        assert!(out.is_error && out.text == DETACHED_SENTENCE, "{}", out.text);
+        nr.join().unwrap();
+        cr.join().unwrap();
+        assert!(!node.end().is_attached());
+        assert_eq!(node.end().waiting(), 0);
+        let _ = gate_tx.send(());
+    }
+
+    #[test]
+    fn a_failed_detach_write_closes_the_connection() {
+        struct Dead(AtomicUsize);
+        impl Outbound for Dead {
+            fn send(&self, _: &str) -> Result<(), SendFailed> {
+                Err(SendFailed)
+            }
+            fn close(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: Arc::new(AtomicUsize::new(0)),
+            },
+            Person {
+                asked: Arc::new(AtomicUsize::new(0)),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(None),
+            },
+        ));
+        let out = Arc::new(Dead(AtomicUsize::new(0)));
+        let client = ClientSession::new("s1", host, out.clone());
+        client.detach();
+        assert_eq!(out.0.load(Ordering::SeqCst), 1);
     }
 }
