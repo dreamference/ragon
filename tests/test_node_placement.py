@@ -6,7 +6,9 @@ node-to-node dials, and the provisioning of `placement.json`, pair keys and the 
 Stand-ins only: scratch folders, test certificates, two gates on loopback, no network, no account.
 """
 
+import asyncio
 import json
+import ssl
 import stat
 
 import pytest
@@ -165,6 +167,12 @@ def test_the_primarys_own_knowledge_of_the_account_beats_a_secondarys_hint(tmp_p
 # -- the egress exception ---------------------------------------------------------------------
 
 
+def ca_on_disk(gate, ca_file):
+    from dreamference.vllm_server.model_gate import CONTAINER_STATE_DIR
+
+    return (gate / ca_file.removeprefix(CONTAINER_STATE_DIR + "/")).read_bytes()
+
+
 def record(node_id, host, tmp_path, **more):
     return NodeRecord(
         node_id, host, ca_pem(tmp_path, node_id), OTHER_HEX if node_id == "b" else KEY_HEX, **more
@@ -261,8 +269,9 @@ def test_a_provisioned_pair_is_accepted_by_the_gates_own_parser_and_mode_is_priv
     peer = config.peers["b"]
     assert peer.key == bytes.fromhex(OTHER_HEX) and peer.models == ["m"]
     # The gate sees the CA at its container path; on the host that file is in the mounted folder.
-    assert peer.target.ca_file == "/ragon-gate/placement/b.pem"
-    assert (tmp_path / "gate/placement/b.pem").read_bytes() == other.ca_pem
+    assert peer.target.ca_file.startswith("/ragon-gate/placement/g-")
+    assert peer.target.ca_file.endswith("/b.pem")
+    assert ca_on_disk(tmp_path / "gate", peer.target.ca_file) == other.ca_pem
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
@@ -344,7 +353,10 @@ def test_a_plan_that_does_not_hold_together_is_refused(tmp_path, plan):
 def test_a_refused_change_leaves_the_working_file_and_its_cas_as_they_were(tmp_path):
     gate = tmp_path / "gate"
     NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
-    before = ((gate / mgp.PLACEMENT_FILE).read_bytes(), (gate / "placement/b.pem").read_bytes())
+    before = (
+        (gate / mgp.PLACEMENT_FILE).read_bytes(),
+        sorted(p.relative_to(gate).as_posix() for p in (gate / "placement").rglob("*.pem")),
+    )
     with pytest.raises(PlacementRefusedError):
         NodePlacement.provision(
             Provision(
@@ -359,9 +371,8 @@ def test_a_refused_change_leaves_the_working_file_and_its_cas_as_they_were(tmp_p
         )
     assert (
         (gate / mgp.PLACEMENT_FILE).read_bytes(),
-        (gate / "placement/b.pem").read_bytes(),
+        sorted(p.relative_to(gate).as_posix() for p in (gate / "placement").rglob("*.pem")),
     ) == before
-    assert sorted(p.name for p in (gate / "placement").iterdir()) == ["b.pem"]
 
 
 def test_a_new_plan_replaces_the_old_and_drops_the_cas_it_no_longer_names(tmp_path):
@@ -375,7 +386,12 @@ def test_a_new_plan_replaces_the_old_and_drops_the_cas_it_no_longer_names(tmp_pa
     NodePlacement.provision(
         Provision("a", "primary", others=[bad(tmp_path, node_id="c", key=OTHER_HEX)]), gate
     )
-    assert sorted(p.name for p in (gate / "placement").iterdir()) == ["c.pem"]
+    config = mgp.GatePlacement(str(gate)).config()
+    # the current generation names only c; the previous one stays for a reader holding the old file
+    current = gate / "placement" / config.peers["c"].target.ca_file.split("/")[-2]
+    assert sorted(p.name for p in current.glob("*.pem")) == ["c.pem"]
+    assert len(list((gate / "placement").glob("g-*"))) == 2
+    assert ca_on_disk(gate, config.peers["c"].target.ca_file)
     assert list(mgp.GatePlacement(str(gate)).config().peers) == ["c"]
 
 
@@ -384,7 +400,7 @@ def test_remove_returns_the_node_to_single_node_behaviour(tmp_path):
     NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
     (gate / "placement-last.json").write_text("{}")
     assert NodePlacement.remove(gate) is True
-    assert sorted(p.name for p in gate.iterdir()) == []
+    assert sorted(p.name for p in gate.iterdir()) == [".placement.lock"]
     assert NodePlacement.remove(gate) is False
     assert mgp.GatePlacement(str(gate)).config() is None
 
@@ -396,3 +412,124 @@ def test_the_gate_starts_with_the_placement_files_it_provisioned(tmp_path):
     NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), tmp_path)
     ca = json.loads((tmp_path / mgp.PLACEMENT_FILE).read_text())["peers"][0]["ca_file"]
     assert (tmp_path / ca.removeprefix(CONTAINER_STATE_DIR + "/")).is_file()
+
+
+# -- the cross-family review's findings (PR 213) ----------------------------------------------
+
+
+def test_one_key_spelled_two_ways_is_one_key_and_refused(tmp_path):
+    gate = tmp_path / "gate"
+    plan = Provision(
+        "a",
+        "primary",
+        others=[
+            bad(tmp_path, key=KEY_HEX.lower()),
+            bad(tmp_path, node_id="c", key=KEY_HEX.upper()),
+        ],
+    )
+    with pytest.raises(PlacementRefusedError, match="own key"):
+        NodePlacement.provision(plan, gate)
+    assert not (gate / mgp.PLACEMENT_FILE).exists()
+
+
+def test_a_certificate_the_gate_cannot_load_never_replaces_a_working_ca(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    before = (gate / mgp.PLACEMENT_FILE).read_bytes()
+    armor = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+    for junk in (armor, b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n"):
+        with pytest.raises(PlacementRefusedError):
+            NodePlacement.provision(
+                Provision("a", "primary", others=[bad(tmp_path, ca_pem=junk)]), gate
+            )
+    assert (gate / mgp.PLACEMENT_FILE).read_bytes() == before
+    config = mgp.GatePlacement(str(gate)).config()
+    assert ca_on_disk(gate, config.peers["b"].target.ca_file) == ca_pem(tmp_path)
+    ssl.create_default_context(cadata=ca_on_disk(gate, config.peers["b"].target.ca_file).decode())
+
+
+def test_an_interrupted_switch_leaves_old_routing_with_old_trust_for_a_reader(
+    tmp_path, monkeypatch
+):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    old = ca_pem(tmp_path)
+    reader = mgp.GatePlacement(str(gate))
+    real = ModelGateTls.write_private
+
+    def interrupted(path, data):
+        if path.name == mgp.PLACEMENT_FILE:
+            # the new CA is already on disk, a reader runs mid-switch, then the writer dies
+            seen = reader.config().peers["b"].target
+            assert ca_on_disk(gate, seen.ca_file) == old
+            raise KeyboardInterrupt
+        real(path, data)
+
+    monkeypatch.setattr(ModelGateTls, "write_private", staticmethod(interrupted))
+    with pytest.raises(KeyboardInterrupt):
+        NodePlacement.provision(
+            Provision("a", "primary", others=[bad(tmp_path, ca_pem=ca_pem(tmp_path, "new"))]), gate
+        )
+    monkeypatch.undo()
+    target = mgp.GatePlacement(str(gate)).config().peers["b"].target
+    assert ca_on_disk(gate, target.ca_file) == old
+    assert len(list((gate / "placement").glob("g-*"))) == 1
+
+
+def test_a_new_generation_never_rewrites_a_file_a_reader_may_hold(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    first = mgp.GatePlacement(str(gate)).config().peers["b"].target.ca_file
+    NodePlacement.provision(
+        Provision("a", "primary", others=[bad(tmp_path, ca_pem=ca_pem(tmp_path, "new"))]), gate
+    )
+    second = mgp.GatePlacement(str(gate)).config().peers["b"].target.ca_file
+    assert first != second
+    assert ca_on_disk(gate, first) == ca_pem(tmp_path)  # the old pair still reads whole
+
+
+def test_writers_are_serialized_by_a_lock(tmp_path):
+    import fcntl
+
+    gate = tmp_path / "gate"
+    with (
+        NodePlacement.locked(gate),
+        (gate / ".placement.lock").open("a") as other,
+        pytest.raises(BlockingIOError),
+    ):
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("peers", ["x", 5, {"a": 1}, True])
+def test_a_peers_field_that_is_not_a_list_is_unusable_and_the_audit_survives(
+    tmp_path, monkeypatch, peers
+):
+    monkeypatch.setattr(EgressAudit, "gate_state_dir", classmethod(lambda cls: tmp_path))
+    (tmp_path / mgp.PLACEMENT_FILE).write_text(
+        json.dumps({"node_id": "a", "role": "primary", "peers": peers})
+    )
+    assert mgp.GatePlacement.parse(json.loads((tmp_path / mgp.PLACEMENT_FILE).read_text())) is None
+    assert EgressAudit.placement_lines() == []
+
+
+def dial(host, answers, monkeypatch):
+    async def getaddrinfo(self, h, port, **kw):
+        return [(2, 1, 6, "", (a, port)) for a in answers]
+
+    monkeypatch.setattr("asyncio.base_events.BaseEventLoop.getaddrinfo", getaddrinfo)
+    return asyncio.run(mgp.GatePlacement.dial_address(host, 8000))
+
+
+def test_a_local_name_that_resolves_off_the_network_is_not_dialled(monkeypatch):
+    for host in ("spark", "spark-b.local", "box.lan"):
+        with pytest.raises(OSError, match="local address"):
+            dial(host, ["8.8.8.8"], monkeypatch)
+    with pytest.raises(OSError):  # one bad answer among good ones still refuses
+        dial("spark", ["10.0.0.5", "8.8.8.8"], monkeypatch)
+    with pytest.raises(OSError):
+        dial("spark", [], monkeypatch)
+
+
+def test_a_name_that_resolves_locally_is_dialled_by_that_address(monkeypatch):
+    assert dial("spark-b.local", ["10.0.0.5"], monkeypatch) == "10.0.0.5"
+    assert dial("spark", [OVERLAY], monkeypatch) == OVERLAY

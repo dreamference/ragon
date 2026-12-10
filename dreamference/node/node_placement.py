@@ -11,12 +11,14 @@ written), and removes the lot to return the node to single-node behaviour.
 """
 
 import contextlib
+import fcntl
 import ipaddress
 import json
 import re
 import secrets
 import shutil
 import ssl
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -41,6 +43,9 @@ MIN_PORT: Final[int] = 1
 MAX_PORT: Final[int] = 65535
 DOT: Final[str] = "."
 PRIVATE_MARK: Final[str] = "PRIVATE KEY"
+LOCK_FILE: Final[str] = ".placement.lock"
+GENERATION_PREFIX: Final[str] = "g-"
+KEEP_GENERATIONS: Final[int] = 2
 
 
 class NodePlacement:
@@ -75,12 +80,19 @@ class NodePlacement:
             if text.count("-----BEGIN CERTIFICATE-----") != 1 or PRIVATE_MARK in text:
                 raise ValueError("not one certificate")
             ssl.PEM_cert_to_DER_cert(text.strip())
-        except (UnicodeDecodeError, ValueError) as exc:
+            # The gate's own loader: one parsed certificate that is a CA, or it is refused.
+            context = ssl.create_default_context(cadata=text)
+            if context.cert_store_stats().get("x509_ca") != 1:
+                raise ValueError("not a CA certificate")
+        except (UnicodeDecodeError, ValueError, ssl.SSLError) as exc:
             raise PlacementRefusedError("the CA is not one PEM certificate") from exc
 
     @classmethod
-    def record_of(cls, other: NodeRecord, gate_dir: Path) -> dict[str, Any]:
-        """One node's entry for `placement.json`, after the checks; its CA is written to disk."""
+    def record_of(cls, other: NodeRecord, gate_dir: Path, generation: str) -> dict[str, Any]:
+        """One node's entry for `placement.json`, after the checks; its CA is written to disk.
+
+        The CA goes into the folder of this generation, which no earlier file shares.
+        """
         if not NODE_ID.match(other.node_id):
             raise PlacementRefusedError(f"node id {other.node_id!r} is not a plain lower-case name")
         if not other.host or not cls.local_host(other.host):
@@ -94,14 +106,14 @@ class NodePlacement:
                 f"{other.node_id}: the pair key is not 16 or more bytes of hex"
             )
         cls.check_ca(other.ca_pem)
-        folder = gate_dir / CA_DIR
+        folder = gate_dir / CA_DIR / generation
         folder.mkdir(parents=True, exist_ok=True)
         ModelGateTls.write_private(folder / f"{other.node_id}.pem", other.ca_pem)
         record: dict[str, Any] = {
             "node_id": other.node_id,
             "host": other.host,
             "port": other.port,
-            "ca_file": f"{CONTAINER_STATE_DIR}/{CA_DIR}/{other.node_id}.pem",
+            "ca_file": f"{CONTAINER_STATE_DIR}/{CA_DIR}/{generation}/{other.node_id}.pem",
             "key": other.key,
         }
         if other.server_name:
@@ -111,7 +123,7 @@ class NodePlacement:
         return record
 
     @classmethod
-    def document(cls, plan: Provision, gate_dir: Path) -> dict[str, Any]:
+    def document(cls, plan: Provision, gate_dir: Path, generation: str) -> dict[str, Any]:
         """The `placement.json` object for a plan, or `PlacementRefusedError`."""
         if not NODE_ID.match(plan.node_id):
             raise PlacementRefusedError("this node's id is not a plain lower-case name")
@@ -122,10 +134,11 @@ class NodePlacement:
         ids = [other.node_id for other in plan.others]
         if plan.node_id in ids or len(set(ids)) != len(ids):
             raise PlacementRefusedError("node ids must be distinct")
-        keys = [other.key for other in plan.others]
+        # Compared as the gate decodes them: `AB..` and `ab..` are one key.
+        keys = [GatePlacement.key_of(other.key) or other.key for other in plan.others]
         if len(set(keys)) != len(keys):
             raise PlacementRefusedError("every pair needs its own key")
-        records = [cls.record_of(other, gate_dir) for other in plan.others]
+        records = [cls.record_of(other, gate_dir, generation) for other in plan.others]
         data: dict[str, Any] = {
             "node_id": plan.node_id,
             "role": plan.role,
@@ -143,46 +156,67 @@ class NodePlacement:
         return data
 
     @classmethod
-    def provision(cls, plan: Provision, gate_dir: Path = GATE_DIR) -> Path:
-        """Writes the CA files, then `placement.json` (private, atomically); returns its path.
-
-        Everything is checked first. On any refusal nothing is left half-written: the CA files
-        this call made are removed and an existing `placement.json` stays as it was.
-        """
-        folder = gate_dir / CA_DIR
-        before = {p.name: p.read_bytes() for p in folder.glob("*.pem")} if folder.is_dir() else {}
-        try:
-            data = cls.document(plan, gate_dir)
-            gate_dir.mkdir(parents=True, exist_ok=True)
-            target = gate_dir / PLACEMENT_FILE
-            ModelGateTls.write_private(target, (json.dumps(data, indent=2) + "\n").encode())
-        except Exception:
-            cls.restore(folder, before)
-            raise
-        wanted = {f"{other.node_id}.pem" for other in plan.others}
-        for stale in set(before) - wanted:
-            with contextlib.suppress(OSError):
-                (folder / stale).unlink()
-        return target
+    @contextlib.contextmanager
+    def locked(cls, gate_dir: Path) -> Iterator[None]:
+        """Holds the writers' lock of the gate folder: one provision or removal at a time."""
+        gate_dir.mkdir(parents=True, exist_ok=True)
+        with (gate_dir / LOCK_FILE).open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
     @classmethod
-    def restore(cls, folder: Path, before: dict[str, bytes]) -> None:
-        """Puts the CA folder back as it was."""
-        if folder.is_dir():
-            for path in folder.glob("*.pem"):
-                if path.name not in before:
-                    path.unlink(missing_ok=True)
-        for name, data in before.items():
-            ModelGateTls.write_private(folder / name, data)
+    def provision(cls, plan: Provision, gate_dir: Path = GATE_DIR) -> Path:
+        """Writes this generation's CA files, then `placement.json` (private, atomically).
+
+        Every generation's CA files sit in a folder of their own that is never rewritten, and
+        `placement.json` names that folder, so the one atomic switch of `placement.json` moves
+        routing and trust together: a reader sees the old pair or the new pair, never a mix, and
+        an interrupted writer leaves the old pair working. Everything is checked first; on any
+        refusal the new folder is removed and the existing files stay as they were. Writers are
+        serialized. The previous generation is kept for readers still holding the old file.
+
+        Returns:
+            Path: `placement.json`.
+        """
+        with cls.locked(gate_dir):
+            root = gate_dir / CA_DIR
+            generation = GENERATION_PREFIX + secrets.token_hex(8)
+            try:
+                data = cls.document(plan, gate_dir, generation)
+                target = gate_dir / PLACEMENT_FILE
+                ModelGateTls.write_private(target, (json.dumps(data, indent=2) + "\n").encode())
+            except BaseException:
+                shutil.rmtree(root / generation, ignore_errors=True)
+                raise
+            cls.prune(root, generation)
+            return target
+
+    @classmethod
+    def prune(cls, root: Path, current: str) -> None:
+        """Removes old generations beyond the previous one, and the flat files of old versions."""
+        if not root.is_dir():
+            return
+        for path in root.glob("*.pem"):
+            path.unlink(missing_ok=True)
+        old = sorted(
+            (p for p in root.glob(f"{GENERATION_PREFIX}*") if p.is_dir() and p.name != current),
+            key=lambda p: p.stat().st_mtime_ns,
+        )
+        for path in old[: max(0, len(old) - (KEEP_GENERATIONS - 1))]:
+            shutil.rmtree(path, ignore_errors=True)
 
     @classmethod
     def remove(cls, gate_dir: Path = GATE_DIR) -> bool:
         """Back to a single node: removes `placement.json`, the CA files and the last-node table."""
-        found = (gate_dir / PLACEMENT_FILE).exists()
-        for name in (PLACEMENT_FILE, "placement-last.json"):
-            with contextlib.suppress(FileNotFoundError):
-                (gate_dir / name).unlink()
-        shutil.rmtree(gate_dir / CA_DIR, ignore_errors=True)
+        with cls.locked(gate_dir):
+            found = (gate_dir / PLACEMENT_FILE).exists()
+            for name in (PLACEMENT_FILE, "placement-last.json"):
+                with contextlib.suppress(FileNotFoundError):
+                    (gate_dir / name).unlink()
+            shutil.rmtree(gate_dir / CA_DIR, ignore_errors=True)
         return found
 
     @classmethod

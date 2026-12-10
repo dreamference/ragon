@@ -28,9 +28,11 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import ssl
 import time
 from dataclasses import dataclass, field
@@ -66,6 +68,7 @@ HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
+OVERLAY_NET: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -317,6 +320,32 @@ class GatePlacement:
         )
 
     @classmethod
+    def local_ip(cls, text: str) -> bool:
+        """True for a loopback, private, link-local or overlay (100.64/10) address; else False."""
+        try:
+            address = ipaddress.ip_address(text.split("%", 1)[0])
+        except ValueError:
+            return False
+        if isinstance(address, ipaddress.IPv4Address) and address in OVERLAY_NET:
+            return True
+        return address.is_loopback or address.is_private or address.is_link_local
+
+    @classmethod
+    async def dial_address(cls, host: str, port: int) -> str:
+        """The address to dial for a node's host, checked when the connection is made.
+
+        The name is resolved now and every address it gives must be local (loopback, private,
+        link-local, overlay); one that is not refuses the dial (`OSError`), so a name that
+        resolves outside the local network is never connected to. The caller connects to the
+        returned address and keeps the host name for TLS.
+        """
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = [str(info[4][0]) for info in infos]
+        if not addresses or not all(cls.local_ip(address) for address in addresses):
+            raise OSError(f"{host} does not resolve to a local address")
+        return addresses[0]
+
+    @classmethod
     def key_of(cls, text: Any) -> bytes | None:  # noqa: ANN401
         """A node key from its hex text; None when it is not at least 16 bytes of hex."""
         try:
@@ -358,6 +387,22 @@ class GatePlacement:
         return config
 
     @classmethod
+    def peers_of(cls, value: Any, node_id: str) -> dict[str, Peer] | None:  # noqa: ANN401
+        """A primary's peers from the file; None when the container or any record is unusable."""
+        if value is None:
+            return {}
+        if not isinstance(value, list):
+            return None
+        peers: dict[str, Peer] = {}
+        for record in value:
+            target = cls.target_of(record)
+            key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
+            if target is None or key is None or target.node_id == node_id:
+                return None
+            peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
+        return peers
+
+    @classmethod
     def parse(cls, data: dict[str, Any]) -> Config | None:
         """A `Config` from the file's object; None when it is unusable (then nothing is placed)."""
         node_id, role = data.get("node_id"), data.get("role")
@@ -374,12 +419,10 @@ class GatePlacement:
                 return None
             config.key, config.primary = key, primary
             return config
-        for record in data.get("peers") or []:
-            target = cls.target_of(record)
-            key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
-            if target is None or key is None or target.node_id == node_id:
-                return None
-            config.peers[target.node_id] = Peer(target, key, cls.models_of(record.get("models")))
+        peers = cls.peers_of(data.get("peers"), node_id)
+        if peers is None:
+            return None
+        config.peers = peers
         return config
 
     # -- the primary's rule ----------------------------------------------------------------
@@ -632,8 +675,9 @@ class GatePlacement:
         request = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
 
         async def run() -> bytes:
+            address = await self.dial_address(target.host, target.port)
             reader, writer = await asyncio.open_connection(
-                target.host, target.port, ssl=target.context(), server_hostname=target.server_name
+                address, target.port, ssl=target.context(), server_hostname=target.server_name
             )
             try:
                 writer.write(request)
