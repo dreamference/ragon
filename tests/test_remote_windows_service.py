@@ -59,10 +59,10 @@ def test_the_configuration_binds_loopback_and_forwards_only_the_public_ports() -
 def test_the_install_script_orders_lock_before_key_and_fails_closed() -> None:
     script = Service.install_script(BOX, "tunnel")
     assert "$ErrorActionPreference = 'Stop'" in script
-    assert script.index("icacls.exe $dir /inheritance:r") < script.index("ssh-keygen.exe")
-    assert script.index("ssh-keygen.exe") < script.index("icacls.exe $key")
+    assert script.index("Assert-Exact $dir") < script.index("ssh-keygen.exe")
+    assert script.index("ssh-keygen.exe") < script.index("Assert-Exact $key")
     assert (
-        script.index("icacls.exe $key")
+        script.index("Assert-Exact $key")
         < script.index("New-Service")
         < script.index("/grant:r 'NT SERVICE")
     )
@@ -162,6 +162,84 @@ def test_script_line_endings_are_all_crlf_and_owner_is_checked() -> None:
     ):
         assert "\n" not in text.replace("\r\n", "")
     assert ").Owner -ne 'BUILTIN" in Service.install_script(BOX, "tunnel")
+
+
+def _install() -> list[str]:
+    return Service.install_script(BOX, "tunnel").split("\r\n")
+
+
+def test_a_stale_directory_is_reset_and_read_back_before_the_key_exists() -> None:
+    # Finding 1: explicit entries of other principals on a reused directory must not survive.
+    lines = _install()
+    text = "\r\n".join(lines)
+    assert "/inheritance:r /grant:r" not in text  # the partial icacls form is gone
+    lock = text.index("Lock-Path $dir $true")
+    assert lock < text.index("Assert-Exact $dir") < text.index("ssh-keygen.exe")
+    body = text[text.index("function Lock-Path") : text.index("function Assert-Exact")]
+    # a fresh security descriptor: owner set, inheritance cut, exactly one administrators entry
+    assert "New-Object Security.AccessControl.DirectorySecurity" in body
+    assert "SetOwner($adminSid)" in body and "SetAccessRuleProtection($true, $false)" in body
+    assert body.count("AddAccessRule") == 1
+    check = text[text.index("function Assert-Exact") : text.index("# The directory is locked")]
+    for needle in ("AreAccessRulesProtected", "GetOwner(", "$rules.Count -ne 1", "IsInherited"):
+        assert needle in check
+    # an existing key owned by someone else is not trusted
+    assert "an existing key is not owned by the administrators" in text
+    assert text.index("an existing key is not owned") < text.index("ssh-keygen.exe")
+    assert "the state directory is a link" in text
+
+
+def test_a_failed_install_removes_the_service_and_a_key_made_here() -> None:
+    text = "\r\n".join(_install())
+    try_at, catch_at = text.index("\r\ntry {"), text.index("} catch {")
+    assert try_at < text.index("ssh-keygen.exe") < text.index("Assert-Exact $key") < catch_at
+    assert text.index("Get-Acl -LiteralPath $item).Owner") < catch_at
+    assert text[catch_at:].startswith("} catch {\r\n  & $rollback\r\n  throw\r\n}")
+    rollback = text[text.index("$rollback = {") : try_at]
+    assert "sc.exe delete $name" in rollback and "$LASTEXITCODE -ne 0" in rollback
+    assert "if ($madeKey)" in rollback and "Remove-Item -LiteralPath $key" in rollback
+    assert text.index("$madeKey = $true") < text.index("ssh-keygen.exe")
+    # the service is only started after the guarded block
+    assert catch_at < text.index("Start-Service")
+
+
+@pytest.mark.parametrize(
+    ("step", "message"),
+    [
+        ("sc.exe sidtype", "sc.exe sidtype failed"),
+        ("sc.exe privs", "sc.exe privs failed"),
+        ("sc.exe failure", "sc.exe failure failed"),
+        ("icacls.exe $dir /grant:r", "icacls failed granting the directory"),
+        ("icacls.exe $key /grant:r", "icacls failed granting the key"),
+        ("ssh-keygen.exe", "ssh-keygen failed"),
+    ],
+)
+def test_every_native_step_is_checked_inside_the_rollback_block(step: str, message: str) -> None:
+    # Finding 3: the exit status of each native tool is read on the very next line, and the throw
+    # lands in the catch block that removes the partial service.
+    lines = _install()
+    at = next(i for i, line in enumerate(lines) if step in line)
+    assert lines[at + 1].strip() == f"if ($LASTEXITCODE -ne 0) {{ throw '{message}' }}"
+    assert lines.index("try {") < at < lines.index("} catch {")
+
+
+def test_purge_removes_only_files_the_service_made_and_reports_failures() -> None:
+    # Finding 2: no recursive removal of an arbitrary directory.
+    text = Service.uninstall_script(purge_key=True)
+    assert (
+        "-Recurse" not in text
+        and "SilentlyContinue" not in text.split("$dir =")[1].split("# Only")[1]
+    )
+    assert "the directory is not this service state; nothing was removed" in text
+    assert text.index("not this service state") < text.index("Remove-Item")
+    for name in ("tunnel_ed25519", "tunnel_ed25519.pub", "known_hosts", "service.json"):
+        assert f"'{name}'" in text
+    assert "could not remove: " in text and "-ErrorAction Stop" in text
+    # an unrelated file keeps the directory (a non-recursive remove of what is left)
+    assert text.index("other files remain") < text.rindex("Remove-Item -LiteralPath $dir")
+    assert "ragon-public-web" in text and "-notmatch" in text
+    # the default keeps everything
+    assert "Remove-Item" not in Service.uninstall_script()
 
 
 def test_key_acl_refuses_write_for_the_service_and_unreadable_output() -> None:
