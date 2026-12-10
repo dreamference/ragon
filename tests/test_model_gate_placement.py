@@ -12,8 +12,11 @@ import contextlib
 import json
 import os
 import pathlib
+import stat
 import struct
+import sys
 import time
+import types
 
 import pytest
 from test_model_gate_session_ws import (
@@ -945,6 +948,8 @@ def primary_config():
         '{"a": true, "n": 9999999999}',
         '{"a": null}',
         '{"a": 1, "n": [9999999999]}',
+        '{"a": ' + "9" * 400 + "}",  # an integer outside float range
+        '{"a": 9999999999, "a": 1}',  # a repeated nonce key would lose a record
     ],
 )
 def test_a_ledger_with_any_damaged_entry_refuses_every_ticket_across_a_restart(tmp_path, text):
@@ -994,7 +999,7 @@ def test_a_failed_folder_sync_refuses_and_keeps_the_ticket_spent(tmp_path, monke
     real_fsync = os.fsync
 
     def fsync(fd):
-        if pathlib.Path(f"/proc/self/fd/{fd}").is_dir():
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
             raise OSError("io error")
         real_fsync(fd)
 
@@ -1019,3 +1024,55 @@ def test_a_transient_write_failure_leaves_the_primary_issued_ticket_for_a_retry(
     assert placement.verify_ticket(config, token) == ("acct-c", "S")
     assert placement.issued == {}
     assert placement.verify_ticket(config, token) is None  # and only once
+
+
+def test_windows_replaces_with_write_through_and_never_opens_the_folder(tmp_path, monkeypatch):
+    calls = []
+
+    class Kernel:
+        @staticmethod
+        def MoveFileExW(src, dst, flags):  # noqa: N802
+            calls.append(flags)
+            pathlib.Path(src).replace(dst)
+            return 1
+
+    fake = types.SimpleNamespace(windll=types.SimpleNamespace(kernel32=Kernel))
+    monkeypatch.setitem(sys.modules, "ctypes", fake)
+    monkeypatch.setattr(mgp, "on_windows", lambda: True)
+
+    def no_open(*a, **k):
+        raise AssertionError("a folder handle is a POSIX-only path")
+
+    monkeypatch.setattr(os, "open", no_open)
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) == ("acct-a", None)
+    assert calls == [0x1 | 0x8]
+
+
+def test_windows_refuses_when_the_write_through_rename_fails(tmp_path, monkeypatch):
+    class Kernel:
+        @staticmethod
+        def MoveFileExW(src, dst, flags):  # noqa: N802
+            return 0
+
+    fake = types.SimpleNamespace(windll=types.SimpleNamespace(kernel32=Kernel))
+    monkeypatch.setitem(sys.modules, "ctypes", fake)
+    monkeypatch.setattr(mgp, "on_windows", lambda: True)
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) is None
+    assert not (tmp_path / mgp.USED_FILE).exists()
+
+
+def test_windows_without_the_win_api_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "ctypes", types.SimpleNamespace())
+    monkeypatch.setattr(mgp, "on_windows", lambda: True)
+    assert mgp.replace_durably(tmp_path / "a", tmp_path / "b") == mgp.REPLACE_FAILED
+
+
+def test_posix_reports_unknown_when_only_the_folder_sync_fails(tmp_path, monkeypatch):
+    src, dst = tmp_path / "a", tmp_path / "b"
+    src.write_text("x")
+    monkeypatch.setattr(mgp, "on_windows", lambda: False)
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("io")))
+    assert mgp.replace_durably(src, dst) == mgp.REPLACE_UNKNOWN
+    assert dst.exists()

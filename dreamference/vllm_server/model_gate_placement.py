@@ -294,6 +294,66 @@ class Rule:
         return min(able, key=lambda n: (n.load, n.node_id)) if able else None
 
 
+WINDOWS_OS = "nt"
+REPLACE_OK = "ok"
+REPLACE_FAILED = "failed"
+REPLACE_UNKNOWN = "unknown"
+
+
+def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object's pairs as a dict; a repeated key raises ValueError (a spend could be lost)."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def finite_number(value: Any) -> bool:  # noqa: ANN401
+    """True for a finite real number; an integer too large for a float is not one."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def on_windows() -> bool:
+    """Whether this is native Windows (a seam for tests)."""
+    return os.name == WINDOWS_OS
+
+
+def replace_durably(staging: Path, target: Path) -> str:
+    """Renames `staging` over `target` and makes the rename durable.
+
+    Returns "ok", "failed" (nothing was renamed) or "unknown" (renamed, durability not proven).
+    POSIX syncs the containing folder; Windows cannot open a folder for fsync, so the rename is
+    done with MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH), which returns once it is on disk.
+    """
+    if on_windows():
+        try:
+            import ctypes
+
+            move = ctypes.windll.kernel32.MoveFileExW  # type: ignore[attr-defined]
+            done = move(str(staging), str(target), 0x1 | 0x8)
+        except (AttributeError, OSError):
+            return REPLACE_FAILED
+        return "ok" if done else "failed"
+    try:
+        staging.replace(target)
+    except OSError:
+        return REPLACE_FAILED
+    try:
+        fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return REPLACE_UNKNOWN
+    return REPLACE_OK
+
+
 class GatePlacement:
     """One gate's placement: its config, the primary's rule, tickets, and the node calls."""
 
@@ -329,10 +389,12 @@ class GatePlacement:
         """
         self.ledger_bad = False
         try:
-            data = json.loads((self.state_dir / USED_FILE).read_text())
+            data = json.loads(
+                (self.state_dir / USED_FILE).read_text(), object_pairs_hook=unique_pairs
+            )
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError):
+        except (OSError, ValueError):  # includes a duplicated key, see unique_pairs
             self.ledger_bad = True
             return {}
         now = self.clock()
@@ -342,7 +404,7 @@ class GatePlacement:
             isinstance(k, str)
             and isinstance(v, (int, float))
             and not isinstance(v, bool)
-            and math.isfinite(v)
+            and finite_number(v)
             for k, v in data.items()
         ):
             self.ledger_bad = True
@@ -373,19 +435,12 @@ class GatePlacement:
             with contextlib.suppress(OSError):
                 staging.unlink()
             return False
-        try:
-            staging.replace(target)
-        except OSError:
+        outcome = replace_durably(staging, target)
+        if outcome == REPLACE_FAILED:
             with contextlib.suppress(OSError):
                 staging.unlink()
             return False
-        try:
-            fd = os.open(self.state_dir, os.O_RDONLY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-        except OSError:
+        if outcome == REPLACE_UNKNOWN:
             # The new ledger may or may not survive a crash: stay conservative.
             self.ledger_unknown = True
             return False
