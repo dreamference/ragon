@@ -9,6 +9,7 @@
  *
  * The framing, the request handler and the directory check are pure so the tests need no socket.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -143,7 +144,23 @@ export function unsafeDirectoryReason(stat: DirStat, uid: number): string | null
   return null;
 }
 
+/** The named pipe Codex's TUI connects to on Windows (`default_ipc_socket_path` in its `ide_context/ipc.rs`). */
+export const WINDOWS_PIPE = "\\\\.\\pipe\\codex-ipc";
+const PIPE_PREFIX = "\\\\.\\pipe\\";
+
+/**
+ * What the server listens on and a client connects to for `socketPath`. On Unix the path itself. On Windows the
+ * TUI uses a named pipe and ignores `$CODEX_HOME`, so a pipe path is kept and any other path (a test's) is mapped
+ * to a pipe named after its hash. A pipe has no directory, mode, stale file or inode, so those steps are skipped.
+ */
+export function listenPathFor(socketPath: string): string {
+  if (process.platform !== "win32" || socketPath.startsWith(PIPE_PREFIX)) return socketPath;
+  const hash = createHash("sha256").update(path.resolve(socketPath).toLowerCase()).digest("hex").slice(0, 16);
+  return `${PIPE_PREFIX}ragon-ipc-${hash}`;
+}
+
 export function defaultSocketPath(codexHome?: string): string {
+  if (process.platform === "win32") return WINDOWS_PIPE;
   const home = codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".ragon");
   return path.join(home, "ipc", "ipc.sock");
 }
@@ -159,6 +176,8 @@ export interface ContextSocketOptions {
 export class ContextSocket {
   private server: net.Server | null = null;
   private disposed = false;
+  /** Open peers, closed with the listener: a Windows named pipe stays listed until its last peer is gone. */
+  private readonly peers = new Set<net.Socket>();
   /** Inode of the socket file this instance created, so `dispose` never removes another instance's file. */
   private ino: number | null = null;
 
@@ -169,6 +188,7 @@ export class ContextSocket {
   ) {}
 
   async start(): Promise<void> {
+    if (process.platform === "win32") return this.startPipe();
     const dir = path.dirname(this.socketPath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = fs.statSync(dir);
@@ -182,6 +202,20 @@ export class ContextSocket {
     } finally {
       release();
     }
+    if (this.disposed) this.dispose();
+  }
+
+  /** Windows: a named pipe has no directory to vet and no file to clear; a live pipe of the same name means another editor serves it. */
+  private async startPipe(): Promise<void> {
+    const name = listenPathFor(this.socketPath);
+    const alive = await new Promise<boolean>((resolve) => {
+      const probe = net.createConnection(name);
+      probe.once("connect", () => { probe.destroy(); resolve(true); });
+      probe.once("error", () => resolve(false));
+    });
+    if (alive) throw new Error(`${name} is already served by another editor`);
+    if (this.disposed) return;
+    await this.listen();
     if (this.disposed) this.dispose();
   }
 
@@ -236,10 +270,12 @@ export class ContextSocket {
 
   /** Probes the path, removes a dead socket file, listens and fixes the mode. Runs under the lock. */
   private async listen(): Promise<void> {
-    await this.clearStaleSocket();
+    if (process.platform !== "win32") await this.clearStaleSocket();
     if (this.disposed) return;
     const server = net.createServer((socket) => {
       const decoder = new FrameDecoder();
+      this.peers.add(socket);
+      socket.once("close", () => this.peers.delete(socket));
       socket.setTimeout(this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS, () => socket.destroy());
       socket.on("data", (chunk) => {
         try {
@@ -267,9 +303,11 @@ export class ContextSocket {
     server.maxConnections = this.options.maxConnections ?? MAX_CONNECTIONS;
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(this.socketPath, () => {
-        fs.chmodSync(this.socketPath, 0o600);
-        this.ino = fs.statSync(this.socketPath).ino;
+      server.listen(listenPathFor(this.socketPath), () => {
+        if (process.platform !== "win32") {
+          fs.chmodSync(this.socketPath, 0o600);
+          this.ino = fs.statSync(this.socketPath).ino;
+        }
         resolve();
       });
     });
@@ -306,6 +344,7 @@ export class ContextSocket {
     }
     this.server?.close();
     this.server = null;
+    for (const peer of this.peers) peer.destroy();
     if (aside !== null) {
       try {
         fs.renameSync(aside, this.socketPath);

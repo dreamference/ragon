@@ -1,4 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { socketExists } from "../test/support/socket-exists";
+import { defaultSocketPath } from "./ipc";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, test } from "vitest";
@@ -89,12 +91,12 @@ test("with a workspace folder open the context socket starts and is disposed wit
     activate(context);
     const added = subscriptions.slice(before);
     expect(added.length).toBeGreaterThan(0);
-    const sock = join(home, "ipc", "ipc.sock");
-    for (let i = 0; i < 50 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 20));
-    expect(existsSync(sock)).toBe(true);
+    const sock = defaultSocketPath(); // $CODEX_HOME/ipc/ipc.sock, or the named pipe on Windows
+    for (let i = 0; i < 50 && !socketExists(sock); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(socketExists(sock)).toBe(true);
     for (const d of added) (d as { dispose(): void }).dispose(); // includes the socket's disposable
     await new Promise((r) => setTimeout(r, 50));
-    expect(existsSync(sock)).toBe(false);
+    expect(socketExists(sock)).toBe(false);
   } finally {
     if (saved === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = saved;
