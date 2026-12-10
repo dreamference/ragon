@@ -317,6 +317,7 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
     ClientSession<B, A, O>
 {
     pub fn new(session_id: &str, host: Arc<ReverseHost<B, A>>, out: Arc<O>) -> Self {
+        host.new_connection();
         Self {
             session_id: session_id.to_owned(),
             host,
@@ -825,6 +826,7 @@ mod tests {
         assert!(r.client.0.attach());
         r.node.0.on_closed();
         r.client.0.on_closed();
+        r.host.new_connection(); // the next connection
         assert!(r.host.begin_attach("s1"));
         for bad in [
             json!({TAG: "attached", "session_id": "other", "epoch": 9}),
@@ -837,6 +839,25 @@ mod tests {
         let good = json!({TAG: "attached", "session_id": "s1", "epoch": 9}).to_string();
         assert_eq!(r.client.0.on_frame(&good), Ok(()));
         assert_eq!(r.client.0.on_frame(&good), Err(FrameError::Refused), "taken once");
+        assert!(r.host.is_attached());
+    }
+
+    #[test]
+    fn a_detach_cancelling_an_attach_retires_the_connection_so_a_late_ack_is_never_adopted() {
+        let r = plain(Outcome::Approved(Grant::Once));
+        r.host.detach();
+        r.host.new_connection();
+        assert!(r.host.begin_attach("s1")); // the ask is out; the node's answer is delayed
+        r.client.0.detach(); // cancelled while the node's answer is still in transit
+        assert!(!r.client.0.attach(), "no new attach on this connection");
+        let late = json!({TAG: "attached", "session_id": "s1", "epoch": 5}).to_string();
+        assert_eq!(r.client.0.on_frame(&late), Err(FrameError::Refused));
+        assert!(!r.host.is_attached());
+        // A fresh connection attaches and takes only its own acknowledgement.
+        r.host.new_connection();
+        assert!(r.host.begin_attach("s1"));
+        let own = json!({TAG: "attached", "session_id": "s1", "epoch": 6}).to_string();
+        assert_eq!(r.client.0.on_frame(&own), Ok(()));
         assert!(r.host.is_attached());
     }
 

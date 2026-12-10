@@ -64,6 +64,10 @@ struct State {
     seen: HashSet<String>,
     /// The session an attach was sent for and the node has not answered yet.
     pending: Option<String>,
+    /// A detach cancelled an attach whose acknowledgement may still be in transit: this connection
+    /// cannot attach again (the late frame carries no attempt id, so it could be taken for a newer
+    /// ask). Cleared only by [`ReverseHost::new_connection`].
+    retired: bool,
     /// Counts every begin, adopt and detach of this process: a call is live only in the
     /// generation it started in, whatever epoch the node issued.
     generation: u64,
@@ -122,6 +126,9 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
             return false;
         }
         let mut s = self.lock();
+        if s.retired {
+            return false;
+        }
         if s.pending.is_some() {
             // One outstanding attach per connection: a second ask before the node's answer would
             // leave the client taking one epoch while the node serves the other.
@@ -175,9 +182,17 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
         s.attached = false;
         s.epoch = 0; // the local generation invalidates running calls; no wire epoch is incremented
         s.generation += 1;
-        s.pending = None;
+        if s.pending.take().is_some() {
+            s.retired = true;
+        }
         s.session_id.clear();
         s.seen.clear();
+    }
+
+    /// A fresh connection carries the next attach: an acknowledgement of an earlier connection can
+    /// no longer arrive on it.
+    pub fn new_connection(&self) {
+        self.lock().retired = false;
     }
 
     pub fn is_attached(&self) -> bool {
