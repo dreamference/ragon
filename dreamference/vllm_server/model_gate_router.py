@@ -87,6 +87,21 @@ HOME_ONLY_PREFIXES: Final[tuple[str, ...]] = (
     "config/",
     "model/",
 )
+# Server requests whose protocol scope is a thread: the only ones a secondary node may raise.
+# Everything else (account tokens, device attestation, current time, unknown) is device or
+# account scoped and comes from the home node alone.
+THREAD_REQUESTS: Final[frozenset[str]] = frozenset(
+    {
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/tool/requestUserInput",
+        "mcpServer/elicitation/request",
+        "item/permissions/requestApproval",
+        "item/tool/call",
+        "applyPatchApproval",
+        "execCommandApproval",
+    }
+)
 GLOBAL_NOTIFICATIONS: Final[frozenset[str]] = frozenset(
     {
         "account/updated",
@@ -830,7 +845,7 @@ class Router:
         if ids_conflict(params):
             return
         # Account-level requests (token refresh, ...) come from the home node whatever params say.
-        if home_only(method):
+        if home_only(method) or method not in THREAD_REQUESTS:
             if not home:
                 return
         # The same rule as `may_notify`: a request with no thread comes only from the home node.
