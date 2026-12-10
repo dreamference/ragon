@@ -28,12 +28,14 @@ if has public_only=yes; then
   if sshd -t; then systemctl reload ssh 2>/dev/null || must systemctl reload sshd; else echo 'sshd -t refused the configuration' >&2; failed=1; fi
   pkill -u ragon-tunnel 2>/dev/null
   if id -u ragon-tunnel >/dev/null 2>&1; then must userdel -r ragon-tunnel; fi
-  must rm -rf /opt/ragon-relay
-else
-  if [ -f "$manifest" ]; then must sed -i '/^public_firewall=/d' "$manifest"; fi
 fi
 if command -v haproxy >/dev/null; then must systemctl restart haproxy; fi
 if command -v rsyslogd >/dev/null; then must systemctl restart rsyslog; fi
+if [ "$failed" = 0 ]; then
+  if has public_only=yes; then
+    must rm -rf /opt/ragon-relay
+  elif [ -f "$manifest" ]; then must sed -i '/^public_firewall=/d' "$manifest"; fi
+fi
 if [ "$failed" != 0 ]; then
   echo 'some required steps failed; the route is not removed' >&2; exit 1; fi
 echo ragon-public-route-removed

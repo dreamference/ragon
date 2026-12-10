@@ -24,8 +24,8 @@ restore_rules() {
   if [ -f "$old"/logrotate ]; then cp -p "$old"/logrotate /etc/logrotate.d/ragon-relay-haproxy;
   else rm -f /etc/logrotate.d/ragon-relay-haproxy; fi
 }
-install -m 0644 "$stage"/rsyslog.conf /etc/rsyslog.d/48-ragon-relay-haproxy.conf
-install -m 0644 "$stage"/logrotate.conf /etc/logrotate.d/ragon-relay-haproxy
+if ! install -m 0644 "$stage"/rsyslog.conf /etc/rsyslog.d/48-ragon-relay-haproxy.conf || ! install -m 0644 "$stage"/logrotate.conf /etc/logrotate.d/ragon-relay-haproxy; then
+  restore_rules; echo 'the log rules could not be written; the previous ones are back' >&2; exit 1; fi
 if ! rsyslogd -N1 -q || ! logrotate -d /etc/logrotate.d/ragon-relay-haproxy >/dev/null 2>&1; then
   restore_rules; echo 'the log rules were refused; the previous ones are back' >&2; exit 1; fi
 systemctl enable rsyslog >/dev/null 2>&1 || true

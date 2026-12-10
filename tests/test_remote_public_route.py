@@ -453,12 +453,82 @@ def test_the_removal_narrows_the_tunnel_line_to_the_control_plane_port_exactly(t
 def test_the_removal_of_a_public_only_box_cleans_it_whole_but_never_touches_a_full_one():
     lines = _lines(RemotePublicRoute.remove_script())
     start = _at(lines, "if has public_only=yes")
-    end = lines.index("else")
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "fi")
     block = lines[start:end]
     assert any("userdel" in line for line in block) and any("purge" in line for line in block)
     assert any("remove-port=443/tcp" in line for line in block)
     outside = lines[:start] + lines[end:]
     assert not any("userdel" in line or "443/tcp" in line or "purge" in line for line in outside)
+
+
+def _run_remove(tmp_path, failing=(), manifest="public_only=yes\npublic_firewall=ufw\n"):
+    """Runs the removal script on a sandbox: paths moved under tmp_path, commands replaced."""
+    relay = tmp_path / "relay"
+    relay.mkdir(exist_ok=True)
+    (relay / "MANIFEST").write_text(manifest)
+    script = RemotePublicRoute.remove_script().replace("/opt/ragon-relay", str(relay))
+    for path in ("/etc/", "/var/"):
+        script = script.replace(path, f"{tmp_path}{path}")
+    stubs = "".join(
+        f'{name}() {{ echo "{name} $*" >> {tmp_path}/calls; '
+        f'case " {" ".join(failing)} " in *" {name} "*) return 1;; esac; return 0; }}\n'
+        for name in ("ufw", "systemctl", "userdel", "dnf", "apt-get", "sshd", "id", "pkill")
+    )
+    stubs += "command() { return 0; }\n"
+    result = subprocess.run(
+        ["bash", "-c", stubs + script], capture_output=True, text=True, check=False
+    )
+    return result, relay / "MANIFEST"
+
+
+def test_a_failed_removal_keeps_the_records_and_a_retry_on_the_same_box_finishes(tmp_path):
+    failed, manifest = _run_remove(tmp_path, failing=("ufw",))
+    assert failed.returncode != 0 and PUBLIC_REMOVED_MARK not in failed.stdout
+    assert manifest.exists(), "the ownership record must survive a failed step"
+    assert "public_firewall=ufw" in manifest.read_text()
+    again, manifest = _run_remove(tmp_path, manifest=manifest.read_text())
+    assert again.returncode == 0 and PUBLIC_REMOVED_MARK in again.stdout
+    assert not manifest.exists()
+
+
+def test_a_failed_restart_keeps_the_firewall_record_of_a_full_box(tmp_path):
+    manifest = "public_firewall=ufw\n"
+    failed, record = _run_remove(tmp_path, failing=("systemctl",), manifest=manifest)
+    assert failed.returncode != 0 and "public_firewall=ufw" in record.read_text()
+    again, record = _run_remove(tmp_path, manifest=manifest)
+    assert again.returncode == 0 and "public_firewall" not in record.read_text()
+
+
+def test_a_second_retention_write_failure_puts_the_old_rules_back():
+    lines = _lines(RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x"))
+    write = _at(lines, "rsyslog.conf /etc/rsyslog.d/")
+    assert "|| ! install" in lines[write] and "logrotate.conf /etc/logrotate.d/" in lines[write]
+    assert "restore_rules" in lines[write + 1] and "exit 1" in lines[write + 1]
+
+
+def test_a_failing_second_retention_write_runs_the_restore_before_exiting(tmp_path):
+    text = RemotePublicRoute.setup_script("/tmp/ragon-remote-stage-x")
+    start = text.index("restore_rules() {")
+    end = text.index("if ! rsyslogd -N1")
+    block = text[start:end]
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "rsyslog.conf").write_text("new-rsyslog\n")
+    (stage / "logrotate.conf").write_text("new-logrotate\n")
+    rs, lr = tmp_path / "rsyslog", tmp_path / "logrotate"
+    rs.write_text("old-rsyslog\n")
+    lr.write_text("old-logrotate\n")
+    block = block.replace("/etc/rsyslog.d/48-ragon-relay-haproxy.conf", str(rs))
+    block = block.replace("/etc/logrotate.d/ragon-relay-haproxy", str(lr))
+    # the stand-in install fails for the logrotate file only (the second write)
+    pre = (
+        f'stage={stage}; old={tmp_path}/old; mkdir -p "$old"; set -eu\n'
+        f'cp -p {rs} "$old"/rsyslog; cp -p {lr} "$old"/logrotate\n'
+        'install() { case "$*" in *logrotate.conf*) return 1;; esac; cp "${@: -2:1}" "${@: -1}"; }\n'
+    )
+    result = subprocess.run(["bash", "-c", pre + block], capture_output=True, text=True, check=False)
+    assert result.returncode == 1 and "previous ones are back" in result.stderr
+    assert rs.read_text() == "old-rsyslog\n" and lr.read_text() == "old-logrotate\n"
 
 
 def test_setup_command_asks_prints_the_box_log_sentence_and_sends_nothing_when_declined(

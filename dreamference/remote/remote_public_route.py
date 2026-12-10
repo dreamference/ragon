@@ -403,8 +403,11 @@ class RemotePublicRoute:
             f'  if [ -f "$old"/logrotate ]; then cp -p "$old"/logrotate {LOGROTATE_FILE};',
             f"  else rm -f {LOGROTATE_FILE}; fi",
             "}",
-            f'install -m 0644 "$stage"/rsyslog.conf {RSYSLOG_DROP_IN}',
-            f'install -m 0644 "$stage"/logrotate.conf {LOGROTATE_FILE}',
+            # `set -e` would leave the script at a failed install with half the rules replaced:
+            # either failed write is undone first.
+            f'if ! install -m 0644 "$stage"/rsyslog.conf {RSYSLOG_DROP_IN} || '
+            f'! install -m 0644 "$stage"/logrotate.conf {LOGROTATE_FILE}; then',
+            f"  {undo}; echo 'the log rules could not be written; the previous ones are back' >&2; exit 1; fi",
             f"if ! rsyslogd -N1 -q || ! logrotate -d {LOGROTATE_FILE} >/dev/null 2>&1; then",
             f"  {undo}; echo 'the log rules were refused; the previous ones are back' >&2; exit 1; fi",
             "systemctl enable rsyslog >/dev/null 2>&1 || true",
@@ -466,13 +469,17 @@ class RemotePublicRoute:
                 "else echo 'sshd -t refused the configuration' >&2; failed=1; fi",
                 f"  pkill -u {user} 2>/dev/null",
                 f"  if id -u {user} >/dev/null 2>&1; then must userdel -r {user}; fi",
-                f"  must rm -rf {BOX_RELAY_DIR}",
-                "else",
-                '  if [ -f "$manifest" ]; then must sed -i \'/^public_firewall=/d\' "$manifest"; fi',
                 "fi",
                 # A service that is gone (purged above, or never there) is not restarted.
                 "if command -v haproxy >/dev/null; then must systemctl restart haproxy; fi",
                 "if command -v rsyslogd >/dev/null; then must systemctl restart rsyslog; fi",
+                # The ownership and pending-step records go last, and only when every step above
+                # (restarts included) succeeded: a retry then still knows what is left to do.
+                'if [ "$failed" = 0 ]; then',
+                "  if has public_only=yes; then",
+                f"    must rm -rf {BOX_RELAY_DIR}",
+                '  elif [ -f "$manifest" ]; then must sed -i \'/^public_firewall=/d\' "$manifest"; fi',
+                "fi",
                 'if [ "$failed" != 0 ]; then',
                 "  echo 'some required steps failed; the route is not removed' >&2; exit 1; fi",
                 f"echo {PUBLIC_REMOVED_MARK}",
