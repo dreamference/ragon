@@ -559,6 +559,57 @@ def test_a_late_refusal_of_an_older_attach_leaves_the_newer_attachment_and_its_c
     run(go())
 
 
+class HoldNode(ShimNode):
+    """A stand-in node that holds every attach request until the test answers it."""
+
+    def __init__(self, name, threads=()):
+        super().__init__(name, threads)
+        self.held: list[tuple] = []
+
+    async def serve(self, link):
+        while True:
+            message = await link.recv()
+            if message is None:
+                return
+            self.received.append(message)
+            if message.get("method") == mgr.BROWSER_ATTACH:
+                self.held.append((link, message))
+                continue
+            if "method" in message:
+                await self.handle(link, message["method"], message)
+
+
+def test_a_late_refusal_through_the_router_leaves_the_newer_attachment_and_its_call_alone():
+    async def go():
+        node = HoldNode("A", [thread("a1", 10)])
+        rig = Rig({"A": node})
+        async with rig:
+            session = await started(rig)
+            for ident, epoch in ((901, 1), (902, 2)):
+                await rig.driver.send(
+                    {
+                        "id": ident,
+                        "method": mgr.BROWSER_ATTACH,
+                        "params": {"session_id": session, "epoch": epoch},
+                    }
+                )
+            while len(node.held) < 2:
+                await asyncio.sleep(0.01)
+            (link1, first), (link2, second) = node.held
+            assert first["params"]["epoch"] == 1 and second["params"]["epoch"] == 2
+            router = rig.router
+            assert router.browser[session][1] == 2
+            router.browser_calls[77] = session
+            # the replies come back in reverse order: the refusal of epoch 1 arrives last
+            await link2.send({"id": second["id"], "result": {}})
+            await link1.send({"id": first["id"], "error": {"code": -1, "message": "no"}})
+            await rig.driver.until(lambda m: m.get("id") == 901)
+            assert router.browser[session][1] == 2
+            assert router.browser_calls.get(77) == session
+
+    run(go())
+
+
 def test_a_stale_detach_for_another_session_leaves_the_active_session_attached():
     async def go():
         sent = []
