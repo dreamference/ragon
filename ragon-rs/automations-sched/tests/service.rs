@@ -245,6 +245,15 @@ fn the_linux_user_unit_restarts_on_failure_and_quotes_what_systemd_would_expand(
     assert!(unit.contains("ExecStart=\"/opt/my 100%%/serve$$x\" \"a b\"\n"), "{unit}");
     assert!(unit.contains("Environment=\"CODEX_HOME=/h/a b\"\n"), "{unit}");
 
+    // A dollar is a variable reference in ExecStart= but literal in Environment=.
+    let money = ServiceSpec { program: "/opt/s$x/serve".into(), codex_home: "/h/$CODEX".into(), home: "/h/a$b%c".into(), ..spec.clone() };
+    let unit = systemd_user_unit(&money).unwrap();
+    assert!(unit.contains("ExecStart=/opt/s$$x/serve\n"), "{unit}");
+    assert!(unit.contains("Environment=CODEX_HOME=/h/$CODEX\n"), "{unit}");
+    assert!(unit.contains("Environment=HOME=/h/a$b%%c\n"), "{unit}");
+    let spaced = ServiceSpec { codex_home: "/h/a b$c".into(), ..spec.clone() };
+    assert!(systemd_user_unit(&spaced).unwrap().contains("Environment=\"CODEX_HOME=/h/a b$c\"\n"));
+
     // A path cannot add a line to the unit.
     for bad in ["/x\nExecStartPre=/bin/evil", ""] {
         let bad = ServiceSpec { program: bad.into(), ..spec.clone() };
