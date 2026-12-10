@@ -1532,9 +1532,13 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::ToolCall { id, tool, arguments, .. } => {
+            AgentEvent::ToolCall { id, thread, tool, arguments } => {
                 let refuse = |why: &str| Action::AnswerApproval { id: id.clone(), result: tool_result(false, why) };
-                if tool != AUTOMATION_TOOL {
+                // Only the owner's running question may ask (fail closed): a call with no thread, a stale
+                // one or another thread's reads no automation data and queues no question for the owner.
+                if self.running_thread() != Some(thread.as_str()) {
+                    actions.push(refuse("That tool call does not belong to a question being answered."));
+                } else if tool != AUTOMATION_TOOL {
                     actions.push(refuse("That tool is not available here."));
                 } else {
                     match parse_tool_call(&arguments) {
@@ -2745,6 +2749,9 @@ mod tests {
         let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), tool: AUTOMATION_TOOL.to_string(), arguments };
         let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
         let mut b = connected();
+        b.on_message(msg("set up a morning check", 0), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
         let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })), 10);
         assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::AnswerApproval { .. })), "nothing is sent or answered before the owner: {asked:?}");
         let text = notices(&asked).join("\n");
@@ -2764,6 +2771,10 @@ mod tests {
         b.on_agent(call(10, json!({ "mode": "delete", "id": "daily-1" })), 40);
         let stopped = b.on_message(msg("/stop", 3), 41);
         assert!(refused(&stopped, 10), "{stopped:?}");
+        let mut b = connected();
+        b.on_message(msg("check", 0), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
 
         // A view is read without a question; a refused argument or another tool is answered at once.
         let view = b.on_agent(call(11, json!({ "mode": "view", "id": "daily-1" })), 50);
@@ -2771,6 +2782,39 @@ mod tests {
         assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
         let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), tool: "other".to_string(), arguments: json!({}) }, 52);
         assert!(refused(&other, 13));
+    }
+
+    #[test]
+    fn a_tool_call_must_belong_to_the_running_owner_turn() {
+        let write = json!({ "mode": "delete", "id": "daily-1" });
+        let on = |thread: &str, id: i64, arguments: &Value| AgentEvent::ToolCall { id: json!(id), thread: thread.to_string(), tool: AUTOMATION_TOOL.to_string(), arguments: arguments.clone() };
+        let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
+        let quiet = |actions: &[Action]| !actions.iter().any(|a| matches!(a, Action::ToolView { .. } | Action::AutoWrite { .. })) && notices(actions).is_empty();
+        let view = json!({ "mode": "view", "id": "daily-1" });
+        // No turn running at all: refused, whatever thread it names.
+        let mut b = connected();
+        for (n, thread) in [(1, "t1"), (2, ""), (3, "other")] {
+            let got = b.on_agent(on(thread, n, &write), 5);
+            assert!(refused(&got, n) && quiet(&got), "idle {thread:?}: {got:?}");
+            let got = b.on_agent(on(thread, n + 10, &view), 5);
+            assert!(refused(&got, n + 10) && quiet(&got), "idle view {thread:?}: {got:?}");
+        }
+        // A turn runs on t1: a missing thread, a stale one and an unrelated one are refused; t1's own is asked.
+        b.on_message(msg("set up a check", 0), 6);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 6);
+        for (n, thread) in [(21, ""), (22, "t0-stale"), (23, "group-thread")] {
+            for arguments in [&write, &view] {
+                let got = b.on_agent(on(thread, n, arguments), 7);
+                assert!(refused(&got, n) && quiet(&got), "{thread:?}: {got:?}");
+            }
+        }
+        assert!(b.approvals.is_empty(), "nothing was queued for the owner");
+        let own = b.on_agent(on("t1", 24, &write), 8);
+        assert!(!refused(&own, 24) && notices(&own).join("").contains("YES"), "{own:?}");
+        // Once the turn is over a late call is stale.
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 9);
+        let late = b.on_agent(on("t1", 25, &view), 10);
+        assert!(refused(&late, 25), "{late:?}");
     }
 
     #[test]

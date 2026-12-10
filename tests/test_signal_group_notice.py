@@ -1,5 +1,4 @@
-"""The Signal groups notice (MESSENGER_GROUPS GR-S1, section 6.1): `ragon signal group allow` prints
-it and the Signal docs page carries the same words."""
+"""The Signal groups notice (GR-S1, section 6.1) and the Signal docs page carry the same words."""
 
 from pathlib import Path
 
@@ -24,6 +23,10 @@ def test_the_notice_says_what_the_spec_requires():
     assert "A mention of you is the tag" in text
 
 
-def test_the_bridge_drops_stranger_tags_until_the_server_has_the_answers_only_profile():
+def test_a_stranger_tag_is_an_answers_only_turn_not_a_disabled_flag():
     source = (ROOT / "ragon-rs" / "signal" / "src" / "groups.rs").read_text()
-    assert "pub const ANSWERS_ONLY_PROFILE: bool = false;" in source
+    assert "ANSWERS_ONLY_PROFILE" not in source
+    assert "NoAnswersOnlyProfile" not in source
+    assert "Role::AnswersOnly" in source
+    docs = DOCS.read_text()
+    assert "answers-only link" in docs and "Until the\nanswers-only profile exists" not in docs
