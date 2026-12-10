@@ -108,12 +108,13 @@ impl Clock for RealClock {
 
 /// A stream whose sockets can be given a per-operation timeout.
 pub trait SetTimeouts {
-    fn set_timeouts(&self, t: Duration);
+    /// An `Err` means the timeout is not confirmed: the caller must not do blocking I/O.
+    fn set_timeouts(&self, t: Duration) -> std::io::Result<()>;
 }
 impl SetTimeouts for TcpStream {
-    fn set_timeouts(&self, t: Duration) {
-        let _ = self.set_read_timeout(Some(t));
-        let _ = self.set_write_timeout(Some(t));
+    fn set_timeouts(&self, t: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(t))?;
+        self.set_write_timeout(Some(t))
     }
 }
 
@@ -133,8 +134,7 @@ impl<S: SetTimeouts, C: Clock> Deadline<S, C> {
         if left.is_zero() {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "connection deadline passed"));
         }
-        self.inner.set_timeouts(left.min(OP_TIMEOUT));
-        Ok(())
+        self.inner.set_timeouts(left.min(OP_TIMEOUT))
     }
 }
 impl<S: Read + SetTimeouts, C: Clock> Read for Deadline<S, C> {
@@ -351,16 +351,23 @@ mod tests {
         clock: Manual,
         reads: usize,
         last_timeout: Cell<Duration>,
+        refuse: bool,
+        io_calls: usize,
     }
     impl SetTimeouts for Drip {
-        fn set_timeouts(&self, t: Duration) {
+        fn set_timeouts(&self, t: Duration) -> std::io::Result<()> {
+            if self.refuse {
+                return Err(std::io::Error::other("timeout refused"));
+            }
             self.last_timeout.set(t);
+            Ok(())
         }
     }
     impl Read for Drip {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             self.reads += 1;
             self.clock.0.set(self.clock.0.get() + Duration::from_secs(4));
+            self.io_calls += 1;
             buf[0] = b'G';
             Ok(1)
         }
@@ -384,7 +391,7 @@ mod tests {
         let slot = Slot::take(&count).expect("a free slot");
         assert_eq!(count.load(Ordering::SeqCst), 1);
         let clock = Manual(Rc::new(Cell::new(Duration::ZERO)));
-        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO) };
+        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO), refuse: false, io_calls: 0 };
         let stream = Deadline::new(drip, clock.clone(), CONNECTION_DEADLINE);
         let peer: IpAddr = "192.0.2.9".parse().unwrap();
         let back = handle_stream(stream, peer, &svc());
@@ -399,7 +406,7 @@ mod tests {
     #[test]
     fn the_socket_timeout_never_exceeds_what_is_left() {
         let clock = Manual(Rc::new(Cell::new(Duration::from_secs(8))));
-        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO) };
+        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO), refuse: false, io_calls: 0 };
         let mut s = Deadline::new(drip, clock, CONNECTION_DEADLINE);
         let mut b = [0u8; 1];
         s.read(&mut b).unwrap();
@@ -408,5 +415,22 @@ mod tests {
         s.clock.0.set(CONNECTION_DEADLINE);
         assert_eq!(s.read(&mut b).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
         assert_eq!(s.write(b"x").unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn a_refused_timeout_stops_the_io_before_it_starts() {
+        let clock = Manual(Rc::new(Cell::new(Duration::ZERO)));
+        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO), refuse: true, io_calls: 0 };
+        let mut s = Deadline::new(drip, clock, CONNECTION_DEADLINE);
+        let mut b = [0u8; 1];
+        assert!(s.read(&mut b).is_err());
+        assert!(s.write(b"x").is_err());
+        assert!(s.flush().is_err());
+        assert_eq!(s.inner.io_calls, 0, "no blocking read ran under an unconfirmed timeout");
+        // A whole request on such a stream ends with no answer and no read.
+        let drip = Drip { clock: Manual(Rc::new(Cell::new(Duration::ZERO))), reads: 0, last_timeout: Cell::new(Duration::ZERO), refuse: true, io_calls: 0 };
+        let clock = drip.clock.clone();
+        let back = handle_stream(Deadline::new(drip, clock, CONNECTION_DEADLINE), "192.0.2.9".parse().unwrap(), &svc());
+        assert_eq!(back.inner.reads, 0);
     }
 }

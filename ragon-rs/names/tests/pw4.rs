@@ -518,6 +518,15 @@ fn a_dangling_flag_is_an_error_never_an_absent_flag() {
         assert_eq!(code, 2);
         assert!(msg.contains(flag) && msg.contains("needs a value"), "{msg}");
     }
+    // A recognized flag where an operand belongs is a missing operand (adjacent flags).
+    for (flag, next) in [("--tls-cert", "--tls-key"), ("--tls-key", "--tls-cert"), ("--data", "--tls-cert"), ("--zone", "--data"), ("--listen", "--zone")] {
+        let a = argv(&["--zone", "z.test", "--data", "/d", flag, next, "x.pem"]);
+        let (msg, code) = parse(a).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(msg.contains(flag) && msg.contains("needs a value"), "{msg}");
+    }
+    let (msg, _) = parse(argv(&["--zone", "--tls-key", "--data", "/d", "--tls-cert", "c.pem"])).unwrap_err();
+    assert!(msg.contains("--zone") && msg.contains("needs a value"), "{msg}");
     // Cert present, key dangling (and the reverse): still refused, not plaintext.
     for pair in [["--tls-cert", "c.pem", "--tls-key"], ["--tls-key", "k.pem", "--tls-cert"]] {
         let mut a = argv(&base);

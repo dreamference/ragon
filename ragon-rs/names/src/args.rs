@@ -4,6 +4,8 @@
 
 pub const USAGE: &str = "usage: ragon-names-service --listen ADDR --zone SUFFIX --data DIR [--tls-cert PEM --tls-key PEM]";
 
+const FLAGS: [&str; 5] = ["--listen", "--zone", "--data", "--tls-cert", "--tls-key"];
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ServiceArgs {
     pub listen: String,
@@ -19,10 +21,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<ServiceArgs, (St
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let slot = match a.as_str() {
-            "--listen" | "--zone" | "--data" | "--tls-cert" | "--tls-key" => a.as_str(),
+            f if FLAGS.contains(&f) => a.as_str(),
             _ => return Err((USAGE.to_string(), 2)),
         };
         let value = it.next().ok_or_else(|| (format!("{slot} needs a value"), 2))?;
+        if FLAGS.contains(&value.as_str()) {
+            // A recognized flag where an operand belongs means the operand is missing.
+            return Err((format!("{slot} needs a value"), 2));
+        }
         match slot {
             "--listen" => listen = value,
             "--zone" => zone = Some(value),
