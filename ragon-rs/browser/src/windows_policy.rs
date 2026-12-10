@@ -135,6 +135,16 @@ pub(crate) fn root_and_names(path: &str) -> Result<(String, Vec<String>), Unjudg
     Ok((root, names))
 }
 
+/// Like `root_and_names`, for a user-data directory: a path that is only a drive or share
+/// root has no directory below the root to hold and check, so it is `Err` (fail closed).
+pub(crate) fn profile_root_and_names(path: &str) -> Result<(String, Vec<String>), Unjudged> {
+    let (root, names) = root_and_names(path)?;
+    if names.is_empty() {
+        return Err(Unjudged::Name);
+    }
+    Ok((root, names))
+}
+
 fn drive_root(path: &str) -> Result<(String, &str), Unjudged> {
     let bytes = path.as_bytes();
     if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
@@ -285,5 +295,15 @@ mod tests {
         ] {
             assert!(root_and_names(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_profile_path_that_is_only_a_drive_or_share_root_is_refused() {
+        for root in [r"C:\", r"C:/", r"\\?\D:\", r"\\srv\share", r"\\srv\share\", r"\\?\UNC\srv\share\"] {
+            assert!(root_and_names(root).is_ok(), "{root:?} is a root");
+            assert!(profile_root_and_names(root).is_err(), "{root:?}");
+        }
+        assert!(profile_root_and_names(r"C:\Users\u\Data").is_ok());
+        assert!(profile_root_and_names(r"\\srv\share\Data").is_ok());
     }
 }
