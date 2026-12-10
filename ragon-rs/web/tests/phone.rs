@@ -222,7 +222,7 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (address, received) = fake_primary().await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
-    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" }), json!({ "environment_id": "e", "prompt": "p", "branch": 7 }), json!({ "environment_id": "e", "prompt": "p", "branch": true }), json!({ "environment_id": "e", "prompt": "p", "branch": ["main"] })] {
+    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" }), json!({ "environment_id": "e", "prompt": "p", "branch": 7 }), json!({ "environment_id": "e", "prompt": "p", "branch": true }), json!({ "environment_id": "e", "prompt": "p", "branch": ["main"] }), json!({ "environment_id": "e", "prompt": "p", "branch": null })] {
         let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -390,12 +390,23 @@ async fn the_page_lists_attaches_and_answers_an_approval_through_the_relay() {
 }
 
 /// Finds a `node` to run the page's script against stand-in DOM, fetch and WebSocket objects.
+///
+/// The runtime is the one declared in `RAGON_TEST_NODE` (a file), else `node` found on `PATH` the way
+/// the platform finds an executable (`node.exe` and the other `PATHEXT` names on Windows). The real
+/// home directory is never searched.
 fn node() -> Option<PathBuf> {
-    let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node")).find(|c| c.is_file()));
-    on_path.or_else(|| {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        std::fs::read_dir(home.join(".nvm/versions/node")).ok()?.flatten().map(|e| e.path().join("bin/node")).find(|c| c.is_file())
-    })
+    if let Some(declared) = std::env::var_os("RAGON_TEST_NODE") {
+        let declared = PathBuf::from(declared);
+        return declared.is_file().then_some(declared);
+    }
+    let names: Vec<String> = if cfg!(windows) {
+        let ext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        std::iter::once("node".to_string()).chain(ext.split(';').filter(|e| !e.is_empty()).map(|e| format!("node{}", e.to_ascii_lowercase()))).collect()
+    } else {
+        vec!["node".to_string()]
+    };
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|c| c.is_file())
 }
 
 const DRIVER: &str = r#"
@@ -487,4 +498,11 @@ async fn a_success_from_the_primary_that_is_not_json_is_a_bad_gateway() {
     let body = Body::from(json!({ "environment_id": "env-1", "prompt": "p" }).to_string());
     let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), body)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[test]
+fn only_an_omitted_branch_defaults_to_main() {
+    let body = phone::cloud_task_body(&json!({ "environment_id": "e", "prompt": "p" })).unwrap();
+    assert_eq!(body["new_task"]["branch"], "main");
+    assert!(phone::cloud_task_body(&json!({ "environment_id": "e", "prompt": "p", "branch": null })).is_err());
 }

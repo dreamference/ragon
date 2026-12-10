@@ -122,9 +122,9 @@ pub fn decide(route: Route, signed_in: bool, watch_device: bool, internet_enable
 pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
     let environment = input.get("environment_id").and_then(Value::as_str).unwrap_or("");
     let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
-    // Only an omitted (or null) branch defaults; a supplied non-string is refused, as RS4 does.
+    // Only an omitted branch defaults; any supplied non-string (null included) is refused, as RS4 does.
     let branch = match input.get("branch") {
-        None | Some(Value::Null) => "main",
+        None => "main",
         Some(Value::String(s)) => s.as_str(),
         Some(_) => return Err("branch is not a branch name"),
     };
