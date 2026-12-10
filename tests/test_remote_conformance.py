@@ -214,3 +214,62 @@ def test_main_exit_zero_only_when_green_with_every_platform_reporting(monkeypatc
 @pytest.mark.parametrize("flag", [["--here", "amiga"], ["--only", "T19"]])
 def test_unknown_names_are_refused(flag):
     assert rc.main(flag, execute=_ok) == rc.ERROR
+
+
+def _cell_report(tmp_path, cell, plat="dgx-spark"):
+    data = {"here": [plat], "tests": {"T13": {"cells": {plat: cell}}}}
+    f = tmp_path / f"{plat}-cell.json"
+    f.write_text(json.dumps(data), encoding="utf-8")
+    return f
+
+
+@pytest.mark.parametrize("status", ["missing", "skipped"])
+def test_an_imported_missing_or_skipped_cell_keeps_its_status_and_detail(tmp_path, status):
+    cell = {"status": status, "detail": "test file absent: x", "seconds": 0.0, "tail": []}
+    plat, cells = rc.load_import(_cell_report(tmp_path, cell))
+    assert cells["T13"].status == status and cells["T13"].detail == "test file absent: x"
+    m = rc.run_matrix(("linux-amd",), only=("T13",), execute=_ok, imported={plat: cells})
+    assert m["T13"]["dgx-spark"].status == status
+    assert m["T13"]["dgx-spark"].detail == "test file absent: x"
+
+
+def test_a_red_single_host_report_stays_red_through_import_and_aggregation(tmp_path):
+    cell = {"status": "missing", "detail": "row not landed", "seconds": 0.0, "tail": []}
+    f = _cell_report(tmp_path, cell)
+    plat, cells = rc.load_import(f)
+    m = rc.run_matrix(("linux-amd",), only=("T13",), execute=_ok, imported={plat: cells})
+    assert rc.verdict(m) == "red"
+    out = tmp_path / "out"
+    args = ["--here", "linux-amd", "--only", "T13", "--import", str(f), "--out", str(out)]
+    assert rc.main(args, execute=_ok) == rc.OPEN
+    assert json.loads((out / "conformance.json").read_text())["verdict"] == "red"
+
+
+@pytest.mark.parametrize(
+    "cell",
+    [
+        {"status": "pass", "seconds": "fast"},
+        {"status": "pass", "seconds": [1]},
+        {"status": "pass", "seconds": True},
+        {"status": "fail", "tail": 5},
+        {"status": "fail", "tail": [1, 2]},
+        {"status": "fail", "detail": {"a": 1}},
+        {"status": "weird"},
+        {"status": ["pass"]},
+        "pass",
+    ],
+)
+def test_a_malformed_imported_cell_is_a_bad_import_exit_never_a_traceback(tmp_path, cell):
+    f = _cell_report(tmp_path, cell)
+    with pytest.raises(ValueError):
+        rc.load_import(f)
+    assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
+
+
+def test_a_non_object_tests_or_body_is_refused_at_the_import_exit(tmp_path):
+    f = tmp_path / "t.json"
+    f.write_text(json.dumps({"here": ["dgx-spark"], "tests": []}), encoding="utf-8")
+    assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
+    f.write_text(json.dumps({"here": ["dgx-spark"], "tests": {"T13": 3}}), encoding="utf-8")
+    plat, cells = rc.load_import(f)
+    assert cells == {}

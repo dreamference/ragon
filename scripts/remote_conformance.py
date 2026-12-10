@@ -225,6 +225,21 @@ def run_matrix(
     return {t: {p: cell(t, p) for p in PLATFORMS} for t in only}
 
 
+def _import_cell(t: str, raw: object) -> Cell:
+    """One imported cell with every defined status kept; a malformed one is refused, never dropped."""
+    if not isinstance(raw, dict) or raw.get("status") not in (PASS, FAIL, MISSING, SKIPPED):
+        raise ValueError(f"{t}: an imported cell needs a status of pass, fail, missing or skipped")
+    seconds, tail = raw.get("seconds", 0.0), raw.get("tail", [])
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise ValueError(f"{t}: an imported cell's seconds must be a number")
+    if not isinstance(tail, list) or not all(isinstance(x, str) for x in tail):
+        raise ValueError(f"{t}: an imported cell's tail must be a list of strings")
+    detail = raw.get("detail", "")
+    if not isinstance(detail, str):
+        raise ValueError(f"{t}: an imported cell's detail must be a string")
+    return Cell(raw["status"], detail, float(seconds), list(tail))
+
+
 def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
     """One platform's own report: (platform, its cells). Refuses a report that is not single-platform."""
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -232,16 +247,17 @@ def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
     if not isinstance(here, list) or len(here) != 1 or here[0] not in PLATFORMS:
         raise ValueError("an imported report must be from a run of exactly one known platform")
     plat = here[0]
+    tests = data.get("tests", {})
+    if not isinstance(tests, dict):
+        raise ValueError("an imported report's tests must be an object")
     cells: dict[str, Cell] = {}
-    for t, body in data.get("tests", {}).items():
-        raw = body.get("cells", {}).get(plat)
-        if t in TESTS and isinstance(raw, dict) and raw.get("status") in (PASS, FAIL):
-            cells[t] = Cell(
-                raw["status"],
-                str(raw.get("detail", "")),
-                float(raw.get("seconds", 0.0)),
-                [str(x) for x in raw.get("tail", [])],
-            )
+    for t, body in tests.items():
+        if t not in TESTS:
+            continue
+        raw = body.get("cells", {}).get(plat) if isinstance(body, dict) else None
+        if raw is None:
+            continue  # this report holds no cell for t: the aggregate fills it as before
+        cells[t] = _import_cell(t, raw)
     return plat, cells
 
 
@@ -335,7 +351,7 @@ def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> 
             if plat in here or plat in imported:
                 raise ValueError(f"two reports for {plat}")
             imported[plat] = cells
-    except (OSError, ValueError, AttributeError) as exc:
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
         print(f"bad --import: {exc}", file=sys.stderr)  # noqa: T201
         return ERROR
     bad = [x for x in (*here, *only) if x not in PLATFORMS and x not in TESTS]
