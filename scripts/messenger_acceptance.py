@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -32,6 +33,18 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
+# The adapters build inside the Codex workspace of the launcher's build export (AGENTS.md: "in the
+# same export as the launcher"), where `ragon-rs/` sits as `codex-rs/ragon`. Neither the repository
+# root nor `ragon-rs/` is a workspace root, so cargo is never run in the caller's directory.
+EXPORT_ENV = "RAGON_CODEX_EXPORT"
+DEFAULT_EXPORT = Path("~/.cache/dreamference/ragon-codex/src/codex-rs")
+
+
+def resolve_workspace(explicit: str | None = None, environ: dict[str, str] | None = None) -> Path | None:
+    """The export's `codex-rs` folder (--workspace, then $RAGON_CODEX_EXPORT, then the builder's cache), or None unless it holds the chat crate."""
+    env = os.environ if environ is None else environ
+    path = Path(explicit or env.get(EXPORT_ENV) or DEFAULT_EXPORT).expanduser()
+    return path if (path / "Cargo.toml").is_file() and (path / "ragon" / "chat" / "Cargo.toml").is_file() else None
 
 # What each adapter's phone shows for an approval, and what the tester does to answer it.
 ADAPTERS: dict[str, dict[str, str]] = {
@@ -72,6 +85,9 @@ class Step:
     expect: str
     # What the tester types back is checked by this (None: a yes/no answer is all that is asked).
     check: Callable[[str], bool] | None = None
+    # An explicit yes/no the tester gives about the RESULT (not the transcript text); the step passes
+    # only on a plain "y"/"yes". None: the step needs no confirmation (ping, whose answer is literal).
+    confirm: str | None = None
 
 
 def steps_for(adapter: str) -> list[Step]:
@@ -89,12 +105,14 @@ def steps_for(adapter: str) -> list[Step]:
             f'Send: {APPROVAL_TASK} Then, when the bot asks for approval: {facts["approve"]}',
             "Type what the bot said after you approved (it should say it is approved, or show the listing)",
             lambda seen: bool(seen.strip()),
+            "Did the command run after your approval, and did the bot show its result (not a refusal, an error or a timeout)? [y/N]",
         ),
         Step(
             "decline",
             f'Send the same request again. When the bot asks for approval: {facts["decline"]}',
-            "Type what the bot said after you declined (it should say it was declined)",
-            lambda seen: "declin" in seen.lower() or "denied" in seen.lower(),
+            "Type what the bot said after you declined, in whatever language it answered",
+            lambda seen: bool(seen.strip()),
+            "Did the bot say the request was declined, and was the command NOT run? [y/N]",
         ),
     ]
 
@@ -154,7 +172,11 @@ def run(adapter: str, console: Console, status: Callable[[], str], now: Callable
         console.say(f"\nStep {number} of {len(steps)}: {step.title}\n  Do: {step.do}\n  Then: {step.expect}")
         seen = console.ask("> ").strip()
         ok = bool(step.check(seen)) if step.check else True
-        result.results.append({"step": step.title, "seen": mask(seen), "passed": ok, "at": stamp()})
+        confirmed: bool | None = None
+        if step.confirm is not None:
+            confirmed = console.ask(step.confirm + " ").strip().lower() in ("y", "yes")
+            ok = ok and confirmed
+        result.results.append({"step": step.title, "seen": mask(seen), "confirmed": confirmed, "passed": ok, "at": stamp()})
         console.say("  " + ("ok" if ok else "FAILED: that is not what was expected"))
     result.status_after = status()
     console.say("\nBridge status after:\n" + mask(result.status_after))
@@ -189,6 +211,7 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
         which.add_argument(f"--{key}", dest="adapter", action="store_const", const=key)
     parser.add_argument("--out", type=Path, default=Path("messenger-acceptance"), help="where the transcript goes")
     parser.add_argument("--ragon", default="ragon", help="the ragon command")
+    parser.add_argument("--workspace", help=f"the build export's codex-rs folder (default: ${EXPORT_ENV}, then the builder's cache)")
     parser.add_argument("--stand-in", action="store_true", help="run the adapter's stand-in sequence instead of a phone")
     args = parser.parse_args(argv)
     console = console or Console()
@@ -197,8 +220,15 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
         if command is None:
             console.say(f"{ADAPTERS[args.adapter]['name']} has no stand-in sequence yet; run it live.")
             return 2
+        workspace = resolve_workspace(args.workspace)
+        if workspace is None:
+            console.say(
+                "No build export with the chat crate was found (looked at --workspace, "
+                f"${EXPORT_ENV}, then {DEFAULT_EXPORT}). Build the launcher export first: ragon-admin codex build."
+            )
+            return 2
         console.say("Step 1 of 1: the stand-in sequence (ping, pong, approve, decline): " + " ".join(command))
-        return subprocess.run(command, check=False).returncode
+        return subprocess.run(command, cwd=workspace, check=False).returncode
     result = run(args.adapter, console, lambda: bridge_status(args.ragon))
     json_path, md_path = write(result, args.out)
     console.say(f"Transcript: {json_path}\n            {md_path}")
