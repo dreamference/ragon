@@ -5,6 +5,7 @@ downloaded.
 """
 
 import importlib.util
+import io
 import json
 import shutil
 import socket
@@ -21,68 +22,300 @@ SPEC.loader.exec_module(mirror)
 pytestmark = pytest.mark.skipif(shutil.which("zstd") is None, reason="zstd not installed")
 
 CATALOGUE_URL = "https://vendor.invalid/catalogue.json"
+HOSTS = frozenset({"vendor.invalid"})
 BODIES = {"https://vendor.invalid/a.tgz": b"plugin-a", "https://vendor.invalid/b.tgz": b"plugin-b"}
 
 
-def fake_fetch(url: str) -> bytes:
-    if url == CATALOGUE_URL:
-        return json.dumps(
-            {
-                "plugins": [
-                    {
-                        "name": "alpha",
-                        "version": "1.0",
-                        "license": "MIT",
-                        "source_url": "https://vendor.invalid/a.tgz",
-                    },
-                    {
-                        "name": "beta",
-                        "version": "2.0",
-                        "license": "Proprietary",
-                        "source_url": "https://vendor.invalid/b.tgz",
-                    },
-                    {
-                        "name": "gamma",
-                        "version": "3",
-                        "license": "Apache-2.0",
-                        "source_url": "https://vendor.invalid/a.tgz",
-                        "sha256": "0" * 64,
-                    },
-                    {
-                        "name": "../evil",
-                        "license": "MIT",
-                        "source_url": "https://vendor.invalid/a.tgz",
-                    },
-                ]
-            }
-        ).encode()
-    return BODIES[url]
+def digest(data: bytes) -> str:
+    return mirror.sha256(data)
 
 
-def built(tmp_path):
-    return mirror.build(CATALOGUE_URL, "2026-12-01", tmp_path, fetch=fake_fetch)
+def catalogue_bytes(**override) -> bytes:
+    plugins = [
+        {
+            "name": "alpha",
+            "version": "1.0",
+            "license": "MIT",
+            "source_url": "https://vendor.invalid/a.tgz",
+            "sha256": digest(b"plugin-a"),
+        },
+        {
+            "name": "beta",
+            "version": "2.0",
+            "license": "Proprietary",
+            "source_url": "https://vendor.invalid/b.tgz",
+            "sha256": digest(b"plugin-b"),
+        },
+        {
+            "name": "gamma",
+            "version": "3",
+            "license": "Apache-2.0",
+            "source_url": "https://vendor.invalid/a.tgz",
+            "sha256": "0" * 64,
+        },
+        {
+            "name": "nodigest",
+            "license": "MIT",
+            "source_url": "https://vendor.invalid/a.tgz",
+        },
+        {
+            "name": "../evil",
+            "license": "MIT",
+            "source_url": "https://vendor.invalid/a.tgz",
+            "sha256": digest(b"plugin-a"),
+        },
+    ]
+    return json.dumps({"plugins": override.get("plugins", plugins)}).encode()
+
+
+CATALOGUE = catalogue_bytes()
+PIN = digest(CATALOGUE)
+
+
+class Transport:
+    """A fake transport: records every address it is asked for; serves ``answers``."""
+
+    def __init__(self, answers=None):
+        self.answers = {CATALOGUE_URL: CATALOGUE, **BODIES, **(answers or {})}
+        self.asked: list[str] = []
+
+    def __call__(self, url):
+        self.asked.append(url)
+        answer = self.answers[url]
+        if isinstance(answer, mirror.Response):
+            return answer
+        return mirror.Response(200, io.BytesIO(answer), None, len(answer))
+
+
+def built(tmp_path, transport=None, **kw):
+    kw.setdefault("allowed_hosts", HOSTS)
+    return mirror.build(
+        CATALOGUE_URL,
+        kw.pop("pin", PIN),
+        "2026-12-01",
+        tmp_path / "dist",
+        tmp_path / "notes" / mirror.EGRESS_NOTES_NAME,
+        transport=transport or Transport(),
+        **kw,
+    )
 
 
 def test_release_build_contains_mirror_and_manifest(tmp_path):
-    archive = built(tmp_path)
-    members = mirror.read_archive(archive)
+    members = mirror.read_archive(built(tmp_path))
     manifest = json.loads(members["manifest.json"])
     assert manifest["pinned_date"] == "2026-12-01"
+    assert manifest["catalogue_sha256"] == PIN
     assert [p["name"] for p in manifest["plugins"]] == ["alpha"]
     assert members["plugins/alpha/source.tar.gz"] == b"plugin-a"
-    assert manifest["files"]["plugins/alpha/source.tar.gz"] == mirror.sha256(b"plugin-a")
+    assert manifest["files"]["plugins/alpha/source.tar.gz"] == digest(b"plugin-a")
 
 
-def test_drops_are_logged_and_destination_goes_to_egress_notes(tmp_path, capsys):
+def test_drops_are_logged_and_notes_stay_outside_the_uploaded_directory(tmp_path, capsys):
     archive = built(tmp_path)
     err = capsys.readouterr().err
     assert "dropped beta: licence Proprietary" in err
     assert "dropped gamma: source does not match" in err
-    notes = (tmp_path / mirror.EGRESS_NOTES_NAME).read_text()
-    assert CATALOGUE_URL in notes
-    assert b"vendor.invalid" not in b"".join(
-        v for k, v in mirror.read_archive(archive).items() if k == "manifest.json"
+    assert "dropped nodigest: the catalogue gives no source checksum" in err
+    assert sorted(p.name for p in (tmp_path / "dist").iterdir()) == [mirror.ARCHIVE_NAME]
+    notes = (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).read_text()
+    assert CATALOGUE_URL in notes and PIN in notes
+    assert b"vendor.invalid" not in b"".join(mirror.read_archive(archive).values())
+
+
+def test_notes_into_the_uploaded_directory_are_refused(tmp_path):
+    with pytest.raises(mirror.MirrorError):
+        mirror.build(
+            CATALOGUE_URL, PIN, "2026-12-01", tmp_path, tmp_path / "n.txt", HOSTS, Transport()
+        )
+    assert not (tmp_path / mirror.ARCHIVE_NAME).exists()
+
+
+def test_shipped_catalogue_lists_only_kept_plugins_with_local_paths(tmp_path):
+    members = mirror.read_archive(built(tmp_path))
+    shipped = json.loads(members["catalogue.json"])
+    assert [p["name"] for p in shipped["plugins"]] == ["alpha"]
+    assert shipped["plugins"][0]["source_path"] == "plugins/alpha/source.tar.gz"
+    text = members["catalogue.json"].decode()
+    for gone in ("beta", "gamma", "evil", "vendor.invalid", "source_url", "https://"):
+        assert gone not in text
+    assert sorted(members) == [
+        "catalogue.json",
+        "manifest.json",
+        "plugins/alpha/source.tar.gz",
+    ]
+
+
+def test_changed_catalogue_fails_against_the_same_pin(tmp_path):
+    changed = catalogue_bytes(plugins=[])
+    with pytest.raises(mirror.MirrorError, match="pinned digest"):
+        built(tmp_path, Transport({CATALOGUE_URL: changed}))
+    assert not (tmp_path / "dist" / mirror.ARCHIVE_NAME).exists()
+
+
+def test_changed_source_under_the_same_pin_is_not_shipped(tmp_path):
+    members = mirror.read_archive(
+        built(tmp_path, Transport({"https://vendor.invalid/a.tgz": b"swapped"}))
     )
+    assert "plugins/alpha/source.tar.gz" not in members
+
+
+def test_a_malformed_pin_or_missing_host_is_refused(tmp_path):
+    with pytest.raises(mirror.MirrorError):
+        built(tmp_path, pin="abc")
+    with pytest.raises(mirror.MirrorError):
+        built(tmp_path, allowed_hosts=frozenset())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://vendor.invalid/a.tgz",
+        "file:///etc/passwd",
+        "https://other.invalid/a.tgz",
+        "https://user:pw@vendor.invalid/a.tgz",
+        "https://vendor.invalid:8443/a.tgz",
+        "https://127.0.0.1/a.tgz",
+        "ftp://vendor.invalid/a.tgz",
+    ],
+)
+def test_denied_destinations_never_reach_the_transport(url):
+    transport = Transport({url: b"x"})
+    with pytest.raises(mirror.MirrorError):
+        mirror.checked_fetch(url, transport, HOSTS, 100)
+    assert transport.asked == []
+
+
+def test_denied_source_address_drops_the_plugin(tmp_path, capsys):
+    plugins = [
+        {
+            "name": "evil",
+            "license": "MIT",
+            "source_url": "http://169.254.169.254/latest",
+            "sha256": digest(b"x"),
+        }
+    ]
+    cat = catalogue_bytes(plugins=plugins)
+    transport = Transport({CATALOGUE_URL: cat})
+    mirror.build(
+        CATALOGUE_URL, digest(cat), "2026-12-01", tmp_path / "d", tmp_path / "n", HOSTS, transport
+    )
+    assert transport.asked == [CATALOGUE_URL]
+    assert "dropped evil: refused address" in capsys.readouterr().err
+
+
+def redirect(to):
+    return mirror.Response(302, io.BytesIO(b""), to)
+
+
+def test_redirect_to_a_denied_destination_is_refused_before_it_is_fetched():
+    start = "https://vendor.invalid/r"
+    for target in ("http://vendor.invalid/x", "https://evil.invalid/x", "https://10.0.0.1/x"):
+        transport = Transport({start: redirect(target)})
+        with pytest.raises(mirror.MirrorError):
+            mirror.checked_fetch(start, transport, HOSTS, 100)
+        assert transport.asked == [start]
+
+
+def test_redirects_to_an_approved_destination_work_and_are_capped():
+    start = "https://vendor.invalid/r"
+    ok = Transport({start: redirect("/a.tgz")})
+    assert mirror.checked_fetch(start, ok, HOSTS, 100) == b"plugin-a"
+    loop = Transport({start: redirect(start)})
+    with pytest.raises(mirror.MirrorError, match="redirects"):
+        mirror.checked_fetch(start, loop, HOSTS, 100)
+
+
+def test_non_200_answers_fail():
+    bad = Transport({CATALOGUE_URL: mirror.Response(404, io.BytesIO(b""))})
+    with pytest.raises(mirror.MirrorError):
+        mirror.checked_fetch(CATALOGUE_URL, bad, HOSTS, 100)
+
+
+class Endless(io.RawIOBase):
+    """A body with no declared length that never ends (chunked); counts what was read."""
+
+    def __init__(self):
+        self.read_bytes = 0
+
+    def read(self, n=-1):
+        self.read_bytes += n
+        return b"x" * n
+
+
+def test_body_without_a_declared_length_is_cut_at_the_limit():
+    body = Endless()
+    transport = Transport({CATALOGUE_URL: mirror.Response(200, body)})
+    with pytest.raises(mirror.MirrorError, match="exceeds"):
+        mirror.checked_fetch(CATALOGUE_URL, transport, HOSTS, 1000)
+    assert body.read_bytes <= 1000 + 65536
+
+
+def test_a_declared_length_over_the_limit_is_refused_unread():
+    body = Endless()
+    transport = Transport({CATALOGUE_URL: mirror.Response(200, body, None, 10**9)})
+    with pytest.raises(mirror.MirrorError):
+        mirror.checked_fetch(CATALOGUE_URL, transport, HOSTS, 1000)
+    assert body.read_bytes == 0
+
+
+def test_oversized_source_is_dropped_and_oversized_catalogue_stops_the_build(tmp_path, capsys):
+    members = mirror.read_archive(built(tmp_path, limits=mirror.Limits(source_bytes=4)))
+    assert "plugins/alpha/source.tar.gz" not in members
+    assert "dropped alpha:" in capsys.readouterr().err
+    with pytest.raises(mirror.MirrorError):
+        built(tmp_path / "2", limits=mirror.Limits(catalogue_bytes=10))
+
+
+def test_aggregate_limit_and_plugin_count_limit(tmp_path):
+    many = [
+        {
+            "name": f"p{i}",
+            "license": "MIT",
+            "source_url": "https://vendor.invalid/a.tgz",
+            "sha256": digest(b"plugin-a"),
+        }
+        for i in range(3)
+    ]
+    cat = catalogue_bytes(plugins=many)
+    t = Transport({CATALOGUE_URL: cat})
+    out = mirror.read_archive(
+        mirror.build(
+            CATALOGUE_URL,
+            digest(cat),
+            "d",
+            tmp_path / "a",
+            tmp_path / "an",
+            HOSTS,
+            t,
+            mirror.Limits(total_bytes=16),
+        )
+    )
+    assert sum(k.startswith("plugins/") for k in out) == 2  # 8 + 8 bytes fit, the third does not
+    with pytest.raises(mirror.MirrorError):
+        mirror.build(
+            CATALOGUE_URL,
+            digest(cat),
+            "d",
+            tmp_path / "b",
+            tmp_path / "bn",
+            HOSTS,
+            t,
+            mirror.Limits(plugins=2),
+        )
+
+
+def test_verify_bounds_decompression_and_member_count(tmp_path):
+    archive = built(tmp_path)
+    assert mirror.verify(archive, mirror.Limits(members=2))
+    bomb = tmp_path / "bomb.tar.zst"
+    members = {"manifest.json": b"{}", "big": b"\0" * 5_000_000}
+    mirror.write_archive(
+        {},
+        {k: v for k, v in members.items() if k != "manifest.json"} | {"big": members["big"]},
+        bomb,
+    )
+    tight = mirror.Limits(source_bytes=1000, total_bytes=1000, catalogue_bytes=1000, members=4)
+    assert any("limit" in p or "cannot read" in p for p in mirror.verify(bomb, tight))
 
 
 def test_verify_passes_with_no_route_to_the_vendor(tmp_path, monkeypatch):
@@ -111,6 +344,23 @@ def test_verify_catches_tampering_and_garbage(tmp_path):
 
 
 def test_archive_is_reproducible(tmp_path):
-    one = mirror.build(CATALOGUE_URL, "2026-12-01", tmp_path / "1", fetch=fake_fetch)
-    two = mirror.build(CATALOGUE_URL, "2026-12-01", tmp_path / "2", fetch=fake_fetch)
+    one = built(tmp_path / "1")
+    two = built(tmp_path / "2")
     assert one.read_bytes() == two.read_bytes()
+
+
+def test_cli_requires_the_pin_and_hosts(tmp_path):
+    with pytest.raises(SystemExit):
+        mirror.main(
+            [
+                "build",
+                "--catalogue-url",
+                CATALOGUE_URL,
+                "--pinned-date",
+                "2026-12-01",
+                "--out",
+                str(tmp_path),
+                "--notes-out",
+                str(tmp_path / "n"),
+            ]
+        )
