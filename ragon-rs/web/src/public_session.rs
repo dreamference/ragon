@@ -118,7 +118,7 @@ impl Config {
     }
 }
 
-/// The store is full and nothing in it has expired.
+/// The store is full and nothing in it has expired, or the revoke queue is at its limit.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Full;
 
@@ -127,7 +127,6 @@ pub struct Store {
     high: u64,
     sessions: BTreeMap<String, Entry>,
     revoke: Vec<Tokens>,
-    lost: u64,
 }
 
 /// The store key of a cookie id.
@@ -142,7 +141,7 @@ pub fn id_shape_ok(id: &str) -> bool {
 
 impl Store {
     pub fn new(cfg: Config) -> Result<Store, String> {
-        Ok(Store { cfg: cfg.validated()?, high: 0, sessions: BTreeMap::new(), revoke: Vec::new(), lost: 0 })
+        Ok(Store { cfg: cfg.validated()?, high: 0, sessions: BTreeMap::new(), revoke: Vec::new() })
     }
 
     pub fn config(&self) -> &Config {
@@ -191,6 +190,10 @@ impl Store {
     /// Makes a session; returns the cookie id (shown once) and the view.
     pub fn create(&mut self, new: NewSession, now: u64) -> Result<(String, View), Full> {
         let now = self.tick(now);
+        if self.backlogged() {
+            self.revoke.push(new.tokens);
+            return Err(Full);
+        }
         if self.sessions.len() >= self.cfg.max_sessions {
             self.sweep(now);
             if self.sessions.len() >= self.cfg.max_sessions {
@@ -284,28 +287,30 @@ impl Store {
         out
     }
 
-    /// Puts token sets back whose revoke was not confirmed. Bounded: past `4 * max_sessions` the
-    /// oldest are dropped and counted ([`Store::lost_revocations`]).
+    /// Puts token sets back whose revoke was not confirmed. Never drops one: a refresh token lost
+    /// here is a grant at the primary this node can no longer revoke (PW-30). The queue is kept
+    /// small by backpressure instead ([`Store::backlogged`]): no new grant is asked for while it is
+    /// at its limit.
     pub fn requeue(&mut self, tokens: Vec<Tokens>) {
         let mut all = tokens;
         all.append(&mut self.revoke);
-        let cap = self.cfg.max_sessions.saturating_mul(4);
-        if all.len() > cap {
-            let drop = all.len() - cap;
-            self.lost += drop as u64;
-            all.drain(..drop);
-        }
         self.revoke = all;
+    }
+
+    /// The most token sets that may wait for a revoke before new sign-ins are held back.
+    pub fn backlog_limit(&self) -> usize {
+        self.cfg.max_sessions.saturating_mul(4)
+    }
+
+    /// Whether the revoke queue is at its limit (the primary has not confirmed revokes for long):
+    /// the caller must not ask the primary for another grant, and [`Store::create`] refuses.
+    pub fn backlogged(&self) -> bool {
+        self.revoke.len() >= self.backlog_limit()
     }
 
     /// Token sets waiting to be revoked.
     pub fn pending_revocations(&self) -> usize {
         self.revoke.len()
-    }
-
-    /// Token sets dropped because the queue was full (the primary down for very long).
-    pub fn lost_revocations(&self) -> u64 {
-        self.lost
     }
 
     /// The token sets of every session that ended since the last call: the caller revokes each
@@ -440,6 +445,28 @@ mod tests {
         let mut got = s.take_revocations();
         got.sort_by(|a, b| a.refresh.cmp(&b.refresh));
         assert_eq!(refresh_of(&got), ["refresh-1", "refresh-2"]);
+    }
+
+    #[test]
+    fn a_requeue_past_the_limit_drops_nothing_and_holds_new_sessions_back() {
+        let mut s = Store::new(Config { max_sessions: 2, ..Config::default() }).unwrap();
+        let limit = s.backlog_limit();
+        assert_eq!(limit, 8);
+        let many: Vec<Tokens> = (0..limit + 5).map(|i| tokens(&i.to_string())).collect();
+        s.requeue(many);
+        assert_eq!(s.pending_revocations(), limit + 5);
+        assert!(s.backlogged());
+        // A new session is refused and its tokens join the queue to be revoked.
+        assert_eq!(s.create(new("a", "x"), 10).err(), Some(Full));
+        assert_eq!(s.len(), 0);
+        let got = s.take_revocations();
+        assert_eq!(got.len(), limit + 6);
+        assert_eq!(got.iter().filter(|t| t.refresh == "refresh-x").count(), 1);
+        for i in 0..limit + 5 {
+            assert!(got.iter().any(|t| t.refresh == format!("refresh-{i}")), "{i}");
+        }
+        assert!(!s.backlogged());
+        assert!(s.create(new("a", "y"), 11).is_ok());
     }
 
     #[test]
