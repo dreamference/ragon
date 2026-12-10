@@ -405,6 +405,10 @@ fn the_public_certificate_loads_only_when_its_files_are_safe() {
     assert!(loaded.hsts);
     write(public::KEY_FILE, &key.serialize_pem(), 0o640);
     assert!(public::load_public_tls(&dir).is_err(), "a group-readable key");
+    write(public::KEY_FILE, &key.serialize_pem(), 0o700);
+    assert!(public::load_public_tls(&dir).is_err(), "an owner-executable key");
+    write(public::KEY_FILE, &key.serialize_pem(), 0o400);
+    assert!(public::load_public_tls(&dir).is_err(), "a key that is not exactly 0600");
     write(public::KEY_FILE, &other.serialize_pem(), 0o600);
     assert!(public::load_public_tls(&dir).is_err(), "a key that does not match");
     write(public::KEY_FILE, "not a key", 0o600);
@@ -655,6 +659,10 @@ fn the_route_secret_is_read_from_the_writers_path_and_form_only() {
     assert!(public::read_route_secret(&home).is_err(), "a world-readable secret");
     write(&format!("{good}\n"), 0o640);
     assert!(public::read_route_secret(&home).is_err(), "a group-readable secret");
+    for mode in [0o700, 0o400, 0o500, 0o200, 0o000, 0o4600] {
+        write(&format!("{good}\n"), mode);
+        assert!(public::read_route_secret(&home).is_err(), "mode {mode:o} is not exactly 0600");
+    }
     for bad in ["", "\n", "  \n", &good[..63], &format!("{good}0"), &good.to_uppercase(), &format!("{good}\n\n"), &format!(" {good}"), &"g".repeat(64)] {
         write(bad, 0o600);
         assert!(public::read_route_secret(&home).is_err(), "{bad:?} was taken");
