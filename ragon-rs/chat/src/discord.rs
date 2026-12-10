@@ -787,7 +787,7 @@ impl Events {
                 self.strangers.remove(user);
                 format!("{line}. Send a message to start.\n\n{HELP}")
             }
-            Err(crate::bindings::Refused::Invalid) => {
+            Err(crate::bindings::Refused::Invalid | crate::bindings::Refused::Rejected) => {
                 self.wrong_codes += 1;
                 wrong
             }
