@@ -190,6 +190,32 @@ mod tests {
     }
 
     #[test]
+    fn every_spelling_of_the_full_access_sandbox_withholds_the_send_verbs_at_the_declaration() {
+        let apps = vec![(App::Gmail, vec!["a@x.com".to_string()]), (App::Drive, vec!["a@x.com".to_string()])];
+        let none: Vec<(String, toml::Table)> = Vec::new();
+        let declared = |words: &[&str]| {
+            let args: Vec<String> = words.iter().map(|word| word.to_string()).collect();
+            let off = crate::airgapped::approvals_off_in(&args, &none);
+            strings(&with_servers_for(words.iter().map(OsString::from).collect(), &apps, "/bin/ragon", off))
+        };
+        let card = |out: &[String], id: &str| out.contains(&format!("mcp_servers.{id}.env.{}=\"1\"", ragon_apps::mcp::SEND_CARD_ENV));
+        for form in [
+            vec!["ragon", "-s", "danger-full-access"],
+            vec!["ragon", "-sdanger-full-access"],
+            vec!["ragon", "-s=danger-full-access"],
+            vec!["ragon", "--sandbox=danger-full-access"],
+        ] {
+            let out = declared(&form);
+            for id in ["ragon_gmail", "ragon_drive"] {
+                assert!(out.iter().any(|arg| arg.contains(&format!("mcp_servers.{id}.command"))), "{form:?}");
+                assert!(!card(&out, id), "{id} must not send under {form:?}");
+            }
+        }
+        let out = declared(&["ragon", "-s=workspace-write"]);
+        assert!(card(&out, "ragon_gmail") && card(&out, "ragon_drive"));
+    }
+
+    #[test]
     fn servers_are_declared_per_app_after_the_program_name() {
         let apps = vec![(App::Gmail, vec!["a@x.com".to_string()]), (App::Calendar, vec!["a@x.com".to_string()])];
         let out = strings(&with_servers_for(vec!["ragon".into(), "exec".into(), "hi".into()], &apps, "/bin/ragon", false));
