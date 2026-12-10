@@ -408,3 +408,113 @@ def test_the_disable_command_parses() -> None:
     args = parser.parse_args(["web", "public", "disable", "--forget"])
     assert args.public_command == "disable" and args.forget is True
     assert parser.parse_args(["web", "public", "disable"]).forget is False
+
+
+# -- second fix round (PW9 re-review) ---------------------------------------------------------------
+
+
+def _rolled_back(setup: Setup) -> None:
+    assert setup.settings.read() is None
+    assert FakeTunnel.removed == 1 and not FakeTunnel.unit
+    assert setup.admin.end_request.read_text() == "end-all\n"
+
+
+def test_a_failed_second_restart_rolls_back_and_fails(setup: Setup, capsys) -> None:
+    setup.restart_fail_from = 2
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "could not be restarted to serve the certificate" in capsys.readouterr().out
+    _rolled_back(setup)
+
+
+def test_a_public_bind_failure_rolls_back_and_fails(setup: Setup, capsys) -> None:
+    setup.up = {3480}  # the TLS listener never came up
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "TLS listener did not start" in capsys.readouterr().out
+    _rolled_back(setup)
+    assert setup.probed == [3480, 3443]
+
+
+def test_the_challenge_responder_must_be_up_before_the_authority_is_asked(
+    setup: Setup, capsys
+) -> None:
+    setup.up = set()
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "challenge responder is not listening" in capsys.readouterr().out
+    assert setup.rig.authority.log == [], "the authority was not asked"
+    _rolled_back(setup)
+
+
+def test_a_probe_that_raises_counts_as_not_listening(setup: Setup) -> None:
+    def broken(port: int) -> bool:
+        raise OSError("no route")
+
+    setup.admin.listening = broken
+    assert setup.admin.enable(NAME, staging=True) == 1
+    _rolled_back(setup)
+
+
+def test_a_timer_write_error_does_not_escape_after_the_route_is_live(
+    setup: Setup, capsys, monkeypatch
+) -> None:
+    from tests.test_remote_public_web_admin import FakeTimer
+
+    def broken(cls) -> bool:
+        raise PermissionError("read-only unit folder")
+
+    monkeypatch.setattr(FakeTimer, "install", classmethod(broken))
+    assert setup.admin.enable(NAME, staging=True) == 1
+    out = capsys.readouterr().out
+    assert "read-only unit folder" in out and "NOT installed" in out
+
+
+def _calls(monkeypatch) -> list[list[str]]:
+    from dreamference.remote import remote_public_web_admin as admin
+
+    calls: list[list[str]] = []
+
+    def run(command, **_kw):
+        calls.append(list(command))
+
+        class Done:
+            returncode = 0
+
+        return Done()
+
+    monkeypatch.setattr(admin.subprocess, "run", run)
+    monkeypatch.setattr(admin.shutil, "which", lambda _n: "/bin/ragon")
+    return calls
+
+
+def test_the_restart_keeps_an_existing_lan_service_and_its_custom_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dreamference.remote.remote_public_web_admin import restart_web_server
+
+    unit = tmp_path / ".config" / "systemd" / "user" / "ragon-web.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("ExecStart=/bin/ragon web serve --lan --port 8123\n", encoding="utf-8")
+    calls = _calls(monkeypatch)
+    assert restart_web_server(tmp_path)
+    assert calls == [["systemctl", "--user", "restart", "ragon-web.service"]]
+    assert "--port 8123" in unit.read_text(), "the definition is not rewritten"
+
+
+def test_the_restart_kickstarts_an_existing_launchd_agent(tmp_path: Path, monkeypatch) -> None:
+    from dreamference.remote.remote_public_web_admin import restart_web_server
+
+    plist = tmp_path / "Library" / "LaunchAgents" / "ai.dreamference.ragon-web.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_text("<plist/>", encoding="utf-8")
+    calls = _calls(monkeypatch)
+    assert restart_web_server(tmp_path)
+    assert calls[0][:3] == ["launchctl", "kickstart", "-k"] and len(calls) == 1
+
+
+def test_the_restart_starts_a_first_service_only_when_none_exists(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dreamference.remote.remote_public_web_admin import restart_web_server
+
+    calls = _calls(monkeypatch)
+    assert restart_web_server(tmp_path)
+    assert calls == [["/bin/ragon", "web", "start"]]

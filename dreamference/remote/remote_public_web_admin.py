@@ -24,7 +24,9 @@ last is wired the listener answers 401 to every path (`ragon-rs/web/src/public_w
 
 import os
 import shutil
+import socket
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -54,23 +56,52 @@ PAGE_NOT_YET: Final[str] = (
 
 
 RESTART_TIMEOUT_S: Final[int] = 60
+WEB_UNIT: Final[str] = "ragon-web.service"
+WEB_LAUNCHD_LABEL: Final[str] = "ai.dreamference.ragon-web"
+CHALLENGE_PORT: Final[int] = 3480  # loopback port-80 responder (public_wiring.rs HTTP_PORT)
+TLS_PORT: Final[int] = 3443  # loopback public TLS listener (public_wiring.rs TLS_PORT)
+READY_TRIES: Final[int] = 20
+READY_PAUSE_S: Final[float] = 0.5
 
 
-def restart_web_server() -> bool:
-    """Runs `ragon web start`, which restarts the node's web server so it reads the setting again."""
-    ragon = shutil.which("ragon")
-    if ragon is None:
-        return False
+def _run_quiet(command: list[str]) -> bool:
+    """Runs a command with no output kept; False on a non-zero exit, a timeout or a missing program."""
     try:
-        done = subprocess.run(
-            [ragon, "web", "start"],
-            capture_output=True,
-            timeout=RESTART_TIMEOUT_S,
-            check=False,
-        )
+        done = subprocess.run(command, capture_output=True, timeout=RESTART_TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
+
+
+def restart_web_server(home: Path | None = None) -> bool:
+    """Restarts the node's web server with the arguments its service already has.
+
+    A bare `ragon web start` would rewrite the service definition with the defaults (loopback, default
+    port) and so drop a LAN listener or a custom port; so an installed service is restarted as it is. Only
+    when no service definition exists yet is there nothing to keep, and `ragon web start` makes one.
+    """
+    home = home or Path.home()
+    unit = home / ".config" / "systemd" / "user" / WEB_UNIT
+    plist = home / "Library" / "LaunchAgents" / f"{WEB_LAUNCHD_LABEL}.plist"
+    if unit.is_file():
+        return _run_quiet(["systemctl", "--user", "restart", WEB_UNIT])
+    if plist.is_file():
+        return _run_quiet(
+            ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{WEB_LAUNCHD_LABEL}"]
+        )
+    ragon = shutil.which("ragon")
+    return ragon is not None and _run_quiet([ragon, "web", "start"])
+
+
+def loopback_listening(port: int) -> bool:
+    """True when something accepts connections on loopback `port` within a few seconds."""
+    for _ in range(READY_TRIES):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return True
+        except OSError:
+            time.sleep(READY_PAUSE_S)
+    return False
 
 
 class PublicWebAdmin:
@@ -92,6 +123,7 @@ class PublicWebAdmin:
         self.timer = timer
         self.tunnel = tunnel
         self.restart_web: Callable[[], bool] = restart_web_server
+        self.listening: Callable[[int], bool] = loopback_listening
         gates = gates or PublicWebGates()
         self.first_notice = gates.first_notice
         self.accounts = gates.accounts
@@ -171,14 +203,15 @@ class PublicWebAdmin:
             self._restart_web()
             print(f"The public page is not enabled: {failure}")
             return EXIT_FAILED
-        installed = self.timer.install()
+        try:
+            installed = self.timer.install()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"The renewal timer could not be written: {error}")
+            installed = False
         timer = "installed" if installed else "NOT installed (systemctl --user failed)"
         kind = "a staging certificate (browsers do not trust it)" if staging else "a certificate"
         print(f"Obtained {kind} for {name}. Renewal timer: {timer}.")
-        if self._restart_web():
-            print("The web server was restarted and now serves the page's listener.")
-        else:
-            print("Restart the web server so it starts the listener: `ragon web start`.")
+        print("The web server was restarted and now serves the page's listener.")
         print(PAGE_NOT_YET)
         return EXIT_OK if installed else EXIT_FAILED
 
@@ -186,6 +219,12 @@ class PublicWebAdmin:
         self, name: str, dns_name: str, *, staging: bool
     ) -> str | None:
         """Setting, route, responder, then the certificate; the sentence of the first failure, or None."""
+        return self._start_route(name, dns_name, staging=staging) or self._issue(
+            name, staging=staging
+        )
+
+    def _start_route(self, name: str, dns_name: str, *, staging: bool) -> str | None:
+        """Setting, route, restart, then the challenge responder's readiness; the first failure's sentence."""
         try:
             self.settings.write(name, staging=staging)
             self.closed_marker.unlink(missing_ok=True)
@@ -199,11 +238,28 @@ class PublicWebAdmin:
                 "the node's web server could not be restarted to answer the certificate "
                 "challenge (`ragon web start`)."
             )
+        if not self._listening(CHALLENGE_PORT):
+            return "the challenge responder is not listening on the node's loopback port 80 side."
+        return None
+
+    def _issue(self, name: str, *, staging: bool) -> str | None:
+        """The certificate, the restart that serves it, then the TLS listener's readiness."""
         try:
             self.certificate.obtain(name, staging=staging)
         except (AcmeError, PublicRouteError, OSError, ValueError) as error:
             return str(error)
+        if not self._restart_web():
+            return "the node's web server could not be restarted to serve the certificate."
+        if not self._listening(TLS_PORT):
+            return "the public TLS listener did not start on the node (see the web server's log)."
         return None
+
+    def _listening(self, port: int) -> bool:
+        """True when the readiness probe says the loopback port is up; a probe that raises is a no."""
+        try:
+            return bool(self.listening(port))
+        except (OSError, ValueError):
+            return False
 
     def _restart_web(self) -> bool:
         """True when the web server was restarted; a seam that raises counts as a failure."""

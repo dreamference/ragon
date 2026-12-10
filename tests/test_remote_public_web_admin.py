@@ -112,6 +112,9 @@ class Setup:
         self.box_ready = True
         self.restarts = 0
         self.restart_works = True
+        self.restart_fail_from = 0  # a restart count from which restarts fail (0 = never)
+        self.up: set[int] = {3480, 3443}
+        self.probed: list[int] = []
         self.first_notice = PublicWebFirstNotice(
             tmp_path / "accepted", self._ask, lambda: self.terminal
         )
@@ -132,10 +135,17 @@ class Setup:
             ),
         )
         self.admin.restart_web = self._restart
+        self.admin.listening = self._listening
 
     def _restart(self) -> bool:
         self.restarts += 1
+        if self.restart_fail_from and self.restarts >= self.restart_fail_from:
+            return False
         return self.restart_works
+
+    def _listening(self, port: int) -> bool:
+        self.probed.append(port)
+        return port in self.up
 
     def _ask(self, prompt: str) -> str:
         self.asked += 1

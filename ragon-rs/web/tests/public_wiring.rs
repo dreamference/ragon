@@ -411,6 +411,17 @@ async fn a_blocked_route_closer_cannot_keep_the_listener_serving() {
     let tls = running.tls_addr.unwrap();
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(2), running.closed()).await.expect("the listener is told to close without waiting for the route");
+    // Both listeners refuse while the injected closer is still blocked (it sleeps 4 s), before any explicit stop.
+    let http = running.http_addr;
+    let mut refused = false;
+    for _ in 0..40 {
+        if TcpStream::connect(tls).await.is_err() && TcpStream::connect(http).await.is_err() {
+            refused = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(refused, "both listeners refuse connections while the route closer is still blocked");
     running.stop().await;
     assert!(TcpStream::connect(tls).await.is_err(), "no connection after the level turned on");
 }
