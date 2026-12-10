@@ -187,9 +187,17 @@ def office_command() -> Path | None:
         for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
             if base := os.environ.get(folder):
                 candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")
-    return next(
+    found = next(
         (path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None
     ) or native_command("soffice", "libreoffice")
+    if WINDOWS and found is not None:
+        # soffice.exe is a GUI program: --version and --help open a dialog that never closes
+        # in a headless session, and conversions print nothing. soffice.com beside it is the
+        # console launcher LibreOffice ships for command lines; it waits and forwards output.
+        console = found.with_suffix(".com")
+        if console.is_file():
+            return console
+    return found
 
 
 OFFICE_FLAGS = {

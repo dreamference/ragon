@@ -632,7 +632,7 @@ mod tests {
         fs::create_dir_all(desk.join("python/lib/python3.12/site-packages/pinned")).unwrap();
         fs::write(desk.join("python/lib/python3.12/site-packages/pinned/__init__.py"), b"pinned").unwrap();
         fs::create_dir_all(desk.join("python/bin")).unwrap();
-        fs::write(desk.join("python/bin/python3"), b"x").unwrap();
+        fs::write(desk.join(crate::setup::INSTALLED_PYTHON), b"x").unwrap();
         fs::write(desk.join("bin/desk_tool.py"), b"x").unwrap();
         (home, desk)
     }
