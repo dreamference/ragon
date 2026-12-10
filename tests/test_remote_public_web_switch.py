@@ -3,14 +3,17 @@
 The gates of `enable`, the first-enable notice, `disable`, `/airgapped on`, the egress audit's
 declared exceptions.
 
-Stand-ins only: a fake authority, a fake tunnel unit, a fake account probe, scripted typing; no socket,
-no systemd, no account.
+Stand-ins only: a fake authority, a fake tunnel unit, a fake account probe, scripted typing
+and loopback protocol fixtures.
 """
 
 import datetime
+import multiprocessing
+import os
 import socket
 import ssl
 import stat
+import sys
 import threading
 from pathlib import Path
 
@@ -550,6 +553,7 @@ def _tls_server(
 def test_the_real_probe_wants_the_issued_certificate_not_just_an_open_port(
     tmp_path: Path, monkeypatch
 ) -> None:
+    monkeypatch.setattr(admin_module, "_service_pid", os.getpid, raising=False)
     monkeypatch.setattr(admin_module, "READY_TRIES", 1)
     stop, port = threading.Event(), []
     try:
@@ -608,6 +612,7 @@ def test_a_timer_write_error_does_not_escape_after_the_route_is_live(
     assert setup.admin.enable(NAME, staging=True) == 1
     out = capsys.readouterr().out
     assert "read-only unit folder" in out and "NOT installed" in out
+    _rolled_back(setup)
 
 
 def _calls(monkeypatch) -> list[list[str]]:
@@ -668,12 +673,15 @@ def test_the_real_probe_speaks_proxy_v2_and_the_route_secret_the_listener_requir
 ) -> None:
     monkeypatch.setattr(admin_module, "READY_TRIES", 1)
     secret_file = tmp_path / "route-secret"
+    monkeypatch.setattr(admin_module, "_service_pid", os.getpid, raising=False)
     secret_file.write_bytes(b"s3cret\n")
     secret_file.chmod(0o600)
     stop, port = threading.Event(), []
     try:
         der = _tls_server(tmp_path, NAME, port, stop, secret=b"s3cret")
-        assert loopback_serves(NAME, der, port[0], secret_file) is True
+        assert loopback_serves(NAME, der, port[0], secret_file) is (
+            sys.platform in ("linux", "darwin")
+        )
         # no secret file while the listener requires one: refused, so not ready
         assert loopback_serves(NAME, der, port[0], tmp_path / "absent") is False
         # a different secret is refused
@@ -686,6 +694,7 @@ def test_the_real_probe_speaks_proxy_v2_and_the_route_secret_the_listener_requir
 def test_the_real_probe_sends_no_secret_tlv_when_the_listener_has_no_secret_file(
     tmp_path: Path, monkeypatch
 ) -> None:
+    monkeypatch.setattr(admin_module, "_service_pid", os.getpid, raising=False)
     monkeypatch.setattr(admin_module, "READY_TRIES", 1)
     stop, port = threading.Event(), []
     try:
@@ -715,6 +724,7 @@ def test_a_listener_that_wants_proxy_fails_a_probe_that_skipped_the_header(
     tmp_path: Path, monkeypatch
 ) -> None:
     """The finding: TLS straight away is refused by a PROXY-first listener (the old probe's behaviour)."""
+    monkeypatch.setattr(admin_module, "_service_pid", os.getpid, raising=False)
     monkeypatch.setattr(admin_module, "READY_TRIES", 1)
     monkeypatch.setattr(admin_module, "proxy_header", lambda secret: b"")
     stop, port = threading.Event(), []
@@ -723,3 +733,185 @@ def test_a_listener_that_wants_proxy_fails_a_probe_that_skipped_the_header(
         assert loopback_serves(NAME, der, port[0], tmp_path / "absent") is False
     finally:
         stop.set()
+
+
+def _observe_connection(result, accepted) -> None:
+    """An independent process holds the server endpoint. Report only the received byte count."""
+    with result, socket.socket() as listener:
+        listener.bind(("localhost", 0))
+        listener.listen()
+        listener.settimeout(4)
+        result.send(listener.getsockname()[1])
+        # A platform without a trusted service channel may refuse before connect.
+        try:
+            peer, _ = listener.accept()
+        except TimeoutError:
+            result.send(0)
+            return
+        with peer:
+            accepted.set()
+            peer.settimeout(4)
+            result.send(len(peer.recv(512)))
+
+
+@pytest.mark.parametrize("service", ["foreign", "restarted", "unavailable"])
+def test_an_unrelated_listener_receives_no_probe_credential(
+    setup: Setup, tmp_path: Path, monkeypatch, service: str
+) -> None:
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    monkeypatch.setattr(admin_module, "READY_PAUSE_S", 0)
+    context = multiprocessing.get_context("spawn")
+    accepted = context.Event()
+    reader, writer = context.Pipe(duplex=False)
+    child = context.Process(target=_observe_connection, args=(writer, accepted))
+    child.start()
+    writer.close()
+    # With "foreign", the trusted PID owns the client socket, but never the accepted socket.
+    pids = iter([child.pid, os.getpid()] if service == "restarted" else [os.getpid()])
+
+    def service_pid() -> int:
+        assert accepted.wait(3)
+        if service == "unavailable":
+            raise OSError("service state unavailable")
+        return next(pids)
+
+    monkeypatch.setattr(admin_module, "_service_pid", service_pid, raising=False)
+    secret_file = tmp_path / "route-secret"
+    secret_file.write_bytes(os.urandom(24).hex().encode())
+    secret_file.chmod(0o600)
+    try:
+        assert reader.poll(5)
+        port = reader.recv()
+        setup.admin.serves = lambda name, leaf: loopback_serves(name, leaf, port, secret_file)
+        assert setup.admin.enable(NAME, staging=True) == 1
+        _rolled_back(setup)
+        assert reader.poll(5) and reader.recv() == 0, "the foreign peer must receive zero bytes"
+    finally:
+        reader.close()
+        child.join(5)
+    assert child.exitcode == 0
+
+
+@pytest.mark.parametrize("size", [498, 65536])
+def test_an_oversize_route_secret_rolls_back_before_connecting(
+    setup: Setup, tmp_path: Path, monkeypatch, size: int
+) -> None:
+    secret_file = tmp_path / "route-secret"
+    secret_file.write_bytes(b"x" * size)
+    secret_file.chmod(0o600)
+    monkeypatch.setattr(
+        socket, "create_connection", lambda *a, **kw: pytest.fail("unexpected connect")
+    )
+    setup.admin.serves = lambda name, leaf: loopback_serves(name, leaf, secret_path=secret_file)
+    assert setup.admin.enable(NAME, staging=True) == 1
+    _rolled_back(setup)
+
+
+def test_route_secret_wire_and_file_limits(tmp_path: Path) -> None:
+    secret_file = tmp_path / "route-secret"
+    secret_file.write_bytes(b"x" * 497 + b"\n")
+    secret_file.chmod(0o600)
+    if sys.platform == "win32":
+        with pytest.raises(ValueError):
+            admin_module.read_route_secret(secret_file)
+    else:
+        assert admin_module.read_route_secret(secret_file) == b"x" * 497
+    assert len(admin_module.proxy_header(b"x" * 497)) == 16 + 512
+    with pytest.raises(ValueError):
+        admin_module.proxy_header(b"x" * 498)
+    secret_file.write_bytes(b" " * 512 + b"x")
+    with pytest.raises(ValueError):
+        admin_module.read_route_secret(secret_file)
+
+
+def _respond_to_challenge(listener: socket.socket, folder: Path, correct_answer: bool) -> None:
+    with listener.accept()[0] as peer:
+        peer.settimeout(2)
+        if not _accepts_proxy_header(peer, None):
+            return
+        with peer.makefile("rb") as request:
+            token = request.readline(512).split()[1].rsplit(b"/", 1)[1].decode("ascii")
+            while request.readline(512) not in (b"\r\n", b""):
+                pass
+        answer = (folder / token).read_bytes() if correct_answer else b"old"
+        peer.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + answer)
+
+
+@pytest.mark.parametrize("correct_answer", [True, False])
+def test_challenge_readiness_requires_the_fresh_stored_answer(
+    setup: Setup, monkeypatch, correct_answer: bool
+) -> None:
+    store = setup.rig.store
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    monkeypatch.setattr(admin_module, "READY_PAUSE_S", 0)
+    # A connected stand-in reads the same directory as the Rust HTTP-01 responder.
+    with socket.socket() as listener:
+        listener.bind(("localhost", 0))
+        listener.listen()
+        listener.settimeout(3)
+        port = listener.getsockname()[1]
+
+        thread = threading.Thread(
+            target=_respond_to_challenge, args=(listener, store.challenge_folder(), correct_answer)
+        )
+        thread.start()
+        try:
+            setup.admin.listening = lambda _: admin_module.loopback_listening(port, store)
+            assert setup.admin.enable(NAME, staging=True) == (0 if correct_answer else 1)
+            if not correct_answer:
+                assert not setup.rig.authority.log
+                _rolled_back(setup)
+            assert not list(store.challenge_folder().iterdir())
+        finally:
+            thread.join(4)
+
+
+@pytest.mark.parametrize(
+    "view", ["owned", "reversed", "listening", "other-process", "mixed", "restarted"]
+)
+def test_launchd_readiness_checks_the_established_server_endpoint(monkeypatch, view: str) -> None:
+    monkeypatch.setattr(os, "getuid", lambda: 123, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with socket.socket() as listener:
+        listener.bind(("localhost", 0))
+        listener.listen()
+        with (
+            socket.create_connection(listener.getsockname()) as client,
+            listener.accept()[0] as peer,
+        ):
+            host, port = peer.getsockname()
+            remote, source = peer.getpeername()
+            service, other = 1234, 5678
+            query_count = 0
+
+            def output(command: list[str]) -> str:
+                nonlocal query_count
+                if command[0] == "/bin/launchctl":
+                    assert command[1:] == [
+                        "print",
+                        f"gui/{os.getuid()}/{admin_module.WEB_LAUNCHD_LABEL}",
+                    ]
+                    query_count += 1
+                    pid = other if view == "restarted" and query_count > 1 else service
+                    return f"\tpid = {pid}\n\t\tpid = {other}\n"
+                assert command == [
+                    "/usr/sbin/lsof",
+                    "-nP",
+                    "-a",
+                    "-p",
+                    str(service),
+                    "-i4TCP",
+                    "-sTCP:ESTABLISHED",
+                    "-Fn",
+                ]
+                endpoint = f"{host}:{port}->{remote}:{source}"
+                if view == "reversed":
+                    endpoint = f"{remote}:{source}->{host}:{port}"
+                if view == "listening":
+                    endpoint = f"{host}:{port}"
+                if view == "mixed":
+                    return f"p{service}\np{other}\nn{endpoint}\n"
+                return f"p{other if view == 'other-process' else service}\nn{endpoint}\n"
+
+            monkeypatch.setattr(admin_module, "_manager_output", output)
+            assert admin_module._service_owns_peer(client) is (view == "owned")
