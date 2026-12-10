@@ -30,6 +30,15 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::TooLarge,
         Line::ImageFailed,
         Line::ImageNotSent,
+        Line::TextOnly,
+        Line::TooBig,
+        Line::CantTake,
+        Line::NotReceived,
+        Line::NotSent,
+        Line::MediaScope,
+        Line::PickNumber { request: "Pick", code },
+        Line::GroupUnknown,
+        Line::NotNamed,
     ]
 }
 
