@@ -48,6 +48,9 @@ pub trait CallContext {
     fn ask(&self, prompt: &ApprovalPrompt) -> Outcome;
     /// Whether the client is still attached; a tool checks it before every page action.
     fn live(&self) -> bool;
+    /// The session the client attached, and the attachment epoch this call runs in.
+    fn session_id(&self) -> &str;
+    fn epoch(&self) -> u64;
 }
 
 /// The client's local browser tools (the attach route's server).
@@ -74,6 +77,7 @@ pub struct ReverseHost<B: LocalBrowser, A: Approver> {
 struct Ctx<'a, B: LocalBrowser, A: Approver> {
     host: &'a ReverseHost<B, A>,
     epoch: u64,
+    session_id: String,
 }
 
 impl<B: LocalBrowser, A: Approver> CallContext for Ctx<'_, B, A> {
@@ -88,6 +92,48 @@ impl<B: LocalBrowser, A: Approver> CallContext for Ctx<'_, B, A> {
     fn live(&self) -> bool {
         self.host.is_live(self.epoch)
     }
+
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+/// The client's local browser tools as the attach route serves them: the same dispatcher the local
+/// `ragon browser serve` runs, with every approval routed to the client's own prompt and every
+/// page action gated on the client still being attached (BX5, BR-4).
+pub struct AttachRouteBrowser<F> {
+    dispatch: F,
+}
+
+impl<F> AttachRouteBrowser<F>
+where
+    F: Fn(&str, &Value, &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput + Send + Sync,
+{
+    pub fn new(dispatch: F) -> Self {
+        Self { dispatch }
+    }
+}
+
+impl<F> LocalBrowser for AttachRouteBrowser<F>
+where
+    F: Fn(&str, &Value, &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput + Send + Sync,
+{
+    fn run(&self, tool: &str, arguments: &Value, ctx: &dyn CallContext) -> ToolOutput {
+        crate::mcp::run_remote_call(&self.dispatch, tool, arguments, ctx)
+    }
+}
+
+/// The production adapter: the attach route's real tool dispatcher over the client's own profile.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn attach_route_browser(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+) -> AttachRouteBrowser<impl Fn(&str, &Value, &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput + Send + Sync> {
+    AttachRouteBrowser::new(crate::mcp::production_dispatch(home, requirements))
 }
 
 impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
@@ -104,6 +150,8 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
     /// attaches nothing.
     pub fn attach(&self, session_id: &str) -> Option<u64> {
         if session_id.is_empty() || session_id.len() > 128 {
+            // A failed replacement still ends the previous attachment: its calls are refused.
+            self.detach();
             return None;
         }
         let mut s = self.lock();
@@ -163,7 +211,7 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
             s.seen.insert(call.call_id.clone());
             s.in_flight += 1;
         }
-        let ctx = Ctx { host: self, epoch: call.epoch };
+        let ctx = Ctx { host: self, epoch: call.epoch, session_id: call.session_id.clone() };
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.browser.run(&call.tool, &call.arguments, &ctx)));
         self.lock().in_flight -= 1;
         match run {
@@ -431,5 +479,127 @@ mod tests {
         let e = h.attach("s1").unwrap();
         let r = h.handle(&req(e, "a", "browser_read"));
         assert!(r["text"].as_str().unwrap().len() <= MAX_OUTPUT_BYTES + 16);
+    }
+
+    type RouteHost = ReverseHost<AttachRouteBrowser<fn(&str, &Value, &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput>, Answer>;
+
+    fn route_dispatch(name: &str, arguments: &Value, call: &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput {
+        match name {
+            "browser_click" => {
+                let prompt = ApprovalPrompt::custom("Click send?", ChoiceSet::new(None, false), None);
+                if !call.authorize(&prompt).is_approved() || call.is_cancelled() || !call.is_turn_live() {
+                    return ToolOutput::error("needs approval");
+                }
+                ToolOutput::ok("clicked")
+            }
+            "browser_read" => ToolOutput::ok(format!("{}|{}", call.scope().thread_id.clone().unwrap_or_default(), arguments)),
+            _ => ToolOutput::error("not implemented"),
+        }
+    }
+
+    fn route_host(outcome: Outcome) -> (Arc<RouteHost>, Arc<AtomicUsize>) {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let h = ReverseHost::new(
+            AttachRouteBrowser::new(route_dispatch as fn(&str, &Value, &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput),
+            Answer { asked: asked.clone(), outcome, on_ask: Mutex::new(None) },
+        );
+        (Arc::new(h), asked)
+    }
+
+    #[test]
+    fn a_failed_replacement_attach_invalidates_the_previous_session() {
+        for bad in ["", &"x".repeat(129)] {
+            let (h, ..) = host(Outcome::Approved(Grant::Once));
+            let e = h.attach("s1").unwrap();
+            assert_eq!(h.handle(&req(e, "a", "browser_open"))["is_error"], false);
+            assert_eq!(h.attach(bad), None);
+            assert!(!h.is_attached());
+            assert_eq!(h.handle(&req(e, "b", "browser_open"))["text"], DETACHED_SENTENCE);
+            assert_eq!(h.handle(&req(e + 1, "c", "browser_open"))["text"], DETACHED_SENTENCE);
+        }
+    }
+
+    #[test]
+    fn the_attach_route_adapter_serves_a_browser_call_and_scopes_it_to_the_attached_session() {
+        let (h, _) = route_host(Outcome::Approved(Grant::Once));
+        let e = h.attach("s1").unwrap();
+        let r = h.handle(&req(e, "a", "browser_read"));
+        assert_eq!(r["is_error"], false);
+        assert!(r["text"].as_str().unwrap().starts_with("s1|"), "{r}");
+        assert_eq!(h.handle(&req(e, "b", "browser_unknown"))["is_error"], true);
+    }
+
+    #[test]
+    fn the_attach_route_adapter_asks_the_client_and_acts_only_on_its_approval() {
+        let (h, asked) = route_host(Outcome::Approved(Grant::Always));
+        let e = h.attach("s1").unwrap();
+        assert_eq!(h.handle(&req(e, "a", "browser_click"))["text"], "clicked");
+        // An "always" grant is not kept by the node side: the client is asked again.
+        assert_eq!(h.handle(&req(e, "b", "browser_click"))["text"], "clicked");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        let (h, asked) = route_host(Outcome::Denied(DenyReason::UserDenied));
+        let e = h.attach("s1").unwrap();
+        let r = h.handle(&req(e, "a", "browser_click"));
+        assert_eq!((r["is_error"].clone(), r["text"].clone()), (json!(true), json!("needs approval")));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_attach_route_adapter_denies_an_approval_that_arrives_after_detach() {
+        let (h, _) = route_host(Outcome::Approved(Grant::Always));
+        let e = h.attach("s1").unwrap();
+        let h2 = h.clone();
+        *h.approver.on_ask.lock().unwrap() = Some(Box::new(move || h2.detach()));
+        let r = h.handle(&req(e, "a", "browser_click"));
+        assert_eq!(r["text"], DETACHED_SENTENCE);
+        assert_eq!(h.handle(&req(e, "b", "browser_click"))["text"], DETACHED_SENTENCE);
+    }
+
+    #[test]
+    fn the_attach_route_adapter_stops_a_tool_that_checks_liveness_after_detach() {
+        let (h, asked) = route_host(Outcome::Approved(Grant::Once));
+        let e = h.attach("s1").unwrap();
+        h.detach();
+        assert_eq!(h.handle(&req(e, "a", "browser_click"))["text"], DETACHED_SENTENCE);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        // A replacement epoch does not revive the old call either.
+        let e2 = h.attach("s1").unwrap();
+        assert_eq!(h.handle(&req(e, "b", "browser_click"))["text"], DETACHED_SENTENCE);
+        assert_eq!(h.handle(&req(e2, "c", "browser_click"))["text"], "clicked");
+    }
+
+    #[test]
+    fn the_attach_route_adapter_refuses_a_sign_in_hand_off() {
+        fn handoff(_: &str, _: &Value, call: &crate::mcp::Call<'_, std::io::Sink>) -> ToolOutput {
+            match call.elicit_handoff("https://example.com", "sign in", crate::elicit::HandoffStep::Go) {
+                crate::elicit::HandoffOutcome::Proceed => ToolOutput::ok("proceeded"),
+                crate::elicit::HandoffOutcome::Cancelled(_) => ToolOutput::error("refused"),
+            }
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let h = ReverseHost::new(
+            AttachRouteBrowser::new(handoff),
+            Answer { asked: asked.clone(), outcome: Outcome::Approved(Grant::Once), on_ask: Mutex::new(None) },
+        );
+        let e = h.attach("s1").unwrap();
+        assert_eq!(h.handle(&req(e, "a", "browser_open"))["text"], "refused");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_production_adapter_fails_closed_without_a_browser_and_after_detach() {
+        let dir = tempfile::tempdir().unwrap();
+        let requirements = dir.path().join("requirements.toml");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let h = ReverseHost::new(
+            attach_route_browser(dir.path().to_path_buf(), requirements),
+            Answer { asked: asked.clone(), outcome: Outcome::Approved(Grant::Once), on_ask: Mutex::new(None) },
+        );
+        let e = h.attach("s1").unwrap();
+        let r = h.handle(&req(e, "a", "browser_click"));
+        assert_eq!(r["is_error"], true);
+        assert_eq!(r["untrusted"], true);
+        h.detach();
+        assert_eq!(h.handle(&req(e, "b", "browser_click"))["text"], DETACHED_SENTENCE);
     }
 }
