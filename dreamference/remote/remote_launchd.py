@@ -29,7 +29,9 @@ from dreamference.remote.remote_tunnel import RemoteTunnel
 
 LABEL: Final[str] = "ai.dreamference.ragon-remote-tunnel"
 LISTENER_LABEL: Final[str] = "ai.dreamference.ragon-web-public"
-LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "public-listener")
+LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "serve")
+LAUNCHCTL_NOT_FOUND: Final[int] = 113
+LAUNCHCTL_NOT_FOUND_TEXT: Final[str] = "could not find service"
 READY_TIMEOUT_SECONDS: Final[float] = 2.0
 KEY_MODE: Final[int] = 0o600
 FOLDER_MODE: Final[int] = 0o700
@@ -220,18 +222,39 @@ class RemoteLaunchd:
         return plistlib.dumps(record, fmt=plistlib.FMT_XML, sort_keys=True)
 
     @classmethod
-    def listener_arguments(cls) -> list[str]:
-        """The command the listener's agent keeps running: the public listener on loopback.
+    def listener_arguments(cls, public_name: str) -> list[str]:
+        """The command the listener's agent keeps running: the foreground public server on loopback.
+
+        Args:
+            public_name: The public page's configured name.
 
         Returns:
-            list[str]: The argument vector, the program resolved to its full path.
+            list[str]: `ragon web serve --public <name> --public-port <NODE_PUBLIC_PORT>`, the program
+            resolved to its full path. The port is the one the tunnel forwards to and `ready` checks.
+
+        Raises:
+            LaunchdError: The name is not a plain lower-case DNS name.
         """
+        try:
+            name = RemotePublicRoute.server_name(public_name)
+        except Exception as error:
+            raise LaunchdError(str(error)) from error
         program, *rest = LISTENER_COMMAND
-        return [shutil.which(program) or f"/usr/local/bin/{program}", *rest]
+        return [
+            shutil.which(program) or f"/usr/local/bin/{program}",
+            *rest,
+            "--public",
+            name,
+            "--public-port",
+            str(NODE_PUBLIC_PORT),
+        ]
 
     @classmethod
-    def render_listener_plist(cls) -> bytes:
+    def render_listener_plist(cls, public_name: str) -> bytes:
         """The listener agent's property list: same user session, started at sign-in, kept alive.
+
+        Args:
+            public_name: The public page's configured name.
 
         Returns:
             bytes: The XML property list.
@@ -239,7 +262,7 @@ class RemoteLaunchd:
         log = str(cls.log_path())
         record = {
             "Label": LISTENER_LABEL,
-            "ProgramArguments": cls.listener_arguments(),
+            "ProgramArguments": cls.listener_arguments(public_name),
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": THROTTLE_SECONDS,
@@ -271,20 +294,30 @@ class RemoteLaunchd:
         return loaded.returncode == 0 and started.returncode == 0
 
     @classmethod
-    def install(cls, dns_name: str) -> bool:
-        """Writes both plists (the tunnel's and the listener's) and loads and starts both agents.
+    def install(cls, dns_name: str, public_name: str) -> bool:
+        """Writes both plists (the listener's and the tunnel's) and loads and starts both agents.
+
+        The listener goes first and the tunnel is not started when it failed. When either fails, or
+        anything raises, this attempt's jobs are unloaded and its plists removed (or the earlier
+        ones restored), so no RunAtLoad plist of a failed pair stays behind.
 
         Args:
             dns_name: The box's public DNS name.
+            public_name: The public page's configured name; it must differ from the box's.
 
         Returns:
-            bool: True when launchd loaded and started both.
+            bool: True when launchd loaded and started both; False after a failed attempt was undone.
 
         Raises:
-            LaunchdError: The name, the key's mode or a plist's path is unsafe; nothing was written.
+            LaunchdError: The names, the key's mode or a plist's path is unsafe (nothing was written),
+            or a failed attempt could not be undone.
         """
+        try:
+            RemotePublicRoute.names(dns_name, public_name)
+        except Exception as error:
+            raise LaunchdError(str(error)) from error
         tunnel = cls.render_plist(dns_name)
-        listener = cls.render_listener_plist()
+        listener = cls.render_listener_plist(public_name)
         problem = cls.key_problem()
         if problem:
             raise LaunchdError(problem)
@@ -292,23 +325,67 @@ class RemoteLaunchd:
             path = cls.plist_path(label)
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise LaunchdError("the agent's plist path is not a plain file")
-        listener_up = cls._install_one(LISTENER_LABEL, listener)
-        tunnel_up = cls._install_one(LABEL, tunnel)
-        return listener_up and tunnel_up
+        touched: list[tuple[str, bytes | None]] = []
+        try:
+            for label, data in ((LISTENER_LABEL, listener), (LABEL, tunnel)):
+                path = cls.plist_path(label)
+                touched.append((label, path.read_bytes() if path.is_file() else None))
+                if not cls._install_one(label, data):
+                    cls._undo(touched)
+                    return False
+        except BaseException:
+            cls._undo(touched)
+            raise
+        return True
+
+    @classmethod
+    def _undo(cls, touched: list[tuple[str, bytes | None]]) -> None:
+        """Takes back an attempt: unloads each job, then restores its earlier plist or deletes it.
+
+        Args:
+            touched: (label, the plist it had before, or None) for every job the attempt reached.
+
+        Raises:
+            LaunchdError: A job could not be unloaded and is still loaded; its plist was kept.
+        """
+        stuck = []
+        for label, previous in reversed(touched):
+            path = cls.plist_path(label)
+            try:
+                cls._unload(label)
+            except LaunchdError:
+                stuck.append(label)
+                continue
+            path.with_suffix(".plist.new").unlink(missing_ok=True)
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(previous)
+                cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
+        if stuck:
+            raise LaunchdError(
+                f"the failed install could not unload {', '.join(stuck)}; its plist was kept"
+            )
 
     @classmethod
     def _unload(cls, label: str) -> None:
-        """Unloads one agent; a failure stands only when launchd still knows the job.
+        """Unloads one agent; a failure stands unless launchd explicitly says the job is not there.
 
         Raises:
-            LaunchdError: bootout failed and the job is still loaded (or cannot be told apart).
+            LaunchdError: bootout failed and the job is still loaded, or `launchctl print` failed for
+            any reason other than the explicit service-not-found result (a permission or domain error).
         """
         target = f"{cls.domain()}/{label}"
         result = cls._run(["launchctl", "bootout", target])
         if result.returncode == 0:
             return
-        if cls._run(["launchctl", "print", target]).returncode == 0:
+        found = cls._run(["launchctl", "print", target])
+        if found.returncode == 0:
             raise LaunchdError(f"launchd did not unload {label}; its plist was kept")
+        text = f"{found.stdout or ''}{found.stderr or ''}".lower()
+        if found.returncode == LAUNCHCTL_NOT_FOUND and LAUNCHCTL_NOT_FOUND_TEXT in text:
+            return
+        raise LaunchdError(f"launchd could not tell whether {label} is loaded; its plist was kept")
 
     @classmethod
     def remove(cls) -> None:
