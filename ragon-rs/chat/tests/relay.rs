@@ -320,15 +320,18 @@ async fn junk_requests_to_a_public_name_do_not_starve_the_real_ones() {
 }
 
 #[test]
-fn a_window_gives_back_a_refunded_event_and_reports_full_without_counting() {
+fn a_window_gives_back_the_refunded_reservation_and_refuses_a_new_key_when_full() {
     let mut w: relay::Window<String> = relay::Window::new();
     let (t0, span, key) = (Instant::now(), Duration::from_secs(60), "n".to_string());
-    assert!(!w.is_full(&key, t0, 2, span));
-    assert!(w.allow(&key, t0, 2, span, 10) && w.allow(&key, t0, 2, span, 10));
-    assert!(w.is_full(&key, t0, 2, span));
-    w.refund(&key);
-    assert!(!w.is_full(&key, t0, 2, span));
-    assert!(w.allow(&key, t0, 2, span, 10));
+    let first = w.reserve(&key, t0, 2, span, 1).unwrap();
+    let second = w.reserve(&key, t0, 2, span, 1).unwrap();
+    assert!(w.reserve(&key, t0, 2, span, 1).is_none());
+    // The table holds one key: another key is refused, not waved through.
+    assert!(w.reserve(&"other".to_string(), t0, 2, span, 1).is_none());
+    w.refund(&key, first);
+    assert!(w.reserve(&key, t0, 2, span, 1).is_some());
+    assert!(w.reserve(&key, t0, 2, span, 1).is_none(), "the second reservation must still count");
+    let _ = second;
 }
 
 #[tokio::test]
