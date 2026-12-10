@@ -78,6 +78,7 @@ impl StandIn {
             seq: AtomicU64::new(0),
         });
         s.add("ann", GOOD, "user");
+        s.add("account-a", GOOD, "user");
         s.add("root", GOOD, "admin");
         s
     }
@@ -965,15 +966,17 @@ async fn a_request_cancelled_while_revoking_loses_no_token() {
 }
 
 /// Runs the phone page's script against stand-ins (tests/phone_harness.js) and returns what it sent.
-/// None when no `node` is installed on this machine.
-fn run_phone_page(csrf: &str) -> Option<serde_json::Value> {
+/// `node` is the declared runtime of these tests (the `RAGON_TEST_NODE` variable names another
+/// binary): a machine without it fails the test with the launch error, it never skips it.
+fn run_phone_page(csrf: &str, mode: &str) -> serde_json::Value {
     let root = env!("CARGO_MANIFEST_DIR");
-    let out = std::process::Command::new("node")
-        .args([format!("{root}/tests/phone_harness.js"), format!("{root}/static/phone.js"), csrf.to_string()])
+    let node = std::env::var_os("RAGON_TEST_NODE").unwrap_or_else(|| "node".into());
+    let out = std::process::Command::new(&node)
+        .args([format!("{root}/tests/phone_harness.js"), format!("{root}/static/phone.js"), csrf.to_string(), mode.to_string()])
         .output()
-        .ok()?;
+        .unwrap_or_else(|err| panic!("the phone page's tests need node ({}): {err}", node.to_string_lossy()));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    Some(serde_json::from_slice(&out.stdout).expect("the harness prints one JSON object"))
+    serde_json::from_slice(&out.stdout).expect("the harness prints one JSON object")
 }
 
 #[test]
@@ -990,11 +993,8 @@ fn the_phone_pages_script_carries_the_public_token_on_its_socket_and_its_posts()
 async fn what_the_phone_page_sends_passes_the_real_sign_in_layer() {
     let r = rig();
     let app = r.app();
-    let (id, csrf) = signed_in(&r, &app, "ann").await;
-    let Some(page) = run_phone_page(&csrf) else {
-        eprintln!("no node on this machine: the page's wire format is checked by the source test only");
-        return;
-    };
+    let (id, csrf) = signed_in(&r, &app, "account-a").await;
+    let page = run_phone_page(&csrf, "speak");
     let socket = &page["sockets"][0];
     let protocols: Vec<&str> = socket["protocols"].as_array().expect("the page offers the token as a subprotocol").iter().filter_map(|p| p.as_str()).collect();
     let post = page["fetches"].as_array().unwrap().iter().find(|f| f["url"] == "/api/phone/cloud-task").unwrap();
@@ -1017,7 +1017,26 @@ async fn what_the_phone_page_sends_passes_the_real_sign_in_layer() {
     let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
     assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-9" }));
     // On the LAN (no token route) nothing is attached and nothing breaks.
-    let lan = run_phone_page("none").unwrap();
+    let lan = run_phone_page("none", "speak");
     assert!(lan["sockets"][0]["protocols"].is_null());
     assert!(lan["fetches"].as_array().unwrap().iter().all(|f| f["headers"].get("x-ragon-csrf").is_none()));
+}
+
+/// Finding 2 of the #402 review: attaching to a session whose turn already runs (started on the
+/// other listener, or before a reconnect) shows the interrupt and sends it with that turn's id;
+/// a session with no running turn offers none.
+#[test]
+fn a_turn_already_running_in_the_attached_session_can_be_interrupted_from_the_page() {
+    let page = run_phone_page("tok", "running");
+    let frames = page["frames"].as_array().unwrap();
+    let sent = |method: &str| frames.iter().filter(|f| f["message"]["message"]["method"] == method).count();
+    assert_eq!(sent("turn/start"), 0, "the page started no turn of its own");
+    assert_eq!(page["stopShown"], true, "the interrupt is offered at once");
+    let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
+    assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-7" }));
+    let turns = frames.iter().find(|f| f["message"]["message"]["method"] == "thread/turns/list").expect("the page asked which turn runs");
+    assert_eq!(turns["message"]["message"]["params"]["threadId"], "t1");
+    let idle = run_phone_page("tok", "idle");
+    assert_eq!(idle["stopShown"], false);
+    assert!(idle["frames"].as_array().unwrap().iter().all(|f| f["message"]["message"]["method"] != "turn/interrupt"), "nothing runs, nothing is interrupted");
 }

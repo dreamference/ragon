@@ -1,9 +1,11 @@
 // Runs static/phone.js against stand-ins for the page, the sockets and fetch (no network) and
 // prints what the page sent as one JSON object. Arguments: the script's path, then the answer of
-// `/auth/csrf`: a token, or "none" for a route that has no such path (the LAN page).
+// `/auth/csrf`: a token, or "none" for a route that has no such path (the LAN page). An optional
+// third argument, "running", makes the attached session's newest turn run already (turn-7): the
+// page then offers the interrupt at once and never starts a turn itself; "idle" is its opposite.
 "use strict";
 const fs = require("fs");
-const [file, csrf] = process.argv.slice(2);
+const [file, csrf, mode] = process.argv.slice(2);
 const nodes = {};
 function node(id) {
   return nodes[id] || (nodes[id] = {
@@ -25,6 +27,7 @@ class FakeSocket {
       if (m && m.id !== undefined && m.method) {
         let result = {};
         if (m.method === "thread/list") result = { data: [{ id: "t1", preview: "first" }] };
+        if (m.method === "thread/turns/list") result = { data: mode === "running" ? [{ id: "turn-7", status: "inProgress" }] : [] };
         if (m.method === "turn/start") result = { turn: { id: "turn-9" } };
         this.onmessage({ data: JSON.stringify({ event: { channel: "work://message", payload: { id: m.id, result } } }) });
       }
@@ -50,7 +53,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await wait(50);
   const sessions = node("sessions").children;
   if (sessions.length) { sessions[0].onclick(); await wait(50); }
-  node("say").value = "hello"; node("send").onclick(); await wait(50);
+  if (mode !== "running" && mode !== "idle") { node("say").value = "hello"; node("send").onclick(); await wait(50); }
   const stopShown = node("stop").hidden === false;
   node("stop").onclick(); await wait(50);
   node("env").value = "env-1"; node("prompt").value = "go"; node("task").onclick(); await wait(50);

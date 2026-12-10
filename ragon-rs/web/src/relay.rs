@@ -107,8 +107,25 @@ pub struct Shared {
     pub claims: Mutex<HashSet<String>>,
     /// A public tab's list requests by request id: the answer shows only the account's threads.
     pub lists: Mutex<HashSet<String>>,
-    /// The threads whose running turn counts against the account's cap.
-    pub turns: Mutex<HashSet<String>>,
+    /// A public tab's `thread/turns/list` requests by request id, with the thread asked about: the
+    /// newest turn in the answer says whether one still runs (the authoritative check).
+    pub turn_lists: Mutex<HashMap<String, String>>,
+    /// A public tab's `turn/start` requests by request id that newly counted a running turn: an
+    /// error answer to one of them (and only one of them) gives that count back.
+    pub counted: Mutex<HashMap<String, String>>,
+}
+
+/// The most requests of one kind a public tab may have waiting for an answer.
+const MAX_IN_FLIGHT: usize = 4096;
+
+/// Remembers one request id of a public tab until its answer; a full table refuses the request.
+fn note_request(set: &Mutex<HashSet<String>>, id: String) -> Result<(), String> {
+    let mut set = set.lock().unwrap_or_else(|p| p.into_inner());
+    if set.len() >= MAX_IN_FLIGHT && !set.contains(&id) {
+        return Err("Too many requests are waiting for an answer.".to_string());
+    }
+    set.insert(id);
+    Ok(())
 }
 
 impl Default for Shared {
@@ -130,24 +147,18 @@ impl Shared {
             public: None,
             claims: Mutex::new(HashSet::new()),
             lists: Mutex::new(HashSet::new()),
-            turns: Mutex::new(HashSet::new()),
+            turn_lists: Mutex::new(HashMap::new()),
+            counted: Mutex::new(HashMap::new()),
         }
     }
 
-    /// A turn of `thread` ended: it no longer counts against the public account's cap.
-    pub fn release_turn(&self, thread: &str) {
-        if let Some(b) = &self.public
-            && self.turns.lock().unwrap_or_else(|p| p.into_inner()).remove(thread)
-        {
-            b.caps.turn_end(&b.account);
-        }
-    }
-
-    /// Every counted turn ended (the tab or its server connection closed).
-    pub fn release_turns(&self) {
-        let all: Vec<String> = self.turns.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
-        for thread in all {
-            self.release_turn(&thread);
+    /// A turn of `thread` is known to have ended (its `turn/completed`, a refused start, or a
+    /// resume that shows none running): it no longer counts against the public account's cap.
+    /// A tab or connection closing is NOT such a signal: the node's turn goes on without the tab,
+    /// so the count stays with the account (public_relay.rs) until one of these says otherwise.
+    pub fn turn_ended(&self, relay: &crate::public_relay::PublicRelay, thread: &str) {
+        if let Some(b) = &self.public {
+            relay.turn_end(thread, &b.account);
         }
     }
 }
@@ -268,7 +279,6 @@ pub async fn run_tab_with_bridge(
         let _ = out.send(answer);
     }
     tab.close(false).await;
-    tab.shared.release_turns();
     if let Some(b) = &binding {
         b.close(&tab.server.public_relay);
     }
@@ -357,7 +367,6 @@ impl Tab {
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
-            shared.release_turns();
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
         }));
@@ -427,7 +436,6 @@ impl Tab {
             self.server.chat_repos.resolve_pending_approval(&id.to_string());
         }
         check_bridge_repo_turn(&self.server, self.bridge, &vetted)?;
-        let mut counted_turn = None;
         if let Some(b) = &self.shared.public {
             if let Some(why) = crate::public_relay::refuse(&self.server.public_relay, &b.account, &message)
                 .or_else(|| crate::public_relay::refuse(&self.server.public_relay, &b.account, &vetted))
@@ -440,21 +448,18 @@ impl Tab {
                     if !self.server.public_relay.has_room() {
                         return Err("The node cannot take another session now.".to_string());
                     }
-                    self.shared.claims.lock().unwrap_or_else(|p| p.into_inner()).insert(id);
+                    note_request(&self.shared.claims, id)?;
                 }
                 (Some("thread/list" | "thread/loaded/list"), Some(id)) => {
-                    self.shared.lists.lock().unwrap_or_else(|p| p.into_inner()).insert(id);
+                    note_request(&self.shared.lists, id)?;
                 }
-                (Some("turn/start"), _) => {
+                (Some("thread/turns/list"), Some(id)) => {
                     if let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
-                        let mut turns = self.shared.turns.lock().unwrap_or_else(|p| p.into_inner());
-                        if !turns.contains(thread) {
-                            if !b.caps.turn_start(&b.account) {
-                                return Err("This account is at its running turns.".to_string());
-                            }
-                            turns.insert(thread.to_string());
-                            counted_turn = Some(thread.to_string());
+                        let mut asked = self.shared.turn_lists.lock().unwrap_or_else(|p| p.into_inner());
+                        if asked.len() >= MAX_IN_FLIGHT && !asked.contains_key(&id) {
+                            return Err("Too many requests are waiting for an answer.".to_string());
                         }
+                        asked.insert(id, thread.to_string());
                     }
                 }
                 _ => {}
@@ -493,13 +498,36 @@ impl Tab {
                 }
             }
         }
+        // The turn is counted last, after every check that can refuse the request. The count lives
+        // with the account, not the tab (public_relay.rs): a turn a closed tab left running is still
+        // counted when another tab starts one.
+        let mut counted_turn = None;
+        if let Some(b) = &self.shared.public
+            && vetted.get("method").and_then(Value::as_str) == Some("turn/start")
+            && let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str)
+            && self.server.public_relay.turn_begin(thread, &b.account, &b.caps)?
+        {
+            if let Some(id) = vetted.get("id") {
+                let mut counted = self.shared.counted.lock().unwrap_or_else(|p| p.into_inner());
+                if counted.len() >= MAX_IN_FLIGHT {
+                    drop(counted);
+                    self.shared.turn_ended(&self.server.public_relay, thread);
+                    return Err("Too many requests are waiting for an answer.".to_string());
+                }
+                counted.insert(id.to_string(), thread.to_string());
+            }
+            counted_turn = Some(thread.to_string());
+        }
         let sent = upstream_tx
             .send(UpstreamMessage::Text(vetted.to_string().into()))
             .map_err(|err| format!("could not reach the agent's server: {err}"));
         if sent.is_err()
             && let Some(thread) = counted_turn
         {
-            self.shared.release_turn(&thread);
+            if let Some(id) = vetted.get("id") {
+                self.shared.counted.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string());
+            }
+            self.shared.turn_ended(&self.server.public_relay, &thread);
         }
         sent
     }
@@ -872,9 +900,10 @@ pub fn deliver(
     }
     if let Some(b) = &shared.public {
         // A public tab is told nothing of a thread its account does not own (PW-60).
+        // Whatever shape the event names its thread in (`threadId`, the older `conversationId`, a
+        // nested `thread.id`, a turn's or item's own `threadId`); a malformed name is not owned.
         if matches!(kind, Incoming::Notification { .. } | Incoming::ServerRequest { .. })
-            && let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str)
-            && !server.public_relay.owns(thread, &b.account)
+            && !crate::public_relay::event_threads(&value).is_some_and(|ids| ids.iter().all(|id| server.public_relay.owns(id, &b.account)))
         {
             return;
         }
@@ -882,7 +911,7 @@ pub fn deliver(
             && method == "turn/completed"
             && let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str)
         {
-            shared.release_turn(thread);
+            shared.turn_ended(&server.public_relay, thread);
         }
     }
     if let Some((thread, cwd)) = thread_place(&value) {
@@ -928,13 +957,20 @@ pub fn deliver(
         Incoming::Response => {
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
             if let Some(b) = &shared.public {
-                if shared.claims.lock().unwrap_or_else(|p| p.into_inner()).remove(&key)
-                    && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
-                {
-                    server.public_relay.claim(thread, &b.account);
+                if shared.claims.lock().unwrap_or_else(|p| p.into_inner()).remove(&key) && value.get("error").is_none() {
+                    // The page learns the new session's id only once the node has recorded it as
+                    // this account's; a node that cannot record it ends the session unseen.
+                    let claimed = value.pointer("/result/thread/id").and_then(Value::as_str).is_some_and(|thread| server.public_relay.claim(thread, &b.account));
+                    if !claimed {
+                        value = json!({ "id": value.get("id").cloned().unwrap_or(Value::Null), "error": { "code": -32000, "message": "The node cannot keep this session for your account now." } });
+                    }
                 }
                 if shared.lists.lock().unwrap_or_else(|p| p.into_inner()).remove(&key) {
                     crate::public_relay::filter_list(&server.public_relay, &b.account, &mut value);
+                }
+                let asked = shared.turn_lists.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+                if let Some(thread) = asked {
+                    server.public_relay.reconcile(&thread, &b.account, &b.caps, &value);
                 }
             }
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
@@ -963,10 +999,12 @@ pub fn deliver(
                 }
             }
             let turn_thread = shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+            // Only the request that newly counted the turn gives its count back on an error answer.
+            let counted = shared.counted.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if value.get("error").is_some()
-                && let Some(thread) = &turn_thread
+                && let Some(thread) = counted
             {
-                shared.release_turn(thread);
+                shared.turn_ended(&server.public_relay, &thread);
             }
             if let Some(err_msg) = value.pointer("/error/message").and_then(Value::as_str) {
                 if err_msg.contains(crate::repo_limits::BENCHMARK_REFUSAL_MARK) {

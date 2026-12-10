@@ -104,6 +104,11 @@
     await ready();
     await send("thread/resume", { threadId: id });
     thread = id; turn = null; $("stop").hidden = true; $("open").hidden = false; say($("title"), name); say($("log"), "");
+    // A turn already running in the attached session (started on another listener or before a
+    // reconnect) is the active one: the newest turn tells, so it can be interrupted from here.
+    const out = await send("thread/turns/list", { threadId: id, limit: 1, sortDirection: "desc" });
+    const last = out && out.data && out.data[0];
+    if (thread === id && last && last.status === "inProgress" && !turn) { turn = last.id || null; $("stop").hidden = !turn; }
   }
   async function speak() {
     const text = $("say").value.trim();

@@ -177,7 +177,7 @@ impl Server {
             addresses,
             app_server,
             chat_repos: crate::chat_repos::ChatRepos::new(),
-            public_relay: crate::public_relay::PublicRelay::default(),
+            public_relay: crate::public_relay::PublicRelay::durable(&config.state_dir.join(crate::public_relay::OWNERS_FILE)),
             owner_token,
             sessions: Mutex::new(HashSet::new()),
             bridge_sessions: Mutex::new(HashSet::new()),

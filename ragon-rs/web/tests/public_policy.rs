@@ -63,7 +63,7 @@ impl ragon_web_server::public_relay::Caps for TestCaps {
 }
 
 /// A stand-in for the public sign-in (a later row): the page's own cookie, and nothing else.
-/// `__Host-pw=ok` is the account `ann`, `__Host-pw=bob` the account `bob`.
+/// `__Host-pw=ok` is the account `account-a`, `__Host-pw=account-b` the account `account-b`.
 struct PublicSession(Arc<TestCaps>);
 
 impl Default for PublicSession {
@@ -72,7 +72,7 @@ impl Default for PublicSession {
     }
 }
 
-const BOB_COOKIE: &str = "__Host-pw=bob";
+const ACCOUNT_B_COOKIE: &str = "__Host-pw=account-b";
 
 impl PublicAuth for PublicSession {
     fn account(&self, headers: &axum::http::HeaderMap) -> Option<String> {
@@ -84,9 +84,9 @@ impl PublicAuth for PublicSession {
             .map(str::trim)
             .collect();
         if parts.contains(&PUBLIC_COOKIE) {
-            Some("ann".to_string())
-        } else if parts.contains(&BOB_COOKIE) {
-            Some("bob".to_string())
+            Some("account-a".to_string())
+        } else if parts.contains(&ACCOUNT_B_COOKIE) {
+            Some("account-b".to_string())
         } else {
             None
         }
@@ -778,6 +778,8 @@ async fn a_device_paired_from_a_public_session_works_on_the_lan_and_is_asked_the
 
 static NEXT_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 static ISSUED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The threads whose turn the stand-in app-server still runs (it ends on an interrupt, or when a test ends it).
+static RUNNING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// What a stand-in app-server saw. It names threads, lists every thread it ever named (the node's
 /// whole list, whoever started them), answers a turn with its id, asks for an approval when a
@@ -806,14 +808,33 @@ async fn recording_app_server(socket: &std::path::Path) -> tokio::sync::mpsc::Un
                         }
                         Some("thread/list") => {
                             let data: Vec<Value> = ISSUED.lock().unwrap().iter().map(|id| json!({ "id": id })).collect();
+                            // The node also announces every thread it holds, with the id nested as
+                            // `thread/started` carries it, on whatever connection asked.
+                            for item in &data {
+                                replies.push(json!({ "method": "thread/started", "params": { "thread": { "id": item["id"] } } }));
+                            }
                             replies.push(json!({ "id": value["id"], "result": { "data": data } }));
+                        }
+                        Some("thread/turns/list") => {
+                            let running = thread.as_str().is_some_and(|t| RUNNING.lock().unwrap().iter().any(|r| r == t));
+                            let status = if running { "inProgress" } else { "completed" };
+                            replies.push(json!({ "id": value["id"], "result": { "data": [{ "id": "turn-1", "status": status }] } }));
                         }
                         Some("thread/resume") => {
                             replies.push(json!({ "id": value["id"], "result": {} }));
                             replies.push(json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "command": "ls", "threadId": thread } }));
                         }
-                        Some("turn/start") => replies.push(json!({ "id": value["id"], "result": { "turn": { "id": "turn-1" } } })),
+                        Some("turn/start") if value["params"]["input"][0]["text"] == "fail" => {
+                            replies.push(json!({ "id": value["id"], "error": { "code": -32000, "message": "busy" } }));
+                        }
+                        Some("turn/start") => {
+                            if let Some(t) = thread.as_str() {
+                                RUNNING.lock().unwrap().push(t.to_string());
+                            }
+                            replies.push(json!({ "id": value["id"], "result": { "turn": { "id": "turn-1" } } }));
+                        }
                         Some("turn/interrupt") => {
+                            RUNNING.lock().unwrap().retain(|r| thread.as_str() != Some(r.as_str()));
                             replies.push(json!({ "id": value["id"], "result": {} }));
                             replies.push(json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "turn-1", "status": "interrupted" } } }));
                         }
@@ -857,7 +878,7 @@ async fn send_message(sink: &mut WsSink, stream: &mut WsStream, call_id: u64, me
 }
 
 /// Reads frames until the app-server's `work://message` event satisfies `want`.
-async fn event_where(stream: &mut WsStream, want: impl Fn(&Value) -> bool) -> Option<Value> {
+async fn event_where(stream: &mut WsStream, mut want: impl FnMut(&Value) -> bool) -> Option<Value> {
     use futures::StreamExt;
     loop {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.ok()??.ok()?;
@@ -936,54 +957,54 @@ async fn two_public_accounts_each_reach_only_their_own_sessions_and_approvals() 
         assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
         (sink, stream)
     };
-    let (mut ann_sink, mut ann_stream) = open(PUBLIC_COOKIE).await;
-    let (mut bob_sink, mut bob_stream) = open(BOB_COOKIE).await;
-    let ann_thread = start_thread(&mut ann_sink, &mut ann_stream, 2, 10).await;
-    let bob_thread = start_thread(&mut bob_sink, &mut bob_stream, 2, 10).await;
-    assert_ne!(ann_thread, bob_thread);
+    let (mut a_sink, mut a_stream) = open(PUBLIC_COOKIE).await;
+    let (mut b_sink, mut b_stream) = open(ACCOUNT_B_COOKIE).await;
+    let a_thread = start_thread(&mut a_sink, &mut a_stream, 2, 10).await;
+    let b_thread = start_thread(&mut b_sink, &mut b_stream, 2, 10).await;
+    assert_ne!(a_thread, b_thread);
     while received.try_recv().is_ok() {}
     // The list shows each account only its own thread (the node's list holds both).
     let list = || json!({ "id": 20, "method": "thread/list", "params": { "limit": 30 } });
-    for (sink, stream, mine, other) in [(&mut ann_sink, &mut ann_stream, &ann_thread, &bob_thread), (&mut bob_sink, &mut bob_stream, &bob_thread, &ann_thread)] {
+    for (sink, stream, mine, other) in [(&mut a_sink, &mut a_stream, &a_thread, &b_thread), (&mut b_sink, &mut b_stream, &b_thread, &a_thread)] {
         assert!(send_message(sink, stream, 3, list()).await.get("error").is_none());
         let listed = event_where(stream, |p| p["id"] == json!(20)).await.expect("the list answer");
         let ids: Vec<&str> = listed["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
         assert!(ids.contains(&mine.as_str()), "{ids:?}");
         assert!(!ids.contains(&other.as_str()), "a session of another account was listed: {ids:?}");
     }
-    // Bob cannot attach to, steer or interrupt Ann's session; none of it reaches the node.
+    // Account B cannot attach to, steer or interrupt Account A's session; none of it reaches the node.
     while received.try_recv().is_ok() {}
     let attempts = [
-        json!({ "id": 30, "method": "thread/resume", "params": { "threadId": ann_thread } }),
-        json!({ "id": 31, "method": "turn/start", "params": { "threadId": ann_thread, "input": [{ "type": "text", "text": "hi" }] } }),
-        json!({ "id": 32, "method": "turn/interrupt", "params": { "threadId": ann_thread, "turnId": "turn-1" } }),
+        json!({ "id": 30, "method": "thread/resume", "params": { "threadId": a_thread } }),
+        json!({ "id": 31, "method": "turn/start", "params": { "threadId": a_thread, "input": [{ "type": "text", "text": "hi" }] } }),
+        json!({ "id": 32, "method": "turn/interrupt", "params": { "threadId": a_thread, "turnId": "turn-1" } }),
         json!({ "id": 33, "method": "thread/resume", "params": { "threadId": "t-unknown" } }),
         json!({ "id": 34, "method": "thread/resume", "params": { "path": "/srv/rollouts/other.jsonl" } }),
     ];
     for (i, attempt) in attempts.into_iter().enumerate() {
-        let answer = send_message(&mut bob_sink, &mut bob_stream, 40 + i as u64, attempt.clone()).await;
+        let answer = send_message(&mut b_sink, &mut b_stream, 40 + i as u64, attempt.clone()).await;
         assert!(answer.get("error").is_some(), "{attempt}: {answer}");
     }
     assert!(received.try_recv().is_err(), "a refused request reached the app-server");
-    // Ann attaches; the approval reaches Ann only, and Bob's answer to it is refused (the id is
-    // not pending on Bob's tab), while Ann's goes through.
-    let resume = json!({ "id": 50, "method": "thread/resume", "params": { "threadId": ann_thread } });
-    assert!(send_message(&mut ann_sink, &mut ann_stream, 5, resume).await.get("error").is_none());
-    assert!(event_where(&mut ann_stream, |p| p["id"] == json!("ap-1")).await.is_some());
+    // Account A attaches; the approval reaches Account A only, and Account B's answer to it is refused (the id is
+    // not pending on Account B's tab), while Account A's goes through.
+    let resume = json!({ "id": 50, "method": "thread/resume", "params": { "threadId": a_thread } });
+    assert!(send_message(&mut a_sink, &mut a_stream, 5, resume).await.get("error").is_none());
+    assert!(event_where(&mut a_stream, |p| p["id"] == json!("ap-1")).await.is_some());
     let accept = || json!({ "id": "ap-1", "result": { "decision": "accept" } });
-    let cross = send_message(&mut bob_sink, &mut bob_stream, 60, accept()).await;
+    let cross = send_message(&mut b_sink, &mut b_stream, 60, accept()).await;
     assert!(cross.get("error").is_some(), "cross-account approval was not refused: {cross}");
     while received.try_recv().is_ok_and(|frame| frame["id"] != json!("ap-1")) {}
-    assert!(received.try_recv().is_err(), "Bob's approval reached the node");
-    assert!(send_message(&mut ann_sink, &mut ann_stream, 6, accept()).await.get("error").is_none());
+    assert!(received.try_recv().is_err(), "Account B's approval reached the node");
+    assert!(send_message(&mut a_sink, &mut a_stream, 6, accept()).await.get("error").is_none());
     let answered = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
     assert_eq!(answered["result"]["decision"], "accept");
-    // Ann interrupts her own turn: the request reaches the node and the turn ends.
-    let turn = json!({ "id": 70, "method": "turn/start", "params": { "threadId": ann_thread, "input": [{ "type": "text", "text": "go" }] } });
-    assert!(send_message(&mut ann_sink, &mut ann_stream, 7, turn).await.get("error").is_none());
-    let stop = json!({ "id": 71, "method": "turn/interrupt", "params": { "threadId": ann_thread, "turnId": "turn-1" } });
-    assert!(send_message(&mut ann_sink, &mut ann_stream, 8, stop).await.get("error").is_none());
-    assert!(event_where(&mut ann_stream, |p| p["method"] == json!("turn/completed")).await.is_some());
+    // Account A interrupts its own turn: the request reaches the node and the turn ends.
+    let turn = json!({ "id": 70, "method": "turn/start", "params": { "threadId": a_thread, "input": [{ "type": "text", "text": "go" }] } });
+    assert!(send_message(&mut a_sink, &mut a_stream, 7, turn).await.get("error").is_none());
+    let stop = json!({ "id": 71, "method": "turn/interrupt", "params": { "threadId": a_thread, "turnId": "turn-1" } });
+    assert!(send_message(&mut a_sink, &mut a_stream, 8, stop).await.get("error").is_none());
+    assert!(event_where(&mut a_stream, |p| p["method"] == json!("turn/completed")).await.is_some());
     let mut methods = Vec::new();
     while let Ok(frame) = received.try_recv() {
         methods.push(frame["method"].as_str().unwrap_or("").to_string());
@@ -1030,4 +1051,265 @@ async fn the_per_account_caps_bind_the_relay_turns_and_sockets() {
         }
     };
     assert!(closed, "the oldest socket of the account was not closed at the cap");
+}
+
+/// Serves `app` on an ephemeral loopback port.
+async fn serve_app(app: Router) -> u16 {
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+    port
+}
+
+/// A started public tab of the account behind `cookie`.
+async fn open_account(port: u16, cookie: &str) -> (WsSink, WsStream) {
+    let (mut sink, mut stream) = tab(port, Side::Public, cookie).await.unwrap();
+    assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+    (sink, stream)
+}
+
+/// Every `work://message` payload up to and including the answer with `id`.
+async fn events_until(stream: &mut WsStream, id: u64) -> Vec<Value> {
+    let mut seen = Vec::new();
+    event_where(stream, |p| {
+        seen.push(p.clone());
+        p["id"] == json!(id)
+    })
+    .await
+    .expect("the answer arrived");
+    seen
+}
+
+fn turn_start(id: u64, thread: &str, text: &str) -> Value {
+    json!({ "id": id, "method": "turn/start", "params": { "threadId": thread, "input": [{ "type": "text", "text": text }] } })
+}
+
+/// Finding 1 of the #402 review: what an account started is still its own after the node
+/// restarts (a second `Server` over the same state folder), and another account still has none of it.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn an_accounts_sessions_are_listed_and_reattached_after_a_restart() {
+    let env = env("restart", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let before = serve_app(public_app(&env)).await;
+    let (mut sink, mut stream) = open_account(before, PUBLIC_COOKIE).await;
+    let thread = start_thread(&mut sink, &mut stream, 2, 10).await;
+    drop((sink, stream));
+    // The node restarts: a new `Server` over the same configuration and state folder.
+    let server = Server::new(env.server.config.clone()).unwrap();
+    let app = public::public_app(server, PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), Arc::new(PublicSession::default())).unwrap();
+    let after = serve_app(app).await;
+    let (mut a_sink, mut a_stream) = open_account(after, PUBLIC_COOKIE).await;
+    assert!(send_message(&mut a_sink, &mut a_stream, 3, json!({ "id": 20, "method": "thread/list", "params": { "limit": 30 } })).await.get("error").is_none());
+    let listed = events_until(&mut a_stream, 20).await.pop().unwrap();
+    let ids: Vec<&str> = listed["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+    assert!(ids.contains(&thread.as_str()), "the account's session is gone after a restart: {ids:?}");
+    let resume = json!({ "id": 21, "method": "thread/resume", "params": { "threadId": thread } });
+    assert!(send_message(&mut a_sink, &mut a_stream, 4, resume.clone()).await.get("error").is_none(), "the account cannot reattach after a restart");
+    // Another account gets nothing of it, before or after.
+    let (mut b_sink, mut b_stream) = open_account(after, ACCOUNT_B_COOKIE).await;
+    assert!(send_message(&mut b_sink, &mut b_stream, 3, json!({ "id": 20, "method": "thread/list", "params": { "limit": 30 } })).await.get("error").is_none());
+    let listed = events_until(&mut b_stream, 20).await.pop().unwrap();
+    assert!(listed["result"]["data"].as_array().unwrap().iter().all(|t| t["id"] != json!(thread)), "{listed}");
+    assert!(send_message(&mut b_sink, &mut b_stream, 4, resume).await.get("error").is_some());
+}
+
+/// Finding 7 of the #402 review: the node announces threads with the id nested (`thread/started`);
+/// an account is told only of its own.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn an_event_naming_another_accounts_thread_in_a_nested_shape_is_not_delivered() {
+    let env = env("nested", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let port = serve_app(public_app(&env)).await;
+    let (mut a_sink, mut a_stream) = open_account(port, PUBLIC_COOKIE).await;
+    let (mut b_sink, mut b_stream) = open_account(port, ACCOUNT_B_COOKIE).await;
+    let a_thread = start_thread(&mut a_sink, &mut a_stream, 2, 10).await;
+    let b_thread = start_thread(&mut b_sink, &mut b_stream, 2, 10).await;
+    for (sink, stream, mine, other) in [(&mut a_sink, &mut a_stream, &a_thread, &b_thread), (&mut b_sink, &mut b_stream, &b_thread, &a_thread)] {
+        assert!(send_message(sink, stream, 3, json!({ "id": 20, "method": "thread/list", "params": { "limit": 30 } })).await.get("error").is_none());
+        let payloads = events_until(stream, 20).await;
+        let announced: Vec<&str> = payloads.iter().filter(|p| p["method"] == json!("thread/started")).filter_map(|p| p.pointer("/params/thread/id").and_then(Value::as_str)).collect();
+        assert!(announced.contains(&mine.as_str()), "the account's own announcement was lost: {announced:?}");
+        assert!(!announced.contains(&other.as_str()), "another account's thread was announced: {announced:?}");
+        let owned = [mine.as_str()];
+        assert!(announced.iter().all(|id| owned.contains(id)), "a thread nobody here owns was announced: {announced:?}");
+    }
+}
+
+/// Finding 3 of the #402 review: a tab that goes away does not end the node's turn, so its count
+/// stays with the account until the turn's own end is seen (a completion, a refused start, or a
+/// turn list that shows none running), including on a later connection.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn a_closed_tab_keeps_its_running_turns_counted_until_the_node_says_they_ended() {
+    let env = env("closedtab", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let port = serve_app(public_app(&env)).await;
+    let (mut sink, mut stream) = open_account(port, PUBLIC_COOKIE).await;
+    let t1 = start_thread(&mut sink, &mut stream, 2, 10).await;
+    let t2 = start_thread(&mut sink, &mut stream, 3, 11).await;
+    for (i, t) in [&t1, &t2].into_iter().enumerate() {
+        assert!(send_message(&mut sink, &mut stream, 10 + i as u64, turn_start(100 + i as u64, t, "go")).await.get("error").is_none());
+    }
+    // The tab goes away with both turns running (the node's turns go on).
+    drop((sink, stream));
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (mut sink, mut stream) = open_account(port, PUBLIC_COOKIE).await;
+    let t3 = start_thread(&mut sink, &mut stream, 2, 12).await;
+    let mut call_id = 20;
+    let mut next = || {
+        call_id += 1;
+        call_id
+    };
+    let refused = send_message(&mut sink, &mut stream, next(), turn_start(200, &t3, "go")).await;
+    assert!(refused.get("error").is_some(), "closing the tab gave its running turns back: {refused}");
+    // A start on a thread that already runs adds no count, and its error answer gives none back.
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(201, &t1, "fail")).await.get("error").is_none());
+    assert!(event_where(&mut stream, |p| p["id"] == json!(201) && p.get("error").is_some()).await.is_some());
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(202, &t3, "go")).await.get("error").is_some(), "an error on a running thread gave its count back");
+    // The node still shows t1 running: the count stays. When it has ended (while nobody was
+    // connected), the turn list says so and the count is given back.
+    let turns = |id: u64, thread: &str| json!({ "id": id, "method": "thread/turns/list", "params": { "threadId": thread, "limit": 1, "sortDirection": "desc" } });
+    assert!(send_message(&mut sink, &mut stream, next(), turns(210, &t1)).await.get("error").is_none());
+    assert!(event_where(&mut stream, |p| p["id"] == json!(210)).await.is_some());
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(203, &t3, "go")).await.get("error").is_some(), "a running turn's count was dropped");
+    RUNNING.lock().unwrap().retain(|r| *r != t1);
+    assert!(send_message(&mut sink, &mut stream, next(), turns(211, &t1)).await.get("error").is_none());
+    assert!(event_where(&mut stream, |p| p["id"] == json!(211)).await.is_some());
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(204, &t3, "go")).await.get("error").is_none(), "an ended turn's count was not given back");
+    // Now t2 and t3 run. An interrupt ends t2 by its completion; a start whose answer is an error
+    // (t1) takes a count and gives it back, so t1 can start again afterwards.
+    let stop = json!({ "id": 220, "method": "turn/interrupt", "params": { "threadId": t2, "turnId": "turn-1" } });
+    assert!(send_message(&mut sink, &mut stream, next(), stop).await.get("error").is_none());
+    assert!(event_where(&mut stream, |p| p["method"] == json!("turn/completed")).await.is_some());
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(205, &t1, "fail")).await.get("error").is_none());
+    assert!(event_where(&mut stream, |p| p["id"] == json!(205) && p.get("error").is_some()).await.is_some());
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(206, &t2, "go")).await.get("error").is_none(), "a refused start kept its count");
+    assert!(send_message(&mut sink, &mut stream, next(), turn_start(207, &t1, "go")).await.get("error").is_some(), "the cap is two");
+}
+
+/// The account store of the sign-in test: two accounts, one password, nothing else.
+struct Roster;
+
+const ROSTER_PASSWORD: &str = "correct horse battery";
+
+impl ragon_web_server::public_signin::Accounts for Roster {
+    fn standing(&self, account: &str) -> Option<ragon_web_server::public_signin::Standing> {
+        matches!(account, "account-a" | "account-b").then_some(ragon_web_server::public_signin::Standing { barred: false, epoch: 1 })
+    }
+    fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
+        Box::pin(async move {
+            if self.standing(account).is_some() && password == ROSTER_PASSWORD {
+                ragon_web_server::public_signin::Grant::Granted(ragon_web_server::public_signin::Granted {
+                    tokens: ragon_web_server::public_session::Tokens { access: format!("access-{account}"), refresh: format!("refresh-{account}") },
+                    role: "user".to_string(),
+                    must_change: false,
+                })
+            } else {
+                ragon_web_server::public_signin::Grant::Denied
+            }
+        })
+    }
+    fn dummy_grant<'a>(&'a self, _password: &'a str) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    fn change_password<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> futures::future::BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn revoke<'a>(&'a self, _tokens: ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+}
+
+/// A browser tab on the public `/ws` with the session's cookie and, when given, its token as the
+/// subprotocol the phone page offers.
+async fn signed_tab(port: u16, session: &str, csrf: Option<&str>) -> Result<(WsSink, WsStream), String> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert(header::HOST, NAME.parse().unwrap());
+    request.headers_mut().insert(header::ORIGIN, format!("https://{NAME}").parse().unwrap());
+    request.headers_mut().insert(header::COOKIE, format!("__Host-ragon_session={session}").parse().unwrap());
+    if let Some(csrf) = csrf {
+        request.headers_mut().insert("sec-websocket-protocol", format!("ragon-csrf.{csrf}").parse().unwrap());
+    }
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (socket, _) = tokio_tungstenite::client_async(request, tcp).await.map_err(|err| err.to_string())?;
+    Ok(futures::StreamExt::split(socket))
+}
+
+/// Finding 8 of the #402 review: the verified sign-in service (not a stand-in credential) is the
+/// credential of the application router, and the relay works behind it: two accounts sign in,
+/// each socket is bound to the account that signed in, and a socket without a session or without
+/// the session's token never opens.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn the_signed_in_application_binds_the_relay_to_the_account_the_sign_in_service_verified() {
+    let env = env("signedin", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let limits = ragon_web_server::public_limits::Config { signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
+    let cfg = ragon_web_server::public_signin::Config { floor_ms: 1, ..Default::default() };
+    let service = ragon_web_server::public_signin::Service::new(
+        Arc::new(Roster),
+        limits,
+        ragon_web_server::public_session::Config::default(),
+        cfg,
+        ragon_web_server::public_signin::system_clock(),
+        Arc::new(ragon_web_server::public_signin::SystemTiming::new()),
+    )
+    .unwrap();
+    let app = public::signed_in_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), service).unwrap().layer(axum::middleware::from_fn(
+        |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+            request.extensions_mut().insert(ConnectInfo(ClientAddr("203.0.113.9:40000".parse().unwrap())));
+            next.run(request).await
+        },
+    ));
+    let sign_in = |name: &'static str, password: &'static str| {
+        let app = app.clone();
+        async move {
+            let request = Request::post("/auth/login")
+                .header(header::HOST, NAME)
+                .header(header::ORIGIN, format!("https://{NAME}"))
+                .body(Body::from(json!({ "username": name, "password": password }).to_string()))
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let cookie = response.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, cookie, serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null))
+        }
+    };
+    // A wrong password signs nobody in.
+    assert_eq!(sign_in("account-a", "wrong").await.0, StatusCode::UNAUTHORIZED);
+    let port = serve_app(app.clone()).await;
+    let mut accounts = Vec::new();
+    for name in ["account-a", "account-b"] {
+        let (status, cookie, body) = sign_in(name, ROSTER_PASSWORD).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = cookie.unwrap().split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+        accounts.push((id, body["csrf"].as_str().unwrap().to_string()));
+    }
+    // No session, a forged one, and a real one without its token never open a socket.
+    assert!(signed_tab(port, "forged", Some("forged")).await.is_err());
+    assert!(signed_tab(port, &accounts[0].0, None).await.is_err(), "the session's token is part of the sign-in layer");
+    assert!(signed_tab(port, &accounts[0].0, Some("wrong-token")).await.is_err());
+    let mut threads = Vec::new();
+    let mut sockets = Vec::new();
+    for (id, csrf) in &accounts {
+        let (mut sink, mut stream) = signed_tab(port, id, Some(csrf)).await.expect("a signed-in account's socket opens");
+        assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+        threads.push(start_thread(&mut sink, &mut stream, 2, 10).await);
+        sockets.push((sink, stream));
+    }
+    // Each thread belongs to the account that signed in for it, and each list shows only its own.
+    assert!(env.server.public_relay.owns(&threads[0], "account-a") && !env.server.public_relay.owns(&threads[0], "account-b"));
+    assert!(env.server.public_relay.owns(&threads[1], "account-b") && !env.server.public_relay.owns(&threads[1], "account-a"));
+    for (i, (sink, stream)) in sockets.iter_mut().enumerate() {
+        assert!(send_message(sink, stream, 3, json!({ "id": 20, "method": "thread/list", "params": { "limit": 30 } })).await.get("error").is_none());
+        let listed = events_until(stream, 20).await.pop().unwrap();
+        let ids: Vec<&str> = listed["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+        assert!(ids.contains(&threads[i].as_str()) && !ids.contains(&threads[1 - i].as_str()), "{ids:?}");
+        let resume = json!({ "id": 21, "method": "thread/resume", "params": { "threadId": threads[1 - i] } });
+        assert!(send_message(sink, stream, 4, resume).await.get("error").is_some());
+    }
 }

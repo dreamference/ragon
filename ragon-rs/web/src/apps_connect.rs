@@ -88,15 +88,21 @@ impl ConnectState {
 
 /// Both routes. `server` judges the session of the connect request.
 pub fn routes(server: Arc<Server>, state: Arc<ConnectState>) -> Router {
-    let connect = {
-        let (server, state) = (server, state.clone());
-        post(move |uri: Uri, headers: HeaderMap| {
-            let (server, state) = (server.clone(), state.clone());
-            async move { begin(server, state, uri, headers).await }
-        })
-    };
-    let callback = get(callback).with_state(state);
-    Router::new().route("/api/apps/connect", connect).route("/apps/callback", callback)
+    connect_route(server, state.clone()).merge(callback_route(state))
+}
+
+/// The connect request, which needs the caller's session.
+pub fn connect_route(server: Arc<Server>, state: Arc<ConnectState>) -> Router {
+    let connect = post(move |uri: Uri, headers: HeaderMap| {
+        let (server, state) = (server.clone(), state.clone());
+        async move { begin(server, state, uri, headers).await }
+    });
+    Router::new().route("/api/apps/connect", connect)
+}
+
+/// The connector's return: its `state` is the credential, so it needs no session.
+pub fn callback_route(state: Arc<ConnectState>) -> Router {
+    Router::new().route("/apps/callback", get(callback).with_state(state))
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response {

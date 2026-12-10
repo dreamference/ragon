@@ -345,11 +345,30 @@ async fn credential(
     let Some(name) = state.0.account(request.headers()).filter(|name| !name.trim().is_empty()) else {
         return Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap_or_default();
     };
-    request.extensions_mut().insert(PublicAccount { name, caps: state.0.caps() });
+    present(&mut request, name, state.0.caps(), &state.1);
+    next.run(request).await
+}
+
+/// Puts the verified account in the extensions, drops the client's own `Cookie` header and
+/// presents the node's internal session in its place.
+fn present(request: &mut Request, name: String, caps: Arc<dyn crate::public_relay::Caps>, internal: &str) {
+    request.extensions_mut().insert(PublicAccount { name, caps });
     request.headers_mut().remove(header::COOKIE);
-    if let Ok(value) = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, state.1)) {
+    if let Ok(value) = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, internal)) {
         request.headers_mut().insert(header::COOKIE, value);
     }
+}
+
+/// The credential of the signed-in application: the sign-in layer (`public_signin::router`) has
+/// already checked the session (standing, token, password change, rate), and its `PublicSession`
+/// names the account. A request that reaches here without one is refused.
+async fn credential_signed_in(state: Arc<(Arc<crate::public_signin::Service>, String)>, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(FromPublic);
+    let name = request.extensions().get::<crate::public_signin::PublicSession>().map(|session| session.0.account.clone()).filter(|name| !name.trim().is_empty());
+    let Some(name) = name else {
+        return Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap_or_default();
+    };
+    present(&mut request, name, state.0.clone(), &state.1);
     next.run(request).await
 }
 
@@ -375,6 +394,36 @@ pub fn public_app(
         }),
     );
     Ok(public_router(config, app))
+}
+
+/// The public listener's application with the verified sign-in service in front (PW-28 to PW-32,
+/// PW-60): `/auth/login` is open, every other route needs a live session of `service` with its
+/// token on anything that changes state, and the account of that session is what the relay binds
+/// a socket to. Only the connector's return (`apps_connect::callback_route`) needs no session.
+/// The transport checks of `public_router` run in front of all of it.
+pub fn signed_in_app(
+    server: Arc<crate::server::Server>,
+    config: PublicConfig,
+    connect: Arc<crate::apps_connect::ConnectState>,
+    service: Arc<crate::public_signin::Service>,
+) -> Result<Router, WiringError> {
+    if !server.addresses.host_ok(Some(config.name())) {
+        return Err(WiringError::NameNotServed);
+    }
+    let state = Arc::new((service.clone(), server.mint_internal_session()));
+    let protected = crate::server::router(server.clone()).merge(crate::apps_connect::connect_route(server, connect.clone())).layer(axum::middleware::from_fn({
+        let state = state.clone();
+        move |request: Request, next: Next| {
+            let state = state.clone();
+            async move { credential_signed_in(state, request, next).await }
+        }
+    }));
+    let exempt = crate::apps_connect::callback_route(connect).layer(axum::middleware::from_fn(|mut request: Request, next: Next| async move {
+        request.extensions_mut().insert(FromPublic);
+        request.headers_mut().remove(header::COOKIE);
+        next.run(request).await
+    }));
+    Ok(public_router(config, crate::public_signin::router(service, protected).merge(exempt)))
 }
 
 fn refuse() -> Response {
