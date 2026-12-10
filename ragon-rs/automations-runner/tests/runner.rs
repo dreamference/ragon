@@ -814,6 +814,32 @@ fn a_failed_attempt_is_followed_by_the_next_until_one_succeeds() {
 }
 
 #[test]
+fn a_failed_worktree_attempt_keeps_its_checkout_and_the_retry_gets_its_own() {
+    let fx = fixture();
+    git_project(&fx.project);
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Worktree);
+    let sidecar = Sidecar { run_in: Some(RunMode::Worktree), best_of: Some(2), ..Sidecar::default() };
+    fx.store.save_sidecar(&auto.id, &sidecar).unwrap();
+    let auto = fx.store.load(&auto.id).unwrap();
+    let turns = vec![Turn::Fail, Turn::Complete { text: "NO_FINDINGS", touch: false }];
+    let (rec, connects) = go_attempts(&fx, &auto, turns, None);
+    assert_eq!((rec.state, connects, rec.attempts), (RunState::Done, 2, 2));
+    // The failed attempt's checkout is still there, and the record points at it as evidence.
+    let first = fx.codex_home.join("session-worktrees").join("run-1");
+    let second = fx.codex_home.join("session-worktrees").join("run-1-a2");
+    assert!(first.exists(), "the failed attempt's worktree is kept");
+    assert!(second.exists(), "the retry has its own worktree");
+    assert_eq!(rec.earlier_attempts.len(), 1);
+    assert_eq!(rec.earlier_attempts[0].attempt, 1);
+    assert_eq!(rec.earlier_attempts[0].worktree.as_deref(), Some(first.to_string_lossy().as_ref()));
+    assert_eq!(rec.earlier_attempts[0].branch.as_deref(), Some(format!("automation/{}/run-1", auto.id).as_str()));
+    assert_eq!(rec.worktree.as_deref(), Some(second.to_string_lossy().as_ref()));
+    assert_eq!(rec.branch.as_deref(), Some(format!("automation/{}/run-1-a2", auto.id).as_str()));
+    let saved = fx.store.load_run(&auto.id, "run-1").unwrap();
+    assert_eq!(saved.earlier_attempts, rec.earlier_attempts);
+}
+
+#[test]
 fn attempts_stop_at_the_set_number() {
     let fx = fixture();
     let auto = with_best_of(&fx, Some(2));

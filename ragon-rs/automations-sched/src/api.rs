@@ -833,6 +833,7 @@ impl Api {
             skip_reason,
             night_task_id: Some(task_id.to_owned()),
             attempts: 0,
+            earlier_attempts: Vec::new(),
         })
     }
 
