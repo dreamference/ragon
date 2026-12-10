@@ -397,16 +397,19 @@ class GatePlacement:
         if role == SECONDARY:
             key = cls.key_of(data.get("key"))
             primary = cls.target_of(data.get("primary"))
-            if key is None or primary is None:
+            if key is None or primary is None or primary.node_id == node_id:
                 return None
             config.key, config.primary = key, primary
             return config
-        return config if cls.add_peers(config, data.get("peers")) else None
+        peers = data.get("peers", [])
+        if not isinstance(peers, list):
+            return None
+        return config if cls.add_peers(config, peers) else None
 
     @classmethod
-    def add_peers(cls, config: Config, records: Any) -> bool:  # noqa: ANN401
+    def add_peers(cls, config: Config, records: list[Any]) -> bool:
         """Reads the primary's peers into the config; False when any is unusable or repeated."""
-        for record in records or []:
+        for record in records:
             target = cls.target_of(record)
             key = cls.key_of(record.get("key") if isinstance(record, dict) else None)
             if target is None or key is None or target.node_id == config.node_id:

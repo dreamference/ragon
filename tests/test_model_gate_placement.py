@@ -1033,3 +1033,38 @@ def test_one_caller_cannot_fill_the_seen_table_for_the_others(tmp_path):
     headers = mgp.NodeCall.headers(OTHER_KEY, "S2", "POST", mgp.PLACE_PATH, b"{}", now)
     values = {n.encode().lower(): v.encode() for n, v in headers}
     assert placement.verify_call(config, ("POST", mgp.PLACE_PATH, b"{}"), values) == "S2"
+
+
+# -- cross-family review fixes (#247) ------------------------------------------------------------
+
+PEER = {"node_id": "S", "host": "h", "port": 1, "ca_file": "c", "key": KEY_HEX}
+
+
+@pytest.mark.parametrize("peers", [5, 1, True, False, 0, None, "S", {"S": PEER}, {}])
+def test_a_peers_value_that_is_not_a_list_makes_the_config_unusable(tmp_path, peers):
+    document = {"node_id": "P", "role": "primary", "peers": peers}
+    assert mgp.GatePlacement.parse(document) is None
+    placement = mgp.GatePlacement(str(tmp_path))
+    (tmp_path / mgp.PLACEMENT_FILE).write_text(json.dumps(document))
+    assert placement.config() is None and placement.unusable is True
+
+
+def test_a_primary_with_no_peers_field_or_a_list_of_peers_is_usable():
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary"}) is not None
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": []}) is not None
+    assert mgp.GatePlacement.parse({"node_id": "P", "role": "primary", "peers": [PEER]}) is not None
+
+
+def test_a_secondary_whose_primary_has_its_own_node_id_is_unusable(tmp_path):
+    document = {
+        "node_id": "S",
+        "role": "secondary",
+        "key": KEY_HEX,
+        "primary": {"node_id": "S", "host": "h", "port": 8000, "ca_file": "/ca"},
+    }
+    assert mgp.GatePlacement.parse(document) is None
+    placement = mgp.GatePlacement(str(tmp_path))
+    (tmp_path / mgp.PLACEMENT_FILE).write_text(json.dumps(document))
+    assert placement.config() is None and placement.unusable is True
+    document["primary"]["node_id"] = "P"
+    assert mgp.GatePlacement.parse(document) is not None
