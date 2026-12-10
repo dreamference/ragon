@@ -33,6 +33,7 @@ class Kernel:
         )  # resources another job owns: "netns:x", "link:x", "table:x"
         self.owned: set[str] = set()  # what our commands created
         self.deleted: list[str] = []
+        self.stuck: set[str] = set()  # commands that fail (removal errors)
 
     def resources(self, argv):
         """Claims (create fails on an existing resource) and releases; None for other commands."""
@@ -54,7 +55,7 @@ class Kernel:
 
     def __call__(self, argv, stdin=""):
         self.log.append(argv)
-        if (
+        if " ".join(argv) in self.stuck or (
             self.fail_on
             and self.fail_on in " ".join(argv)
             and argv[:3] != ["nft", "delete", "table"]
@@ -77,6 +78,15 @@ class Kernel:
             return 0, self.forward + "\n"
         elif argv[:3] == ["ip", "netns", "delete"]:
             self.inside.pop(argv[3], None)
+        return self.probe(argv)
+
+    def probe(self, argv):
+        """The read-backs of what still exists (veth, namespaces)."""
+        alive = self.owned | self.existing
+        if argv[:4] == ["ip", "link", "show", "dev"]:
+            return (0, "") if f"link:{argv[4]}" in alive else (1, "")
+        if argv == ["ip", "netns", "list"]:
+            return 0, "".join(f"{x[6:]}\n" for x in alive if x.startswith("netns:"))
         return 0, ""
 
 
@@ -232,8 +242,8 @@ HOST_DROP = '    iifname "rth0" drop\n'
     [
         lambda t: t.replace("policy drop", "policy accept"),
         lambda t: t.replace(INSIDE_ALLOW, ""),
-        lambda t: t.replace(INSIDE_ALLOW, INSIDE_ALLOW + "    ip daddr 8.8.8.8 accept\n"),
-        lambda t: t.replace(INSIDE_ALLOW, "    ip daddr 8.8.8.8 accept\n" + INSIDE_ALLOW),
+        lambda t: t.replace(INSIDE_ALLOW, INSIDE_ALLOW + "    ip daddr 192.0.2.8 accept\n"),
+        lambda t: t.replace(INSIDE_ALLOW, "    ip daddr 192.0.2.8 accept\n" + INSIDE_ALLOW),
         lambda t: t.replace(
             '    oif "lo" accept\n', '    oif "lo" accept\n    ip daddr 0.0.0.0/0 accept\n'
         ),
@@ -398,3 +408,72 @@ def test_the_build_command_is_one_argv_for_the_image_with_no_shell():
 def test_a_bad_build_folder_or_base_is_refused(context, base):
     with pytest.raises(ValueError):
         image.build_command(context, base)
+
+
+# -- the slot stays reserved until the cleanup is confirmed (cross-family review of PR 376) -----------
+
+
+def test_the_table_reservation_outlives_the_link_and_namespace_removal():
+    node, kernel = egress()
+    assert node.make("ragon-task-a")
+    kernel.log.clear()
+    node.drop("ragon-task-a")
+    deletes = [" ".join(c) for c in kernel.log if "delete" in c]
+    assert deletes == [
+        "ip link delete rth0",
+        "ip netns delete ragon-task-a",
+        "nft delete table ip ragon_task_0",
+    ]
+    assert node.slots == {}
+
+
+def test_an_overlapping_worker_cannot_take_the_slot_while_the_first_is_dropping():
+    kernel = Kernel()
+    first, _ = egress(kernel)
+    second, _ = egress(kernel)
+    assert first.make("ragon-task-a")
+    seen = {}
+    original = kernel.__call__
+
+    def run(argv, stdin=""):
+        if argv[:3] == ["ip", "netns", "delete"]:  # mid-cleanup: the second worker tries
+            seen["second"] = second.make("ragon-task-b")
+        return original(argv, stdin)
+
+    first.run = run
+    first.drop("ragon-task-a")
+    assert seen["second"] is False and second.slots == {}
+    assert second.make("ragon-task-b") is True  # free again once the first finished
+
+
+def test_a_failed_removal_keeps_ownership_and_the_reservation_then_retries():
+    kernel = Kernel()
+    node, _ = egress(kernel)
+    other, _ = egress(kernel)
+    assert node.make("ragon-task-a")
+    kernel.stuck.add("ip netns delete ragon-task-a")
+    node.drop("ragon-task-a")
+    assert node.slots == {"ragon-task-a": 0}
+    assert "table:ragon_task_0" in kernel.owned and "netns:ragon-task-a" in kernel.owned
+    assert "table:ragon_task_0" not in kernel.deleted
+    assert other.make("ragon-task-b") is False  # the slot is still taken
+    kernel.stuck.clear()
+    node.drop("ragon-task-a")
+    assert node.slots == {} and kernel.owned == set()
+    assert other.make("ragon-task-b") is True
+
+
+def test_a_removal_that_raises_keeps_ownership():
+    kernel = Kernel()
+    node, _ = egress(kernel)
+    assert node.make("ragon-task-a")
+    original = kernel.__call__
+
+    def run(argv, stdin=""):
+        if argv[:3] == ["ip", "link", "delete"]:
+            raise OSError("busy")
+        return original(argv, stdin)
+
+    node.run = run
+    node.drop("ragon-task-a")
+    assert node.slots == {"ragon-task-a": 0} and "table:ragon_task_0" in kernel.owned

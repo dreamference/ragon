@@ -252,12 +252,34 @@ class TaskEgress:
         ]
 
     def teardown_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
-        """The commands that remove it (each is tried, whatever the others did)."""
+        """The commands that remove it: veth, namespace, and the slot's table LAST.
+
+        The table is the shared reservation of the slot (`nft create table` refuses a second
+        worker while it exists), so it goes only after the veth and the namespace are gone.
+        """
         return [
-            (["nft", "delete", "table", "ip", f"{TABLE}_{slot}"], ""),
-            (["ip", "netns", "delete", name], ""),
             (["ip", "link", "delete", self.devices(slot)[0]], ""),
+            (["ip", "netns", "delete", name], ""),
+            (["nft", "delete", "table", "ip", f"{TABLE}_{slot}"], ""),
         ]
+
+    def probe_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
+        """The read-backs that say whether the veth and the namespace still exist."""
+        return [
+            (["ip", "link", "show", "dev", self.devices(slot)[0]], ""),
+            (["ip", "netns", "list"], ""),
+        ]
+
+    def _gone(self, name: str, slot: int, index: int) -> bool:
+        """True when the veth (index 0) or the namespace (index 1) is confirmed absent."""
+        argv, stdin = self.probe_commands(name, slot)[index]
+        try:
+            code, out = self.run(argv, stdin)
+        except (OSError, ValueError):
+            return False
+        if index == 0:
+            return code != 0
+        return code == 0 and name not in [line.split(" ")[0] for line in out.splitlines()]
 
     # -- the seams `Isolation` takes -------------------------------------------------------------
 
@@ -331,13 +353,28 @@ class TaskEgress:
         )
 
     def drop(self, name: str) -> None:
-        """Remove the namespace's rules, namespace and veth; the slot is free again."""
+        """Remove the veth, the namespace and last the table; the slot is free only when all are gone.
+
+        The slot stays reserved (here and, by its table, for every other worker) until the veth and
+        the namespace are confirmed gone; a removal that fails keeps ownership so a later `drop`
+        retries and no worker cleans up by name what a new owner of the slot has made.
+        """
         with _LOCK:
-            slot = self.slots.pop(name, None)
+            slot = self.slots.get(name)
             if slot is None:
                 return
-            for argv, stdin in self.teardown_commands(name, slot):
+            link, netns, table = self.teardown_commands(name, slot)
+            for index, (argv, stdin) in enumerate((link, netns)):
                 try:
-                    self.run(argv, stdin)
+                    code = self.run(argv, stdin)[0]
                 except (OSError, ValueError):
-                    continue
+                    code = 1
+                if code != 0 and not self._gone(name, slot, index):
+                    return
+            try:
+                code = self.run(*table)[0]
+            except (OSError, ValueError):
+                return
+            if code != 0:
+                return
+            del self.slots[name]
