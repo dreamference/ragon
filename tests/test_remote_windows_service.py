@@ -183,9 +183,6 @@ def test_a_stale_directory_is_reset_and_read_back_before_the_key_exists() -> Non
     check = text[text.index("function Assert-Exact") : text.index("# The directory is locked")]
     for needle in ("AreAccessRulesProtected", "GetOwner(", "$rules.Count -ne 1", "IsInherited"):
         assert needle in check
-    # an existing key owned by someone else is not trusted
-    assert "an existing key is not owned by the administrators" in text
-    assert text.index("an existing key is not owned") < text.index("ssh-keygen.exe")
     assert "the state directory is a link" in text
 
 
@@ -199,8 +196,8 @@ def test_a_failed_install_removes_the_service_and_a_key_made_here() -> None:
     assert "sc.exe delete $name" in rollback and "$LASTEXITCODE -ne 0" in rollback
     assert "if ($madeKey)" in rollback and "Remove-Item -LiteralPath $key" in rollback
     assert text.index("$madeKey = $true") < text.index("ssh-keygen.exe")
-    # the service is only started after the guarded block
-    assert catch_at < text.index("Start-Service")
+    # the start is inside the guarded block too (a failed start rolls back)
+    assert text.index("Start-Service") < catch_at
 
 
 @pytest.mark.parametrize(
@@ -237,7 +234,7 @@ def test_purge_removes_only_files_the_service_made_and_reports_failures() -> Non
     assert "could not remove: " in text and "-ErrorAction Stop" in text
     # an unrelated file keeps the directory (a non-recursive remove of what is left)
     assert text.index("other files remain") < text.rindex("Remove-Item -LiteralPath $dir")
-    assert "ragon-public-web" in text and "-notmatch" in text
+    assert "ragon-public-web" in text and "-notmatch" not in text
     # the default keeps everything
     assert "Remove-Item" not in Service.uninstall_script()
 
@@ -306,3 +303,74 @@ def test_loopback_forms() -> None:
     assert not any(
         Service.is_loopback(a) for a in ("0.0.0.0", "::", "10.0.0.1", "garbage", "::1%1")
     )
+
+
+def _between(text: str, start: str, end: str) -> str:
+    return text[text.index(start) : text.index(end)]
+
+
+def test_an_existing_key_is_reused_only_when_its_acl_and_type_are_trusted() -> None:
+    # Round 2 finding 1: an admin-owned key that others could read is revoked and replaced.
+    text = "\r\n".join(_install())
+    trusted = _between(text, "function Test-KeyTrusted", "$mutex =")
+    for needle in ("AreAccessRulesProtected", "GetOwner(", "IsInherited", "'Allow'", "S-1-5-80-*"):
+        assert needle in trusted
+    assert trusted.count("return $false") == 4 and "return $true" in trusted
+    reuse = _between(text, "  Assert-Regular $key", "ssh-keygen.exe")
+    assert "-not (Test-KeyTrusted $key)" in reuse
+    assert "Remove-Item -LiteralPath $key, ($key + '.pub') -Force -ErrorAction Stop" in reuse
+    assert reuse.index("Test-KeyTrusted") < reuse.index("Test-Path -LiteralPath $key)) {")
+    # type check: a directory or a link is refused for the key, its .pub, known_hosts, service.json
+    regular = _between(text, "function Assert-Regular", "function Test-KeyTrusted")
+    assert "PSIsContainer" in regular and "ReparsePoint" in regular and "throw" in regular
+    for target in (
+        "Assert-Regular $key\r",
+        "Assert-Regular ($key + '.pub')",
+        "known_hosts')",
+        "Assert-Regular $record",
+    ):
+        assert target in text
+    assert text.index("Assert-Regular $record") < text.index("Set-Content -LiteralPath $record")
+    assert "Remove-Item -LiteralPath $record -Force -ErrorAction Stop" in text
+
+
+def test_rollback_is_scoped_to_this_install_and_covers_start() -> None:
+    # Round 2 finding 3: only a service this run created is removed; Start-Service is guarded.
+    text = "\r\n".join(_install())
+    rollback = _between(text, "$rollback = {", "\r\ntry {")
+    assert "$created -and (Get-Service" in rollback
+    assert text.index("$created = $false") < text.index("$rollback = {")
+    assert text.index("New-Service") < text.index("$created = $true") < text.index("Start-Service")
+    assert text.index("Start-Service") < text.index("} catch {")
+    assert "the service did not start" in text
+    # conflicting installs: one at a time, the mutex is always released
+    assert "another install of the service is running" in text
+    assert text.index("WaitOne(0)") < text.index("Lock-Path $dir $true")
+    assert text.index("} finally {") < text.index("ReleaseMutex()")
+    assert (
+        text.index("} catch {") < text.index("} finally {") < text.index("ragon-public-web-ready")
+    )
+
+
+def test_purge_trusts_a_validated_record_and_keeps_it_until_the_rest_is_gone() -> None:
+    # Round 2 finding 2: a text match is no proof; the marker is removed last, after success.
+    text = Service.uninstall_script(purge_key=True)
+    ours = _between(text, "function Assert-Ours", "$marker = Join-Path")
+    for needle in ("PSIsContainer", "ReparsePoint", "GetOwner(", "'Allow'", "unexpected access"):
+        assert needle in ours
+    assert "-notmatch" not in text
+    record = _between(text, "$marker = Join-Path", "$present = @()")
+    assert "Assert-Ours $marker" in record and "ConvertFrom-Json" in record
+    assert "$record.service -ne $name" in record
+    assert "tunnel_ed25519'" in record and "UserKnownHostsFile=" in record
+    assert text.index("$present = @()") < text.index("Assert-Ours $path")
+    assert text.index("Assert-Ours $path") < text.index("Remove-Item")
+    # the other files go first, a failure throws before the record is touched
+    assert "'service.json'" not in _between(text, "$present = @()", "$failed.Count")
+    assert text.index("could not remove: ' + ($failed") < text.index(
+        "Remove-Item -LiteralPath $marker"
+    )
+    assert text.index("Remove-Item -LiteralPath $marker") < text.rindex(
+        "Remove-Item -LiteralPath $dir"
+    )
+    assert "catch { throw 'could not remove: service.json' }" in text
