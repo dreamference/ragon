@@ -657,12 +657,12 @@ def test_mac_setup_records_only_a_successful_box_result(monkeypatch):
     monkeypatch.setattr(RemotePublicRoute, "setup_command", setup)
     assert DreamferenceCLIController._web_public(args) == 1 and RemoteSettings.read() is None
     assert DreamferenceCLIController._web_public(args) == 0
-    assert RemoteSettings.read()["public_route_name"] == PUBLIC
-    assert RemoteSettings.read()["public_route_ready"]
-    assert (
-        DreamferenceCLIController._web_public(args) == 1
-        and not RemoteSettings.read()["public_route_ready"]
-    )
+    assert RemoteSettings.read() is None, "public-only setup must not create remote access settings"
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+
+    assert MacPublicWebTunnel.configured_route() == (NAME, PUBLIC)
+    assert DreamferenceCLIController._web_public(args) == 1
+    assert MacPublicWebTunnel.configured_route() is None
     assert all(
         call == (NAME, PUBLIC, {"ssh_to": None, "box_log": True, "yes": True}) for call in seen
     )
@@ -738,9 +738,7 @@ def test_mac_enable_only_adds_tls_after_verified_issuance(monkeypatch, tmp_path,
     selected.serves = lambda name, leaf: valid_cert and name == CERTIFICATE_NAME and bool(leaf)
     selected.listening = lambda port: port == 3480
     monkeypatch.setattr(RemoteLaunchd, "ready", lambda: True)
-    RemoteSettings.write(
-        {"dns_name": NAME, "public_route_ready": True, "public_route_name": CERTIFICATE_NAME}
-    )
+    RemoteSettings.write_private("mac-public-route", f"{NAME}\n{CERTIFICATE_NAME}\n")
     monkeypatch.setattr(PublicWebAdmin, "for_platform", lambda: selected)
     routes, loaded = _mac_service_manager(monkeypatch)
     args = DreamferenceCLIController.build_parser().parse_args(
@@ -786,9 +784,7 @@ def test_launchd_rechecks_policy_and_socket_ownership_on_wake(
 
     monkeypatch.setattr("sys.platform", "darwin")
     _key()
-    RemoteSettings.write(
-        {"dns_name": NAME, "public_route_ready": True, "public_route_name": PUBLIC}
-    )
+    RemoteSettings.write_private("mac-public-route", f"{NAME}\n{PUBLIC}\n")
     PublicWebSettings().write(PUBLIC, staging=True)
     monkeypatch.setattr("dreamference.remote.mac_public_web_tunnel.NodeSettings.role", lambda: role)
     monkeypatch.setattr(
@@ -848,3 +844,22 @@ def test_a_successful_scan_without_records_is_inconclusive(monkeypatch, out):
     _calls(monkeypatch, code=0, out=out)
     with pytest.raises(LaunchdError, match="incomplete"):
         RemoteLaunchd.scan()
+
+
+@pytest.mark.parametrize("kind", ["writable", "malformed", "symlink", "oversize"])
+def test_untrusted_setup_record_cannot_authorize_the_route(monkeypatch, kind):
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+    from dreamference.remote.remote_settings import RemoteSettings
+
+    path = RemoteSettings.write_private("mac-public-route", f"{NAME}\n{PUBLIC}\n")
+    if kind == "writable":
+        path.chmod(0o666)
+    elif kind == "malformed":
+        path.write_text(f"{NAME}\n--invalid\n")
+    elif kind == "symlink":
+        real = path.with_suffix(".other")
+        path.rename(real)
+        path.symlink_to(real)
+    else:
+        path.write_bytes(b"x" * 513)
+    assert MacPublicWebTunnel.box_name() is None

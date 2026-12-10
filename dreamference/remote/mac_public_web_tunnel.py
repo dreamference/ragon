@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import stat
 import sys
 from typing import Final
 
@@ -27,6 +28,8 @@ from dreamference.remote.remote_settings import RemoteSettings
 
 ACTIVATE_TUNNEL: Final[str] = "activate-tunnel"
 AIRGAP_OFF: Final[str] = "off"
+ROUTE_FILE: Final[str] = "mac-public-route"
+MAX_ROUTE_BYTES: Final[int] = 512
 
 
 class MacPublicWebTunnel(PublicWebTunnel):
@@ -59,32 +62,43 @@ class MacPublicWebTunnel(PublicWebTunnel):
             sys.stderr.write("Name the primary's relay box with --box.\n")
             return 1
         ssh = args.ssh_to or record.get("ssh")
-        if record.get("public_route_ready"):
-            RemoteSettings.write({**record, "public_route_ready": False})
+        RemoteSettings.path(ROUTE_FILE).unlink(missing_ok=True)
         code = RemotePublicRoute.setup_command(
             box, args.public_name, ssh_to=ssh, box_log=not args.no_box_log, yes=args.yes
         )
         if code == 0:
-            RemoteSettings.write(
-                {
-                    **record,
-                    "dns_name": box,
-                    "public_route_ready": True,
-                    "public_route_name": args.public_name,
-                }
-            )
+            RemoteSettings.write_private(ROUTE_FILE, f"{box}\n{args.public_name}\n")
         return code
 
     @staticmethod
-    def _configured(box: str) -> bool:
+    def configured_route() -> tuple[str, str] | None:
+        """Reads the primary's private public-route record, independently of remote access."""
+        try:
+            fd = os.open(
+                RemoteSettings.path(ROUTE_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            )
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if info.st_uid != os.getuid() or info.st_mode != (stat.S_IFREG | 0o600):
+                    return None
+                data = stream.read(MAX_ROUTE_BYTES + 1)
+            if len(data) > MAX_ROUTE_BYTES:
+                return None
+            box, public = data.decode("ascii").splitlines()
+            return RemotePublicRoute.names(box, public)
+        except (OSError, ValueError):
+            return None
+
+    @classmethod
+    def box_name(cls) -> str | None:
+        """Returns the box whose public setup completed."""
+        route = cls.configured_route()
+        return route[0] if route else None
+
+    @classmethod
+    def _configured(cls, box: str) -> bool:
         current = PublicWebSettings().read()
-        saved = RemoteSettings.read() or {}
-        return (
-            current is not None
-            and saved.get("public_route_ready") is True
-            and saved.get("public_route_name") == current[0]
-            and saved.get("dns_name") == box
-        )
+        return current is not None and cls.configured_route() == (box, current[0])
 
     @classmethod
     def _activate(cls, args: argparse.Namespace) -> int:

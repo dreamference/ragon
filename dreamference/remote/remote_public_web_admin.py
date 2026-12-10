@@ -375,6 +375,8 @@ class PublicWebAdmin:
         from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
 
         admin = cls(timer=MacPublicWebTimer, tunnel=MacPublicWebTunnel)
+        admin.setup = lambda: MacPublicWebTunnel.configured_route() is not None
+        admin.dns_name = MacPublicWebTunnel.box_name
         admin.restart_web = MacPublicWebTunnel.restart_listener
         admin.open_tls_route = MacPublicWebTunnel.open_tls_route
         return admin
