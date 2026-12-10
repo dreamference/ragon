@@ -116,7 +116,9 @@ def test_install_writes_the_plist_then_loads_and_starts_it(monkeypatch):
     _key()
     assert RemoteLaunchd.install(NAME, PUBLIC) is True
     assert RemoteLaunchd.plist_path().read_bytes() == RemoteLaunchd.render_plist(NAME)
-    verbs = [(c[1], c[-1].rsplit("/", 1)[-1].removesuffix(".plist")) for c in calls]
+    verbs = [
+        (c[1], c[-1].rsplit("/", 1)[-1].removesuffix(".plist")) for c in calls if c[1] != "print"
+    ]
     assert verbs == [
         (verb, label)
         for label in (LISTENER_LABEL, LABEL)
@@ -316,6 +318,33 @@ def test_the_listener_agent_runs_the_foreground_public_serve_with_the_configured
             RemoteLaunchd.listener_arguments(bad)
 
 
+def _web_parser_accepts(command: str, argv: list[str]) -> bool:
+    """A stand-in for `unexpected_argument` built from the Rust parser's own table in cli.rs."""
+    import re
+
+    source = (Path(__file__).parents[1] / "ragon-rs/web/src/cli.rs").read_text()
+    row = re.search(r'"serve" \| "start" => \(&\[(?P<s>[^\]]*)\], &\[(?P<v>[^\]]*)\]\)', source)
+    assert row, "the serve/start row of the web parser moved"
+    switches, valued = (re.findall(r'"([^"]+)"', row.group(k)) for k in ("s", "v"))
+    words = iter(argv)
+    for word in words:
+        if word in valued:
+            if next(words, None) is None:
+                return False
+        elif word not in switches:
+            return False
+    return True
+
+
+def test_the_listener_argv_is_accepted_by_the_web_commands_own_parser(monkeypatch):
+    words = RemoteLaunchd.listener_arguments(PUBLIC)
+    assert words[1:3] == ["web", "serve"]
+    assert _web_parser_accepts("serve", words[3:])
+    # the stand-in is not vacuous: a flag the parser does not list, or a bare one, is refused
+    assert not _web_parser_accepts("serve", [*words[3:], "--public-listener"])
+    assert not _web_parser_accepts("serve", ["--public"])
+
+
 def test_the_public_name_must_differ_from_the_boxs_name(monkeypatch):
     calls = _scripted(monkeypatch)
     _key()
@@ -350,7 +379,9 @@ def test_a_listener_failure_stops_before_the_tunnel_and_leaves_nothing(monkeypat
     calls = _scripted(monkeypatch, fail_verb="bootstrap", fail_label=LISTENER_LABEL)
     _key()
     assert RemoteLaunchd.install(NAME, PUBLIC) is False
-    assert not any(c[-1].rsplit("/", 1)[-1].removesuffix(".plist") == LABEL for c in calls)
+    assert not any(
+        c[-1].rsplit("/", 1)[-1].removesuffix(".plist") == LABEL for c in calls if c[1] != "print"
+    )
     assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
     assert not RemoteLaunchd.plist_path().exists()
     assert not list(RemoteLaunchd.plist_path().parent.glob("*.new"))
@@ -413,3 +444,111 @@ def test_an_undo_that_cannot_unload_keeps_the_plist_and_raises(monkeypatch):
     with pytest.raises(LaunchdError, match="could not unload"):
         RemoteLaunchd.install(NAME, PUBLIC)
     assert RemoteLaunchd.plist_path(LISTENER_LABEL).is_file()
+
+
+def _stateful(monkeypatch, loaded, fail=lambda verb, label, count: False):
+    """A launchctl stand-in that tracks which labels are loaded; calls are logged as (verb, label).
+
+    `fail(verb, label, n)` makes the n-th (1-based) call of that verb for that label fail.
+    """
+    log = []
+
+    def script(argv):
+        verb = argv[1]
+        label = argv[-1].rsplit("/", 1)[-1].removesuffix(".plist")
+        log.append((verb, label))
+        if verb == "print":
+            return (0, "", "") if label in loaded else NOT_FOUND
+        if fail(verb, label, log.count((verb, label))):
+            return (5, "", "failed")
+        if verb == "bootout":
+            if label in loaded:
+                loaded.discard(label)
+                return (0, "", "")
+            return NOT_FOUND
+        if verb == "bootstrap":
+            loaded.add(label)
+        return (0, "", "")
+
+    _calls(monkeypatch, script=script)
+    return log
+
+
+def _earlier_install(monkeypatch):
+    _key()
+    _scripted(monkeypatch)
+    assert RemoteLaunchd.install(NAME, PUBLIC) is True
+    return {name: RemoteLaunchd.plist_path(name).read_bytes() for name in (LABEL, LISTENER_LABEL)}
+
+
+def test_a_failed_pair_reloads_only_the_jobs_that_were_loaded_before(monkeypatch):
+    before = _earlier_install(monkeypatch)
+    loaded = {LABEL}  # the listener's job was unloaded earlier; its plist stayed on disk
+    log = _stateful(
+        monkeypatch, loaded, lambda verb, label, n: verb == "kickstart" and label == LABEL
+    )
+    assert RemoteLaunchd.install(NAME, "other.example.org") is False
+    for label, data in before.items():
+        assert RemoteLaunchd.plist_path(label).read_bytes() == data
+    assert LISTENER_LABEL not in loaded, "a job unloaded before the attempt came back"
+    assert LABEL in loaded, "the job loaded before is loaded again"
+    assert ("bootstrap", LISTENER_LABEL) in log  # the attempt itself loaded it once
+    assert log.count(("bootstrap", LISTENER_LABEL)) == 1, "the restore did not load it again"
+
+
+def test_a_failed_pair_reloads_the_jobs_that_were_loaded_before(monkeypatch):
+    before = _earlier_install(monkeypatch)
+    loaded = {LABEL, LISTENER_LABEL}
+    log = _stateful(
+        monkeypatch, loaded, lambda verb, label, n: verb == "kickstart" and label == LABEL
+    )
+    assert RemoteLaunchd.install(NAME, "other.example.org") is False
+    assert loaded == {LABEL, LISTENER_LABEL}
+    for label, data in before.items():
+        assert RemoteLaunchd.plist_path(label).read_bytes() == data
+    assert log.count(("bootstrap", LISTENER_LABEL)) == 2
+
+
+def test_a_restore_that_cannot_load_the_old_job_again_raises(monkeypatch):
+    _earlier_install(monkeypatch)
+    loaded = {LABEL, LISTENER_LABEL}
+
+    def fail(verb, label, n):
+        # the tunnel's start fails; later the old listener job refuses to load again
+        return (verb == "kickstart" and label == LABEL) or (
+            verb == "bootstrap" and label == LISTENER_LABEL and n == 2
+        )
+
+    _stateful(monkeypatch, loaded, fail)
+    with pytest.raises(LaunchdError, match="could not load"):
+        RemoteLaunchd.install(NAME, "other.example.org")
+
+
+def test_an_unreadable_loaded_state_stops_the_install_before_any_write(monkeypatch):
+    _key()
+    _calls(monkeypatch, script=lambda argv: (1, "", "Operation not permitted"))
+    with pytest.raises(LaunchdError, match="could not tell"):
+        RemoteLaunchd.install(NAME, PUBLIC)
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+    assert not RemoteLaunchd.plist_path().exists()
+
+
+def test_one_rollback_per_failed_install_even_when_the_undo_fails_part_way(monkeypatch):
+    _key()
+    loaded = set()
+
+    def fail(verb, label, n):
+        # the tunnel's start fails; in the undo its job then cannot be unloaded (second bootout)
+        return (verb == "kickstart" and label == LABEL) or (
+            verb == "bootout" and label == LABEL and n == 2
+        )
+
+    log = _stateful(monkeypatch, loaded, fail)
+    with pytest.raises(LaunchdError, match="could not unload"):
+        RemoteLaunchd.install(NAME, PUBLIC)
+    after = log[log.index(("kickstart", LABEL)) + 1 :]
+    # the listener is unloaded once by the single undo pass; a repeated pass would unload it twice
+    assert after.count(("bootout", LISTENER_LABEL)) == 1
+    assert after.count(("bootout", LABEL)) == 1
+    assert not RemoteLaunchd.plist_path(LISTENER_LABEL).exists()
+    assert RemoteLaunchd.plist_path().is_file(), "the plist of the job still loaded is kept"

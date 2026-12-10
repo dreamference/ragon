@@ -325,31 +325,44 @@ class RemoteLaunchd:
             path = cls.plist_path(label)
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise LaunchdError("the agent's plist path is not a plain file")
-        touched: list[tuple[str, bytes | None]] = []
+        # What each job was before this attempt: whether launchd had it loaded, which a failed attempt
+        # must restore. An unreadable answer stops the install before anything is written.
+        was_loaded = {label: cls._is_loaded(label) for label in (LISTENER_LABEL, LABEL)}
+        touched: list[tuple[str, bytes | None, bool]] = []
+        failed = False
         try:
             for label, data in ((LISTENER_LABEL, listener), (LABEL, tunnel)):
                 path = cls.plist_path(label)
-                touched.append((label, path.read_bytes() if path.is_file() else None))
+                touched.append(
+                    (label, path.read_bytes() if path.is_file() else None, was_loaded[label])
+                )
                 if not cls._install_one(label, data):
-                    cls._undo(touched)
-                    return False
+                    failed = True
+                    break
         except BaseException:
+            # one rollback per attempt; an undo failure replaces the error and is not repeated
             cls._undo(touched)
             raise
+        if failed:
+            cls._undo(touched)
+            return False
         return True
 
     @classmethod
-    def _undo(cls, touched: list[tuple[str, bytes | None]]) -> None:
-        """Takes back an attempt: unloads each job, then restores its earlier plist or deletes it.
+    def _undo(cls, touched: list[tuple[str, bytes | None, bool]]) -> None:
+        """Takes back an attempt: unloads each job, then restores its earlier plist and loaded state.
 
         Args:
-            touched: (label, the plist it had before, or None) for every job the attempt reached.
+            touched: (label, the plist it had before or None, whether it was loaded before) for every
+            job the attempt reached.
 
         Raises:
-            LaunchdError: A job could not be unloaded and is still loaded; its plist was kept.
+            LaunchdError: A job could not be unloaded and is still loaded (its plist was kept), or a
+            job that was loaded before could not be loaded again.
         """
         stuck = []
-        for label, previous in reversed(touched):
+        lost = []
+        for label, previous, loaded_before in reversed(touched):
             path = cls.plist_path(label)
             try:
                 cls._unload(label)
@@ -359,13 +372,35 @@ class RemoteLaunchd:
             path.with_suffix(".plist.new").unlink(missing_ok=True)
             if previous is None:
                 path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(previous)
-                cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
+                continue
+            path.write_bytes(previous)
+            if loaded_before:
+                restored = cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
+                if restored.returncode != 0:
+                    lost.append(label)
+        problems = []
         if stuck:
-            raise LaunchdError(
-                f"the failed install could not unload {', '.join(stuck)}; its plist was kept"
-            )
+            problems.append(f"could not unload {', '.join(stuck)}; its plist was kept")
+        if lost:
+            problems.append(f"could not load {', '.join(lost)} again")
+        if problems:
+            raise LaunchdError(f"the failed install {'; and '.join(problems)}")
+
+    @classmethod
+    def _is_loaded(cls, label: str) -> bool:
+        """Whether launchd has the job loaded.
+
+        Raises:
+            LaunchdError: `launchctl print` failed for any reason other than the explicit
+            service-not-found result.
+        """
+        found = cls._run(["launchctl", "print", f"{cls.domain()}/{label}"])
+        if found.returncode == 0:
+            return True
+        text = f"{found.stdout or ''}{found.stderr or ''}".lower()
+        if found.returncode == LAUNCHCTL_NOT_FOUND and LAUNCHCTL_NOT_FOUND_TEXT in text:
+            return False
+        raise LaunchdError(f"launchd could not tell whether {label} is loaded")
 
     @classmethod
     def _unload(cls, label: str) -> None:

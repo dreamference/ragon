@@ -483,7 +483,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
-        "serve" | "start" => (&["--lan"], &["--port"]),
+        "serve" | "start" => (&["--lan"], &["--port", "--public", "--public-port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
         "stop" | "status" | "pair" => (&[], &[]),
         "revoke" => return (rest.len() != 1 || rest[0].starts_with('-')).then(|| "Usage: ragon web revoke <device id or name>".to_string()),
@@ -1160,6 +1160,10 @@ mod tests {
         assert!(unexpected_argument(&words(&["devices", "--scope", "a", "watch", "more"])).is_some());
         assert!(unexpected_argument(&words(&["serve", "--lan", "--port"])).is_some(), "a flag with no value");
         assert!(unexpected_argument(&words(&["start", "--lan", "--port", "3101"])).is_none());
+        // the argv the launchd listener agent runs (remote_launchd.py `listener_arguments`)
+        assert_eq!(unexpected_argument(&words(&["serve", "--public", "a.example.org", "--public-port", "3443"])), None);
+        assert!(unexpected_argument(&words(&["serve", "--public"])).is_some(), "a name flag with no value");
+        assert!(unexpected_argument(&words(&["stop", "--public", "a.example.org"])).is_some());
         assert!(unexpected_argument(&words(&["open", "--print-url"])).is_none());
         assert!(unexpected_argument(&words(&["devices", "--scope", "a", "watch"])).is_none());
         assert!(unexpected_argument(&words(&["revoke", "phone"])).is_none());
