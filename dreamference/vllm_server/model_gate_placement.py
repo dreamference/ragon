@@ -36,6 +36,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import ssl
@@ -46,6 +47,7 @@ from typing import Any, Final
 
 PLACEMENT_FILE: Final[str] = "placement.json"
 LAST_FILE: Final[str] = "placement-last.json"
+USED_FILE: Final[str] = "placement-used.json"
 PLACE_PATH: Final[str] = "/ragon/v1/sessions/place"
 STATUS_PATH: Final[str] = "/ragon/v1/sessions/status"
 TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
@@ -60,6 +62,7 @@ STATUS_TTL_S: Final[float] = 5.0
 BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
+LEDGER_BYTE_LIMIT: Final[int] = TABLE_LIMIT * 128
 DEFAULT_CAPACITY: Final[int] = 12
 TICKET_KEY_LABEL: Final[bytes] = b"ragon-session-ticket"
 CALL_KEY_LABEL: Final[bytes] = b"ragon-node-call"
@@ -292,6 +295,66 @@ class Rule:
         return min(able, key=lambda n: (n.load, n.node_id)) if able else None
 
 
+WINDOWS_OS = "nt"
+REPLACE_OK = "ok"
+REPLACE_FAILED = "failed"
+REPLACE_UNKNOWN = "unknown"
+
+
+def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object's pairs as a dict; a repeated key raises ValueError (a spend could be lost)."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError(f"duplicate key {key!r}")
+        out[key] = value
+    return out
+
+
+def finite_number(value: Any) -> bool:  # noqa: ANN401
+    """True for a finite real number; an integer too large for a float is not one."""
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def on_windows() -> bool:
+    """Whether this is native Windows (a seam for tests)."""
+    return os.name == WINDOWS_OS
+
+
+def replace_durably(staging: Path, target: Path) -> str:
+    """Renames `staging` over `target` and makes the rename durable.
+
+    Returns "ok", "failed" (nothing was renamed) or "unknown" (renamed, durability not proven).
+    POSIX syncs the containing folder; Windows cannot open a folder for fsync, so the rename is
+    done with MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH), which returns once it is on disk.
+    """
+    if on_windows():
+        try:
+            import ctypes
+
+            move = ctypes.windll.kernel32.MoveFileExW  # type: ignore[attr-defined]
+            done = move(str(staging), str(target), 0x1 | 0x8)
+        except (AttributeError, OSError):
+            return REPLACE_FAILED
+        return "ok" if done else "failed"
+    try:
+        staging.replace(target)
+    except OSError:
+        return REPLACE_FAILED
+    try:
+        fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return REPLACE_UNKNOWN
+    return REPLACE_OK
+
+
 class GatePlacement:
     """One gate's placement: its config, the primary's rule, tickets, and the node calls."""
 
@@ -309,9 +372,91 @@ class GatePlacement:
         self.parsed: tuple[tuple[float, int], Config | None] | None = None
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
-        self.used: dict[str, float] = {}
+        self.ledger_bad = False
+        self.ledger_unknown = False
+        self.used: dict[str, float] = self.load_used()
+        self.answered: dict[tuple[str, str, str, str], tuple[float, int, dict[str, Any]]] = {}
+        self.inflight: dict[
+            tuple[str, str, str, str], asyncio.Future[tuple[int, dict[str, Any]]]
+        ] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+    def load_used(self) -> dict[str, float]:
+        """The spent ticket nonces still within their life, so a restart does not re-open them.
+
+        A missing ledger is empty; one that is there but cannot be read or parsed sets
+        `ledger_bad` (no ticket is then accepted: a lost ledger would re-open spent tickets).
+        """
+        self.ledger_bad = False
+        try:
+            with (self.state_dir / USED_FILE).open("rb") as handle:
+                raw = handle.read(LEDGER_BYTE_LIMIT + 1)
+            if len(raw) > LEDGER_BYTE_LIMIT:
+                self.ledger_bad = True
+                return {}
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, RecursionError):  # unreadable, invalid or too deeply nested
+            self.ledger_bad = True
+            return {}
+        now = self.clock()
+        # Validate the whole mapping before anything is pruned: a damaged entry means the ledger
+        # cannot be trusted, and dropping it silently could forget a spend.
+        if not isinstance(data, dict) or not all(
+            isinstance(k, str)
+            and isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and finite_number(v)
+            for k, v in data.items()
+        ):
+            self.ledger_bad = True
+            return {}
+        kept = {k: float(v) for k, v in data.items() if v >= now}
+        if len(kept) > TABLE_LIMIT:
+            # More live spends than the table holds: truncating would forget some.
+            self.ledger_bad = True
+            return {}
+        return kept
+
+    def remember_used(self) -> bool:
+        """Writes the spent nonces atomically and durably; False when the write failed.
+
+        The staged file is fsynced, renamed, and the folder is fsynced so the rename itself
+        survives a crash. A failure after the rename leaves the outcome unknown: `ledger_unknown`
+        is set and the caller keeps the nonce spent.
+        """
+        target = self.state_dir / USED_FILE
+        self.ledger_unknown = False
+        encoded = json.dumps(self.used).encode("ascii")
+        if len(encoded) > LEDGER_BYTE_LIMIT:
+            return False  # A restart must be able to read every spend we grant.
+        staging = target.with_name(f".{target.name}.{secrets.token_hex(16)}.tmp")
+        try:
+            # Remove the old fixed staging entry without opening it.
+            target.with_name(f".{target.name}.{os.getpid()}.tmp").unlink(missing_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(staging, flags, 0o600)
+        except OSError:
+            return False  # A colliding path belongs to another writer.
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            outcome = replace_durably(staging, target)
+        except OSError:
+            outcome = REPLACE_FAILED
+        if outcome == REPLACE_FAILED:
+            with contextlib.suppress(OSError):
+                staging.unlink()
+            return False
+        if outcome == REPLACE_UNKNOWN:
+            # The new ledger may or may not survive a crash: stay conservative.
+            self.ledger_unknown = True
+            return False
+        return True
 
     # -- the file --------------------------------------------------------------------------
 
@@ -616,10 +761,21 @@ class GatePlacement:
             )
             if held is None or not same or held[1].get("iss") != issuer:
                 return False
-            self.issued.pop(nonce)
-        if not self.room(self.used) or nonce in self.used:
+        if self.ledger_bad:
+            self.used = self.load_used()
+        if self.ledger_bad or not self.room(self.used) or nonce in self.used:
             return False
         self.used[nonce] = float(valid["exp"])
+        if not self.remember_used():
+            if not self.ledger_unknown:
+                # Not durable: the spend is not granted (a restart would re-open the ticket) and
+                # the primary's issued nonce stays, so the ticket can be retried.
+                self.used.pop(nonce, None)
+            # An indeterminate write keeps the nonce spent here and the issued ticket consumed.
+            else:
+                self.issued.pop(nonce, None)
+            return False
+        self.issued.pop(nonce, None)
         return True
 
     def forward_ticket(self, config: Config, node_id: str, user: str) -> tuple[Target, str] | None:
@@ -883,11 +1039,24 @@ class AutomationPlacement:
             isinstance(r, str) and 0 < len(r) <= REPO_NAME_LIMIT and r.isprintable() for r in repos
         ):
             return None
-        if not cls.name_ok(document.get("automation")) or not cls.name_ok(document.get("run")):
-            return None
         model = document.get("model")
-        if model is not None and not cls.name_ok(model):
+        if (
+            not cls.name_ok(document.get("automation"))
+            or not cls.name_ok(document.get("run"))
+            or (model is not None and not cls.name_ok(model))
+        ):
             return None
+        # `repos` is the asker's own claim: it must be the payload's own folders, or a run that
+        # names a repository could be placed on a node without it (the scheduler sends `cwds`).
+        payload = document.get("payload")
+        if isinstance(payload, dict):
+            folders = payload.get("cwds", [])
+            if (
+                not isinstance(folders, list)
+                or not all(isinstance(f, str) for f in folders)
+                or set(folders) != set(repos)
+            ):
+                return None
         return {
             "automation": document["automation"],
             "run": document["run"],
@@ -1062,7 +1231,53 @@ class AutomationPlacement:
             or request["payload"].get("run_id") != request["run"]
         ):
             return HTTP_FORBIDDEN, {"error": "the run is not the caller's"}
-        return await self.place(config, user, request, caller)
+        # The same run asked twice within a ticket's life is answered with the first outcome and
+        # handed on once: a replayed request mints no second ticket.
+        key = (user, caller, request["automation"], request["run"])
+        now = self.gate.clock()
+        for name in [n for n, held in self.gate.answered.items() if held[0] < now]:
+            self.gate.answered.pop(name)
+        if key in self.gate.answered:
+            return self.gate.answered[key][1], dict(self.gate.answered[key][2])
+        return await self.place_once(config, user, request, caller, key)
+
+    async def place_once(
+        self,
+        config: Config,
+        user: str,
+        request: dict[str, Any],
+        caller: str,
+        key: tuple[str, str, str, str],
+    ) -> tuple[int, dict[str, Any]]:
+        """One dispatch per run key: a concurrent duplicate waits for and shares the first answer.
+
+        The key is reserved before anything is awaited; with no room left to remember it the
+        request is refused (503), never dispatched uncached.
+        """
+        waiting = self.gate.inflight.get(key)
+        if waiting is not None:
+            shared = await asyncio.shield(waiting)
+            return shared[0], dict(shared[1])
+        if len(self.gate.answered) + len(self.gate.inflight) >= TABLE_LIMIT:
+            # No room to remember the answer: refuse rather than dispatch uncached.
+            return HTTP_UNAVAILABLE, {"error": "too many placements in flight", "code": "busy"}
+        # Reserve the key before awaiting, so a concurrent duplicate shares this one dispatch.
+        pending: asyncio.Future[tuple[int, dict[str, Any]]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self.gate.inflight[key] = pending
+        try:
+            status, answer = await self.place(config, user, request, caller)
+        except BaseException as error:
+            self.gate.inflight.pop(key, None)
+            pending.set_exception(error if isinstance(error, Exception) else OSError("cancelled"))
+            pending.exception()  # mark retrieved when nobody waits
+            raise
+        self.gate.inflight.pop(key, None)
+        if status == HTTP_OK:
+            self.gate.answered[key] = (self.gate.clock() + TICKET_TTL_S, status, dict(answer))
+        pending.set_result((status, dict(answer)))
+        return status, answer
 
     async def answer_run(
         self,
