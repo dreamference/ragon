@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import remote_conformance as rc
 
 SPEC = Path(__file__).resolve().parent.parent / "specs" / "DREAMFERENCE_RAGON_REMOTE_SESSIONS.md"
+
+
+@pytest.fixture(autouse=True)
+def host(monkeypatch):
+    """Simulate the hardware and OS locally, including on a different physical test host."""
+
+    def select(os_name, arch="x86_64"):
+        monkeypatch.setattr(rc.sys, "platform", os_name)
+        monkeypatch.setattr(rc, "_platform", SimpleNamespace(machine=lambda: arch))
+
+    select("linux")
+    return select
 
 
 def _ok(argv, cwd, timeout):
@@ -153,8 +166,16 @@ def test_the_manifest_files_that_exist_are_real_pytest_targets():
     for t, spec in rc.MANIFEST.items():
         if spec.argv:
             assert spec.files, t
-            assert all((root / f).exists() for f in spec.files), t
-            assert all(a in spec.argv for a in spec.files), t
+            targets = {arg.partition("::")[0] for arg in spec.argv}
+            assert set(spec.files) <= targets, t
+            if t == "T15" and not (root / spec.files[0]).exists():
+                assert spec.files == ("tests/test_model_gate_relay.py",)
+                assert (
+                    rc.run_matrix(("linux-amd",), only=(t,), execute=_ok)[t]["linux-amd"].status
+                    == rc.MISSING
+                )
+            else:
+                assert all((root / f).is_file() for f in spec.files), t
 
 
 def test_the_command_runs_with_the_interpreter_in_the_repo_root(tmp_path):
@@ -198,14 +219,16 @@ def test_main_writes_one_report_with_every_t_and_platform_and_no_repo_path(tmp_p
     assert capsys.readouterr().out.startswith("# Remote sessions conformance")
 
 
-def test_main_exit_zero_only_when_green_with_every_platform_reporting(monkeypatch, tmp_path):
+def test_main_exit_zero_only_when_green_with_every_platform_reporting(monkeypatch, tmp_path, host):
     monkeypatch.setattr(
         rc, "MANIFEST", {t: rc.Spec("x", "RS0", argv=("{python}",)) for t in rc.TESTS}
     )
     imports = []
-    for plat in rc.PLATFORMS[1:]:
+    for plat, os_name in zip(rc.PLATFORMS[1:], ("linux", "win32", "win32", "darwin"), strict=True):
+        host(os_name)
         assert rc.main(["--here", plat, "--out", str(tmp_path / plat)], execute=_ok) == rc.OPEN
         imports += ["--import", str(tmp_path / plat / "conformance.json")]
+    host("linux", "aarch64")
     assert rc.main(["--here", "dgx-spark", *imports], execute=_ok) == rc.OK
     # a subset run is never exit 0, even all green
     assert rc.main(["--here", "dgx-spark", "--only", "T1", *imports], execute=_ok) == rc.OPEN
@@ -275,8 +298,7 @@ def test_a_non_object_tests_or_body_is_refused_at_the_import_exit(tmp_path):
     f.write_text(json.dumps({"here": ["dgx-spark"], "tests": []}), encoding="utf-8")
     assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
     f.write_text(json.dumps({"here": ["dgx-spark"], "tests": {"T13": 3}}), encoding="utf-8")
-    plat, cells = rc.load_import(f)
-    assert cells == {}
+    assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
 
 
 @pytest.mark.parametrize("literal", ["Infinity", "-Infinity", "NaN"])
@@ -303,11 +325,131 @@ def test_a_null_platform_cell_is_refused_but_an_absent_key_is_not(tmp_path):
     with pytest.raises(ValueError):
         rc.load_import(_cell_report(tmp_path, None))
     f = tmp_path / "absent.json"
-    f.write_text(json.dumps({"here": ["dgx-spark"], "tests": {"T13": {"cells": {}}}}), encoding="utf-8")
+    f.write_text(
+        json.dumps({"here": ["dgx-spark"], "tests": {"T13": {"cells": {}}}}), encoding="utf-8"
+    )
     assert rc.load_import(f) == ("dgx-spark", {})
 
 
 def test_non_object_cells_are_refused_at_the_import_exit(tmp_path):
     f = tmp_path / "c.json"
-    f.write_text(json.dumps({"here": ["dgx-spark"], "tests": {"T13": {"cells": [1]}}}), encoding="utf-8")
+    f.write_text(
+        json.dumps({"here": ["dgx-spark"], "tests": {"T13": {"cells": [1]}}}), encoding="utf-8"
+    )
     assert rc.main(["--here", "linux-amd", "--import", str(f)], execute=_ok) == rc.ERROR
+
+
+@pytest.mark.parametrize(
+    "tests", [None, {"T13": {}}, {"T13": {"cells": {"typo": {}}}}, {"T19": {}}]
+)
+def test_malformed_report_structure_stops_before_execution(tmp_path, tests):
+    report = tmp_path / "source.json"
+    data = {"here": ["dgx-spark"]}
+    if tests is not None:
+        data["tests"] = tests
+    report.write_text(json.dumps(data), encoding="utf-8")
+    assert rc.main(["--here", "linux-amd", "--import", str(report)], execute=_ok) == rc.ERROR
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        '{"here":["dgx-spark"],"tests":{"T13":{"cells":{"dgx-spark":{"status":"fail","status":"pass"}}}}}',
+        '{"here":["linux-amd"],"here":["dgx-spark"],"tests":{}}',
+        "[" * 20000 + "]" * 20000,
+    ],
+    ids=["duplicate-status", "duplicate-source", "deeply-nested"],
+)
+def test_ambiguous_or_unreadable_report_is_a_bad_import(tmp_path, contents):
+    report = tmp_path / "source.json"
+    report.write_text(contents, encoding="utf-8")
+    assert rc.main(["--here", "linux-amd", "--import", str(report)], execute=_ok) == rc.ERROR
+
+
+@pytest.mark.parametrize("bad_text", [{"detail": "\ud800"}, {"tail": ["\udfff"]}])
+def test_imported_diagnostics_must_be_writable_as_utf8(tmp_path, bad_text):
+    report = _cell_report(tmp_path, {"status": "missing", **bad_text})
+    out = tmp_path / "reports"
+    assert (
+        rc.main(["--here", "linux-amd", "--import", str(report), "--out", str(out)], execute=_ok)
+        == rc.ERROR
+    )
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "os_name,arch", [("freebsd", "x86_64"), ("win32", "AMD64"), ("linux", "riscv64")]
+)
+def test_unknown_or_ambiguous_host_needs_an_explicit_platform(monkeypatch, os_name, arch):
+    monkeypatch.setattr(rc.sys, "platform", os_name)
+    monkeypatch.setattr(rc._platform, "machine", lambda: arch)
+    assert rc.main(["--only", "T13"], execute=_ok) == rc.ERROR
+
+
+def test_t10_runs_the_front_door_suite():
+    matrix = rc.run_matrix(("linux-amd",), only=("T10",), execute=_bad)
+    assert matrix["T10"]["linux-amd"].status == rc.FAIL
+
+
+def test_t15_requires_the_relay_suite(tmp_path):
+    target = tmp_path / "tests/test_model_gate_relay.py"
+    assert (
+        rc.run_matrix(("linux-amd",), only=("T15",), root=tmp_path, execute=_ok)["T15"][
+            "linux-amd"
+        ].status
+        == rc.MISSING
+    )
+    target.parent.mkdir()
+    target.touch()
+    matrix = rc.run_matrix(("linux-amd",), only=("T15",), root=tmp_path, execute=_bad)
+    assert matrix["T15"]["linux-amd"].status == rc.FAIL
+
+
+@pytest.mark.parametrize("mark", ["skip", "xfail"])
+def test_a_pytest_suite_with_an_unproved_check_cannot_pass(tmp_path, mark):
+    target = tmp_path / "test_checks.py"
+    target.write_text(
+        f"import pytest\ndef test_ran(): pass\n@pytest.mark.{mark}\ndef test_other(): assert False\n",
+        encoding="utf-8",
+    )
+    out = rc.run_command([sys.executable, *rc._PY[1:], str(target)], rc.ROOT, 30)
+    assert out.code != 0
+
+
+def test_complete_pytest_suite_can_pass(tmp_path):
+    target = tmp_path / "test_checks.py"
+    target.write_text("def test_ran(): pass", encoding="utf-8")
+    out = rc.run_command([sys.executable, *rc._PY[1:], str(target)], rc.ROOT, 30)
+    assert out.code == 0, out.tail
+
+
+@pytest.mark.parametrize("claimed", ["windows-rtx", "dgx-spark", "macos"])
+def test_linux_report_cannot_claim_an_incompatible_platform(tmp_path, claimed):
+    assert (
+        rc.main(["--here", claimed, "--only", "T13", "--out", str(tmp_path)], execute=_ok)
+        == rc.ERROR
+    )
+    assert not (tmp_path / "conformance.json").exists()
+
+
+@pytest.mark.parametrize("flag", [["--only", ""], ["--only", "T13,"], ["--here", "linux-amd,"]])
+def test_empty_selector_is_refused(flag):
+    assert rc.main(flag, execute=_ok) == rc.ERROR
+
+
+def test_saved_platform_evidence_can_be_combined_without_a_local_run(tmp_path):
+    def unexpected(*args):
+        pytest.fail("the aggregate executed a command")
+
+    args = ["--aggregate", "--out", str(tmp_path / "out")]
+    for plat in rc.PLATFORMS:
+        source = tmp_path / f"{plat}.json"
+        tests = {t: {"cells": {plat: {"status": "pass"}}} for t in rc.TESTS}
+        source.write_text(json.dumps({"here": [plat], "tests": tests}), encoding="utf-8")
+        args += ["--import", str(source)]
+    assert rc.main(args[:-2], execute=unexpected) == rc.OPEN
+    assert rc.main(args, execute=unexpected) == rc.OK
+    data = json.loads((tmp_path / "out/conformance.json").read_text())
+    assert data["verdict"] == rc.GREEN and data["here"] == []
+    with pytest.raises(ValueError):
+        rc.load_import(tmp_path / "out/conformance.json")

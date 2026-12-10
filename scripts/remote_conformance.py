@@ -10,10 +10,10 @@ of:
 * ``skipped``: the cell cannot run here, with its reason (a platform with no machine in this run,
   a T that needs a node set, a T the platform does not host). Skips are never green.
 
-One machine stands for exactly one platform column (the first of ``--here``; ``--here`` takes one
-platform): its result is never copied into another column. Another column is filled only from that
-platform's own report, given with ``--import FILE`` (a ``conformance.json`` written by a run whose
-``here`` is exactly that one platform); a column with no such report stays skipped.
+One machine stands for exactly one platform column (``--here`` selects one platform; specify it when
+the operating system and architecture cannot identify the column). Its result fills only that column.
+Another column needs that platform's own report, given with ``--import FILE``; an absent report leaves
+its column skipped. Use ``--aggregate`` to combine saved reports without executing any local command.
 
 The verdict is ``green`` only when ALL of T1 to T18 on ALL five platforms are present and pass (a
 subset, an ``--only`` run or an empty matrix is never green), ``incomplete`` when nothing failed or
@@ -21,7 +21,7 @@ is missing but some cell is skipped or absent, and ``red`` otherwise. Machine-fr
 only the commands in ``MANIFEST`` (pytest and cargo against stand-ins on loopback), never a model
 server, an account or the network; ``--dry-run`` starts nothing and reports what would run.
 
-    remote_conformance.py [--here PLATFORM] [--only T1,T13] [--import FILE ...] [--out DIR] [--dry-run]
+    remote_conformance.py [--here PLATFORM | --aggregate] [--only T1,T13] [--import FILE ...] [--out DIR] [--dry-run]
 
 Exit codes: 0 green, 1 red or incomplete, 2 bad input.
 """
@@ -64,6 +64,7 @@ SKIPPED: Final[str] = "skipped"
 GREEN: Final[str] = "green"
 PY_SLOT: Final[str] = "{python}"
 DARWIN: Final[str] = "darwin"
+LINUX: Final[str] = "linux"
 WIN32: Final[str] = "win32"
 
 
@@ -80,7 +81,18 @@ class Spec:
 
 
 _LINUX = ("dgx-spark", "linux-amd")
-_PY = ("{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider")
+_PY = (
+    "{python}",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "-p",
+    "scripts.remote_conformance",
+)
+_FRONT_DOOR = "tests/test_model_gate_session_ws.py"
+_RELAY = "tests/test_model_gate_relay.py"
 
 MANIFEST: Final[dict[str, Spec]] = {
     "T1": Spec("Linux trust: the installer's CA step in a Debian and a Fedora container", "RS0"),
@@ -92,7 +104,19 @@ MANIFEST: Final[dict[str, Spec]] = {
     "T7": Spec("disconnect and reconnect", "RS9"),
     "T8": Spec("slow consumer and overload", "RS9"),
     "T9": Spec("file transfer and remote exec through the front door", "RS9"),
-    "T10": Spec("Origin 403, bad bearer 401, readyz and healthz", "RS0"),
+    "T10": Spec(
+        "Origin 403, bad bearer 401, readyz and healthz",
+        "RS0",
+        files=(_FRONT_DOOR,),
+        argv=(
+            *_PY,
+            _FRONT_DOOR + "::test_the_health_paths_answer_200_with_no_body_as_codex_does",
+            _FRONT_DOOR + "::test_an_origin_header_is_refused_403_before_the_credential",
+            _FRONT_DOOR
+            + "::test_a_missing_or_bad_bearer_is_refused_401_and_never_reaches_the_app_server",
+        ),
+        platforms=_LINUX,
+    ),
     "T11": Spec("vendor requests reach the primary, every constant of Appendix C", "RS5"),
     "T12": Spec("the egress audit sees only the primary", "RS0"),
     "T13": Spec(
@@ -107,7 +131,13 @@ MANIFEST: Final[dict[str, Spec]] = {
         "RS8",
         needs_node="a real node set and a Windows and a macOS client",
     ),
-    "T15": Spec("relay: a controller reconnect keeps the session", "RS3"),
+    "T15": Spec(
+        "relay: a controller reconnect keeps the session",
+        "RS3",
+        files=(_RELAY,),
+        argv=(*_PY, _RELAY + "::test_t15_two_hosts_two_routes_and_a_controller_reconnect"),
+        platforms=_LINUX,
+    ),
     "T16": Spec("cloud tasks as node jobs", "RS4"),
     "T17": Spec(
         "the router: threads on two nodes, merged thread/list",
@@ -151,20 +181,46 @@ class Run:
     dry_run: bool
 
 
-def detect_here() -> tuple[str, ...]:
-    """The platforms this machine can stand for: the platform of its operating system."""
+def _platform_choices() -> tuple[str, ...]:
+    """The columns compatible with this host. Windows GPU selection requires operator input."""
     if sys.platform == DARWIN:
         return ("macos",)
     if sys.platform == WIN32:
-        return ("windows-amd",)
-    return ("dgx-spark",) if _platform.machine().lower() in ("aarch64", "arm64") else ("linux-amd",)
+        return ("windows-amd", "windows-rtx")
+    if sys.platform == LINUX:
+        arch = _platform.machine().lower()
+        if arch in ("amd64", "x86_64"):
+            return ("linux-amd",)
+        if arch in ("aarch64", "arm64"):
+            return ("dgx-spark",)
+    return ()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Pytest plugin for the manifest commands. Every selected check must actually pass."""
+    if exitstatus == 0:
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if (
+            reporter is None
+            or not reporter.getreports("passed")
+            or any(
+                reporter.getreports(key) for key in ("skipped", "deselected", "xfailed", "xpassed")
+            )
+        ):
+            session.exitstatus = OPEN
 
 
 def run_command(argv: Sequence[str], cwd: Path, timeout: int) -> Outcome:
     """The real executor: one subprocess, output reduced to its last lines."""
     try:
         done = subprocess.run(
-            list(argv), cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+            list(argv),
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            check=False,
         )
     except subprocess.TimeoutExpired:
         return Outcome(124, [f"timed out after {timeout} s"])
@@ -244,26 +300,42 @@ def _import_cell(t: str, raw: object) -> Cell:
         value = math.nan
     if not math.isfinite(value) or value < 0:
         raise ValueError(f"{t}: an imported cell's seconds must be a finite, non-negative number")
+    for line in (detail, *tail):
+        line.encode("utf-8")  # Diagnostics must be writable in the UTF-8 report.
     return Cell(raw["status"], detail, value, list(tail))
+
+
+def _unique_members(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate member in imported report")
+    return result
 
 
 def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
     """One platform's own report: (platform, its cells). Refuses a report that is not single-platform."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_members)
+    except RecursionError as exc:
+        raise ValueError("imported report is nested too deeply") from exc
+    if not isinstance(data, dict):
+        raise ValueError("an imported report must be an object")
     here = data.get("here")
     if not isinstance(here, list) or len(here) != 1 or here[0] not in PLATFORMS:
         raise ValueError("an imported report must be from a run of exactly one known platform")
     plat = here[0]
-    tests = data.get("tests", {})
+    tests = data.get("tests")
     if not isinstance(tests, dict):
         raise ValueError("an imported report's tests must be an object")
     cells: dict[str, Cell] = {}
     for t, body in tests.items():
         if t not in TESTS:
-            continue
-        body_cells = body.get("cells", {}) if isinstance(body, dict) else {}
+            raise ValueError("unknown test in imported report")
+        body_cells = body.get("cells") if isinstance(body, dict) else None
         if not isinstance(body_cells, dict):
             raise ValueError(f"{t}: an imported test's cells must be an object")
+        if any(p not in PLATFORMS for p in body_cells):
+            raise ValueError(f"{t}: unknown platform in imported cells")
         if plat not in body_cells:
             continue  # this report holds no cell for t: the aggregate fills it as before
         cells[t] = _import_cell(t, body_cells[plat])  # a present null or invalid cell is refused
@@ -333,8 +405,10 @@ def _scrub(text: str, root: Path) -> str:
 def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> int:
     """Run the matrix, write the report, return the exit code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument(
-        "--here", help="the one platform this machine stands for (default: by operating system)"
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--here", help="local platform (required for Windows or a Spark)")
+    source.add_argument(
+        "--aggregate", action="store_true", help="read only the supplied platform reports"
     )
     ap.add_argument(
         "--import",
@@ -348,10 +422,18 @@ def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> 
     ap.add_argument("--out", type=Path, help="directory for conformance.md and conformance.json")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    here = tuple(x for x in (args.here or "").split(",") if x) or detect_here()
-    only = tuple(x for x in (args.only or "").split(",") if x) or TESTS
-    if len(here) != 1:
-        print("--here takes exactly one platform: one machine is one column", file=sys.stderr)  # noqa: T201
+    here = ()
+    if not args.aggregate:
+        choices = _platform_choices()
+        here = choices if args.here is None else (args.here,)
+        # An ARM CPU alone cannot identify a Spark.
+        needs_label = args.here is None and choices == ("dgx-spark",)
+        if needs_label or len(here) != 1 or here[0] not in choices:
+            print("specify one platform compatible with this host using --here", file=sys.stderr)  # noqa: T201
+            return ERROR
+    only = TESTS if args.only is None else tuple(args.only.split(","))
+    if any(t not in TESTS for t in only):
+        print("--only needs known, non-empty test IDs", file=sys.stderr)  # noqa: T201
         return ERROR
     imported: dict[str, dict[str, Cell]] = {}
     try:
@@ -360,12 +442,8 @@ def main(argv: Sequence[str] | None = None, execute: Executor = run_command) -> 
             if plat in here or plat in imported:
                 raise ValueError(f"two reports for {plat}")
             imported[plat] = cells
-    except (OSError, ValueError, AttributeError, TypeError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"bad --import: {exc}", file=sys.stderr)  # noqa: T201
-        return ERROR
-    bad = [x for x in (*here, *only) if x not in PLATFORMS and x not in TESTS]
-    if bad or any(p not in PLATFORMS for p in here) or any(t not in TESTS for t in only):
-        print(f"unknown platform or test: {', '.join(bad) or 'see --help'}", file=sys.stderr)  # noqa: T201
         return ERROR
     matrix = run_matrix(here, only, ROOT, execute, args.dry_run, imported)
     md = _scrub(to_markdown(matrix, here), ROOT)
