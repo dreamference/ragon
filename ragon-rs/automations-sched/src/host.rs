@@ -115,6 +115,35 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
+    health_response(host, port).is_some_and(|(status, _)| status < 500)
+}
+
+/// Largest `/health` body read for the session pool; a longer body counts as unknown.
+pub const HEALTH_BODY_MAX: u64 = 4096;
+
+/// The node's model session pool as the model server reports it on `GET /health` (a JSON object
+/// with a positive integer `session_pool`). A missing, malformed, oversized, zero or non-2xx
+/// answer is `None`: capacity unknown, which the scheduler treats as no automation slot (AU-3).
+pub fn model_session_pool(host: &str, port: u16) -> Option<usize> {
+    let (status, body) = health_response(host, port)?;
+    if !(200..300).contains(&status) {
+        return None;
+    }
+    pool_from_health(&body)
+}
+
+/// Parses the pool out of a `/health` body; a body past `HEALTH_BODY_MAX` is unknown.
+pub fn pool_from_health(body: &[u8]) -> Option<usize> {
+    if body.len() as u64 > HEALTH_BODY_MAX {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let pool = value.get("session_pool")?.as_u64()?;
+    usize::try_from(pool).ok().filter(|pool| *pool > 0)
+}
+
+/// `GET /health`: the status and at most `HEALTH_BODY_MAX + 1` body bytes; `None` when it fails.
+fn health_response(host: &str, port: u16) -> Option<(u16, Vec<u8>)> {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -124,20 +153,23 @@ pub fn model_answers(host: &str, port: u16) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Ok(mut url) = reqwest::Url::parse(&base) else {
-        return false;
-    };
+    let mut url = reqwest::Url::parse(&base).ok()?;
     url.set_path("/health");
     url.set_query(None);
     url.set_fragment(None);
 
-    reqwest::blocking::Client::builder()
+    let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+        .ok()?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    // The body is capped (chunked included); a read error leaves a short buffer the parser rejects.
+    let _ = response.take(HEALTH_BODY_MAX + 1).read_to_end(&mut body);
+    Some((status, body))
 }
 
 struct Child_ {
@@ -480,7 +512,7 @@ impl Machine for HostMachine {
     }
 
     fn session_pool(&self) -> Option<usize> {
-        std::env::var("RAGON_AUTOMATIONS_SESSION_POOL").ok().and_then(|value| value.trim().parse().ok()).filter(|pool| *pool > 0)
+        model_session_pool(&self.model_host, self.model_port)
     }
 
     fn model_up(&self) -> bool {

@@ -28,7 +28,7 @@ struct Fake {
 
 impl Fake {
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, pool: None }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, pool: Some(3) }
     }
 }
 
@@ -672,13 +672,37 @@ fn a_pool_of_four_runs_two_of_five_due_runs_and_keeps_two_sessions_for_people() 
 }
 
 #[test]
-fn a_pool_of_two_or_less_still_runs_one_at_a_time() {
+fn a_pool_of_two_or_less_allows_no_automation_and_a_pool_that_grows_starts_the_waiting_run() {
+    // AU-3: both sessions of a pool of two are the people's; the run waits, it is not skipped.
     let mut rig = rig(HOURLY);
     create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
     rig.machine.pool = Some(2);
     rig.tick(T0 + 10 * MIN);
     rig.tick(T0 + HOUR + 10_000);
-    assert_eq!(rig.machine.started.len(), 1);
+    assert!(rig.machine.started.is_empty(), "no slot, nothing starts");
+    assert_eq!(rig.count(RunState::Skipped), 0, "waiting, not skipped");
+    rig.machine.pool = Some(1);
+    rig.tick(T0 + HOUR + 2 * MIN);
+    assert!(rig.machine.started.is_empty());
+    rig.machine.pool = Some(3);
+    rig.tick(T0 + HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "one slot opened, one run starts");
+    assert_eq!(rig.machine.running, 1);
+    rig.machine.pool = Some(4);
+    rig.tick(T0 + HOUR + 6 * MIN);
+    assert_eq!(rig.machine.started.len(), 2);
+}
+
+#[test]
+fn an_unknown_pool_starts_nothing_and_a_run_that_waits_too_long_is_skipped_busy() {
+    let mut rig = rig(HOURLY);
+    rig.machine.pool = None;
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(rig.machine.started.is_empty(), "capacity unknown fails closed");
+    rig.tick(T0 + HOUR + 40 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Skipped), 1, "a heartbeat-free run gives up after the slot wait");
 }
 
 #[test]

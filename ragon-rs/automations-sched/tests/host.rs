@@ -175,8 +175,26 @@ mv "$run_file.tmp" "$run_file"
             break;
         }
     }
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    // The model check and the session-pool read are two requests; every one gets a pool of three.
+    let reply: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"session_pool\":3}";
+    socket.write_all(reply).unwrap();
     drop(socket);
+    let again = listener.try_clone().unwrap();
+    let _answering = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            match again.accept() {
+                Ok((mut extra, _)) => {
+                    extra.set_nonblocking(false).unwrap();
+                    extra.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                    let mut seen = [0u8; 512];
+                    let _ = std::io::Read::read(&mut extra, &mut seen);
+                    let _ = extra.write_all(reply);
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
+    });
 
     let wait_for_tick = |scheduler: &mut SchedulerProcess, previous: i64, timeout: Duration| {
         let deadline = Instant::now() + timeout;
@@ -363,4 +381,58 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
+}
+
+#[cfg(unix)]
+fn serve_health(reply: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut seen = [0u8; 512];
+        let _ = socket.read(&mut seen);
+        let _ = socket.write_all(&reply);
+    });
+    (url, handle)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_pool_is_read_from_the_model_servers_health_answer() {
+    let body = br#"{"session_pool":6}"#;
+    let reply = [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat();
+    let (url, handle) = serve_health(reply);
+    assert_eq!(host::model_session_pool(&url, 1), Some(6));
+    handle.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_health_answer_without_a_usable_pool_is_unknown() {
+    for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b""] {
+        assert_eq!(host::pool_from_health(body), None, "{}", String::from_utf8_lossy(body));
+    }
+    let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"session_pool\":6}".to_vec();
+    let (url, handle) = serve_health(reply);
+    assert_eq!(host::model_session_pool(&url, 1), None, "a non-2xx answer is not trusted");
+    handle.join().unwrap();
+    assert_eq!(host::model_session_pool("http://127.0.0.1:1", 1), None, "a down server is unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_oversized_or_chunked_health_body_is_unknown() {
+    let mut big = br#"{"session_pool":6,"pad":""#.to_vec();
+    big.extend(std::iter::repeat_n(b'x', host::HEALTH_BODY_MAX as usize + 10));
+    big.extend(br#""}"#);
+    assert_eq!(host::pool_from_health(&big), None);
+    // Chunked, no Content-Length: the read stops at the cap and the truncated JSON does not parse.
+    let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+    reply.extend(format!("{:x}\r\n", big.len()).into_bytes());
+    reply.extend(&big);
+    reply.extend(b"\r\n0\r\n\r\n");
+    let (url, handle) = serve_health(reply);
+    assert_eq!(host::model_session_pool(&url, 1), None);
+    handle.join().unwrap();
 }

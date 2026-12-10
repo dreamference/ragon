@@ -51,7 +51,7 @@ pub trait Machine {
     fn automation_running(&self, automation_id: &str) -> bool;
     /// Why a benchmark or a GPU window holds the machine, or `None`.
     fn benchmark(&self) -> Option<String>;
-    /// The node's model session pool, when known (AU-3): runs at once are the pool minus two.
+    /// The node's model session pool, when known (AU-3): runs at once are the pool minus two; `None` (unknown) allows none.
     fn session_pool(&self) -> Option<usize> {
         None
     }
@@ -82,7 +82,8 @@ pub struct Settings {
     pub machine: String,
     /// The IANA zone the schedule's local times are in.
     pub timezone: String,
-    /// `[automations] max_parallel`: runs at once of the `cron` and `heartbeat` kinds (1-2).
+    /// `[automations] max_parallel`: kept for the settings file; the cap is the node's session pool
+    /// minus the sessions kept for people (AU-3), never this value.
     pub max_parallel: usize,
     /// `[automations] heartbeat_floor_minutes` (Q5).
     pub heartbeat_floor_minutes: u32,
@@ -558,11 +559,11 @@ impl Scheduler {
         let night = automation.sidecar.is_night();
         let cap = if night {
             1
-        } else if let Some(pool) = machine.session_pool() {
-            // AU-3: the node's session pool minus the sessions kept for people.
-            pool.saturating_sub(PEOPLE_SESSIONS).max(1)
         } else {
-            self.settings.max_parallel.clamp(1, 2)
+            // AU-3: the node's session pool minus the sessions kept for people. The result may be
+            // zero (the runs wait until the pool grows); an unknown pool is zero too, so no run
+            // can take a session that belongs to a person.
+            machine.session_pool().map_or(0, |pool| pool.saturating_sub(PEOPLE_SESSIONS))
         };
         if machine.running(night) >= cap {
             if heartbeat || now_ms - pending.first_ms >= SLOT_WAIT_MS {
