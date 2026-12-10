@@ -83,10 +83,15 @@ _PROXY_V2_FIXED: Final[int] = 16
 #: One address may hold this many connections open to the box: without it 2000 idle connections
 #: from one host use up `maxconn` and starve the owner's remote control on the same listener.
 MAX_CONNECTIONS_PER_SOURCE = 50
+#: PW-46's second rule: at most this many new connections from one address in `RATE_WINDOW`
+#: (the connection that would be the 101st is refused); the concurrency cap above stays.
+MAX_CONNECTION_RATE_PER_SOURCE = 100
+RATE_WINDOW = "10s"
 PER_SOURCE_CAP = (
-    "    stick-table type ipv6 size 100k expire 30s store conn_cur",
+    f"    stick-table type ipv6 size 100k expire 30s store conn_cur,conn_rate({RATE_WINDOW})",
     "    tcp-request connection track-sc0 src",
     f"    tcp-request connection reject if {{ sc0_conn_cur ge {MAX_CONNECTIONS_PER_SOURCE} }}",
+    f"    tcp-request connection reject if {{ sc0_conn_rate gt {MAX_CONNECTION_RATE_PER_SOURCE} }}",
 )
 
 

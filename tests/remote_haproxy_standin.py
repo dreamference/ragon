@@ -29,6 +29,8 @@ class Frontend:
     stick_table: bool = False
     tracks_src: bool = False
     max_per_source: int | None = None
+    rate_table: bool = False
+    max_rate_per_source: int | None = None
 
 
 @dataclass
@@ -131,7 +133,9 @@ class StandInHaproxy:
         elif words[0] == "default_backend":
             section.default = words[1]
         elif words[:2] == ["stick-table", "type"]:
-            section.stick_table = "conn_cur" in words
+            store = words[words.index("store") + 1].split(",") if "store" in words else []
+            section.stick_table = "conn_cur" in store
+            section.rate_table = "conn_rate(10s)" in store
         elif words == ["tcp-request", "connection", "track-sc0", "src"]:
             section.tracks_src = True
         elif words[:5] == ["tcp-request", "connection", "reject", "if", "{"] and words[5:6] == [
@@ -139,6 +143,11 @@ class StandInHaproxy:
         ]:
             assert words[6] == "ge" and words[8] == "}", line
             section.max_per_source = int(words[7])
+        elif words[:5] == ["tcp-request", "connection", "reject", "if", "{"] and words[5:6] == [
+            "sc0_conn_rate"
+        ]:
+            assert words[6] == "gt" and words[8] == "}", line
+            section.max_rate_per_source = int(words[7])
         else:
             raise ValueError(f"unknown frontend line: {line}")
 

@@ -472,27 +472,34 @@ impl Service {
     /// exists, is not barred (PW-6) and has the password epoch the session was made under.
     pub async fn session_for(&self, cookie_values: &[String]) -> Option<View> {
         let now = self.now();
-        let mut found: Option<View> = None;
+        // Inspect every presented cookie without refreshing idle time: a request that is refused
+        // must not keep any session alive.
+        let mut live: Vec<View> = Vec::new();
         for id in cookie_values {
-            if let Some(v) = lock(&self.store).lookup(id, now) {
-                match &found {
-                    // Two different valid sessions in one request: refuse, never pick one.
-                    Some(first) if first.key != v.key => return None,
-                    Some(_) => {}
-                    None => found = Some(v),
+            if let Some(v) = lock(&self.store).peek(id, now) {
+                if !live.iter().any(|l| l.key == v.key) {
+                    live.push(v);
                 }
             }
         }
-        let view = match found {
-            Some(v) => match self.accounts.standing(&v.account) {
-                Some(s) if !s.barred && s.epoch == v.epoch => Some(v),
+        // Standing first: a session whose account is gone, barred or past its epoch is ended and
+        // cannot shadow a valid one carried beside it.
+        let mut valid: Vec<View> = Vec::new();
+        for v in live {
+            match self.accounts.standing(&v.account) {
+                Some(s) if !s.barred && s.epoch == v.epoch => valid.push(v),
                 _ => {
                     lock(&self.store).end(&v.key);
                     lock(&self.limiter).end_session(&v.key);
-                    None
                 }
-            },
-            None => None,
+            }
+        }
+        // Two different valid sessions in one request: refuse, never pick one, refresh neither.
+        let view = if valid.len() == 1 {
+            let v = valid.remove(0);
+            if lock(&self.store).touch(&v.key, now) { Some(v) } else { None }
+        } else {
+            None
         };
         self.flush_revocations().await;
         view
