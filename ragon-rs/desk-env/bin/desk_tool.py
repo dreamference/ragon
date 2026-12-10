@@ -333,6 +333,14 @@ def _apply_limit(cap: int) -> None:
         apply_address_limit(cap)
 
 
+def _utf8_output() -> None:
+    """Write the report as UTF-8: under -I Windows ignores PYTHONUTF8 and a pipe gets the ANSI code page."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(name: str, args: list[str]) -> int:
     """Dispatch a known alias or the private bounded worker."""
     if name in {"_exec", "_pdf", "_inspect", "_preview"}:
@@ -348,6 +356,8 @@ def main(name: str, args: list[str]) -> int:
         return execute(args[1:])
     if name == "check":
         from desk_check import check
+
+        _utf8_output()
 
         return check(args, root=ROOT, worker_command=_worker, docs_command=docs_command())
     if name == "_check_office":
