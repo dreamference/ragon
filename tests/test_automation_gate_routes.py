@@ -20,7 +20,14 @@ OTHER = "git@example.invalid:team/other.git"
 
 
 def payload(origin=ONE, run_id="run-1"):
-    return {"from": origin, "run_id": run_id, "create": {"id": "daily", "prompt": "p"}}
+    return {
+        "from": origin,
+        "run_id": run_id,
+        "id": "daily",
+        "cwds": [REPO],
+        "model": None,
+        "create": {"id": "daily", "prompt": "p"},
+    }
 
 
 def request(origin=ONE, **more):
@@ -382,3 +389,62 @@ def test_end_to_end_the_inventory_route_writes_the_file(tmp_path):
     assert status(answer) == 200 and status(bad) == 400
     assert saved["repos"] == [REPO] and saved["key"]
     assert KEY.hex() == saved["key"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"cwds": [OTHER]},
+        {"cwds": [REPO, OTHER]},
+        {"cwds": []},
+        {"cwds": "x"},
+        {"model": "other-model"},
+        {"id": "weekly"},
+    ],
+)
+def test_a_payload_that_disagrees_with_its_envelope_is_never_delivered(tmp_path, change):
+    nodes = Nodes(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]})
+    bad = {**request(ONE), "payload": {**payload(ONE), **change}}
+    got = asyncio.run(
+        nodes.auto(PRIMARY).answer_place(nodes.configs[PRIMARY], ONE, "alice", dict(bad))
+    )
+    assert got[0] == 400
+    got = asked(nodes, payload=bad["payload"])
+    assert got[1]["outcome"] == "refused"
+    missing = {k: v for k, v in payload(ONE).items() if k != "cwds"}
+    assert asked(nodes, payload=missing)[1]["outcome"] == "refused"
+    assert nodes.scheduler == {ONE: [], TWO: []}
+
+
+def test_a_consistent_payload_is_still_placed(tmp_path):
+    nodes = Nodes(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]})
+    assert asked(nodes)[1] == {"outcome": "placed", "node": TWO}
+
+
+def test_the_inventory_write_never_reuses_or_follows_an_existing_staging_name(tmp_path, monkeypatch):
+    state = tmp_path / "s"
+    state.mkdir()
+    doc = {
+        "node_id": "S1",
+        "role": "secondary",
+        "key": KEYS[ONE].hex(),
+        "primary": {"node_id": "P", "host": "h", "port": 9, "ca_file": "/x"},
+    }
+    (state / "placement.json").write_text(json.dumps(doc))
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    # the old predictable names, pre-made as a link and as a file
+    import os
+
+    (state / f".placement.json.{os.getpid()}.tmp").symlink_to(victim)
+    (state / ".placement.json.tmp").write_text("keep")
+    gate = mgp.GatePlacement(str(state))
+    assert gate.record_inventory([REPO]) is True
+    assert victim.read_text() == "keep"
+    assert (state / ".placement.json.tmp").read_text() == "keep"
+    assert (state / f".placement.json.{os.getpid()}.tmp").is_symlink()
+    # a failed write leaves no staging file behind and the old file intact
+    before = {p.name for p in state.iterdir()}
+    monkeypatch.setattr(mgp.json, "dumps", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("x")))
+    assert gate.record_inventory([OTHER]) is False
+    assert {p.name for p in state.iterdir()} == before

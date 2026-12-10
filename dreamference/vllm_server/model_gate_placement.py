@@ -39,6 +39,7 @@ import json
 import os
 import secrets
 import ssl
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -753,11 +754,17 @@ class GatePlacement:
         try:
             data = json.loads(path.read_text())
             data["repos"] = inventory
-            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w") as handle:
-                handle.write(json.dumps(data))
-            staging.replace(path)
+            descriptor, name = tempfile.mkstemp(
+                dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+            )  # exclusive create (O_EXCL), mode 0600, an unpredictable name in the same directory
+            staging = Path(name)
+            try:
+                with os.fdopen(descriptor, "w") as handle:
+                    handle.write(json.dumps(data))
+                staging.replace(path)
+            except BaseException:
+                staging.unlink(missing_ok=True)
+                raise
         except (OSError, ValueError):
             return False
         self.parsed = None
@@ -895,6 +902,26 @@ class AutomationPlacement:
             "model": model,
             "payload": document.get("payload"),
         }
+
+    @classmethod
+    def consistent(cls, request: dict[str, Any]) -> bool:
+        """True only when the envelope and the payload say the same thing.
+
+        The primary chooses a node from the envelope (`repos`, `model`) while the scheduler runs
+        the payload (`cwds`, `model`, `id`); a mismatch could run a run on a node that does not
+        hold its repositories, so the two must agree exactly (a missing field is a mismatch).
+        """
+        payload = request.get("payload")
+        if not isinstance(payload, dict):
+            return False
+        cwds = payload.get("cwds")
+        if not isinstance(cwds, list) or not all(isinstance(c, str) for c in cwds):
+            return False
+        return (
+            payload.get("id") == request["automation"]
+            and sorted(set(cwds)) == request["repos"]
+            and payload.get("model") == request["model"]
+        )
 
     async def choose(self, config: Config, request: dict[str, Any]) -> View | None:
         """The node a run goes to: up, serving the model, holding every repository; else None."""
@@ -1054,6 +1081,8 @@ class AutomationPlacement:
         request = self.read_request(document)
         if peer is None or request is None or not isinstance(request.get("payload"), dict):
             return HTTP_BAD_REQUEST, {"error": "bad place request"}
+        if not self.consistent(request):
+            return HTTP_BAD_REQUEST, {"error": "the request and its payload disagree"}
         user = self.account_for(peer, asker, document.get("account"))
         if user is None:
             return HTTP_FORBIDDEN, {"error": "this node may not place runs for that account"}
@@ -1108,6 +1137,8 @@ class AutomationPlacement:
         account = document.get("account") if isinstance(document, dict) else None
         if request is None or not self.name_ok(account):
             return HTTP_BAD_REQUEST, {"error": "bad ask"}
+        if not self.consistent(request):
+            return HTTP_OK, {"outcome": "refused", "reason": "the request and its payload disagree"}
         if config.role == PRIMARY:
             placed = await self.place(config, str(account), request, None)
             return HTTP_OK, self.outcome_of(placed[0], placed[1])
