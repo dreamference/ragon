@@ -706,6 +706,47 @@ async fn a_flood_of_strangers_tags_runs_at_most_a_few_answers_at_once() {
     assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("Too many"))));
 }
 
+#[tokio::test]
+async fn gr11_every_refusal_is_audited_and_the_line_is_said_once() {
+    let (mut rig, _answers, _) = rig_answers("rate-audit");
+    rig.allow(&[]);
+    for i in 1..=10 {
+        rig.say("99", true, &format!("question {i}")).await;
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    let _ = rig.shown();
+    rig.say("99", true, "one more").await;
+    rig.say("99", true, "and another").await;
+    let lines = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
+    assert_eq!(lines, 1, "one notice");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert_eq!(log.matches("refused-rate-user").count(), 2, "two refusal records: {log}");
+}
+
+#[tokio::test]
+async fn gr11_a_turn_the_backend_refused_costs_no_allowance() {
+    let (mut rig, _answers, _) = rig_answers("rate-refund");
+    rig.allow(&[]);
+    // The cap of running answers is full: these four are the ones running.
+    for who in 0..ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.say(&format!("{}", 100 + who), true, "hello").await;
+    }
+    // User 99 asks ten times while the backend is full: each is refused for capacity.
+    for _ in 0..10 {
+        rig.say("99", true, "hello").await;
+    }
+    let _ = rig.shown();
+    // Free the slots; the user still has the whole allowance and is not told it is over.
+    for i in 1..=ragon_chat::hub::ANSWERS_RUNNING_MAX {
+        rig.finish(&format!("an{i}"), "ok").await;
+    }
+    rig.say("99", true, "now").await;
+    let shown = rig.shown();
+    assert!(!shown.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == ragon_chat::groups::USER_OVER_LIMIT)), "{shown:?}");
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap_or_default();
+    assert!(!log.contains("refused-rate"), "{log}");
+}
+
 async fn settle() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 }
