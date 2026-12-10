@@ -423,3 +423,24 @@ def test_a_failed_spool_write_leaves_no_marker_so_the_retry_is_taken(tmp_path, m
     assert not (tmp_path / mgc.SPOOL_DIR / "t1.seen").exists()
     monkeypatch.setattr(os, "link", real)
     assert c.spool({**JOB, "task_id": "t1"}) is True
+
+
+def test_a_cleanup_failure_after_the_final_link_keeps_the_marker_and_the_job(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    c = plain_cloud(tmp_path)
+    real = Path.unlink
+
+    def failing(self, *args, **kwargs):
+        if self.suffix == ".tmp":
+            raise OSError("cleanup failed")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing)
+    assert c.spool({**JOB, "task_id": "t1"}) is True  # the link was the publication
+    spool = tmp_path / mgc.SPOOL_DIR
+    assert (spool / "t1.json").exists()
+    assert (spool / "t1.seen").exists()
+    monkeypatch.setattr(Path, "unlink", real)
+    (spool / "t1.json").unlink()  # the runner took the job
+    assert c.spool({**JOB, "task_id": "t1"}) is False  # the replay is still refused

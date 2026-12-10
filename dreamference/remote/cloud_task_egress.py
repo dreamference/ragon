@@ -210,7 +210,31 @@ class TaskEgress:
             and ACCEPT_POLICY not in inside
             and allowed in inside
             and allowed in host
-            and INPUT_HOOK in host  # the veth cannot reach the node's own listeners
+            and self.input_chain_drops(host, slot)  # the veth cannot reach the node's listeners
+        )
+
+    def input_chain_drops(self, host: str, slot: int) -> bool:
+        """True when the host table's input chain itself has the hook, the allow, then the drop.
+
+        The checks are made inside the input chain only: an allow rule or a drop that sits in the
+        forward chain says nothing about what the veth can reach on the node.
+        """
+        start = host.find("chain input")
+        if start < 0:
+            return False
+        end = host.find("chain ", start + len("chain input"))
+        chain = host[start : end if end >= 0 else len(host)]
+        host_dev = self.devices(slot)[0]
+        allow = re.search(
+            rf'iifname "{host_dev}" ip daddr {re.escape(self.primary)} tcp dport {self.port} accept',
+            chain,
+        )
+        drop = re.search(rf'iifname "{host_dev}" drop', chain)
+        return (
+            INPUT_HOOK in chain
+            and allow is not None
+            and drop is not None
+            and allow.start() < drop.start()
         )
 
     def drop(self, name: str) -> None:

@@ -328,3 +328,40 @@ def test_a_host_table_without_the_input_chain_fails_the_read_back():
     node.host_rules = lambda slot: original(slot).replace("hook input", "hook prerouting")
     assert node.make("ragon-task-a") is False
     assert "ragon-task-a" not in node.slots
+
+
+def _without_input_drop(rules: str) -> str:
+    """The host rules with the hook kept but the veth drop removed from the input chain only."""
+    head, _, tail = rules.partition("chain forward")
+    return head.replace('    iifname "rth0" drop\n', "") + "chain forward" + tail
+
+
+def test_an_input_hook_without_its_veth_drop_fails_the_read_back_even_if_forward_has_one():
+    node, _ = egress()
+    original = node.host_rules
+    node.host_rules = lambda slot: _without_input_drop(original(slot))
+    assert 'iifname "rth0" drop' in node.host_rules(0)  # the forward chain still has its drop
+    assert "hook input" in node.host_rules(0)
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def test_an_input_chain_with_the_drop_before_the_allow_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
+    drop = '    iifname "rth0" drop\n'
+
+    def swapped(slot):
+        return original(slot).replace(allow + drop, drop + allow, 1)
+
+    node.host_rules = swapped
+    assert node.make("ragon-task-a") is False
+
+
+def test_an_input_chain_missing_its_allow_for_the_primary_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
+    node.host_rules = lambda slot: original(slot).replace(allow, "", 1)
+    assert node.make("ragon-task-a") is False
