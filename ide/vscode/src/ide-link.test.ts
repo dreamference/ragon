@@ -1,9 +1,10 @@
 import * as fs from "node:fs";
+import { socketExists } from "../test/support/socket-exists";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { FrameDecoder, encodeFrame, startContextSocket } from "./ipc";
+import { FrameDecoder, encodeFrame, listenPathFor, startContextSocket } from "./ipc";
 
 /**
  * IE-8: the terminal's `/ide` link. The client side below sends the exact frame the TUI sends
@@ -42,7 +43,7 @@ function editor() {
 
 function tuiAsk(file: string, workspaceRoot: string) {
   return new Promise<any>((resolve, reject) => {
-    const client = net.createConnection(file);
+    const client = net.createConnection(listenPathFor(file));
     const decoder = new FrameDecoder();
     const timer = setTimeout(() => { client.destroy(); reject(new Error("no answer in 5 s")); }, 5000);
     client.on("data", (c) => {
@@ -57,6 +58,8 @@ function tuiAsk(file: string, workspaceRoot: string) {
   });
 }
 
+const pipeOrFileExists = socketExists;
+
 describe("the TUI's /ide link against a running extension (IE-8)", () => {
   const dirs: string[] = [];
   afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
@@ -67,7 +70,7 @@ describe("the TUI's /ide link against a running extension (IE-8)", () => {
     const file = path.join(dir, "ipc", "ipc.sock");
     const subscriptions: { dispose(): unknown }[] = [];
     startContextSocket({ subscriptions }, editor(), { socketPath: file });
-    for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 100 && !pipeOrFileExists(file); i++) await new Promise((r) => setTimeout(r, 20));
 
     const reply = await tuiAsk(file, "/w");
     expect(reply).toMatchObject({ type: "response", requestId: "tui-1", resultType: "success" });

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { socketExists } from "../test/support/socket-exists";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -11,11 +12,14 @@ import {
   MAX_FRAME_BYTES,
   encodeFrame,
   handleMessage,
+  listenPathFor,
   startContextSocket,
   unsafeDirectoryReason,
   workspaceRootAllowed,
 } from "./ipc";
 
+/** True when the socket is there: the file on Unix, the named pipe it maps to on Windows. */
+const pipeOrFileExists = socketExists;
 const pos = (line: number, character: number) => ({ line, character });
 const context: IdeContext = {
   activeFile: {
@@ -96,7 +100,7 @@ describe("socket", () => {
     socket = new ContextSocket(file, () => context);
     await socket.start();
     const reply = await new Promise<unknown>((resolve, reject) => {
-      const client = net.createConnection(file);
+      const client = net.createConnection(listenPathFor(file));
       const decoder = new FrameDecoder();
       client.on("data", (c) => {
         const [first] = decoder.push(c);
@@ -110,7 +114,7 @@ describe("socket", () => {
 
   const ask = (file: string, chunks: Buffer[]) =>
     new Promise<unknown>((resolve, reject) => {
-      const client = net.createConnection(file);
+      const client = net.createConnection(listenPathFor(file));
       const decoder = new FrameDecoder();
       client.on("data", (c) => {
         const [first] = decoder.push(c);
@@ -138,7 +142,7 @@ describe("socket", () => {
     const bad = Buffer.alloc(4);
     bad.writeUInt32LE(MAX_FRAME_BYTES + 1, 0);
     await new Promise<void>((resolve, reject) => {
-      const client = net.createConnection(file, () => client.write(bad));
+      const client = net.createConnection(listenPathFor(file), () => client.write(bad));
       client.on("close", () => resolve());
       client.on("error", () => resolve());
       setTimeout(() => reject(new Error("not dropped")), 2000);
@@ -155,19 +159,19 @@ describe("socket", () => {
     expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
   });
 
-  it("replaces a stale socket file left by a dead process", async () => {
+  it.skipIf(process.platform === "win32")("replaces a stale socket file left by a dead process", async () => {
     const file = path.join(tmp(), "ipc", "ipc.sock");
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     // A socket file nobody listens on, as a killed editor leaves it: bind in a child that is killed.
     const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, "SIGKILL"))`]);
     await new Promise((r) => child.on("exit", r));
-    expect(fs.existsSync(file)).toBe(true);
+    expect(pipeOrFileExists(file)).toBe(true);
     socket = new ContextSocket(file, () => context);
     await socket.start();
     expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
   });
 
-  it("dispose leaves a socket another instance re-created at the path", async () => {
+  it.skipIf(process.platform === "win32")("dispose leaves a socket another instance re-created at the path", async () => {
     const file = path.join(tmp(), "ipc", "ipc.sock");
     const older = new ContextSocket(file, () => context);
     await older.start();
@@ -175,17 +179,17 @@ describe("socket", () => {
     socket = new ContextSocket(file, () => context);
     await socket.start();
     older.dispose();
-    expect(fs.existsSync(file)).toBe(true);
+    expect(pipeOrFileExists(file)).toBe(true);
     expect(await ask(file, [encodeFrame(request("ide-context"))])).toMatchObject({ resultType: "success" });
   });
 
-  it("refuses to listen in a directory owned by another user", () => {
+  it.skipIf(process.platform === "win32")("refuses to listen in a directory owned by another user", () => {
     const stat = fs.statSync(os.tmpdir());
     const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
     expect(unsafeDirectoryReason({ uid: uid + 1, mode: 0o700, isDirectory: true }, uid)).toMatch(/another user/);
   });
 
-  it("refuses to listen in a directory others can write to", async () => {
+  it.skipIf(process.platform === "win32")("refuses to listen in a directory others can write to", async () => {
     const base = tmp();
     const dir = path.join(base, "ipc");
     fs.mkdirSync(dir);
@@ -247,7 +251,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     });
   const connected = (file: string) =>
     new Promise<net.Socket>((resolve, reject) => {
-      const c = net.createConnection(file);
+      const c = net.createConnection(listenPathFor(file));
       c.once("connect", () => resolve(c));
       c.once("error", reject);
     });
@@ -267,7 +271,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     await s.start();
     const a = await connected(file);
     const b = await connected(file);
-    const third = net.createConnection(file);
+    const third = net.createConnection(listenPathFor(file));
     third.on("error", () => undefined);
     await closed(third); // refused by the listener, never served
     a.destroy();
@@ -303,7 +307,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     expect(received).toBeLessThan(4 * 1024 * 1024); // 4000 answers would be 160 MB
   });
 
-  it("two windows starting at once over a stale socket leave exactly one live listener (probe A)", async () => {
+  it.skipIf(process.platform === "win32")("two windows starting at once over a stale socket leave exactly one live listener (probe A)", async () => {
     const file = tmpSock();
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, "SIGKILL"))`]);
@@ -318,11 +322,11 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     expect(await askOnce(file, request("ide-context"))).toMatchObject({ resultType: "success" });
     const loser = results[0].status === "rejected" ? a : b;
     loser.dispose();
-    expect(fs.existsSync(file)).toBe(true);
+    expect(pipeOrFileExists(file)).toBe(true);
     expect(await askOnce(file, request("ide-context"))).toMatchObject({ resultType: "success" });
   });
 
-  it("removes a lockfile whose pid is dead and tightens a readable directory to 0700", async () => {
+  it.skipIf(process.platform === "win32")("removes a lockfile whose pid is dead and tightens a readable directory to 0700", async () => {
     const file = tmpSock();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.chmodSync(path.dirname(file), 0o750);
@@ -352,13 +356,13 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     };
     const s = startContextSocket({ subscriptions }, api, { socketPath: file })!;
     expect(subscriptions).toHaveLength(1);
-    for (let i = 0; i < 50 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 50 && !pipeOrFileExists(file); i++) await new Promise((r) => setTimeout(r, 20));
     expect(await askOnce(file, request("ide-context"))).toMatchObject({ resultType: "success" });
     const foreign = { ...request("ide-context", "r9"), params: { workspaceRoot: "/elsewhere" } };
     expect(await askOnce(file, foreign)).toMatchObject({ resultType: "error", error: "no-handler-for-request" });
     subscriptions[0].dispose();
     await new Promise((r) => setTimeout(r, 50));
-    expect(fs.existsSync(file)).toBe(false);
+    expect(pipeOrFileExists(file)).toBe(false);
     void s;
   });
 
@@ -368,13 +372,13 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     const started = s.start();
     s.dispose();
     await started;
-    expect(fs.existsSync(file)).toBe(false);
+    expect(pipeOrFileExists(file)).toBe(false);
   });
 });
 
 function askOnce(file: string, message: unknown): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const client = net.createConnection(file);
+    const client = net.createConnection(listenPathFor(file));
     const decoder = new FrameDecoder();
     client.on("data", (c) => {
       const [first] = decoder.push(c);
