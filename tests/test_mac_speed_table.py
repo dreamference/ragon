@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = sorted((ROOT / "tests/fixtures/mac_speed").glob("*.json"))
+FIXTURES = ROOT / "tests/fixtures/mac_speed"
 
 
 @pytest.fixture(scope="module")
@@ -20,32 +20,57 @@ def mod():
     return module
 
 
-def test_generator_reproduces_committed_draft(mod):
-    """The committed pages and speed-mac.json are what the generator makes from the fixtures."""
-    assert FIXTURES
-    assert mod.main([str(p) for p in FIXTURES] + ["--check"]) == 0
+def test_generator_reproduces_committed_pages(mod):
+    """The committed pages and speed-mac.json are what the generator makes from the fixture files."""
+    assert mod.main([str(FIXTURES), "--check"]) == 0
 
 
-def test_draft_cells_are_marked_and_block_release(mod):
-    """Every number cell says DRAFT, greedy rows say so, and the notes keep a {{TBD marker."""
-    files = [mod.load(p) for p in FIXTURES]
-    block = mod.build_markdown(files)
-    cells = [ln for ln in block.splitlines() if ln.startswith("| S")]
-    assert cells
-    assert all(ln.count("DRAFT") >= 3 for ln in cells)
-    assert "greedy (temperature 0)" in block and "{{TBD" in block
-    notes = (ROOT / "specs/DREAMFERENCE_MAC_NOTES_0.9.10.md").read_text(encoding="utf-8")
-    assert "{{TBD" in notes
+def test_verdicts_match_the_json_verdicts_of_the_max_file(mod):
+    """The rule (LEVEL within 5 %) reproduces the verdicts the benchmark job wrote for the M5 Max."""
+    data = json.loads((FIXTURES / "puffin-studio-1.json").read_text(encoding="utf-8"))
+    for r in data["rows"]:
+        got = mod.verdict(r["ours"], r["splash_default"], r["unit"])
+        assert got == r["verdict_default"], (r["row"], got)
 
 
-def test_final_data_has_no_draft_and_names_slower_rows(mod):
-    """A final file (no draft flag, all numbers) drops DRAFT and states where Ragon is slower."""
+def test_ship_column_is_one_constant(mod):
+    """OFF picks other files for the M5 Max, and the M5 Pro files are the same in both columns."""
+    on = {c["chip"]: c for c in mod.collect(FIXTURES, "ON")}
+    off = {c["chip"]: c for c in mod.collect(FIXTURES, "OFF")}
+    assert on["M5 Max"]["candidate_sha"] == "dfa377f5"
+    assert off["M5 Max"]["candidate_sha"] == "dfa377f5"
+    assert off["M5 Max"]["column"].startswith("OFF")
+    assert on["M5 Pro"]["rows"] == off["M5 Pro"]["rows"]
+    assert mod.SHIP_COLUMN in mod.COLUMN_SOURCES
+
+
+def test_pro_rows_from_the_other_build_are_marked(mod):
+    pro = next(c for c in mod.collect(FIXTURES) if c["chip"] == "M5 Pro")
+    block = mod.chip_table(pro)
+    assert pro["candidate_sha"] == "dfa377f5"
+    assert "f797cfb5" in block and mod.DAGGER in block
+    rows = {r["row"]: r for r in pro["rows"]}
+    assert rows["S3"]["build"] == "dfa377f5" and rows["S13"]["build"] == "f797cfb5"
+
+
+def test_losses_are_stated_plainly(mod):
+    max_chip = next(c for c in mod.collect(FIXTURES) if c["chip"] == "M5 Max")
+    block = mod.chip_table(max_chip)
+    assert (
+        "**Losses against Splash default:**" in block
+        and "S13 Four short streams, total write (-69 %)" in block
+    )
+    assert "faster on every speed row" in block and "model load" in block
+    assert "DRAFT" not in block
+
+
+def test_draft_cells_are_marked(mod):
     data = {
         "box": "b",
         "chip": "M5 Max",
         "candidate_sha": "abc",
         "splash_version": "1.7.4",
-        "splash_model": "m",
+        "draft": True,
         "rows": [
             {
                 "row": "S3",
@@ -54,31 +79,19 @@ def test_final_data_has_no_draft_and_names_slower_rows(mod):
                 "ours": 80,
                 "splash_default": 100,
                 "mode": "greedy",
-            },
-            {
-                "row": "S4",
-                "label": "first",
-                "unit": "s",
-                "ours": 1.0,
-                "splash_default": 2.0,
-                "mode": "greedy",
-            },
+            }
         ],
     }
-    block = mod.build_markdown([data])
-    assert "DRAFT" not in block
-    assert "slower by 20 %" in block and "faster by 100 %" in block
-    assert "slower than Splash today: S3." in block
+    merged = mod.merge_chip([data], [data])
+    block = mod.build_markdown([merged])
+    assert "{{TBD" in block
+    assert all(ln.count("DRAFT") >= 3 for ln in block.splitlines() if ln.startswith("| S3"))
 
 
 def test_speed_json_shape(mod):
-    series = mod.build_speed([mod.load(p) for p in FIXTURES])["series"]
-    assert [s["chip"] for s in series] == ["M5 Max", "M5 Pro"] or {s["chip"] for s in series} == {
-        "M5 Max",
-        "M5 Pro",
-    }
     on_disk = json.loads((ROOT / "docs/speed-mac.json").read_text(encoding="utf-8"))
-    assert on_disk["series"] and all(s["draft"] for s in on_disk["series"])
+    assert {s["chip"] for s in on_disk["series"]} == {"M5 Max", "M5 Pro"}
+    assert not any(s["draft"] for s in on_disk["series"])
 
 
 def test_no_preview_label_on_mac_pages():
