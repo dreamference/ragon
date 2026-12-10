@@ -279,17 +279,46 @@ pub struct FromPublic;
 /// listener accepts. A paired device's cookie and this machine's own session cookie are NOT
 /// credentials here (PW-59); `ragon web open`'s link is for loopback.
 pub trait PublicAuth: Send + Sync {
-    /// Whether the request carries a live public session (its `__Host-` cookie and the rest of
-    /// PW-29 to PW-32). Fail closed: false whenever unsure.
-    fn signed_in(&self, headers: &HeaderMap) -> bool;
+    /// The account the request's live public session belongs to (its `__Host-` cookie and the rest
+    /// of PW-29 to PW-32), or None. Fail closed: None whenever unsure.
+    fn account(&self, headers: &HeaderMap) -> Option<String>;
+
+    /// The per-account caps the relay counts sockets and running turns against (PUBLIC_WEB §8).
+    fn caps(&self) -> Arc<dyn crate::public_relay::Caps>;
+}
+
+/// The verified account of a public request, put in the extensions by the credential check (a
+/// client cannot set an extension): the relay binds a socket to it (PW-60).
+#[derive(Clone)]
+pub struct PublicAccount {
+    pub name: String,
+    pub caps: Arc<dyn crate::public_relay::Caps>,
+}
+
+/// Caps that refuse everything: what a listener with no sign-in counts against.
+struct NoCaps;
+
+impl crate::public_relay::Caps for NoCaps {
+    fn ws_open(&self, _: &str, _: u64) -> Result<Option<u64>, ()> {
+        Err(())
+    }
+    fn ws_close(&self, _: &str, _: u64) {}
+    fn turn_start(&self, _: &str) -> bool {
+        false
+    }
+    fn turn_end(&self, _: &str) {}
 }
 
 /// No public sign-in exists: nobody is signed in.
 pub struct NoSignIn;
 
 impl PublicAuth for NoSignIn {
-    fn signed_in(&self, _headers: &HeaderMap) -> bool {
-        false
+    fn account(&self, _headers: &HeaderMap) -> Option<String> {
+        None
+    }
+
+    fn caps(&self) -> Arc<dyn crate::public_relay::Caps> {
+        Arc::new(NoCaps)
     }
 }
 
@@ -313,9 +342,10 @@ async fn credential(
         request.headers_mut().remove(header::COOKIE);
         return next.run(request).await;
     }
-    if !state.0.signed_in(request.headers()) {
+    let Some(name) = state.0.account(request.headers()).filter(|name| !name.trim().is_empty()) else {
         return Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap_or_default();
-    }
+    };
+    request.extensions_mut().insert(PublicAccount { name, caps: state.0.caps() });
     request.headers_mut().remove(header::COOKIE);
     if let Ok(value) = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, state.1)) {
         request.headers_mut().insert(header::COOKIE, value);

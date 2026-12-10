@@ -101,6 +101,14 @@ pub struct Shared {
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
     pub turn_start_threads: Mutex<HashMap<String, String>>,
+    /// The verified public account this tab is bound to (PW-60); None on every other listener.
+    pub public: Option<crate::public_relay::Binding>,
+    /// A public tab's thread openers by request id: the answered thread belongs to the account.
+    pub claims: Mutex<HashSet<String>>,
+    /// A public tab's list requests by request id: the answer shows only the account's threads.
+    pub lists: Mutex<HashSet<String>>,
+    /// The threads whose running turn counts against the account's cap.
+    pub turns: Mutex<HashSet<String>>,
 }
 
 impl Default for Shared {
@@ -119,6 +127,27 @@ impl Shared {
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
+            public: None,
+            claims: Mutex::new(HashSet::new()),
+            lists: Mutex::new(HashSet::new()),
+            turns: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// A turn of `thread` ended: it no longer counts against the public account's cap.
+    pub fn release_turn(&self, thread: &str) {
+        if let Some(b) = &self.public
+            && self.turns.lock().unwrap_or_else(|p| p.into_inner()).remove(thread)
+        {
+            b.caps.turn_end(&b.account);
+        }
+    }
+
+    /// Every counted turn ended (the tab or its server connection closed).
+    pub fn release_turns(&self) {
+        let all: Vec<String> = self.turns.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
+        for thread in all {
+            self.release_turn(&thread);
         }
     }
 }
@@ -141,12 +170,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false).await;
+    run_tab_with_bridge(socket, server, None, false, false, None).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false).await;
+    run_tab_with_bridge(socket, server, None, bridge, false, None).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -158,6 +187,7 @@ pub async fn run_tab_with_bridge(
     device_token: Option<String>,
     bridge: bool,
     watch: bool,
+    public: Option<crate::public::PublicAccount>,
 ) {
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
@@ -183,6 +213,22 @@ pub async fn run_tab_with_bridge(
         }
     });
     let tab_id = server.new_tab_id();
+    // A public tab counts against its account's sockets; the oldest at the cap is closed (PW-60, §8).
+    let binding = public.map(|p| crate::public_relay::Binding { account: p.name, caps: p.caps, tab: tab_id });
+    let stop = match &binding {
+        Some(b) => match b.open(&server.public_relay) {
+            Some(stop) => Some(stop),
+            None => {
+                stderr_task.abort();
+                drop(out);
+                let _ = writer.await;
+                return;
+            }
+        },
+        None => None,
+    };
+    let mut shared = Shared::for_tab(tab_id);
+    shared.public = binding.clone();
     let mut tab = Tab {
         id: tab_id,
         server,
@@ -191,11 +237,16 @@ pub async fn run_tab_with_bridge(
         upstream_writer: None,
         timer_task: None,
         reader: None,
-        shared: Arc::new(Shared::for_tab(tab_id)),
+        shared: Arc::new(shared),
         bridge,
         watch,
     };
-    while let Some(Ok(frame)) = from_browser.next().await {
+    loop {
+        let next = tokio::select! {
+            frame = from_browser.next() => frame,
+            () = async { match &stop { Some(stop) => stop.notified().await, None => std::future::pending().await } } => None,
+        };
+        let Some(Ok(frame)) = next else { break };
         let text = match frame {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -217,6 +268,10 @@ pub async fn run_tab_with_bridge(
         let _ = out.send(answer);
     }
     tab.close(false).await;
+    tab.shared.release_turns();
+    if let Some(b) = &binding {
+        b.close(&tab.server.public_relay);
+    }
     stderr_task.abort();
     // The writer ends when the last sender is gone, and the tab holds one.
     drop(tab);
@@ -302,6 +357,7 @@ impl Tab {
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.release_turns();
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
         }));
@@ -371,6 +427,39 @@ impl Tab {
             self.server.chat_repos.resolve_pending_approval(&id.to_string());
         }
         check_bridge_repo_turn(&self.server, self.bridge, &vetted)?;
+        let mut counted_turn = None;
+        if let Some(b) = &self.shared.public {
+            if let Some(why) = crate::public_relay::refuse(&self.server.public_relay, &b.account, &message)
+                .or_else(|| crate::public_relay::refuse(&self.server.public_relay, &b.account, &vetted))
+            {
+                return Err(why.to_string());
+            }
+            let id = vetted.get("id").map(Value::to_string);
+            match (vetted.get("method").and_then(Value::as_str), id) {
+                (Some("thread/start" | "thread/fork"), Some(id)) => {
+                    if !self.server.public_relay.has_room() {
+                        return Err("The node cannot take another session now.".to_string());
+                    }
+                    self.shared.claims.lock().unwrap_or_else(|p| p.into_inner()).insert(id);
+                }
+                (Some("thread/list" | "thread/loaded/list"), Some(id)) => {
+                    self.shared.lists.lock().unwrap_or_else(|p| p.into_inner()).insert(id);
+                }
+                (Some("turn/start"), _) => {
+                    if let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
+                        let mut turns = self.shared.turns.lock().unwrap_or_else(|p| p.into_inner());
+                        if !turns.contains(thread) {
+                            if !b.caps.turn_start(&b.account) {
+                                return Err("This account is at its running turns.".to_string());
+                            }
+                            turns.insert(thread.to_string());
+                            counted_turn = Some(thread.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
             self.server.chat_repos.note_tab_thread(self.shared.tab_id, thread_id);
         }
@@ -404,9 +493,15 @@ impl Tab {
                 }
             }
         }
-        upstream_tx
+        let sent = upstream_tx
             .send(UpstreamMessage::Text(vetted.to_string().into()))
-            .map_err(|err| format!("could not reach the agent's server: {err}"))
+            .map_err(|err| format!("could not reach the agent's server: {err}"));
+        if sent.is_err()
+            && let Some(thread) = counted_turn
+        {
+            self.shared.release_turn(&thread);
+        }
+        sent
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
@@ -768,12 +863,27 @@ pub fn deliver(
         return;
     }
     let (kind, value) = classify(text);
-    let Some(value) = value.filter(|_| kind != Incoming::NotProtocol) else {
+    let Some(mut value) = value.filter(|_| kind != Incoming::NotProtocol) else {
         let _ = out.send(event("work://protocol-error", Value::String(text.to_string())));
         return;
     };
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
         return;
+    }
+    if let Some(b) = &shared.public {
+        // A public tab is told nothing of a thread its account does not own (PW-60).
+        if matches!(kind, Incoming::Notification { .. } | Incoming::ServerRequest { .. })
+            && let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str)
+            && !server.public_relay.owns(thread, &b.account)
+        {
+            return;
+        }
+        if let Incoming::Notification { method } = &kind
+            && method == "turn/completed"
+            && let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            shared.release_turn(thread);
+        }
     }
     if let Some((thread, cwd)) = thread_place(&value) {
         shared.places.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.clone(), PathBuf::from(&cwd));
@@ -817,6 +927,16 @@ pub fn deliver(
         }
         Incoming::Response => {
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
+            if let Some(b) = &shared.public {
+                if shared.claims.lock().unwrap_or_else(|p| p.into_inner()).remove(&key)
+                    && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
+                {
+                    server.public_relay.claim(thread, &b.account);
+                }
+                if shared.lists.lock().unwrap_or_else(|p| p.into_inner()).remove(&key) {
+                    crate::public_relay::filter_list(&server.public_relay, &b.account, &mut value);
+                }
+            }
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if let Some(folder) = folder
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
@@ -843,6 +963,11 @@ pub fn deliver(
                 }
             }
             let turn_thread = shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+            if value.get("error").is_some()
+                && let Some(thread) = &turn_thread
+            {
+                shared.release_turn(thread);
+            }
             if let Some(err_msg) = value.pointer("/error/message").and_then(Value::as_str) {
                 if err_msg.contains(crate::repo_limits::BENCHMARK_REFUSAL_MARK) {
                     if let Some(thread_id) = turn_thread {

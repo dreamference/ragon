@@ -111,6 +111,8 @@ pub struct Server {
     pub addresses: Addresses,
     pub app_server: AppServer,
     pub chat_repos: crate::chat_repos::ChatRepos,
+    /// Which public account owns which thread, and the public sockets' close signals (public_relay.rs).
+    pub public_relay: crate::public_relay::PublicRelay,
     owner_token: String,
     sessions: Mutex<HashSet<String>>,
     bridge_sessions: Mutex<HashSet<String>>,
@@ -175,6 +177,7 @@ impl Server {
             addresses,
             app_server,
             chat_repos: crate::chat_repos::ChatRepos::new(),
+            public_relay: crate::public_relay::PublicRelay::default(),
             owner_token,
             sessions: Mutex::new(HashSet::new()),
             bridge_sessions: Mutex::new(HashSet::new()),
@@ -1242,21 +1245,44 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let device_token = server
-        .paired_device_name(&headers)
-        .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
+async fn websocket(
+    State(server): State<Arc<Server>>,
+    public: Option<Extension<crate::public::FromPublic>>,
+    account: Option<Extension<crate::public::PublicAccount>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // A socket the public listener took is bound to the verified account that signed in (PW-60);
+    // one with no account (never from the public layer) is refused, never run as a shared session.
+    let bound = match (public, account) {
+        (None, _) => None,
+        (Some(_), Some(Extension(account))) => Some(account),
+        (Some(_), None) => return StatusCode::UNAUTHORIZED.into_response(),
+    };
+    let device_token = if bound.is_some() {
+        None
+    } else {
+        server
+            .paired_device_name(&headers)
+            .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()))
+    };
     // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
     // the phone-bridge limits as the bridge's device cookie was.
     let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
+        Some(token) if bound.is_none() && !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let bridge = server.is_bridge_caller(&headers) || binding;
-    let watch = server.watch_device(&headers);
+    let bridge = bound.is_none() && (server.is_bridge_caller(&headers) || binding);
+    let watch = bound.is_none() && server.watch_device(&headers);
+    // The page offers the session's token as a subprotocol (a browser sets no header on a socket);
+    // the sign-in layer has checked it, and the answer must select it or the browser drops the socket.
+    let upgrade = match bound.as_ref().and_then(|_| crate::public_relay::offered_csrf_protocol(&headers)) {
+        Some(protocol) => upgrade.protocols([protocol]),
+        None => upgrade,
+    };
     upgrade
         .max_message_size(64 << 20)
-        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, watch))
+        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, watch, bound))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs

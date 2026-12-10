@@ -501,6 +501,21 @@ impl Service {
     }
 }
 
+impl crate::public_relay::Caps for Service {
+    fn ws_open(&self, account: &str, id: u64) -> Result<Option<u64>, ()> {
+        self.limiter().ws_open(account, id)
+    }
+    fn ws_close(&self, account: &str, id: u64) {
+        self.limiter().ws_close(account, id);
+    }
+    fn turn_start(&self, account: &str) -> bool {
+        self.limiter().turn_start(account)
+    }
+    fn turn_end(&self, account: &str) {
+        self.limiter().turn_end(account);
+    }
+}
+
 /// The session a request carries, put there by the layer for the handlers behind it.
 #[derive(Clone, Debug)]
 pub struct PublicSession(pub View);

@@ -963,3 +963,61 @@ async fn a_request_cancelled_while_revoking_loses_no_token() {
     assert_eq!(r.accts.revoked().len(), 2);
     assert_eq!(r.svc.sessions().pending_revocations(), 0);
 }
+
+/// Runs the phone page's script against stand-ins (tests/phone_harness.js) and returns what it sent.
+/// None when no `node` is installed on this machine.
+fn run_phone_page(csrf: &str) -> Option<serde_json::Value> {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let out = std::process::Command::new("node")
+        .args([format!("{root}/tests/phone_harness.js"), format!("{root}/static/phone.js"), csrf.to_string()])
+        .output()
+        .ok()?;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    Some(serde_json::from_slice(&out.stdout).expect("the harness prints one JSON object"))
+}
+
+#[test]
+fn the_phone_pages_script_carries_the_public_token_on_its_socket_and_its_posts() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/static/phone.js")).unwrap();
+    for needle in ["/auth/csrf", "ragon-csrf.", "x-ragon-csrf", "turn/interrupt"] {
+        assert!(src.contains(needle), "{needle}");
+    }
+}
+
+/// Finding 1 of the PR #201 review: what the page itself puts on the wire (its subprotocol and
+/// its header), run through the real sign-in layer, is accepted with the token and refused without.
+#[tokio::test]
+async fn what_the_phone_page_sends_passes_the_real_sign_in_layer() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let Some(page) = run_phone_page(&csrf) else {
+        eprintln!("no node on this machine: the page's wire format is checked by the source test only");
+        return;
+    };
+    let socket = &page["sockets"][0];
+    let protocols: Vec<&str> = socket["protocols"].as_array().expect("the page offers the token as a subprotocol").iter().filter_map(|p| p.as_str()).collect();
+    let post = page["fetches"].as_array().unwrap().iter().find(|f| f["url"] == "/api/phone/cloud-task").unwrap();
+    let header_value = post["headers"]["x-ragon-csrf"].as_str().expect("the page's POST carries the token");
+    let upgrade = |protocols: &[&str]| {
+        let mut b = Request::get("/ws").header(header::COOKIE, format!("__Host-ragon_session={id}")).header(header::UPGRADE, "websocket");
+        if !protocols.is_empty() {
+            b = b.header("sec-websocket-protocol", protocols.join(", "));
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    assert_eq!(send(&app, upgrade(&protocols)).await.status, 200, "{protocols:?}");
+    let task = Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-ragon-csrf", header_value).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, task).await.status, 200);
+    // The page that never obtained the token (the old script) is refused on both.
+    assert_eq!(send(&app, upgrade(&[])).await.status, 403);
+    assert_eq!(send(&app, Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).body(Body::empty()).unwrap()).await.status, 403);
+    // The page offers the interrupt for the active turn: turn id from the turn's answer.
+    let frames = page["frames"].as_array().unwrap();
+    let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
+    assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-9" }));
+    // On the LAN (no token route) nothing is attached and nothing breaks.
+    let lan = run_phone_page("none").unwrap();
+    assert!(lan["sockets"][0]["protocols"].is_null());
+    assert!(lan["fetches"].as_array().unwrap().iter().all(|f| f["headers"].get("x-ragon-csrf").is_none()));
+}

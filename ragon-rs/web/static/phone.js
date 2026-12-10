@@ -5,9 +5,18 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
-  let ws = null, calls = 1, rpc = 1, thread = null;
+  let ws = null, calls = 1, rpc = 1, thread = null, turn = null, csrf = null;
   const waiting = new Map(), pending = new Map();
 
+  // The session's token on the public route (PW-32): a browser sets no header on a socket, so it
+  // travels as a subprotocol there and as a header on every request that changes something. The
+  // LAN page has no such route (404), and then nothing is sent.
+  async function token() {
+    try {
+      const r = await fetch("/auth/csrf", { credentials: "same-origin" });
+      csrf = r.ok ? ((await r.json()).csrf || null) : null;
+    } catch (_) { csrf = null; }
+  }
   function say(node, text) { node.textContent = text; }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
@@ -31,6 +40,10 @@
       m.error ? w.reject(new Error(m.error.message || "refused")) : w.resolve(m.result);
     } else if (APPROVALS.includes(m.method) && m.id !== undefined) {
       showApproval(m);
+    } else if (m.method === "turn/started" && m.params && m.params.threadId === thread) {
+      turn = (m.params.turn || {}).id || null; $("stop").hidden = !turn;
+    } else if (m.method === "turn/completed" && m.params && m.params.threadId === thread) {
+      turn = null; $("stop").hidden = true;
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       $("log").textContent += m.params.delta || "";
     }
@@ -38,7 +51,9 @@
   function connect() {
     return new Promise((resolve, reject) => {
       const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(scheme + "//" + location.host + "/ws");
+      ws = csrf
+        ? new WebSocket(scheme + "//" + location.host + "/ws", ["ragon-csrf." + csrf])
+        : new WebSocket(scheme + "//" + location.host + "/ws");
       ws.onerror = () => reject(new Error("no connection"));
       ws.onclose = () => { ws = null; };
       ws.onmessage = (event) => {
@@ -88,17 +103,26 @@
   async function attach(id, name) {
     await ready();
     await send("thread/resume", { threadId: id });
-    thread = id; $("open").hidden = false; say($("title"), name); say($("log"), "");
+    thread = id; turn = null; $("stop").hidden = true; $("open").hidden = false; say($("title"), name); say($("log"), "");
   }
   async function speak() {
     const text = $("say").value.trim();
     if (!thread || !text) return;
-    await send("turn/start", { threadId: thread, input: [{ type: "text", text }] });
+    const out = await send("turn/start", { threadId: thread, input: [{ type: "text", text }] });
+    const started = out && out.turn && out.turn.id;
+    if (started) { turn = started; $("stop").hidden = false; }
     $("say").value = "";
+  }
+  // Interrupts the active turn of the attached session; nothing is sent when there is none.
+  async function interrupt() {
+    if (!thread || !turn) return;
+    await send("turn/interrupt", { threadId: thread, turnId: turn });
   }
   async function task() {
     const body = { environment_id: $("env").value.trim(), branch: $("branch").value.trim() || "main", prompt: $("prompt").value };
-    const r = await fetch("/api/phone/cloud-task", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const headers = { "content-type": "application/json" };
+    if (csrf) headers["x-ragon-csrf"] = csrf;
+    const r = await fetch("/api/phone/cloud-task", { method: "POST", headers, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     say($("taskout"), r.ok ? "Started: " + (j.id || j.task_id || "ok") : (j.error || "Refused"));
   }
@@ -106,9 +130,11 @@
     const r = await fetch("/api/phone/route");
     if (!r.ok) { say($("route"), "Sign in first."); return; }
     const j = await r.json();
+    await token();
     say($("route"), "Connected by " + j.route);
     $("risk").hidden = j.route !== "internet";
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
+    $("stop").onclick = () => interrupt().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));
     sessions().catch((e) => say($("route"), e.message));

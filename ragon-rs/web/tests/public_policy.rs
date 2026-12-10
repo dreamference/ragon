@@ -44,12 +44,56 @@ fn scratch(tag: &str) -> Scratch {
     Scratch(dir)
 }
 
+/// The stand-in's per-account caps: the sign-in limiter's own counters.
+struct TestCaps(Mutex<ragon_web_server::public_limits::Limiter>);
+
+impl ragon_web_server::public_relay::Caps for TestCaps {
+    fn ws_open(&self, account: &str, id: u64) -> Result<Option<u64>, ()> {
+        self.0.lock().unwrap().ws_open(account, id)
+    }
+    fn ws_close(&self, account: &str, id: u64) {
+        self.0.lock().unwrap().ws_close(account, id);
+    }
+    fn turn_start(&self, account: &str) -> bool {
+        self.0.lock().unwrap().turn_start(account)
+    }
+    fn turn_end(&self, account: &str) {
+        self.0.lock().unwrap().turn_end(account);
+    }
+}
+
 /// A stand-in for the public sign-in (a later row): the page's own cookie, and nothing else.
-struct PublicSession;
+/// `__Host-pw=ok` is the account `ann`, `__Host-pw=bob` the account `bob`.
+struct PublicSession(Arc<TestCaps>);
+
+impl Default for PublicSession {
+    fn default() -> Self {
+        PublicSession(Arc::new(TestCaps(Mutex::new(ragon_web_server::public_limits::Limiter::new(Default::default()).unwrap()))))
+    }
+}
+
+const BOB_COOKIE: &str = "__Host-pw=bob";
 
 impl PublicAuth for PublicSession {
-    fn signed_in(&self, headers: &axum::http::HeaderMap) -> bool {
-        headers.get_all(header::COOKIE).iter().any(|value| value.to_str().is_ok_and(|text| text.split(';').any(|part| part.trim() == PUBLIC_COOKIE)))
+    fn account(&self, headers: &axum::http::HeaderMap) -> Option<String> {
+        let parts: Vec<&str> = headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|text| text.split(';'))
+            .map(str::trim)
+            .collect();
+        if parts.contains(&PUBLIC_COOKIE) {
+            Some("ann".to_string())
+        } else if parts.contains(&BOB_COOKIE) {
+            Some("bob".to_string())
+        } else {
+            None
+        }
+    }
+
+    fn caps(&self) -> Arc<dyn ragon_web_server::public_relay::Caps> {
+        self.0.clone()
     }
 }
 
@@ -195,7 +239,7 @@ fn lan(env: &Env) -> Router {
 }
 
 fn public_app(env: &Env) -> Router {
-    public::public_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), Arc::new(PublicSession)).unwrap()
+    public::public_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), Arc::new(PublicSession::default())).unwrap()
 }
 
 #[derive(Clone)]
@@ -325,7 +369,7 @@ async fn owner_cookie(env: &Env) -> String {
 #[tokio::test]
 async fn the_application_is_not_built_for_a_name_the_server_does_not_serve() {
     let env = env("wiring", &[]).await;
-    let built = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(PublicSession));
+    let built = public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(PublicSession::default()));
     assert_eq!(built.err(), Some(WiringError::NameNotServed));
     let env = self::env("wiring-ok", &[NAME]).await;
     assert!(public::public_app(env.server.clone(), PublicConfig::new(NAME, false).unwrap(), env.connect.clone(), Arc::new(NoSignIn)).is_ok());
@@ -732,7 +776,12 @@ async fn a_device_paired_from_a_public_session_works_on_the_lan_and_is_asked_the
     assert_eq!(lan(&env).oneshot(again).await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
-/// What a stand-in app-server saw, and the approval it asks for when a thread is resumed.
+static NEXT_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+static ISSUED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// What a stand-in app-server saw. It names threads, lists every thread it ever named (the node's
+/// whole list, whoever started them), answers a turn with its id, asks for an approval when a
+/// thread is resumed and ends the turn when it is interrupted.
 async fn recording_app_server(socket: &std::path::Path) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = ragon_web_server::app_server::TestListener::bind(socket).unwrap();
@@ -746,11 +795,32 @@ async fn recording_app_server(socket: &std::path::Path) -> tokio::sync::mpsc::Un
                 let mut websocket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(text))) = websocket.next().await {
                     let value: Value = serde_json::from_str(text.as_str()).unwrap();
-                    let resumed = value["method"] == "thread/resume";
-                    let _ = frames.send(value);
-                    if resumed {
-                        let ask = json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "command": "ls" } });
-                        let _ = websocket.send(Message::Text(ask.to_string().into())).await;
+                    let _ = frames.send(value.clone());
+                    let thread = value["params"]["threadId"].clone();
+                    let mut replies = Vec::new();
+                    match value["method"].as_str() {
+                        Some("thread/start") => {
+                            let id = format!("t{}", NEXT_THREAD.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+                            ISSUED.lock().unwrap().push(id.clone());
+                            replies.push(json!({ "id": value["id"], "result": { "thread": { "id": id } } }));
+                        }
+                        Some("thread/list") => {
+                            let data: Vec<Value> = ISSUED.lock().unwrap().iter().map(|id| json!({ "id": id })).collect();
+                            replies.push(json!({ "id": value["id"], "result": { "data": data } }));
+                        }
+                        Some("thread/resume") => {
+                            replies.push(json!({ "id": value["id"], "result": {} }));
+                            replies.push(json!({ "id": "ap-1", "method": "item/commandExecution/requestApproval", "params": { "command": "ls", "threadId": thread } }));
+                        }
+                        Some("turn/start") => replies.push(json!({ "id": value["id"], "result": { "turn": { "id": "turn-1" } } })),
+                        Some("turn/interrupt") => {
+                            replies.push(json!({ "id": value["id"], "result": {} }));
+                            replies.push(json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "turn-1", "status": "interrupted" } } }));
+                        }
+                        _ => {}
+                    }
+                    for reply in replies {
+                        let _ = websocket.send(Message::Text(reply.to_string().into())).await;
                     }
                 }
             });
@@ -759,10 +829,52 @@ async fn recording_app_server(socket: &std::path::Path) -> tokio::sync::mpsc::Un
     received
 }
 
+/// Starts a thread on the page's socket and returns the id the node named.
+async fn start_thread(sink: &mut WsSink, stream: &mut WsStream, call_id: u64, msg_id: u64) -> String {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let start = json!({ "type": "work/send", "message": { "id": msg_id, "method": "thread/start", "params": {} } });
+    sink.send(Message::Text(json!({ "call": call_id, "message": start }).to_string().into())).await.unwrap();
+    let (mut answered, mut thread) = (false, None);
+    while !(answered && thread.is_some()) {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
+        if let Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            if value.get("answer") == Some(&json!(call_id)) {
+                assert!(value.get("error").is_none(), "{value}");
+                answered = true;
+            } else if value.pointer("/event/payload/id") == Some(&json!(msg_id)) {
+                thread = value.pointer("/event/payload/result/thread/id").and_then(Value::as_str).map(str::to_string);
+            }
+        }
+    }
+    thread.unwrap()
+}
+
+/// Sends one app-server request through the relay and waits for the relay's answer to the call.
+async fn send_message(sink: &mut WsSink, stream: &mut WsStream, call_id: u64, message: Value) -> Value {
+    call(sink, stream, call_id, json!({ "type": "work/send", "message": message })).await
+}
+
+/// Reads frames until the app-server's `work://message` event satisfies `want`.
+async fn event_where(stream: &mut WsStream, want: impl Fn(&Value) -> bool) -> Option<Value> {
+    use futures::StreamExt;
+    loop {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.ok()??.ok()?;
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
+            let value: Value = serde_json::from_str(text.as_str()).unwrap();
+            if let Some(payload) = value.pointer("/event/payload")
+                && want(payload)
+            {
+                return Some(payload.clone());
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
 async fn the_phones_list_attach_and_approve_run_through_the_public_name_as_on_the_lan() {
-    use futures::StreamExt;
     let env = env("phonews", &[NAME]).await;
     let owner = owner_cookie(&env).await;
     let mut received = recording_app_server(&env.server.config.socket).await;
@@ -774,7 +886,7 @@ async fn the_phones_list_attach_and_approve_run_through_the_public_name_as_on_th
     };
     let (lan_port, public_port) = (serve(lan(&env)).await, serve(public_app(&env)).await);
     // The page's script uses exactly the messages sent below.
-    for needle in ["thread/list", "thread/resume", "item/commandExecution/requestApproval"] {
+    for needle in ["thread/list", "thread/resume", "item/commandExecution/requestApproval", "turn/interrupt"] {
         assert!(ragon_web_server::phone::PHONE_JS.contains(needle), "{needle}");
     }
     // A paired device's cookie opens no socket on the public name; the public session does.
@@ -784,28 +896,138 @@ async fn the_phones_list_attach_and_approve_run_through_the_public_name_as_on_th
     for (side, port, cookie) in [(Side::Lan, lan_port, owner.clone()), (Side::Public, public_port, PUBLIC_COOKIE.to_string())] {
         let (mut sink, mut stream) = tab(port, side, &cookie).await.unwrap_or_else(|err| panic!("{side:?}: {err}"));
         assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+        let thread = start_thread(&mut sink, &mut stream, 2, 10).await;
         let list = json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": { "limit": 30 } } });
-        assert!(call(&mut sink, &mut stream, 2, list).await.get("error").is_none(), "{side:?}");
-        let resume = json!({ "type": "work/send", "message": { "id": 2, "method": "thread/resume", "params": { "threadId": "t1" } } });
-        assert!(call(&mut sink, &mut stream, 3, resume).await.get("error").is_none(), "{side:?}");
+        assert!(call(&mut sink, &mut stream, 3, list).await.get("error").is_none(), "{side:?}");
+        let resume = json!({ "type": "work/send", "message": { "id": 2, "method": "thread/resume", "params": { "threadId": thread } } });
+        assert!(call(&mut sink, &mut stream, 4, resume).await.get("error").is_none(), "{side:?}");
         // The host's approval request reaches the page ...
-        let mut asked = false;
-        while !asked {
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await.unwrap().unwrap().unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
-                let value: Value = serde_json::from_str(text.as_str()).unwrap();
-                asked = value.pointer("/event/payload/id") == Some(&json!("ap-1"));
-            }
-        }
+        assert!(event_where(&mut stream, |p| p["id"] == json!("ap-1")).await.is_some(), "{side:?}");
         // ... and the person's answer reaches the host.
         let accept = json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "accept" } } });
-        assert!(call(&mut sink, &mut stream, 4, accept).await.get("error").is_none(), "{side:?}");
+        assert!(call(&mut sink, &mut stream, 5, accept).await.get("error").is_none(), "{side:?}");
         let mut frames = Vec::new();
-        for _ in 0..3 {
-            frames.push(tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap());
+        for _ in 0..4 {
+            let mut frame = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+            if frame["params"].get("threadId").is_some() {
+                frame["params"]["threadId"] = json!("T");
+            }
+            frames.push(frame);
         }
         seen.push(frames);
     }
     assert_eq!(seen[0], seen[1], "the same frames reach the app-server from both listeners");
-    assert_eq!(seen[1][2]["result"]["decision"], "accept");
+    assert_eq!(seen[1][3]["result"]["decision"], "accept");
+}
+
+/// Two distinct public accounts on one node (PW-60): each sees, attaches to, steers, interrupts and
+/// answers approvals of only its own sessions.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn two_public_accounts_each_reach_only_their_own_sessions_and_approvals() {
+    let env = env("twoaccts", &[NAME]).await;
+    let mut received = recording_app_server(&env.server.config.socket).await;
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let app = public_app(&env);
+    tokio::spawn(async move { axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+    let open = |cookie: &'static str| async move {
+        let (mut sink, mut stream) = tab(port, Side::Public, cookie).await.unwrap();
+        assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+        (sink, stream)
+    };
+    let (mut ann_sink, mut ann_stream) = open(PUBLIC_COOKIE).await;
+    let (mut bob_sink, mut bob_stream) = open(BOB_COOKIE).await;
+    let ann_thread = start_thread(&mut ann_sink, &mut ann_stream, 2, 10).await;
+    let bob_thread = start_thread(&mut bob_sink, &mut bob_stream, 2, 10).await;
+    assert_ne!(ann_thread, bob_thread);
+    while received.try_recv().is_ok() {}
+    // The list shows each account only its own thread (the node's list holds both).
+    let list = || json!({ "id": 20, "method": "thread/list", "params": { "limit": 30 } });
+    for (sink, stream, mine, other) in [(&mut ann_sink, &mut ann_stream, &ann_thread, &bob_thread), (&mut bob_sink, &mut bob_stream, &bob_thread, &ann_thread)] {
+        assert!(send_message(sink, stream, 3, list()).await.get("error").is_none());
+        let listed = event_where(stream, |p| p["id"] == json!(20)).await.expect("the list answer");
+        let ids: Vec<&str> = listed["result"]["data"].as_array().unwrap().iter().filter_map(|t| t["id"].as_str()).collect();
+        assert!(ids.contains(&mine.as_str()), "{ids:?}");
+        assert!(!ids.contains(&other.as_str()), "a session of another account was listed: {ids:?}");
+    }
+    // Bob cannot attach to, steer or interrupt Ann's session; none of it reaches the node.
+    while received.try_recv().is_ok() {}
+    let attempts = [
+        json!({ "id": 30, "method": "thread/resume", "params": { "threadId": ann_thread } }),
+        json!({ "id": 31, "method": "turn/start", "params": { "threadId": ann_thread, "input": [{ "type": "text", "text": "hi" }] } }),
+        json!({ "id": 32, "method": "turn/interrupt", "params": { "threadId": ann_thread, "turnId": "turn-1" } }),
+        json!({ "id": 33, "method": "thread/resume", "params": { "threadId": "t-unknown" } }),
+        json!({ "id": 34, "method": "thread/resume", "params": { "path": "/srv/rollouts/other.jsonl" } }),
+    ];
+    for (i, attempt) in attempts.into_iter().enumerate() {
+        let answer = send_message(&mut bob_sink, &mut bob_stream, 40 + i as u64, attempt.clone()).await;
+        assert!(answer.get("error").is_some(), "{attempt}: {answer}");
+    }
+    assert!(received.try_recv().is_err(), "a refused request reached the app-server");
+    // Ann attaches; the approval reaches Ann only, and Bob's answer to it is refused (the id is
+    // not pending on Bob's tab), while Ann's goes through.
+    let resume = json!({ "id": 50, "method": "thread/resume", "params": { "threadId": ann_thread } });
+    assert!(send_message(&mut ann_sink, &mut ann_stream, 5, resume).await.get("error").is_none());
+    assert!(event_where(&mut ann_stream, |p| p["id"] == json!("ap-1")).await.is_some());
+    let accept = || json!({ "id": "ap-1", "result": { "decision": "accept" } });
+    let cross = send_message(&mut bob_sink, &mut bob_stream, 60, accept()).await;
+    assert!(cross.get("error").is_some(), "cross-account approval was not refused: {cross}");
+    while received.try_recv().is_ok_and(|frame| frame["id"] != json!("ap-1")) {}
+    assert!(received.try_recv().is_err(), "Bob's approval reached the node");
+    assert!(send_message(&mut ann_sink, &mut ann_stream, 6, accept()).await.get("error").is_none());
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
+    assert_eq!(answered["result"]["decision"], "accept");
+    // Ann interrupts her own turn: the request reaches the node and the turn ends.
+    let turn = json!({ "id": 70, "method": "turn/start", "params": { "threadId": ann_thread, "input": [{ "type": "text", "text": "go" }] } });
+    assert!(send_message(&mut ann_sink, &mut ann_stream, 7, turn).await.get("error").is_none());
+    let stop = json!({ "id": 71, "method": "turn/interrupt", "params": { "threadId": ann_thread, "turnId": "turn-1" } });
+    assert!(send_message(&mut ann_sink, &mut ann_stream, 8, stop).await.get("error").is_none());
+    assert!(event_where(&mut ann_stream, |p| p["method"] == json!("turn/completed")).await.is_some());
+    let mut methods = Vec::new();
+    while let Ok(frame) = received.try_recv() {
+        methods.push(frame["method"].as_str().unwrap_or("").to_string());
+    }
+    assert!(methods.contains(&"turn/interrupt".to_string()), "{methods:?}");
+}
+
+/// The caps count per account (PW-60, §8): running turns, and open sockets with the oldest closed.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn the_per_account_caps_bind_the_relay_turns_and_sockets() {
+    let env = env("capsws", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let app = public_app(&env);
+    tokio::spawn(async move { axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>()).await });
+    let (mut sink, mut stream) = tab(port, Side::Public, PUBLIC_COOKIE).await.unwrap();
+    assert!(call(&mut sink, &mut stream, 1, json!({ "type": "work/start" })).await.get("error").is_none());
+    // Running turns: the third at once is refused (2 per account).
+    let mut threads = Vec::new();
+    for i in 0..3 {
+        threads.push(start_thread(&mut sink, &mut stream, 10 + i, 100 + i).await);
+    }
+    for (i, thread) in threads.iter().enumerate() {
+        let turn = json!({ "id": 200 + i, "method": "turn/start", "params": { "threadId": thread, "input": [{ "type": "text", "text": "go" }] } });
+        let answer = send_message(&mut sink, &mut stream, 20 + i as u64, turn).await;
+        assert_eq!(answer.get("error").is_some(), i == 2, "turn {i}: {answer}");
+    }
+    // Sockets: five stay open, the sixth closes the oldest (this tab).
+    let mut more = Vec::new();
+    for _ in 0..5 {
+        more.push(tab(port, Side::Public, PUBLIC_COOKIE).await.unwrap());
+    }
+    let closed = {
+        use futures::StreamExt;
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), stream.next()).await {
+                Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(_)))) => continue,
+                Ok(Some(Ok(_))) => continue,
+                Ok(_) => break true,
+                Err(_) => break false,
+            }
+        }
+    };
+    assert!(closed, "the oldest socket of the account was not closed at the cap");
 }
