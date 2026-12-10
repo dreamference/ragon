@@ -1,6 +1,7 @@
 package ai.dreamference.ragon.ide
 
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,18 +15,20 @@ class EditorHostTest {
     private fun host(airgapOn: Boolean, composed: String? = "COMPOSED", sent: MutableList<Map<String, Any?>> = ArrayList()): Pair<EditorHost, MutableList<Map<String, Any?>>> {
         val java = File(System.getProperty("java.home"), "bin/java").path
         val command = listOf(java, "-cp", System.getProperty("java.class.path"), "ai.dreamference.ragon.ide.StandInServer")
+        val initialized = AtomicBoolean(false)
         val s = AppServerSession(
             Found(java, FoundVia.SETTING), ClientInfo(version = "0"),
             object : SessionListener {
                 override fun message(message: Map<String, Any?>) { sent.add(message) }
                 override fun diagnostic(text: String) {}
                 override fun exited(code: Int?) {}
+                override fun initialized(answer: Map<String, Any?>) { initialized.set(true) }
             },
             { PlainPrompts() }, restart = null, command = command,
         )
         session = s
         s.start()
-        s.handshake()
+        val start = System.nanoTime(); while (!initialized.get() && System.nanoTime() - start < 20_000_000_000L) Thread.sleep(20)
         val level = if (airgapOn) "{\"level\":\"on\",\"source\":\"config\"}" else "{\"level\":\"off\",\"source\":\"default\"}"
         return EditorHost(s, "ragon", null, askRoot = "/nonexistent/ask", airgapRun = { _, _, _ -> level to 0 }, compose = { _, _, _ -> composed }) to sent
     }

@@ -23,7 +23,8 @@ class AppServerSessionTest {
         override fun message(message: Map<String, Any?>) { messages.add(message) }
         override fun diagnostic(text: String) { diagnostics.add(text) }
         override fun exited(code: Int?) { exits.add(code) }
-        override fun reconnected(answer: Map<String, Any?>) { reconnects.add(answer) }
+        override fun initialized(answer: Map<String, Any?>) { reconnects.add(answer) }
+        override fun initializeFailed(reason: String) { diagnostics.add(reason) }
     }
     private val reconnects = CopyOnWriteArrayList<Map<String, Any?>>()
 
@@ -51,15 +52,15 @@ class AppServerSessionTest {
     @AfterTest fun tearDown() { session?.stop() }
 
     @Test fun theHandshakeSendsClientInfoAndThenInitialized() {
-        val s = open()
-        val answer = s.handshake()
-        assertEquals("ragon_jetbrains", Json.asObject(answer["result"])!!["echoedClient"])
+        open()
+        awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
+        assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
         awaitUntil("the initialized notification") { messages.any { it["method"] == "stand-in/initialized-seen" } }
     }
 
     @Test fun anApprovalIsAnsweredOnceAndOnlyWhenTheServerAsked() {
         val s = open()
-        s.handshake()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
         val answer = obj("id" to "approve-1", "result" to obj("decision" to "accept"))
         // Not asked yet: refused, nothing reaches the child.
         assertTrue(isRefusal(s.send(answer)))
@@ -72,23 +73,51 @@ class AppServerSessionTest {
 
     @Test fun aRefusedRequestNeverReachesTheChildAndCompletesWithTheRefusal() {
         val s = open()
-        s.handshake()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
         val answer = s.request("feedback/upload", obj()).get(5, TimeUnit.SECONDS)
         assertTrue(isRefusal(answer))
         // Still alive and answering afterwards.
         assertFalse(isRefusal(s.request("thread/list", obj("limit" to 1L)).get(10, TimeUnit.SECONDS)))
     }
 
+    @Test fun theReplyToAPanelRequestReachesThePanel() {
+        val s = open()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        // The panel's own request, with an id of its own: no future waits for it.
+        assertEquals(null, s.send(obj("id" to 7L, "method" to "thread/list", "params" to obj("limit" to 1L))))
+        awaitUntil("the reply") { messages.any { it["id"] == 7L && Json.asObject(it["result"])?.get("ok") == true } }
+        // An error reply goes the same way.
+        assertEquals(null, s.send(obj("id" to "p-2", "method" to "thread/read", "params" to obj("threadId" to "t1"))))
+        awaitUntil("the error reply") { messages.any { it["id"] == "p-2" && it["error"] != null } }
+    }
+
+    @Test fun aPanelIdThatIsASessionIdIsRefusedAndTheSessionsOwnAnswerIsNotEaten() {
+        val s = open()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        assertTrue(isRefusal(s.send(obj("id" to "${INTERNAL_ID_PREFIX}1", "method" to "thread/list", "params" to obj()))))
+        // A panel id equal to the number of the session's first request does not collide with it.
+        assertEquals(null, s.send(obj("id" to 1L, "method" to "thread/list", "params" to obj())))
+        awaitUntil("the panel's reply to id 1") { messages.any { it["id"] == 1L } }
+    }
+
+    @Test fun aStoppedSessionNeverSpawnsAgain() {
+        val s = open()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        s.stop()
+        s.start()
+        assertFalse(s.running)
+    }
+
     @Test fun stderrAndNonProtocolLinesGoToDiagnosticsNotToThePanel() {
         val s = open("chatty")
-        s.handshake()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
         awaitUntil("both diagnostics") { diagnostics.contains("waiting for the model server") && diagnostics.contains("not json at all") }
         assertTrue(messages.none { it.containsKey(FAILED) })
     }
 
     @Test fun stopReportsTheExitOnceAndFailsWhatWasWaiting() {
         val s = open()
-        s.handshake()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
         s.stop()
         assertFalse(s.running)
         assertEquals(listOf<Int?>(null), exits.toList())

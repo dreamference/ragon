@@ -14,9 +14,14 @@ interface SessionListener {
     fun diagnostic(text: String)
     /** The child exited (it may be restarted). */
     fun exited(code: Int?)
-    /** A restarted child answered `initialize` again (`answer` is its answer, or a refusal); the first start is `handshake`'s. */
-    fun reconnected(answer: Map<String, Any?>) {}
+    /** A child answered `initialize` (`answer` is its answer, or a refusal): once for every successful spawn, the first and each restart. */
+    fun initialized(answer: Map<String, Any?>) {}
+    /** A spawned child gave no usable answer to `initialize`; the session has stopped it. */
+    fun initializeFailed(reason: String) {}
 }
+
+/** The prefix of the ids of the session's own requests. */
+const val INTERNAL_ID_PREFIX = "ragon-ide-"
 
 /** The identity the extension announces (§3.1); the IDE name travels in `name`, the plugin's version in `version`. */
 data class ClientInfo(val name: String = "ragon_jetbrains", val title: String = "Ragon for JetBrains", val version: String)
@@ -40,7 +45,7 @@ class AppServerSession(
     private val filter = PolicyFilter()
     private val waiting = ConcurrentHashMap<String, CompletableFuture<Map<String, Any?>>>()
     private val ids = AtomicLong(0)
-    @Volatile private var everStarted = false
+    @Volatile private var closed = false
 
     private val child = ChildProcess(
         command,
@@ -56,15 +61,15 @@ class AppServerSession(
             override fun stderr(line: String) = listener.diagnostic(line)
 
             override fun started() {
-                // A child after the first is a restart: it knows nothing of this client until `initialize` is sent again.
-                if (!everStarted) { everStarted = true; return }
+                // Every spawn is a new child that knows nothing of this client until `initialize` is sent to it:
+                // the first one, a restart, and the first one that succeeds after a launch that failed.
                 Thread({
                     try {
-                        listener.reconnected(handshake())
+                        listener.initialized(handshake())
                     } catch (e: Exception) {
-                        listener.diagnostic("no answer to initialize after the restart: ${e.message}")
+                        listener.initializeFailed("no answer to initialize: ${e.message}")
                     }
-                }, "ragon-reinitialize").apply { isDaemon = true }.start()
+                }, "ragon-initialize").apply { isDaemon = true }.start()
             }
 
             override fun exit(code: Int?) {
@@ -83,8 +88,10 @@ class AppServerSession(
     private fun deliver(message: Map<String, Any?>) {
         val id = message["id"]
         if (id != null && message["method"] == null) {
-            waiting.remove(Json.stringify(id))?.complete(message)
-            return
+            // The answer to one of this session's own requests completes it; any other answer is the reply to a
+            // request the panel made, and goes back to the panel.
+            val own = waiting.remove(Json.stringify(id))
+            if (own != null) { own.complete(message); return }
         }
         listener.message(message)
     }
@@ -97,15 +104,23 @@ class AppServerSession(
     /** One account message from the panel, held to the fields the policy names. */
     fun account(message: Any?): AccountAnswer = filter.account(message)
 
-    fun start() = child.start()
+    /** Starts the child; nothing after `stop`: a stopped session never spawns again (a superseded start must not leave a child). */
+    fun start() { if (!closed) child.start() }
 
-    fun stop() = child.stop()
+    fun stop() { closed = true; child.stop() }
 
     /**
      * Vets and writes one message from the tool window. A refused message returns its refusal and
      * writes nothing; an accepted one returns null.
      */
-    fun send(message: Any?, source: PromptSource = prompts()): Map<String, Any?>? =
+    fun send(message: Any?, source: PromptSource = prompts()): Map<String, Any?>? {
+        // The ids of this session's own requests are its own: a panel message cannot take one, or its answer would be eaten.
+        val id = Json.asObject(message)?.get("id")
+        if (id is String && id.startsWith(INTERNAL_ID_PREFIX)) return refusal("the id $id is reserved")
+        return sendVetted(message, source)
+    }
+
+    private fun sendVetted(message: Any?, source: PromptSource): Map<String, Any?>? =
         when (val vetted = filter.fromPanel(message, source)) {
             is FromPanel.Refuse -> vetted.refusal
             is FromPanel.Send -> {
@@ -115,10 +130,10 @@ class AppServerSession(
 
     /** A request whose answer arrives as the future's value; a refusal completes it with the refusal. */
     fun request(method: String, params: Map<String, Any?>, source: PromptSource = prompts()): CompletableFuture<Map<String, Any?>> {
-        val id = ids.incrementAndGet()
+        val id = INTERNAL_ID_PREFIX + ids.incrementAndGet()
         val future = CompletableFuture<Map<String, Any?>>()
         waiting[Json.stringify(id)] = future
-        val refused = send(linkedMapOf("id" to id, "method" to method, "params" to params), source)
+        val refused = sendVetted(linkedMapOf("id" to id, "method" to method, "params" to params), source)
         if (refused != null) {
             waiting.remove(Json.stringify(id))
             future.complete(refused)
@@ -127,13 +142,13 @@ class AppServerSession(
     }
 
     /** The start-up every client does: `initialize` with `clientInfo`, then the `initialized` notification. */
-    fun handshake(timeoutSeconds: Long = 30): Map<String, Any?> {
+    private fun handshake(timeoutSeconds: Long = 30): Map<String, Any?> {
         val answer = request(
             "initialize",
             linkedMapOf("clientInfo" to linkedMapOf("name" to client.name, "title" to client.title, "version" to client.version)),
         ).get(timeoutSeconds, TimeUnit.SECONDS)
         if (!isRefusal(answer) && answer["error"] == null) {
-            send(linkedMapOf("method" to "initialized"))
+            sendVetted(linkedMapOf("method" to "initialized"), prompts())
         }
         return answer
     }

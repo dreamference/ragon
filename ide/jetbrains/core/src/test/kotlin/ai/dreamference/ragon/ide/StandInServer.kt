@@ -27,6 +27,7 @@ object StandInServer {
                     val info = Json.asObject(Json.asObject(message["params"])?.get("clientInfo"))
                     println(Json.stringify(obj("id" to id, "result" to obj("userAgent" to "stand-in", "echoedClient" to info?.get("name")))))
                 }
+                "thread/read" -> println(Json.stringify(obj("id" to id, "error" to obj("code" to -32000L, "message" to "no"))))
                 "initialized" -> println(Json.stringify(obj("method" to "stand-in/initialized-seen", "params" to obj())))
                 "turn/start" -> {
                     println(Json.stringify(obj("id" to id, "result" to obj("turn" to obj("id" to "turn-1")))))
