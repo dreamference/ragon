@@ -24,10 +24,14 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import re
+import select
 import subprocess
 import sys
+import time
 import tomllib
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -74,8 +78,8 @@ class Step:
     title: str
     do: str
     expect: str
-    # What the tester types back is checked by this (None: a yes/no answer is all that is asked).
-    check: Callable[[str], bool] | None = None
+    check: Callable[[str], bool]
+    confirm: str | None = None
 
 
 _APPROVED = re.compile(r"approved\.?")
@@ -116,6 +120,7 @@ def workspace_problem(workspace: Path) -> str | None:
                 str(manifest),
             ],
             cwd=workspace,
+            timeout=60,
             capture_output=True,
             text=True,
             check=False,
@@ -132,7 +137,7 @@ def workspace_problem(workspace: Path) -> str | None:
                     member = Path(package["manifest_path"])
                     if member.is_file() and excluded.isdisjoint(member.resolve().parents):
                         return None
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired):
         return f"Cannot verify the workspace at {manifest}"
     return f"{manifest} does not include ragon-chat as a workspace member"
 
@@ -140,6 +145,9 @@ def workspace_problem(workspace: Path) -> str | None:
 def steps_for(adapter: str) -> list[Step]:
     facts = ADAPTERS[adapter]
     name = facts["name"]
+    # Kakao removes a closed approval. The phone receives the turn's own output,
+    # in the chat's language. WeChat and WeCom also forward the terminal outcome.
+    kakao = adapter == "kakao"
     return [
         Step(
             "ping",
@@ -150,14 +158,18 @@ def steps_for(adapter: str) -> list[Step]:
         Step(
             "approve",
             f'Send: {APPROVAL_TASK} Then, when the bot asks for approval: {facts["approve"]}',
-            'Type what the bot said after you approved (it should say "Approved")',
-            approved_outcome,
+            "Type the output you saw after approving, in the language shown" if kakao
+            else 'Type what the bot said after you approved (it should say "Approved")',
+            bool if kakao else approved_outcome,
+            "Did the command run and did its output arrive? [y/N] " if kakao else None,
         ),
         Step(
             "decline",
             f'Send the same request again. When the bot asks for approval: {facts["decline"]}',
-            "Type what the bot said after you declined (it should say it was declined)",
-            lambda seen: seen.strip().lower() in {"declined", "declined."},
+            "Type the reply you saw after declining, in the language shown" if kakao
+            else "Type what the bot said after you declined (it should say it was declined)",
+            bool if kakao else lambda seen: seen.strip().lower() in {"declined", "declined."},
+            "Did the bot report that the command was not run? [y/N] " if kakao else None,
         ),
     ]
 
@@ -165,13 +177,41 @@ def steps_for(adapter: str) -> list[Step]:
 class Console:
     """The tester's side: lines out, lines in. Replaced by a script in the tests."""
 
+    MAX_ANSWER_BYTES = 16 * 1024
+    ANSWER_TIMEOUT = 600
+
+    def __init__(self) -> None:
+        self.pending = b""
+        self.input_closed = False
+
     def say(self, text: str) -> None:
         print(text, flush=True)
 
     def ask(self, prompt: str) -> str:
+        print(prompt, end="", flush=True)
+        if self.input_closed:
+            return ""
+        # Keep piped answers for the next prompt. Once input expires or overflows,
+        # later bytes must never count as a fresh answer.
+        deadline = time.monotonic() + self.ANSWER_TIMEOUT
+        while b"\n" not in self.pending and len(self.pending) <= self.MAX_ANSWER_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([sys.stdin], [], [], remaining)[0]:
+                self.input_closed = True
+                return ""
+            chunk = os.read(sys.stdin.fileno(), min(4096, self.MAX_ANSWER_BYTES + 1 - len(self.pending)))
+            if not chunk:
+                self.input_closed = True
+                break
+            self.pending += chunk
+        line, _, self.pending = self.pending.partition(b"\n")
+        if len(line) > self.MAX_ANSWER_BYTES:
+            self.input_closed = True
+            return ""
         try:
-            return input(prompt)
-        except EOFError:
+            return line.decode(sys.stdin.encoding or "utf-8")
+        except UnicodeDecodeError:
+            self.input_closed = True
             return ""
 
 
@@ -216,8 +256,14 @@ def run(adapter: str, console: Console, status: Callable[[], str], now: Callable
     for number, step in enumerate(steps, 1):
         console.say(f"\nStep {number} of {len(steps)}: {step.title}\n  Do: {step.do}\n  Then: {step.expect}")
         seen = console.ask("> ").strip()
-        ok = bool(step.check(seen)) if step.check else True
-        result.results.append({"step": step.title, "seen": mask(seen), "passed": ok, "at": stamp()})
+        ok = step.check(seen)
+        record: dict[str, object] = {"step": step.title, "seen": mask(seen), "at": stamp()}
+        if step.confirm:
+            confirmation = console.ask(step.confirm).strip().lower() in {"y", "yes"}
+            record["confirmed"] = confirmation
+            ok = ok and confirmation
+        record["passed"] = ok
+        result.results.append(record)
         console.say("  " + ("ok" if ok else "FAILED: that is not what was expected"))
     result.status_after = status()
     console.say("\nBridge status after:\n" + mask(result.status_after))
@@ -226,15 +272,51 @@ def run(adapter: str, console: Console, status: Callable[[], str], now: Callable
 
 
 def write(result: Run, out: Path) -> tuple[Path, Path]:
-    out.mkdir(parents=True, exist_ok=True)
     stem = f"acceptance-{result.adapter}-{result.started.replace(':', '')}"
     json_path, md_path = out / f"{stem}.json", out / f"{stem}.md"
-    json_path.write_text(json.dumps(result.as_json(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    data = json.dumps(result.as_json(), indent=2, ensure_ascii=False) + "\n"
     lines = [f"# {ADAPTERS[result.adapter]['name']} acceptance, {result.started}", "", f"Verdict: {'passed' if result.passed else 'FAILED'}", ""]
     for item in result.results:
         lines.append(f"- {item['step']}: {'ok' if item['passed'] else 'FAILED'}; the tester saw: {item['seen']!r}")
+        if "confirmed" in item:
+            lines.append("  Tester confirmed the outcome: " + ("yes" if item["confirmed"] else "no"))
     lines += ["", "## Bridge status before", "", "```", mask(result.status_before), "```", "", "## Bridge status after", "", "```", mask(result.status_after), "```", ""]
-    md_path.write_text("\n".join(lines), encoding="utf-8")
+    # Pin each directory component, then reserve both filenames before writing either.
+    # A same-second retry or a symlink must never overwrite an earlier observation.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        directory = os.open(out.anchor or ".", flags)
+        stack.callback(os.close, directory)
+        parts = out.parts[1:] if out.anchor else out.parts
+        for part in parts:
+            with suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=directory)
+            directory = os.open(part, flags, dir_fd=directory)
+            stack.callback(os.close, directory)
+
+        def discard(name: str, created: os.stat_result) -> None:
+            # Leave a replacement entry alone if the tester moved the original.
+            with suppress(FileNotFoundError):
+                if os.path.samestat(created, os.stat(name, dir_fd=directory, follow_symlinks=False)):
+                    os.unlink(name, dir_fd=directory)
+
+        with ExitStack() as rollback:
+            with ExitStack() as files:
+                entries = []
+                for path, content in ((json_path, data), (md_path, "\n".join(lines))):
+                    fd = os.open(path.name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+                    handle = files.enter_context(os.fdopen(fd, "w", encoding="utf-8"))
+                    created = os.fstat(fd)
+                    rollback.callback(discard, path.name, created)
+                    entries.append((path, handle, content, created))
+                for _, handle, content, _ in entries:
+                    handle.write(content)
+                    handle.flush()
+                # Keep the inodes pinned while checking what the reported paths now name.
+                for path, _, _, created in entries:
+                    if not os.path.samestat(created, path.stat(follow_symlinks=False)):
+                        raise OSError("The transcript destination changed during the run")
+            rollback.pop_all()
     return json_path, md_path
 
 
@@ -284,8 +366,8 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
             return 2
         console.say("Step 1 of 1: the stand-in sequence (ping, pong, approve, decline): " + " ".join(command))
         try:
-            completed = subprocess.run(command, check=False, cwd=args.workspace, stdout=subprocess.PIPE, text=True)
-        except OSError as error:
+            completed = subprocess.run(command, check=False, cwd=args.workspace, stdout=subprocess.PIPE, text=True, timeout=1800)
+        except (OSError, subprocess.TimeoutExpired) as error:
             console.say(f"Cannot run the stand-in: {error}")
             return 2
         console.say(completed.stdout)
@@ -297,7 +379,11 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
             return 1
         return 0
     result = run(args.adapter, console, lambda: bridge_status(args.ragon))
-    json_path, md_path = write(result, args.out)
+    try:
+        json_path, md_path = write(result, args.out)
+    except OSError as error:
+        console.say(f"Cannot save the transcript: {error}")
+        return 2
     console.say(f"Transcript: {json_path}\n            {md_path}")
     return 0 if result.passed else 1
 
