@@ -59,6 +59,10 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
+    // `from_str_radix` takes a sign, so `+f` would parse as a nibble; only hex digits count.
+    if !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
 }
 
@@ -170,13 +174,59 @@ fn image_ext(mime: &str) -> &'static str {
     }
 }
 
-/// A file name that is safe to keep: the last path part only, no control or separator characters,
-/// at most 100 characters, never empty and never starting with a dot.
+/// Characters that draw nothing or reorder what is drawn (bidirectional overrides and isolates, zero-width
+/// and joiner marks, the soft hyphen, the byte-order mark): `invoice<U+202E>fdp.exe` shows as `invoiceexe.pdf`.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The most bytes a kept name takes: file systems cut a name at 255, and an extension may be added.
+const NAME_BYTES: usize = 200;
+/// The most characters a kept name takes.
+const NAME_CHARS: usize = 100;
+
+/// A file name that is safe to keep: the last path part only, no control, invisible or separator
+/// characters, at most 100 characters and 200 bytes, never empty and never starting with a dot. A long
+/// name loses the end of its stem, never its final suffix when that fits the limits.
 pub fn clean_name(raw: &str, fallback: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
-    let mut name: String = last.chars().filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).take(100).collect();
-    name = name.trim().trim_start_matches('.').to_string();
-    if name.is_empty() { fallback.to_string() } else { name }
+    let kept: String = last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let kept = kept.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
+    if kept.is_empty() {
+        return fallback.to_string();
+    }
+
+    // Reserve room for a visible one-byte stem as well as the entire final suffix.
+    let (stem, suffix) = match kept.rfind('.') {
+        Some(i) if kept[i..].len() < NAME_BYTES && kept[i..].chars().count() < NAME_CHARS => kept.split_at(i),
+        _ => (kept, ""),
+    };
+    let stem_bytes = NAME_BYTES - suffix.len();
+    let stem_chars = NAME_CHARS - suffix.chars().count();
+    let mut name = String::new();
+    for c in stem.chars().take(stem_chars) {
+        if name.len() + c.len_utf8() > stem_bytes {
+            break;
+        }
+        name.push(c);
+    }
+    if suffix.is_empty() {
+        if name.len() < stem.len() {
+            // Truncating an over-budget suffix can expose an earlier extension.
+            name = name.replace('.', "_");
+        }
+        name.truncate(name.trim_end().len());
+    } else {
+        if name.is_empty() {
+            name.push('_');
+        }
+        name.push_str(suffix);
+    }
+    name
 }
 
 /// The name and type an inbound item is handed to the hub under. An image is an image only when its
@@ -310,6 +360,103 @@ mod tests {
         assert_eq!(describe(&item(Kind::Image, "x.exe"), b"MZ not an image").1, "application/octet-stream");
         assert_eq!(describe(&item(Kind::File, "evil.png"), &png).1, "application/octet-stream", "a file named .png is not an image");
         assert_eq!(describe(&item(Kind::File, "r.pdf"), b"%PDF").1, "application/pdf");
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_final_extension_on_a_character_boundary() {
+        let item = |name: String| MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name, declared: None };
+        // Multibyte stem past both caps, an earlier suffix and a final extension.
+        let raw = format!("{}.png{}.pdf", "\u{1F600}".repeat(150), "\u{00e9}".repeat(150));
+        let (name, mime) = describe(&item(raw), b"%PDF");
+        assert!(name.ends_with(".pdf"), "{name}");
+        assert!(name.len() <= NAME_BYTES && name.chars().count() <= NAME_CHARS, "{} {}", name.len(), name.chars().count());
+        assert_eq!(mime, "application/pdf");
+        let ascii = format!("{}.txt", "a".repeat(300));
+        assert_eq!(clean_name(&ascii, "f").len(), 100);
+        assert!(clean_name(&ascii, "f").ends_with(".txt"));
+        // A name whose cut would expose an earlier suffix as the type keeps the real one.
+        let tricky = format!("{}.exe.pdf", "b".repeat(300));
+        assert!(clean_name(&tricky, "f").ends_with(".exe.pdf") || clean_name(&tricky, "f").ends_with(".pdf"));
+    }
+
+    #[test]
+    fn a_cut_name_with_a_long_final_suffix_exposes_no_earlier_type() {
+        let item = |name: String| MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name, declared: None };
+        // A long final suffix that fits both limits is kept whole, so `.pdf` at the old cut is never the type.
+        let tail = ".notanextensionatall";
+        let raw = format!("{}.pdf{}{tail}", "a".repeat(95), "b".repeat(200));
+        let name = clean_name(&raw, "f");
+        assert!(name.ends_with(tail) && name.chars().count() <= NAME_CHARS && name.len() <= NAME_BYTES, "{name}");
+        let (name, mime) = describe(&item(raw), b"MZ");
+        assert!(name.ends_with(tail) && !name.ends_with(".pdf"), "{name}");
+        assert_eq!(mime, "application/octet-stream");
+        // A final suffix over the character budget cannot be kept: the dots go, no type is left.
+        let big = format!(".{}", "z".repeat(120));
+        let raw = format!("{}.pdf{}{big}", "a".repeat(95), "b".repeat(200));
+        let name = clean_name(&raw, "f");
+        assert!(name.chars().count() <= NAME_CHARS && !name.contains('.'), "{name}");
+        let (name, mime) = describe(&item(raw), b"MZ");
+        assert!(!name.contains('.'), "{name}");
+        assert_eq!(mime, "application/octet-stream");
+        // Over the byte budget while within characters (multibyte suffix): same.
+        let wide = format!(".{}", "\u{1F600}".repeat(60));
+        let raw = format!("{}.pdf{}{wide}", "a".repeat(95), "b".repeat(200));
+        let (name, mime) = describe(&item(raw), b"MZ");
+        assert!(!name.contains('.') && name.len() <= NAME_BYTES, "{name}");
+        assert_eq!(mime, "application/octet-stream");
+    }
+
+    #[test]
+    fn describe_keeps_the_separator_when_the_first_stem_character_cannot_fit() {
+        for spare in 1..=4 {
+            // The dot and 48 four-byte characters use 193 bytes.
+            let suffix = format!(".{}{}", "😀".repeat(48), "a".repeat(7 - spare));
+            let original = format!("😀.pdf{suffix}");
+            let item = MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name: original, declared: None };
+            let (name, mime) = describe(&item, b"file");
+            let stem = if spare < 4 { "_" } else { "😀" };
+            assert_eq!(name, format!("{stem}{suffix}"), "{spare} stem bytes available");
+            assert_eq!(mime, "application/octet-stream");
+        }
+    }
+
+    #[test]
+    fn describe_keeps_a_suffix_only_if_it_leaves_room_for_a_stem() {
+        for (suffix, fits) in [
+            (format!(".{}", "x".repeat(98)), true),  // 99 characters
+            (format!(".{}", "x".repeat(99)), false), // 100 characters
+            (format!(".{}xx", "😀".repeat(49)), true), // 199 bytes
+            (format!(".{}xxx", "😀".repeat(49)), false), // 200 bytes
+        ] {
+            let item = MediaRef {
+                kind: Kind::File, param: "p".into(), key: [0; 16],
+                name: format!("{}.pdf{suffix}", "a".repeat(96)), declared: None,
+            };
+            let (name, mime) = describe(&item, b"file");
+            if fits {
+                assert_eq!(name, format!("a{suffix}"));
+            } else {
+                assert!(!name.contains('.'), "{name}");
+            }
+            assert!(name.len() <= NAME_BYTES && name.chars().count() <= NAME_CHARS);
+            assert_eq!(mime, "application/octet-stream");
+        }
+    }
+
+    #[test]
+    fn hidden_prefixes_and_interlinear_controls_cannot_become_a_file_name() {
+        for raw in [". . . . .", "\u{fff9}", "\u{fffa}", "\u{fffb}"] {
+            assert_eq!(clean_name(raw, "file"), "file");
+        }
+        assert_eq!(clean_name(". . . . .x\u{fffa}.txt", "file"), "x.txt");
+    }
+
+    #[test]
+    fn default_ignorables_and_line_separators_are_dropped() {
+        for c in ['\u{e0001}', '\u{e0020}', '\u{2028}', '\u{2029}', '\u{34f}', '\u{180e}', '\u{3164}', '\u{fe0f}', '\u{115f}', '\u{ffa0}'] {
+            assert_eq!(clean_name(&format!("{c}{c}"), "file"), "file", "{c:?} alone falls back");
+            assert_eq!(clean_name(&format!("a{c}b.txt"), "file"), "ab.txt", "{c:?} is removed");
+        }
     }
 
     #[test]
