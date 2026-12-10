@@ -304,7 +304,7 @@ class Router:
         self.browser: dict[str, tuple[str, int]] = {}
         self.browser_epoch: dict[str, int] = {}
         self.browser_calls: dict[int, str] = {}
-        self.browser_pending: dict[tuple[str, tuple], str] = {}
+        self.browser_pending: dict[tuple[str, tuple], tuple[str, int | None]] = {}
         self.counter = itertools.count(1)
         self.internal = itertools.count(1)
         self.initialize: dict[str, Any] | None = None
@@ -832,7 +832,10 @@ class Router:
             await self.to_client(error_of(request_id, INTERNAL_ERROR, text))
             return
         self.pending[(node_id, key)] = (request_id, method)
-        self.browser_pending[(node_id, key)] = session
+        self.browser_pending[(node_id, key)] = (
+            session,
+            cast(int, epoch) if method == BROWSER_ATTACH else None,
+        )
         if not await self.send_to(held, {"id": request_id, "method": method, "params": params}):
             await self.fail_pending(node_id)
 
@@ -873,10 +876,13 @@ class Router:
         self, held: Upstream, key: tuple, method: str, answer: dict[str, Any]
     ) -> dict[str, Any]:
         """The node's answer to an attach or detach: a refused attach leaves nothing attached."""
-        session = self.browser_pending.pop((held.node_id, key), None)
+        slot = self.browser_pending.pop((held.node_id, key), None)
         accepted = isinstance(answer.get("result"), dict) and "error" not in answer
-        if session is not None and method == BROWSER_ATTACH and not accepted:
-            await self.end_browser(session)
+        if slot is not None and method == BROWSER_ATTACH and not accepted:
+            session, epoch = slot
+            # a late refusal of an older attach must not end a newer attachment
+            if self.browser.get(session) == (held.node_id, epoch):
+                await self.end_browser(session)
         if accepted:
             return {"id": answer["id"], "result": {}}
         return error_of(answer.get("id"), INTERNAL_ERROR, "The node did not accept the browser.")

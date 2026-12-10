@@ -102,7 +102,10 @@ class BrowserShim:
             return None
         params = message.get("params")
         if method == DETACH_METHOD:
-            self.detach()
+            target = params.get("session_id") if isinstance(params, dict) else None
+            # a delayed detach for another session leaves the active one attached
+            if target == self.session:
+                self.detach()
             return {"id": message["id"], "result": {}}
         session, epoch = self.attach_args(params)
         if session is None or epoch is None:
