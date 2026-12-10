@@ -54,3 +54,4 @@ pub use cli::RunnerGate;
 pub use cli::RunnerReadyCheck;
 pub use cli::run_cli;
 pub use cli::run_cli_with_runner_gate;
+pub use cli::run_serve_until;

@@ -639,6 +639,48 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
 }
 
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
+    let shutdown = async {
+        #[cfg(unix)]
+        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        // Windows' stand-in for SIGTERM: the console closing.
+        #[cfg(windows)]
+        let mut terminate = tokio::signal::windows::ctrl_close().ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
+        }
+    };
+    serve_command_until(args, environment, runner_gate, shutdown, None).await
+}
+
+/// `ragon web serve <args>` stopping when `shutdown` resolves instead of on a signal: the same
+/// serving path (listeners, public listener, drain), so a test can drive a shutdown through it.
+/// `args` are the words after `serve`. `drain_hold` is a test seam: when given, the public task
+/// stays alive after its listener has stopped until the hold resolves, so a test can tell whether
+/// serve waits for the public drain (production passes none).
+pub async fn run_serve_until(
+    args: &[String],
+    environment: Environment,
+    runner_gate: RunnerGate,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    drain_hold: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> i32 {
+    let mut full = vec!["serve".to_string()];
+    full.extend(args.iter().cloned());
+    if let Some(problem) = unexpected_argument(&full) {
+        eprintln!("{problem}\n{USAGE}");
+        return 2;
+    }
+    serve_command_until(args, &environment, runner_gate, shutdown, drain_hold).await
+}
+
+async fn serve_command_until(
+    args: &[String],
+    environment: &Environment,
+    runner_gate: RunnerGate,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    drain_hold: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
         eprintln!(
@@ -735,23 +777,12 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
     let _ = auth::write_private(
         &server_file(&state),
-        &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
+        &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls, "public_port": public.as_ref().map(|options| options.port) }).to_string(),
     );
     eprintln!("Ragon web server on {}", urls.join(", "));
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
-    let shutdown = async {
-        #[cfg(unix)]
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        // Windows' stand-in for SIGTERM: the console closing.
-        #[cfg(windows)]
-        let mut terminate = tokio::signal::windows::ctrl_close().ok();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = async { match terminate.as_mut() { Some(signal) => { signal.recv().await; } None => std::future::pending::<()>().await } } => {}
-        }
-    };
     #[cfg(target_os = "linux")]
     let scheduler = {
         let model_host = environment.child_env.iter()
@@ -788,6 +819,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
                 };
                 if let Err(err) = serve_public(listener, router, stopped).await {
                     eprintln!("The public listener stopped: {err}");
+                }
+                if let Some(hold) = drain_hold {
+                    let _ = hold.await;
                 }
             }))
         }
@@ -880,6 +914,12 @@ fn spawn_gated_scheduler(
 }
 
 fn start(args: &[String], environment: &Environment) -> i32 {
+    start_with(args, environment, &install_and_restart, START_READY_DEADLINE)
+}
+
+type Install<'a> = &'a dyn Fn(&Environment, bool, u16, Option<&PublicOptions>) -> Result<(), String>;
+
+fn start_with(args: &[String], environment: &Environment, install: Install<'_>, ready_within: Duration) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
         None => DEFAULT_PORT,
@@ -907,7 +947,15 @@ fn start(args: &[String], environment: &Environment) -> i32 {
             return 1;
         }
     }
-    if let Err(err) = install_and_restart(environment, lan, port, public.as_ref()) {
+    let state = environment.state_dir();
+    let previous = server_file_pid(&state);
+    if let Err(err) = install(environment, lan, port, public.as_ref()) {
+        eprintln!("{err}");
+        return 1;
+    }
+    // The service manager accepting the job is not the server listening: wait for this child's own
+    // server file (a new pid, the public port bound when asked) and a healthy answer.
+    if let Err(err) = wait_ready(&state, port, public.as_ref().map(|options| options.port), previous, ready_within) {
         eprintln!("{err}");
         return 1;
     }
@@ -919,6 +967,51 @@ fn start(args: &[String], environment: &Environment) -> i32 {
         println!("The public listener is on 127.0.0.1:{} for {} (loopback only; the relay route reaches it).", public.port, public.name);
     }
     0
+}
+
+/// How long `ragon web start` waits for the new server before it reports a failure.
+const START_READY_DEADLINE: Duration = Duration::from_secs(20);
+
+/// The pid in `server.json`, when there is one.
+fn server_file_pid(state: &Path) -> Option<u64> {
+    std::fs::read_to_string(server_file(state))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.get("pid")?.as_u64())
+}
+
+/// Waits until the server this start launched is serving: `server.json` written by a pid other than
+/// the `previous` one, on `port` and (when asked) the public port, the owner-token health probe
+/// answering from that same pid, and the public port accepting a connection. Fails closed on the
+/// deadline.
+fn wait_ready(state: &Path, port: u16, public_port: Option<u16>, previous: Option<u64>, deadline: Duration) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    loop {
+        let file = std::fs::read_to_string(server_file(state)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        if let Some(file) = file {
+            let pid = file.get("pid").and_then(Value::as_u64);
+            let listens = file.get("port").and_then(Value::as_u64) == Some(u64::from(port))
+                && file.get("public_port").and_then(Value::as_u64) == public_port.map(u64::from);
+            let healthy = pid.is_some()
+                && pid != previous
+                && listens
+                && probe(state, port).is_some_and(|health| health.get("pid").and_then(Value::as_u64) == pid);
+            let public_up = public_port.is_none_or(|public| {
+                TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], public)), Duration::from_secs(2)).is_ok()
+            });
+            if healthy && public_up {
+                return Ok(());
+            }
+        }
+        if started.elapsed() >= deadline {
+            return Err(format!(
+                "The Ragon web server did not become ready within {} s{}; it was not started (see its log).",
+                deadline.as_secs().max(1),
+                if public_port.is_some() { " (the public listener may have failed to bind)" } else { "" }
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn status(state: &Path) -> i32 {
@@ -1149,6 +1242,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    fn write_public_files(home: &Path, secret_mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = home.join(PUBLIC_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["chat.example.org".to_string()]).unwrap().self_signed(&key).unwrap();
+        for (name, text) in [(crate::public::CHAIN_FILE, cert.pem()), (crate::public::KEY_FILE, key.serialize_pem()), (crate::public::SECRET_FILE, "tag-value".to_string())] {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            let mode = if name == crate::public::CHAIN_FILE { 0o644 } else { secret_mode };
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+    }
+
+    /// The user-facing `start` with its service manager replaced by a thread that runs the real
+    /// `serve` path: the manager accepts the job either way, only the server's own bind decides.
+    #[cfg(unix)]
+    fn start_with_stand_in_manager(public_port: u16) -> (i32, Option<std::thread::JoinHandle<i32>>, tokio::sync::oneshot::Sender<()>) {
+        let home = scratch(&format!("start-public-{public_port}"));
+        write_public_files(&home, 0o600);
+        let environment = Environment { codex_home: home.join(".ragon"), home, ragon: PathBuf::from("/nonexistent/ragon"), child_env: Vec::new() };
+        let port = free_port();
+        let words: Vec<String> = ["--port", &port.to_string(), "--public", "chat.example.org", "--public-port", &public_port.to_string()]
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stopped = std::sync::Mutex::new(Some(stopped));
+        let child = std::sync::Mutex::new(None);
+        let serve_args = words.clone();
+        let install: &dyn Fn(&Environment, bool, u16, Option<&PublicOptions>) -> Result<(), String> = &|environment, _lan, _port, _public| {
+            let environment = environment.clone();
+            let args = serve_args.clone();
+            let stopped = stopped.lock().unwrap().take().unwrap();
+            *child.lock().unwrap() = Some(std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+                let gate = RunnerGate::for_ragon_path(environment.ragon.clone());
+                runtime.block_on(run_serve_until(&args, environment, gate, async move {
+                    let _ = stopped.await;
+                }, None))
+            }));
+            Ok(())
+        };
+        let code = start_with(&words, &environment, install, Duration::from_secs(4));
+        let handle = child.lock().unwrap().take();
+        (code, handle, stop)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_fails_when_the_public_port_is_taken_and_succeeds_when_it_is_free() {
+        let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (code, child, _stop) = start_with_stand_in_manager(taken.local_addr().unwrap().port());
+        assert_eq!(code, 1, "the server could not bind the public port: start must not report a working listener");
+        assert_eq!(child.unwrap().join().unwrap(), 1, "the child itself failed");
+        drop(taken);
+        let (code, child, stop) = start_with_stand_in_manager(free_port());
+        assert_eq!(code, 0, "a free port starts");
+        let _ = stop.send(());
+        assert_eq!(child.unwrap().join().unwrap(), 0);
     }
 
     #[tokio::test]

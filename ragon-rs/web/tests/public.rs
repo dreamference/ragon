@@ -481,11 +481,24 @@ async fn hsts_follows_the_flag_and_never_includes_subdomains() {
     }
 }
 
+/// A directory this test creates itself: `create_dir` fails when the name exists, so nothing
+/// that was already there is ever adopted or deleted.
+fn exclusive_dir(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    for attempt in 0..100 {
+        let dir = std::env::temp_dir().join(format!("ragon-{tag}-{}-{nanos}-{attempt}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => panic!("could not create {}: {err}", dir.display()),
+        }
+    }
+    panic!("no free scratch name");
+}
+
 #[test]
 fn the_public_certificate_loads_only_when_its_files_are_safe() {
-    let dir = std::env::temp_dir().join(format!("ragon-public-cert-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = exclusive_dir("public-cert");
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
     let other = rcgen::KeyPair::generate().unwrap();
@@ -578,4 +591,84 @@ fn the_start_options_are_validated() {
     ] {
         assert!(public::parse_public_options(&args(bad), 3100).is_err(), "{bad:?}");
     }
+}
+
+/// The serving path itself (`ragon web serve --public`), driven to its shutdown with a connection
+/// open on the public listener: the connection is closed by the shutdown and serve returns only
+/// once the public task has finished. Fails if `serve_command` stops awaiting the drain.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_serve_path_drains_the_public_listener_before_it_returns() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = exclusive_dir("serve-drain");
+    let public_dir = home.join(ragon_web_server::public::PUBLIC_DIR);
+    std::fs::create_dir_all(&public_dir).unwrap();
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let certificate = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().signed_by(&key, &ca).unwrap();
+    for (name, text, mode) in [
+        (public::CHAIN_FILE, certificate.pem(), 0o644),
+        (public::KEY_FILE, key.serialize_pem(), 0o600),
+        (public::SECRET_FILE, "tag-value".to_string(), 0o600),
+    ] {
+        let path = public_dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let free = || std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let (web_port, public_port) = (free(), free());
+    let environment = ragon_web_server::Environment {
+        codex_home: home.join(".ragon"),
+        home: home.clone(),
+        ragon: std::path::PathBuf::from("/nonexistent/ragon"),
+        child_env: Vec::new(),
+    };
+    let state_file = environment.state_dir().join("server.json");
+    let args: Vec<String> = ["--port", &web_port.to_string(), "--public", NAME, "--public-port", &public_port.to_string()].iter().map(|w| w.to_string()).collect();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let gate = ragon_web_server::RunnerGate::for_ragon_path(environment.ragon.clone());
+    let (release, hold) = tokio::sync::oneshot::channel::<()>();
+    let serve = tokio::spawn(async move {
+        ragon_web_server::run_serve_until(&args, environment, gate, async move {
+            let _ = stopped.await;
+        }, Some(hold))
+        .await
+    });
+    let ready = async {
+        while !std::fs::read_to_string(&state_file).is_ok_and(|text| text.contains(&format!("\"public_port\":{public_port}"))) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), ready).await.expect("the server never published its state");
+    // The relay stand-in: the tagged PROXY header, TLS, and a request body that never ends.
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut tcp = TcpStream::connect(("127.0.0.1", public_port)).await.unwrap();
+    tcp.write_all(&proxy_v2_tagged([203, 0, 113, 9], b"tag-value")).await.unwrap();
+    let mut open = tokio_rustls::TlsConnector::from(Arc::new(client))
+        .connect(rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap(), tcp)
+        .await
+        .unwrap();
+    // A body that never completes: the connection stays open until the drain's grace ends it.
+    open.write_all(b"POST /act HTTP/1.1\r\nHost: chat.example.org\r\nContent-Length: 1000\r\n\r\nabc").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = stop.send(());
+    // The public listener has stopped and its connection is closed, but its task is held open:
+    // serve must still be waiting for it (its drain), not have returned.
+    assert!(closed_within(&mut open, Duration::from_secs(10)).await, "the open connection was closed by the shutdown");
+    let mut serve = serve;
+    assert!(tokio::time::timeout(Duration::from_millis(700), &mut serve).await.is_err(), "serve returned without awaiting the public task");
+    let _ = release.send(());
+    let code = tokio::time::timeout(Duration::from_secs(20), serve).await.expect("serve hung after the drain").unwrap();
+    assert_eq!(code, 0);
+    assert!(TcpStream::connect(("127.0.0.1", public_port)).await.is_err(), "the public port is released");
+    std::fs::remove_dir_all(&home).unwrap();
 }
