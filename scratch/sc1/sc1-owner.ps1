@@ -1,17 +1,21 @@
-# SC1, the owner's run with two restarts (docs/dev/wsl-service-probe.md, "The owner's run").
+# SC1, the owner's run with three restarts (docs/dev/wsl-service-probe.md, "The owner's run").
 # Elevated PowerShell over ssh on the Windows box, from the folder holding sc1-probe.ps1 and
 # sc1-host.cs. Each stage ends by saying what to do next. Evidence goes to
 # C:\ProgramData\RagonSc1-evidence, which the probe's cleanup does not touch; copy it back
 # with scp and scrub it (host name, logins, SIDs, home paths) before it goes into the repository.
 #
-#   stage 1  leftovers, snapshot, enable the WSL features          -> restart
-#   stage 2  install WSL, set up the five variants, start them     -> end the ssh session
+#   stage 1  snapshot, enable the WSL features                     -> restart
+#   stage 2  leftovers, install WSL, set up the five variants, start them -> end the ssh session
 #   stage 3  survival after sign-out, wsl --shutdown and restart, arm three variants for boot
 #                                                                  -> restart with nobody signed in
-#   stage 4  the boot evidence, cleanup, snapshot diff, summary
-#   stage 5  (only if the box should not keep WSL) disable the features -> restart
+#   stage 4  the boot evidence, summary, cleanup                   -> restart
+#   stage 5  leftovers, snapshot diff; with -DisableWsl also disable the features (-> restart)
+#
+# The User Profile Service keeps a probe account's profile loaded after its last process
+# exits, until the next boot, so profiles are removed only in the stage after a restart.
 param(
     [Parameter(Mandatory = $true)][ValidateSet(1, 2, 3, 4, 5)][int]$Stage,
+    [switch]$DisableWsl,
     [switch]$DryRun
 )
 
@@ -45,13 +49,14 @@ function Signed-In {
 
 switch ($Stage) {
     1 {
-        # Profiles of an earlier run stay loaded until a boot; this removes them first.
-        Run "1-leftovers" @("-Phase", "cleanup", "-Payload", "standin")
         Run "1-snapshot-before" @("-Phase", "snapshot")
         Run "1-enable" @("-Phase", "enable")
         Write-Output "NEXT: Restart-Computer -Force; when ssh answers again, run stage 2"
     }
     2 {
+        # After the restart nothing holds an earlier run's profiles; a new account must not
+        # find its old profile folder in the way.
+        Run "2-leftovers" @("-Phase", "cleanup", "-Payload", "standin")
         Run "2-setup" @("-Phase", "setup", "-Payload", "wsl")
         Run "2-start" @("-Phase", "start", "-Payload", "wsl")
         Wait-Seconds 240 "the payloads list the running distributions at +0, +20, +60 and +180 s"
@@ -82,15 +87,22 @@ switch ($Stage) {
         }
         $Summary | Tee-Object -FilePath (Join-Path $Ev "4-summary.txt")
         Run "4-cleanup" @("-Phase", "cleanup", "-Payload", "wsl")
-        Run "4-snapshot-after" @("-Phase", "snapshot")
-        $Before = Get-Content (Join-Path $Ev "1-snapshot-before.txt") | Where-Object { $_ -notmatch "^feature " }
-        $After = Get-Content (Join-Path $Ev "4-snapshot-after.txt") | Where-Object { $_ -notmatch "^feature " }
-        Compare-Object $Before $After | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" } |
-            Tee-Object -FilePath (Join-Path $Ev "4-diff.txt")
-        Write-Output "NEXT: scp $Ev back, scrub it, fill in the readout table of docs/dev/wsl-service-probe.md"
+        Write-Output "NEXT: Restart-Computer -Force (frees the profiles the boot variants held); then run stage 5"
     }
     5 {
-        Run "5-disable" @("-Phase", "disable")
-        Write-Output "NEXT: Restart-Computer -Force"
+        Run "5-leftovers" @("-Phase", "cleanup", "-Payload", "standin")
+        Run "5-snapshot-after" @("-Phase", "snapshot")
+        $BeforeFile = Join-Path $Ev "1-snapshot-before.txt"
+        if (Test-Path $BeforeFile) {
+            $Before = Get-Content $BeforeFile | Where-Object { $_ -notmatch "^feature " }
+            $After = Get-Content (Join-Path $Ev "5-snapshot-after.txt") | Where-Object { $_ -notmatch "^feature " }
+            Compare-Object $Before $After | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" } |
+                Tee-Object -FilePath (Join-Path $Ev "5-diff.txt")
+        } else { Write-Output "no $BeforeFile (stage 1 not run on this box): no diff" }
+        if ($DisableWsl) {
+            Run "5-disable" @("-Phase", "disable")
+            Write-Output "NEXT: Restart-Computer -Force"
+        }
+        Write-Output "NEXT: scp $Ev back, scrub it, fill in the readout table of docs/dev/wsl-service-probe.md"
     }
 }
