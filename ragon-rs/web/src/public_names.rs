@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -23,7 +23,7 @@ use rustls::sign::CertifiedKey;
 use tower::ServiceExt;
 
 use crate::public::PublicConfig;
-use crate::public_cert::{CertStore, challenge_router};
+use crate::public_cert::{CertStore, challenge_only_router, challenge_router};
 
 /// The served names and the certificate store of each.
 #[derive(Debug)]
@@ -86,6 +86,22 @@ fn host_of(request: &Request) -> Option<String> {
 /// from the node's challenge folder, a redirect to `https://<that name>/`); any other `Host`
 /// gets 404 and no answer from the folder. None when a name is not a valid host name.
 pub fn challenge_router_names(names: &[String], folder: PathBuf) -> Option<Router> {
+    challenge_router_names_pending(names, folder, None)
+}
+
+/// A host with a marker file in `pending` is being issued its first certificate: it gets the
+/// challenge answer only (`challenge_only_router`), read from disk on every request so the marker's
+/// removal ends it at once. The marker must be a regular file (not a link) under a valid host name;
+/// a host without one gets 404 as before.
+fn pending_host(pending: &Path, host: &str) -> bool {
+    if PublicConfig::new(host, false).is_none_or(|config| config.name() != host) {
+        return false;
+    }
+    std::fs::symlink_metadata(pending.join(host)).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+/// `challenge_router_names` plus the challenge-only hosts marked in the `pending` folder.
+pub fn challenge_router_names_pending(names: &[String], folder: PathBuf, pending: Option<PathBuf>) -> Option<Router> {
     let mut routers = BTreeMap::new();
     for name in names {
         let config = PublicConfig::new(name, false)?;
@@ -95,15 +111,22 @@ pub fn challenge_router_names(names: &[String], folder: PathBuf) -> Option<Route
         return None;
     }
     let routers = Arc::new(routers);
+    let only = challenge_only_router(folder);
     Some(Router::new().fallback(move |request: Request| {
-        let routers = routers.clone();
+        let (routers, only, pending) = (routers.clone(), only.clone(), pending.clone());
         async move {
-            let Some(router) = host_of(&request).and_then(|host| routers.get(&host).cloned()) else {
-                let mut response = Response::new(axum::body::Body::empty());
-                *response.status_mut() = StatusCode::NOT_FOUND;
-                return response;
-            };
-            router.oneshot(request).await.unwrap_or_else(|never| match never {})
+            let host = host_of(&request);
+            if let Some(router) = host.as_ref().and_then(|host| routers.get(host).cloned()) {
+                return router.oneshot(request).await.unwrap_or_else(|never| match never {});
+            }
+            if let (Some(host), Some(pending)) = (host.as_deref(), pending.as_deref()) {
+                if pending_host(pending, host) {
+                    return only.oneshot(request).await.unwrap_or_else(|never| match never {});
+                }
+            }
+            let mut response = Response::new(axum::body::Body::empty());
+            *response.status_mut() = StatusCode::NOT_FOUND;
+            response
         }
     }))
 }

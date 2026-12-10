@@ -74,12 +74,17 @@ def _address(text: str) -> str | None:
     return str(address)
 
 
+def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether `address` is one the public internet routes (the one classification the box check uses)."""
+    return address.is_global
+
+
 def _box_addresses(addresses: Iterable[str]) -> frozenset[str]:
     """The box's addresses, normalised; refuses an empty list, a bad entry and a non-public address."""
     kept: set[str] = set()
     for text in addresses:
         normal = _address(text)
-        if normal is None or not ipaddress.ip_address(normal).is_global:
+        if normal is None or not is_public_address(ipaddress.ip_address(normal)):
             raise DomainRefusedError(f"the box's address {text!r} is not a public IP address")
         kept.add(normal)
     if not kept:
@@ -179,10 +184,11 @@ class PublicNames:
             raise DomainRefusedError(f"not a usable name: {name!r}")
         if self.store.serving(name, staging=self.staging) is None:
             raise DomainRefusedError(f"no certificate is installed for {name}: it is not served")
-        names = self.store.names()
-        if names["own"] == name:
-            raise DomainRefusedError(f"{name} is already served as your own domain")
-        self.store.save_names(name, names["own"])
+        with self.store.names_lock():  # read, check and write as one step: no update is lost
+            names = self.store.names()
+            if names["own"] == name:
+                raise DomainRefusedError(f"{name} is already served as your own domain")
+            self.store.save_names(name, names["own"])
 
     def add_own_domain(self, name: str) -> str:
         """Checks `name`, gets its certificate by the HTTP challenge and serves it; returns the name.
@@ -198,14 +204,31 @@ class PublicNames:
             raise DomainRefusedError(
                 f"{names['own']} is already your own domain; remove it before adding another"
             )
-        self.certificate.obtain(checked, staging=self.staging)
-        self.store.save_names(names["project"], checked)
+        # Port 80 serves only names it knows: until the certificate is installed this one is not
+        # among them, so it is marked as a challenge-only host for the exchange and unmarked on every exit.
+        self.store.mark_pending(checked)
+        try:
+            self.certificate.obtain(checked, staging=self.staging)
+        finally:
+            self.store.unmark_pending(checked)
+        with self.store.names_lock():
+            # The names may have changed during the exchange (another process): decide again on the
+            # record as it is now, never save the one read before.
+            names = self.store.names()
+            if names["project"] == checked:
+                raise DomainRefusedError(f"{checked} is already served as the project's name")
+            if names["own"] is not None and names["own"] != checked:
+                raise DomainRefusedError(
+                    f"{names['own']} is already your own domain; remove it before adding another"
+                )
+            self.store.save_names(names["project"], checked)
         return checked
 
     def remove_own_domain(self) -> None:
         """Stops serving the user's own domain (its folder is left for the user to delete)."""
-        names = self.store.names()
-        self.store.save_names(names["project"], None)
+        with self.store.names_lock():
+            names = self.store.names()
+            self.store.save_names(names["project"], None)
 
     def renew(self) -> dict[str, str]:
         """Renews each served name when due; an own domain that no longer resolves to the box is `refused`."""
