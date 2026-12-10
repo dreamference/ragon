@@ -663,11 +663,13 @@ Sizes are agent-days. Box classes: *none*, *Linux build host*, *two DGX Spark no
 | RS9 | Hosting on Windows and macOS nodes (RS-7) with their sandboxes for RS-1; T4 to T9 against each | RS4, RS8 | 5 | Windows AMD box, Mac gate box | mid |
 | RS10 | RS-4, RS-5, RS-8, RS-9, RS-10 with their tests | RS1 | 2 | none | mid |
 | RS11 | The browser reverse channel (RS-11), with BROWSER_USE's side | RS2, BROWSER_USE's attach rows | 6 | two DGX Spark nodes and a client | strongest |
-| RS12 | Conformance T1 to T18 on every host platform in one run, with a report | RS2 to RS11, RS16 | 3 + node time | all gate boxes | mid |
+| RS12 | Conformance T1 to T18 on every host platform in one run, with a report | RS2 to RS11, RS16, RS17, RS18, RS19 | 3 + node time | all gate boxes | mid |
 | RS13 | Egress audit and security review of the whole surface (relay, cloud, re-points, reverse channel) | RS12 | 2 | none | strongest |
 | RS14 | Hosting on the Windows RTX node (RS-7) | RS12, RTX_NODES RTX13 | 1 | Windows RTX gate box | mid |
 | RS15 | Docs: remote sessions, the phone page, cloud tasks; the phone page's internet risk of RS-3 in its own words on the page where it is turned on | RS12 | 1.5 | none | cheapest |
 | RS16 | Hard security review of the phone page's internet route (sign-in, rate limits, the relay box's proxy), shared with PUBLIC_WEB's review where the route is the same | RS7 | 1.5 | none | strongest |
+| RS17 | A5: the bare `ragon --remote` default address and token variable (found by RS0, §14.5) | – | 1 | none | mid |
+| RS18 | A10: the §10.1 harness, T1 on Debian and Fedora, T2 to T9, T12 (found by RS0, §14.5) | RS17 | 6 | Linux build host | mid |
 
 About 71.5 agent-days plus node time. The critical path is RS1, RS2, RS11, RS12, RS13.
 
@@ -695,7 +697,36 @@ About 71.5 agent-days plus node time. The critical path is RS1, RS2, RS11, RS12,
 
 ### 14.5 State of the 0.9.10 part
 
-Filled by row RS0.
+Written by row RS0 on 2026-12-07, checked against `origin/main` (1fd103ea8) and the land queue. The land queue held nothing waiting; no open pull request carries an A-row or a §7.2 part. "Landed" means on `main`; the sha is the commit that brought the part in.
+
+| Part | State | Evidence |
+|---|---|---|
+| A1 | **partial**: the gate side landed (c1a7a2117, 2026-11-28); deployed attach does not work yet | `dreamference/vllm_server/model_gate_service.py`: `is_session_upgrade` (`:1185`), `admit_session` (`:1241`, Origin 403, bearer 401), `open_session` (`:1352`), `carry_session` (`:1310`, frame copy, 502 when the app-server is missing). Tests: `tests/test_model_gate_session_ws.py` (21 tests: frames both ways, close codes, wss from another machine, bearer never in the log). The tests use a socket the test process owns. In a normally started gate the container does not see the host socket (53ab20618 stopped mounting the app-server folders, `model_gate.py:164-170`), and `open_session` cannot connect to it (`model_gate_service.py:1361-1369`), so even a placement on the primary ends in 502. Needs a private transport from the container to the app-server: row RS19. Acceptance for RS19: a successful attach through the gate as the normal start brings it up, not through a test socket |
+| A2 | landed (c1a7a2117) | `HEALTH_PATHS` (`model_gate_service.py:248`), answered at `:1224` with 200 and no body, no credential; test `test_the_health_paths_answer_200_with_no_body_as_codex_does` |
+| A3 | landed (843553ed7 implements; 2e5ffffba is its test, 2026-11-28) | `dreamference/vllm_server/model_gate.py`: `APP_SERVER_UNIT` (`:83`), `prepare_app_server_dirs` (`:299`); the gate's start writes and starts the user unit; `ragon-rs/web/src/app_server.rs:5-8`; `tests/test_model_gate_app_server.py` |
+| A4 | landed (843553ed7 implements; 2e5ffffba and 6d51e7924 are tests) | the unit is a user unit, so the app-server runs as the gate's user; the container runs as the same uid:gid (`tests/test_model_gate_app_server.py:47`) |
+| A5 | **missing** | no code gives a bare `ragon --remote` the address `wss://<primary>.local:8000/` or fills the token variable from the signed-in account; the only `--remote` uses are `dreamference/night_shift/night_shift_host.py:111` and the patch 0008 line. Row RS17 |
+| A6 | landed (eb0abae53, 2026-11-28) | `codex-patches/0044-remote-ca-certificate.patch`; size cap raised in 881f4626d |
+| A7 | landed (c6051b260, 2026-11-28) | `ragon-rs/web/src/app_server.rs:86` (`feedback.enabled=false`, `features.realtime_conversation=false`); `ragon-rs/src/plugins.rs:49`, `:60`; asserted at `ragon-rs/web/tests/server.rs:1314-1318` |
+| A8 | landed (4f31a6943, 2026-11-28) | `ragon-rs/src/auth/mod.rs:38` (`CLOUD_TASKS_ENV`) and `:181` (`{gate}/backend-api`), tests at `:955-964`; the loopback origin follows in 67fc97754 (patch 0046) |
+| A9 | landed (71e764602, 2026-11-28; https only in c5c0ebb51) | `codex-patches/0045-daemon-install-url.patch`; the gate serves `/ragon/v1/install.sh` (`model_gate_service.py:220`, 01e77fac3) |
+| A10 | **partial** | T10 is covered by the gate tests named under A1 and A2. T1 has Rust tests of the store step (`ragon-rs/src/remote_join.rs:1532`, `:1752`) but no Debian and Fedora container run. T2 to T9, T11 to T13 and the transcript harness of §10.1 do not exist; T14 needs the node set. Row RS18 |
+| A11 | landed for Debian, **Fedora unproven** (61efa9c12, 9451af63e, d246b5f1c; 2026-11-28) | `install.sh:772-778` puts the pinned CA in the system store (or says to run `ragon node remote trust-ca`); `ragon-rs/src/remote_join.rs:430-435` handles `update-ca-certificates` and `update-ca-trust`, `:561` `system_store`, `:609` the uninstall step. The Fedora path has only a unit test with a fake command; the container run is part of T1 (RS18) |
+| §7.2 place call, ticket, rule | **missing** | no `ragon/v1/sessions/place` route in `ragon-rs`, `dreamference` or the gate; nothing signs a ticket. Row RS1 |
+| §7.2 attach at the primary | **partial**: the plain local case only, and not working in a deployed gate | A1 carries every attach to the node's own socket, which the gate container cannot reach today (see A1, row RS19); there is no choice of node |
+| §7.2 forwarding to a secondary, and a secondary asking the primary | **missing** | no node-to-node dial in the gate. Row RS1 |
+| §7.2 the primary unreachable (cached bearer serves, else 401) | **partial** | the 401 "authentication server unreachable" answer exists (`test_an_unreachable_accounts_service_is_401_with_its_own_message`); serving from the AUTH cache for a secondary attach is not tested. Row RS1 |
+| §7.2 T13 | **missing** | no two-gate test. Row RS1 |
+
+Gaps become these rows (sizes in agent-days; no new owner decision):
+
+| Row | What | Depends on | Size | Box | Model |
+|---|---|---|---|---|---|
+| RS17 | A5: the bare `ragon --remote` default address and the token variable filled from the account, with the flag checks of T2 | – | 1 | none | mid, reviewed by strongest |
+| RS18 | A10: the §10.1 harness with the unpatched `codex` build and the mock model, T1 (Debian and Fedora containers), T2 to T9, T12; T10 already passes | RS17 for T2, T5 | 6 | Linux build host | mid |
+| RS19 | A1, §7.2: a private transport from the gate container to the node's app-server, and a successful attach through the normally started gate (found by the cross-family review of RS0) | – | 2 | Linux build host | mid, reviewed by strongest |
+
+RS1 already carries the §7.2 gaps; its size of 3 days stands. RS17, RS18 and RS19 add 9 agent-days to the 71.5 of §14.4 and sit before RS12, which then depends on RS17, RS18 and RS19 as well.
 
 ### 14.6 Open points (each with its default)
 
