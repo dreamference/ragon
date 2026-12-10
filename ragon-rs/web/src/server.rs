@@ -2225,7 +2225,11 @@ mod tests {
         server.answers_sessions.lock().unwrap()[&session.hash].valid_until.send_replace(tokio::time::Instant::now());
         let waiting = session.may_forward(&server);
         tokio::pin!(waiting);
-        assert!(futures::poll!(&mut waiting).is_pending(), "an expired frame must await fresh attestation");
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("an expired frame must await fresh attestation"),
+            _ = std::future::ready(()) => {},
+        }
         let replacement = server.new_answers_session(parent);
         assert!(!waiting.await, "the replacement must wake and refuse the old frame");
         headers.insert(header::COOKIE, format!("{}={replacement}", auth::SESSION_COOKIE).parse().unwrap());
