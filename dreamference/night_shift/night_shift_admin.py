@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.night_shift.night_shift_automations import NightShiftAutomations
 from dreamference.night_shift.night_shift_queue import (
     FINAL_STATUSES,
     RUNNABLE_STATUSES,
@@ -153,7 +154,12 @@ class NightShiftAdmin:
             record["decision"] = decision
             return {"task": task_id, "decision": decision, "branchDeleted": deleted}
 
-        return NightShiftQueue.update(night_dir, task_id, change)
+        out = NightShiftQueue.update(night_dir, task_id, change)
+        if decision == DROPPED:
+            NightShiftAutomations.drop_task_branch_in_run(
+                NightShiftAutomations.codex_home(night_dir), task_id
+            )
+        return out
 
     @classmethod
     def _delete_branch(cls, record: dict[str, Any]) -> bool:

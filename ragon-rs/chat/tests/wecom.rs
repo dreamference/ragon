@@ -224,6 +224,7 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     cfg.save(&dir).unwrap();
     // The owner allowed one group and named one member (`ragon chat wecom group ...`).
     assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Project room" }).unwrap());
+    assert!(Groups::apply(&dir, &Change::SetFolder { chat: GROUP_KEY, folder: "/srv/project" }).unwrap()); // a task needs the group's folder (GR-6)
     assert!(Groups::apply(&dir, &Change::AddMember { chat: GROUP_KEY, user: NAMED }).unwrap());
     let (agent, mut commands) = AgentHandle::channel();
     let agent_log = Arc::new(Mutex::new(Vec::new()));

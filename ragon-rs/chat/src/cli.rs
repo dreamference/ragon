@@ -36,7 +36,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> [name] | wecom group remove <chatid> | wecom group list | wecom group members add|remove <chatid> <userid> | wecom group members list <chatid> | wecom off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> [name] | wecom group remove <chatid> | wecom group list | wecom group members add|remove <chatid> <userid> | wecom group members list <chatid> | wecom off | telegram group list | telegram group folder <group> <path>|--clear | discord group list | discord group folder <group> <path>|--clear | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -456,7 +456,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     }
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "wechat" | "wecom"), Some("setup"))
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "wechat" | "wecom"), Some("setup")) | (Some("telegram" | "discord"), Some("group"))
     )
 }
 
@@ -526,6 +526,7 @@ pub async fn run_cli_with_browse(
                 }
             },
             Some("off") => telegram_off(&dir),
+            Some("group") => group_command(&dir, "telegram", &args[2..]),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -579,6 +580,7 @@ pub async fn run_cli_with_browse(
                 }
             },
             Some("off") => discord_off(&dir).await,
+            Some("group") => group_command(&dir, "discord", &args[2..]),
             _ => {
                 eprintln!("{USAGE}");
                 2
@@ -587,6 +589,72 @@ pub async fn run_cli_with_browse(
         _ => {
             eprintln!("{USAGE}");
             2
+        }
+    }
+}
+
+const GROUP_USAGE: &str = "Usage: ragon chat <telegram|discord> group list | group folder <group> <absolute path> | group folder <group> --clear";
+
+/// `ragon chat <messenger> group list` and `group folder <group> <path>|--clear` (GR-6): the one
+/// folder the group's tasks run in, or none (answers only for everyone). The group must be allowed
+/// already; a path must be absolute with no `..`. A change goes through [`Groups::apply`], so it
+/// is one log line, and nothing else is written.
+fn group_command(dir: &Path, messenger: &str, args: &[String]) -> i32 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words[..] {
+        ["list"] => {
+            let prefix = format!("{messenger}:");
+            for (chat, group) in crate::groups::Groups::load(dir).allowed() {
+                if let Some(id) = chat.strip_prefix(&prefix) {
+                    println!("{id}\t{}\t{}", group.name, group.folder.as_deref().unwrap_or("-"));
+                }
+            }
+            0
+        }
+        ["folder", group, folder] => group_folder(dir, messenger, group, folder),
+        _ => {
+            eprintln!("{GROUP_USAGE}");
+            2
+        }
+    }
+}
+
+fn group_folder(dir: &Path, messenger: &str, group: &str, folder: &str) -> i32 {
+    // A group id is the messenger's own: no space, no control character, short.
+    if group.is_empty() || group.len() > 128 || group.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        eprintln!("{GROUP_USAGE}");
+        return 2;
+    }
+    let chat = format!("{messenger}:{group}");
+    let clear = folder == "--clear";
+    let change = if clear {
+        crate::groups::Change::ClearFolder { chat: &chat }
+    } else if crate::groups::valid_folder(folder.trim()) {
+        crate::groups::Change::SetFolder { chat: &chat, folder }
+    } else {
+        eprintln!("The folder must be an absolute path with no `..` and no control character.");
+        return 2;
+    };
+    if !crate::groups::Groups::load(dir).is_allowed(&chat) {
+        eprintln!("That group is not allowed yet: allow it first.");
+        return 1;
+    }
+    match crate::groups::Groups::apply(dir, &change) {
+        Ok(true) if clear => {
+            println!("The group has no folder now: everyone there gets answers only.");
+            0
+        }
+        Ok(true) => {
+            println!("The group's tasks run in {}.", folder.trim());
+            0
+        }
+        Ok(false) => {
+            println!("Nothing changed: the group already has that folder setting.");
+            0
+        }
+        Err(err) => {
+            eprintln!("Could not save the groups: {err}");
+            1
         }
     }
 }
@@ -620,11 +688,14 @@ async fn serve(environment: &Environment) -> i32 {
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
-            let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()) };
+            let target = WebTarget { state: state_for_users.clone(), ragon: Some(ragon_for_users.clone()), key: Some(key.to_string()), answers: false };
             tokio::spawn(crate::agent::run_link(target, commands, events_for_users.clone()));
             handle
         }));
     }
+    // The answers-only link (`Hub::with_answers_link`, WebTarget.answers) is not opened here yet: the
+    // profile cannot turn off every way the model reads a file or runs a command until the pinned
+    // Codex's tool switches are verified end to end (GR9 review), so a stranger's tag starts nothing.
     let mut adapters = 0;
     if let Some(config) = telegram_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -698,7 +769,7 @@ async fn serve(environment: &Environment) -> i32 {
     if adapters == 0 {
         return 1;
     }
-    let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
+    let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None, answers: false };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
     tokio::select! {
@@ -915,6 +986,7 @@ pub fn discord_options(text: &str) -> discord::Options {
         home_server: chat_text(text, "discord_home_server").filter(|id| discord::is_snowflake(id)),
         accounts: defaults.accounts,
         test_peer: discord_test_peer(text),
+        groups: chat_text(text, "discord_groups").is_some_and(|value| value == "true"),
     }
 }
 
@@ -1266,6 +1338,41 @@ mod tests {
         assert!(mode_line(Some(false), false).contains("`ragon chat <telegram|discord> pair`"));
         assert!(mode_line(Some(true), true).contains("`ragon pair <telegram|discord|matrix>`"));
         assert!(mode_line(None, false).contains("did not answer"));
+    }
+
+    #[test]
+    fn group_folder_sets_and_clears_the_folder_of_an_allowed_group_only() {
+        use crate::groups::Change;
+        use crate::groups::Groups;
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        // A group not allowed is refused, and nothing is written.
+        assert_eq!(group_command(&dir, "telegram", &args(&["folder", "-100", "/srv/p"])), 1);
+        assert!(!dir.join("groups.json").exists());
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "telegram:-100", name: "Room" }).unwrap());
+        // A folder that is not absolute, climbs, or hides a control character is refused unchanged.
+        for bad in ["relative", "/srv/../etc", "/srv/a\nb", ""] {
+            assert_eq!(group_command(&dir, "telegram", &args(&["folder", "-100", bad])), 2, "{bad:?}");
+        }
+        assert_eq!(Groups::load(&dir).folder("telegram:-100"), None);
+        // Wrong shapes and group ids that are not ids print the usage.
+        for words in [&["folder"][..], &["folder", "-100"], &["folder", "-100", "/a", "/b"], &["folder", "a b", "/a"], &["folders", "-100", "/a"], &[]] {
+            assert_eq!(group_command(&dir, "telegram", &args(words)), 2, "{words:?}");
+        }
+        assert_eq!(group_command(&dir, "telegram", &args(&["folder", "-100", "/srv/project"])), 0);
+        assert_eq!(Groups::load(&dir).folder("telegram:-100"), Some("/srv/project"));
+        // The same id on the other messenger is another group, not allowed.
+        assert_eq!(group_command(&dir, "discord", &args(&["folder", "-100", "/srv/other"])), 1);
+        assert_eq!(Groups::load(&dir).folder("discord:-100"), None);
+        assert_eq!(group_command(&dir, "telegram", &args(&["list"])), 0);
+        assert_eq!(group_command(&dir, "telegram", &args(&["folder", "-100", "--clear"])), 0);
+        assert_eq!(Groups::load(&dir).folder("telegram:-100"), None);
+        let log = std::fs::read_to_string(dir.join("group-admin.log")).unwrap();
+        assert!(log.contains("folder-set") && log.contains("folder-clear"), "{log}");
+        // It is a primary-only command like the other bridge setup steps.
+        assert!(is_bridge_command(&args(&["telegram", "group", "folder", "-100", "/srv/p"])));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

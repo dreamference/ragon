@@ -1624,6 +1624,26 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .desk-check-page { margin: 8px; }
 .desk-check-page figcaption { margin-top: 4px; color: var(--muted); font-size: 12px; }
 
+.automation-form-card { margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
+.automation-form-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.automation-form-head h3 { margin: 0; font-size: 15px; }
+.automation-time-inputs { display: inline-flex; align-items: center; gap: 4px; }
+.automation-projects { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.automation-project-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: 12px; }
+.automation-add-cwd { display: inline-flex; align-items: center; gap: 6px; }
+.automation-rrule-preview { padding: 6px 10px; border-radius: var(--radius-sm); background: var(--canvas); }
+.automation-permissions { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--canvas); font-size: 12px; }
+.automation-permissions.elevated-risk { border-color: var(--danger); }
+.automation-error { color: var(--danger); font-size: 12px; margin: 4px 0 0; }
+.automation-runs-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.automation-bulk-actions { display: inline-flex; align-items: center; gap: 12px; }
+.automation-run-row.unseen td:first-child { font-weight: 600; }
+.automation-run-row .unread-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: middle; }
+.night-status.night-badge, .night-status.pinned-badge, .night-status.skip-streak-badge { margin-left: 6px; }
+.night-status.skip-streak-badge { color: var(--danger); }
+.automation-run-banner { margin: 8px 0 12px; }
+.automation-diff-stat { margin: 4px 0; white-space: pre-wrap; }
+
 @media (max-width: 1160px) {
   .work.plain-work, .work.plain-work.sidebar-hidden { grid-template-columns: var(--sidebar) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 44%); }
   .work.plain-work.sidebar-hidden { grid-template-columns: 0 minmax(0, 1fr); }

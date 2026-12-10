@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::http::Request;
@@ -35,7 +35,7 @@ impl Drop for Scratch {
 /// The accounts service: `at1` and `at2` are valid access tokens of `ann`, a refresh gives `at2`.
 const FIRST_ELSEWHERE: &str = "box has no accounts yet. Its first account is made on box itself.";
 
-async fn accounts() -> String {
+async fn accounts(group_binding: Arc<AtomicBool>, group_checks: Arc<AtomicUsize>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -43,6 +43,8 @@ async fn accounts() -> String {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let binding_active = binding_active.clone();
+            let group_binding = group_binding.clone();
+            let group_checks = group_checks.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -78,6 +80,9 @@ async fn accounts() -> String {
                 } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok {
                     // A session JWT, as accounts_oauth.py answers it: never a binding's key.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "must_change": false, "has_password": true, "binding_verified": false }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer group-fixture") {
+                    group_checks.fetch_add(1, Ordering::SeqCst);
+                    (200, json!({ "username": "fixture", "user_id": "7", "key_name": "bridge-group", "binding_verified": group_binding.load(Ordering::SeqCst) }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
                     (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-reserved-name") {
@@ -119,12 +124,29 @@ async fn server_for(tag: &str) -> (Arc<Server>, Scratch) {
     (server, dir)
 }
 
+/// A new, empty, owner-only folder under a name nobody can predict, made with `create_dir` (which
+/// fails on an existing path or a planted link): nothing is ever removed that this test did not make.
+fn fresh_root(tag: &str) -> PathBuf {
+    use rand::Rng;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    for _ in 0..16 {
+        let path = std::env::temp_dir().join(format!("al-{tag}-{}-{:016x}", std::process::id(), rand::rng().random::<u64>()));
+        if builder.create(&path).is_ok() {
+            return path;
+        }
+    }
+    panic!("no fresh scratch folder could be created");
+}
+
 /// A `ragon web` whose home names no account yet.
 async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
-    let dir = PathBuf::from("/tmp").join(format!("al-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let config = Config { accounts_addr: accounts().await, ..Config::for_test(&dir, dir.join("home"), 3100) };
+    let dir = fresh_root(tag);
+    let config = Config { accounts_addr: accounts(Arc::new(AtomicBool::new(true)), Arc::default()).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
     (Server::new(config).unwrap(), Scratch(dir))
 }
 
@@ -422,6 +444,9 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
         ("GET", "/api/automations/reports"),
         ("PATCH", "/api/automations/daily"),
         ("POST", "/api/automations/daily/run"),
+        // Writes pass the route gate for a binding key; the caller check wants the owner's YES.
+        ("POST", "/api/automations"),
+        ("DELETE", "/api/automations/daily"),
     ] {
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path} with the binding key");
@@ -432,8 +457,6 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
     }
     let overlong_path = format!("/api/automations/{}", "a".repeat(129));
     for (method, path) in [
-        ("POST", "/api/automations"),
-        ("DELETE", "/api/automations/daily"),
         ("GET", "/api/automations/runs"),
         ("POST", "/api/automations/runs/run-1/read"),
         ("DELETE", "/api/automations/reports"),
@@ -617,4 +640,211 @@ async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
     }
     let (status, _) = call(&server, post_json("/api/bridge/conversation", Some("sk-ragon-bk1"), json!([1, 2]))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "only an object");
+}
+
+/// POST `/api/bridge/answers-session` with the given headers; the `Set-Cookie` pair it issued, if any.
+async fn answers_session_for(server: &Arc<Server>, header_name: header::HeaderName, value: Option<String>) -> (StatusCode, Option<String>) {
+    let mut builder = req("POST", "/api/bridge/answers-session");
+    if let Some(value) = value {
+        builder = builder.header(header_name, value);
+    }
+    let response = server::router(server.clone()).oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+    let cookie = response.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string());
+    (response.status(), cookie)
+}
+
+#[tokio::test]
+async fn the_server_mints_an_answers_only_session_for_a_verified_bridge_and_nobody_else() {
+    let (server, _dir) = server_for("answerssession").await;
+    // A binding key gets a session the server itself marks answers-only (never a bridge or owner session).
+    let (status, cookie) = answers_session_for(&server, header::AUTHORIZATION, Some("Bearer sk-ragon-bk1".to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.expect("a session cookie");
+    assert!(cookie.starts_with("ragon_session="), "{cookie}");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::COOKIE, cookie.parse().unwrap());
+    assert!(server.answers_session(&headers) && !server.bridge_session(&headers) && !server.owner_session(&headers));
+    // That session opens no ordinary route and cannot mint another.
+    let (status, again) = answers_session_for(&server, header::COOKIE, Some(cookie.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(again.is_none());
+    let (status, _) = call(&server, req("GET", "/api/chat/settings").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || status == StatusCode::SEE_OTHER, "{status}");
+    // An ordinary credential (a person's token or own key, another account's key), an arbitrary cookie and no credential: refused, nothing issued.
+    for other in ["at1", "sk-ragon-own", "bt1"] {
+        let (status, cookie) = answers_session_for(&server, header::AUTHORIZATION, Some(format!("Bearer {other}"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{other}");
+        assert!(cookie.is_none(), "{other}");
+    }
+    for value in [Some("ragon_device=guess".to_string()), Some("ragon_session=guess".to_string()), None] {
+        let (status, cookie) = answers_session_for(&server, header::COOKIE, value.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{value:?}");
+        assert!(cookie.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_paired_signal_bridge_device_gets_an_answers_only_session_and_a_browser_device_does_not() {
+    let (server, _dir) = server_without_account("answersdevice").await;
+    let paired = |name: &'static str| {
+        let server = server.clone();
+        async move {
+            let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+            let response = server::router(server.clone()).oneshot(pair_form(&code, name)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{name}");
+            response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string()).find(|c| c.starts_with("ragon_device=")).expect("a device cookie")
+        }
+    };
+    let bridge = paired("signal-bridge").await;
+    let (status, cookie) = answers_session_for(&server, header::COOKIE, Some(bridge)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cookie.is_some_and(|c| c.starts_with("ragon_session=")));
+    let phone = paired("phone").await;
+    let (status, cookie) = answers_session_for(&server, header::COOKIE, Some(phone)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "an ordinary paired device is no bridge");
+    assert!(cookie.is_none());
+}
+
+#[test]
+fn a_fresh_root_is_never_a_path_that_already_exists() {
+    let first = fresh_root("fresh");
+    std::fs::write(first.join("keep"), "x").unwrap();
+    let second = fresh_root("fresh");
+    assert_ne!(first, second);
+    assert!(first.join("keep").exists(), "a second root did not clear the first");
+    let _ = std::fs::remove_dir_all(&first);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&second).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    let _ = std::fs::remove_dir_all(&second);
+}
+
+/// The answers-only session is bound to the credential that issued it (GR-9): revoking or narrowing
+/// that device ends the live link and refuses reuse, and a reconnect replaces the session.
+type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn connect_socket(port: u16, cookie: &str) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{HOST}/ws").into_client_request()?;
+    request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    request.headers_mut().insert(header::ORIGIN, format!("http://{HOST}").parse().unwrap());
+    let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+}
+
+async fn assert_idle_socket_ended(socket: Socket) {
+    assert_socket_ended_by(socket, tokio::time::Instant::now() + std::time::Duration::from_secs(5)).await;
+}
+
+async fn assert_socket_ended_by(mut socket: Socket, deadline: tokio::time::Instant) {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
+    let frame = tokio::time::timeout_at(deadline, socket.next()).await.expect("idle tab stayed open");
+    assert!(matches!(frame, None | Some(Ok(Message::Close(_))) | Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)))));
+}
+
+async fn assert_cookie_refused(port: u16, cookie: &str) {
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = connect_socket(port, cookie).await else { panic!("expected handshake refusal") };
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn replacement_revocation_and_narrowing_end_idle_tabs_and_refuse_cookie_reuse() {
+    use ragon_web_server::auth;
+    let (server, _dir) = server_without_account("answersparent").await;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = server::router(server.clone());
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (id, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let device = format!("ragon_device={token}");
+    let mint = || answers_session_for(&server, header::COOKIE, Some(device.clone()));
+    let first = mint().await.1.unwrap();
+    let old = connect_socket(port, &first).await.unwrap();
+    let second = mint().await.1.unwrap();
+    assert_idle_socket_ended(old).await;
+    assert_cookie_refused(port, &first).await;
+
+    let old = connect_socket(port, &second).await.unwrap();
+    auth::set_scope(&server.config.state_dir, &id, auth::Scope::Watch).unwrap();
+    // Even an idle socket that misses both changes loses its original grant.
+    auth::set_scope(&server.config.state_dir, &id, auth::Scope::Control).unwrap();
+    assert_idle_socket_ended(old).await;
+    assert_cookie_refused(port, &second).await;
+
+    let third = mint().await.1.unwrap();
+    let old = connect_socket(port, &third).await.unwrap();
+    auth::revoke_device_by_id(&server.config.state_dir, &id).unwrap();
+    assert_idle_socket_ended(old).await;
+    assert_cookie_refused(port, &third).await;
+    serving.abort();
+}
+
+#[tokio::test]
+async fn withdrawing_binding_attestation_ends_an_idle_tab_and_refuses_a_cached_binding() {
+    use futures::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::Message;
+    let dir = Scratch(fresh_root("group-binding"));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let active = Arc::new(AtomicBool::new(true));
+    let server = Server::new(Config {
+        accounts_addr: accounts(active.clone(), checks.clone()).await,
+        ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
+    }).unwrap();
+    std::fs::write(server.config.state_dir.join(server::SERVED_ACCOUNT), r#"{"user_id":"7"}"#).unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = server::router(server.clone());
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mint = || answers_session_for(&server, header::AUTHORIZATION, Some("Bearer group-fixture".into()));
+    let cookie = mint().await.1.unwrap();
+    let issued = tokio::time::Instant::now();
+    let mint_checks = checks.load(Ordering::SeqCst);
+    assert_eq!(mint_checks, 1, "one fresh attestation at issuance");
+    let mut socket = connect_socket(port, &cookie).await.unwrap();
+    let idle = connect_socket(port, &cookie).await.unwrap();
+    let app_server = ragon_web_server::app_server::TestListener::bind(&server.config.socket).unwrap();
+    let producer = tokio::spawn(async move {
+        let stream = app_server.accept().await.unwrap();
+        let mut upstream = tokio_tungstenite::accept_async(stream).await.unwrap();
+        for n in 0..100 {
+            let frame = json!({"method": "item/agentMessage/delta", "params": {"delta": n.to_string()}});
+            upstream.send(Message::text(frame.to_string())).await.unwrap();
+        }
+        // Keep the upstream open until the test ends.
+        while upstream.next().await.is_some() {}
+    });
+    let start = json!({"call": 1, "message": {"type": "work/start"}});
+    socket.send(Message::text(start.to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut received = 0;
+        let mut started = false;
+        while received < 100 || !started {
+            let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let value: Value = serde_json::from_str(&frame).unwrap();
+            if value["answer"] == 1 {
+                assert!(value.get("result").is_some(), "{value}");
+                started = true;
+            } else if let Some(delta) = value.pointer("/event/payload/params/delta") {
+                assert_eq!(delta, &json!(received.to_string()));
+                received += 1;
+            }
+        }
+    }).await.expect("did not receive the streamed turn");
+    assert_eq!(checks.load(Ordering::SeqCst), mint_checks, "admission and frames reused the issuing attestation");
+
+    // Two tabs, one shared renewal after a full idle TTL. Withdrawal ends both by the next one.
+    tokio::time::sleep_until(issued + Duration::from_secs(31)).await;
+    assert_eq!(checks.load(Ordering::SeqCst), mint_checks + 1);
+    active.store(false, Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    tokio::join!(assert_socket_ended_by(socket, deadline), assert_socket_ended_by(idle, deadline));
+    assert_eq!(checks.load(Ordering::SeqCst), mint_checks + 2);
+    producer.abort();
+    assert_cookie_refused(port, &cookie).await;
+    assert_eq!(mint().await.0, StatusCode::UNAUTHORIZED);
+    serving.abort();
 }

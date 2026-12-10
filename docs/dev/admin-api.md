@@ -152,6 +152,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `chat.discord.setup` | change | yes | `botToken`: `secret` |
 | `chat.discord.off` | risky | yes | none |
 | `chat.repos.full-access` | risky | yes | `on`: `bool` |
+| `chat.group.list` | read | yes | `messenger`: `telegram|discord` |
+| `chat.group.folder` | risky | yes | `messenger`: `telegram|discord`; `group`: `pick:chat.group.list`; `folder`: `text:512` |
+| `chat.group.folder-clear` | change | yes | `messenger`: `telegram|discord`; `group`: `pick:chat.group.list` |
 | `matrix.status` | read | yes | none |
 | `matrix.start` | change | yes | `network`: `overlay|tailscale` |
 | `matrix.stop` | risky | yes | none |

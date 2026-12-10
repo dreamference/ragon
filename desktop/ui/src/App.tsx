@@ -71,6 +71,14 @@ import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { ScheduledView } from "./ScheduledView";
+import { AutomationRunBanner } from "./AutomationRunBanner";
+import {
+  mergeNightTasksIntoRuns,
+  resolveAutomationPermissions,
+  unreadInboxCount,
+  type AutomationRun,
+  type AutomationView,
+} from "./automations";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
 import { ActivityView } from "./ActivityView";
@@ -367,6 +375,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [planAvailable, setPlanAvailable] = useState(false);
   const [extensions, setExtensions] = useState<ExtensionsTab | null>(null);
   const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [scheduledCreateOpen, setScheduledCreateOpen] = useState(false);
+  const [activeAutomationRun, setActiveAutomationRun] = useState<{ run: AutomationRun; automation: AutomationView | null } | null>(null);
+  const [automationsUnseen, setAutomationsUnseen] = useState(0);
+  const nightTasksRef = useRef<bridge.NightTask[]>([]);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -634,6 +646,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (POPOUT) setView(isAskThread(resumed.thread, started.ask_root ?? null) ? "ask" : "work");
         else if (deepLinkThread) setView("work");
       }
+      if (!POPOUT && target?.page) linkRef.current(target);
     } catch (error) {
       notice(error);
     }
@@ -793,6 +806,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready" || !prefsIn || bridge.host() !== "electron" || POPOUT) return;
     const look = () => bridge.night.list().then((answer) => {
       const current = prefsRef.current;
+      nightTasksRef.current = answer.tasks;
       setNightUnseen(unreadRuns(answer.tasks, current.nightSeen, current.nightRead ?? []));
       const pruned = prunedNight(current, answer.tasks.map((task) => task.id), Date.now());
       if (pruned) updatePrefsRef.current(pruned);
@@ -801,6 +815,50 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const every = setInterval(() => void look(), 120_000);
     return () => clearInterval(every);
   }, [state.server, prefsIn, prefs.nightSeen, prefs.nightRead]);
+
+  useEffect(() => {
+    if (state.server !== "ready" || POPOUT || !bridge.automations.available()) return;
+    const lookAutomations = () =>
+      bridge.automations
+        .runs({ archived: false })
+        .then((res) => {
+          const current = prefsRef.current;
+          const merged = mergeNightTasksIntoRuns(res.runs, nightTasksRef.current, current.nightSeen, current.nightRead ?? []);
+          setAutomationsUnseen(unreadInboxCount(merged));
+        })
+        .catch(() => {});
+    void lookAutomations();
+    const every = setInterval(lookAutomations, 60_000);
+    return () => clearInterval(every);
+  }, [state.server, prefs.nightSeen, prefs.nightRead]);
+
+  const openAutomationRunInWork = useCallback(
+    (run: AutomationRun, automation: AutomationView | null) => {
+      setScheduledOpen(false);
+      setScheduledCreateOpen(false);
+      setActiveAutomationRun({ run, automation });
+      showView("work");
+      if (run.thread_id) {
+        void openThread(run.thread_id);
+      }
+    },
+    [],
+  );
+
+  const resolvePermissionsForCwd = useCallback(
+    async (cwd: string | null) => {
+      const [cfgRes, reqRes] = await Promise.all([
+        client.request("config/read", cwd ? { cwd } : {}).catch(() => null),
+        client.request("configRequirements/read", undefined).catch(() => null),
+      ]);
+      return resolveAutomationPermissions({
+        config: cfgRes as Record<string, unknown> | null,
+        requirements: reqRes as Record<string, unknown> | null,
+        airgappedOn: airgap?.level === "on",
+      });
+    },
+    [client, airgap?.level],
+  );
 
   // Earlier questions for the agent (DESKTOP_PARITY_CLAUDE §4.4): while Settings › Memories has it on,
   // each Ask question of the user's (never an incognito one) is kept as the Markdown the agent's
@@ -2095,7 +2153,34 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return setSettingsOpen(true);
     }
     if (target.page === "skills") return setExtensions("skills");
-    if (target.page === "night") return setScheduledOpen(true);
+    if (target.page === "night") {
+      setScheduledCreateOpen(false);
+      return setScheduledOpen(true);
+    }
+    if (target.page === "automations") {
+      if (target.automationRun) {
+        const wantedRun = target.automationRun;
+        void Promise.all([
+          bridge.automations.runs().catch(() => ({ runs: [] as AutomationRun[], latest: null })),
+          bridge.automations.list().catch(() => ({ machine: "", automations: [] as AutomationView[] })),
+        ]).then(([runsRes, listRes]) => {
+          const found = runsRes.runs.find((r) => r.run_id === wantedRun);
+          if (found) {
+            if (!found.read) {
+              void bridge.automations.setRead(found.run_id, true).catch(() => {});
+            }
+            const auto = listRes.automations.find((a) => a.id === found.automation_id) ?? null;
+            openAutomationRunInWork({ ...found, read: true }, auto);
+          } else {
+            setScheduledCreateOpen(false);
+            setScheduledOpen(true);
+          }
+        });
+        return;
+      }
+      setScheduledCreateOpen(true);
+      return setScheduledOpen(true);
+    }
     if (target.page === "plugins") {
       setPluginFocus(target.plugin ?? null);
       return setExtensions("plugins");
@@ -2719,6 +2804,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setBoardOpen(false);
     setActivityOpen(false);
     setScheduledOpen(false);
+    setScheduledCreateOpen(false);
     setExtensions(null);
     setPicker("closed");
     setSettingsOpen(false);
@@ -3151,13 +3237,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     pinned: new Set(prefs.pinnedThreads),
     isAsk: (thread) => isAskThread(thread, askRoot),
   });
+  const scheduledUnreadTotal = bridge.automations.available() ? automationsUnseen : nightUnseen;
   const markAllRead = () => {
-    // Every unread mark, and Night Shift's finished tasks counted as seen now.
-    updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
+    // Every unread mark, and Night Shift's + Automations' finished tasks counted as seen now.
+    updatePrefs({ unreadThreads: [], ...(scheduledUnreadTotal || nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
     setNightUnseen(0);
+    if (scheduledUnreadTotal && bridge.automations.available()) {
+      void bridge.automations
+        .runs({ archived: false })
+        .then((res) => Promise.all(res.runs.filter((r) => !r.read).map((r) => bridge.automations.setRead(r.run_id, true))))
+        .then(() => setAutomationsUnseen(0))
+        .catch(() => {});
+    }
   };
   /** The rail's places: each one closes the others, so Back returns to where the window was. */
   const openSpace = (space: "scheduled" | "customize" | "activity" | null) => {
+    if (space !== "scheduled") setScheduledCreateOpen(false);
     setScheduledOpen(space === "scheduled");
     setActivityOpen(space === "activity");
     setExtensions(space === "customize" ? "skills" : null);
@@ -3217,7 +3312,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       <aside className="sidebar" aria-label="Chats">
         <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
-          onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
+          onHome={goHome} onScheduled={() => { setScheduledCreateOpen(false); openSpace("scheduled"); }} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnreadTotal}
           avatar={POPOUT ? null : (
             <AvatarMenu label="Account" initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
               line={account && accountFace.kind === "signedIn" ? chipText(account, accountFace) : "Not signed in"}
@@ -3245,7 +3340,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {activitySide ? (
           <>
             <button className="nav-row new-thread-button" onClick={view === "ask" ? newQuestion : newThread}><Icon name="squarePen" />{view === "ask" ? "New question" : "New chat"}</button>
-            <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={nightUnseen} hidden={prefs.activityHidden}
+            <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={scheduledUnreadTotal} hidden={prefs.activityHidden}
               label={(thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread))}
               onToggleSection={(id) => updatePrefs({ activityHidden: prefs.activityHidden.includes(id) ? prefs.activityHidden.filter((entry) => entry !== id) : [...prefs.activityHidden, id] })}
               onOpen={(threadId) => {
@@ -3550,6 +3645,32 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               {startingProject ? <p>{startingProject.name}{primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}</p> : newCwd.trim() ? <p>{newCwd.trim()}</p> : null}
             </div>
           )}
+          {activeAutomationRun && view === "work" && (!activeAutomationRun.run.thread_id || !selected || selected.thread.id === activeAutomationRun.run.thread_id) ? (
+            <AutomationRunBanner
+              key={activeAutomationRun.run.run_id}
+              run={activeAutomationRun.run}
+              automation={activeAutomationRun.automation}
+              cwd={workFolder}
+              notice={notice}
+              onRunUpdated={(updated) => {
+                setActiveAutomationRun((prev) => (prev && prev.run.run_id === updated.run_id ? { ...prev, run: updated } : prev));
+                if (bridge.automations.available()) {
+                  void bridge.automations
+                    .runs({ archived: false })
+                    .then((res) => {
+                      const current = prefsRef.current;
+                      setAutomationsUnseen(unreadInboxCount(mergeNightTasksIntoRuns(res.runs, nightTasksRef.current, current.nightSeen, current.nightRead ?? [])));
+                    })
+                    .catch(() => {});
+                }
+              }}
+              onOpenScheduled={() => {
+                setScheduledCreateOpen(false);
+                setScheduledOpen(true);
+              }}
+              onDismiss={() => setActiveAutomationRun(null)}
+            />
+          ) : null}
           {selected && view === "work" && bridge.host() === "electron" ? (
             <NightCards key={selected.thread.id} ids={tasksOf(prefs.nightThreads, selected.thread.id)} cwd={workFolder} notice={notice}
               onOpenResult={(id) => { setScheduledRun(id); setScheduledOpen(true); }} />
@@ -3820,9 +3941,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {scheduledOpen ? (
         <ScheduledView projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
           seen={prefs.nightSeen} onSeen={(at) => { updatePrefs({ nightSeen: at, nightRead: [] }); setNightUnseen(0); }}
-          read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledRun(null); }} notice={notice}
+          read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledCreateOpen(false); setScheduledRun(null); }} notice={notice}
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
           onOpenThread={(threadId) => { showView("work"); void openThread(threadId); }}
+          onOpenAutomationRun={openAutomationRunInWork}
+          onAutomationRunsChanged={(runs) => setAutomationsUnseen(unreadInboxCount(runs))}
+          openCreate={scheduledCreateOpen}
+          resolvePermissionsForCwd={resolvePermissionsForCwd}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
@@ -3900,14 +4025,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               pinned: new Set(prefs.pinnedThreads),
               isAsk: (thread) => isAskThread(thread, askRoot),
             }),
-            scheduled: nightUnseen,
+            scheduled: scheduledUnreadTotal,
             label: (thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread)),
-            onMarkAllRead: () => {
-              // Every unread mark, and Night Shift's finished tasks counted as seen now.
-              updatePrefs({ unreadThreads: [], ...(nightUnseen ? { nightSeen: new Date().toISOString(), nightRead: [] } : {}) });
-              setNightUnseen(0);
-            },
-            onOpenScheduled: () => setScheduledOpen(true),
+            onMarkAllRead: markAllRead,
+            onOpenScheduled: () => { setScheduledCreateOpen(false); setScheduledOpen(true); },
           }}
           onOpen={(threadId) => {
             const thread = state.threads[threadId]?.thread;

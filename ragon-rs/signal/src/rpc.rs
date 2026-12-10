@@ -212,6 +212,16 @@ pub fn send_params(recipient: &str, message: &Styled, attachments: &[String]) ->
     params
 }
 
+/// `send` params for one message into a group, by signal-cli's group id. The caller has already put
+/// the answer prefix on it (`group_turns::answer_parts`).
+pub fn group_send_params(group: &str, message: &Styled) -> Value {
+    let mut params = json!({ "groupId": group, "message": message.text });
+    if !message.styles.is_empty() {
+        params["textStyle"] = json!(message.style_arguments());
+    }
+    params
+}
+
 /// `send` params for a message to the account's own Note to Self (linked mode).
 pub fn note_to_self_params(message: &Styled, attachments: &[String]) -> Value {
     let mut params = json!({ "noteToSelf": true, "message": message.text });

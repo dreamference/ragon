@@ -57,7 +57,7 @@ pub enum AgentCommand {
     /// A JSON call to one of `ragon web`'s own routes (Night Shift's): GET, or POST with a body.
     Web { path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
     /// A JSON call to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`).
-    WebRequest { method: String, path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
+    WebRequest { method: String, path: String, body: Option<Value>, confirmed: bool, reply: oneshot::Sender<Result<Value, String>> },
 }
 
 /// The hub's side of the connection.
@@ -107,9 +107,14 @@ impl AgentHandle {
 
     /// A JSON call to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`).
     pub async fn web_request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        self.web_request_confirmed(method, path, body, false).await
+    }
+
+    /// [`Self::web_request`] carrying the owner's YES (an automation write from the phone).
+    pub async fn web_request_confirmed(&self, method: &str, path: &str, body: Option<Value>, confirmed: bool) -> Result<Value, String> {
         let (reply, answer) = oneshot::channel();
         self.tx
-            .send(AgentCommand::WebRequest { method: method.to_string(), path: path.to_string(), body, reply })
+            .send(AgentCommand::WebRequest { method: method.to_string(), path: path.to_string(), body, confirmed, reply })
             .map_err(|_| "the bridge to ragon web has stopped".to_string())?;
         answer.await.map_err(|_| "the connection to ragon web was lost".to_string())?
     }
@@ -151,6 +156,9 @@ pub struct WebTarget {
     /// A bound user's binding key (AUTH §14.1): sent as `Authorization: Bearer <key>`, so the
     /// agent runs as that user. `None` keeps the device cookie of the loopback sign-in.
     pub key: Option<String>,
+    /// Signs in as the answers-only link (`/login?profile=answers`): `ragon web` holds every message
+    /// on it to the policy's `answersOnly` profile. Never combined with `key`.
+    pub answers: bool,
 }
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
@@ -170,6 +178,7 @@ async fn open(target: &WebTarget) -> Result<(Socket, u16, String), String> {
     let port = ragon_web_server::cli::running_port(&target.state);
     let cookie = match &target.key {
         Some(key) => format!("Bearer {key}"),
+        None if target.answers => ragon_web_server::ask_client::sign_in_answers(&target.state, port).await?,
         None => ragon_web_server::ask_client::sign_in(&target.state, port).await?,
     };
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
@@ -413,10 +422,10 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                             let _ = reply.send(ragon_web_server::ask_client::web_json(port, &cookie, &path, body.as_ref()).await);
                         });
                     }
-                    Some(AgentCommand::WebRequest { method, path, body, reply }) => {
+                    Some(AgentCommand::WebRequest { method, path, body, confirmed, reply }) => {
                         let (port, cookie) = (session.port, session.cookie.clone());
                         tokio::spawn(async move {
-                            let _ = reply.send(ragon_web_server::ask_client::web_request(port, &cookie, &method, &path, body.as_ref()).await);
+                            let _ = reply.send(ragon_web_server::ask_client::web_request_confirmed(port, &cookie, &method, &path, body.as_ref(), confirmed).await);
                         });
                     }
                     Some(AgentCommand::MadeFile { thread, name, reply }) => {

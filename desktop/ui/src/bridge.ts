@@ -4,6 +4,16 @@
 // browser against another transport. Nothing else in the UI touches Electron.
 
 import type { AccountState, FormMode, SignInAnswer } from "./account";
+import {
+  mutationPathForOwner,
+  type AutomationApplyResult,
+  type AutomationDiscardResult,
+  type AutomationListResponse,
+  type AutomationRun,
+  type AutomationRunDiff,
+  type AutomationRunsResponse,
+  type AutomationView,
+} from "./automations";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
@@ -44,7 +54,9 @@ export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
 export interface LinkTarget extends WorkTarget {
   prompt?: string | null;
-  page?: "new" | "settings" | "skills" | "night" | "plugins" | "pets" | "ask" | "quick";
+  page?: "new" | "settings" | "skills" | "night" | "automations" | "plugins" | "pets" | "ask" | "quick";
+  /** `ragon://automations/<run>` (§4.7): the automation run to open in Work. */
+  automationRun?: string;
   plugin?: string;
   /** With `page: "ask"`: send the prompt as a new question at once (Quick Entry). */
   send?: boolean;
@@ -203,7 +215,7 @@ export const bridgeTransport: Transport = {
 
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
-export const workTarget = () => send<WorkTarget>({ type: "work/target" });
+export const workTarget = () => send<LinkTarget>({ type: "work/target" });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
@@ -1038,5 +1050,55 @@ export const telegram = {
       }
     };
   },
+};
+
+async function automationsCall<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  if (host() === "electron") return send<T>({ type: "automations/request", method, path, body });
+  if (host() === "ide") throw new Error("Scheduled automations are not in the editor.");
+  const response = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const answer = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) throw new Error(answer.error || `automations did not answer (${response.status})`);
+  return answer;
+}
+
+/**
+ * Scheduled automations (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §4.1): `/api/automations*` in
+ * a browser through `ragon web`, and in the desktop app through the main process (`automations.ts`).
+ */
+export const automations = {
+  available: () => host() !== "ide",
+  list: () => automationsCall<AutomationListResponse>("GET", "/api/automations"),
+  create: (body: Record<string, unknown>, options?: { machine?: string | null; owner?: string | null }) =>
+    automationsCall<{ automation: AutomationView }>("POST", mutationPathForOwner(options?.machine, options?.owner, ""), body),
+  patch: (id: string, body: Record<string, unknown>, options?: { machine?: string | null; owner?: string | null }) =>
+    automationsCall<{ automation: AutomationView }>("PATCH", mutationPathForOwner(options?.machine, options?.owner, `/${encodeURIComponent(id)}`), body),
+  remove: (id: string, options?: { machine?: string | null; owner?: string | null }) =>
+    automationsCall<{ deleted: string }>("DELETE", mutationPathForOwner(options?.machine, options?.owner, `/${encodeURIComponent(id)}`)),
+  runNow: (id: string, options?: { machine?: string | null; owner?: string | null }) =>
+    automationsCall<{ accepted: boolean; run_id: string }>("POST", mutationPathForOwner(options?.machine, options?.owner, `/${encodeURIComponent(id)}/run`), {}),
+  runs: (query?: { after?: number | null; archived?: boolean }) => {
+    const params = new URLSearchParams();
+    if (query?.after !== undefined && query.after !== null) params.set("after", String(query.after));
+    if (query?.archived === false) params.set("archived", "false");
+    const qs = params.toString();
+    return automationsCall<AutomationRunsResponse>("GET", `/api/automations/runs${qs ? `?${qs}` : ""}`);
+  },
+  diff: (runId: string) =>
+    automationsCall<AutomationRunDiff>("GET", `/api/automations/runs/${encodeURIComponent(runId)}/diff`),
+  setRead: (runId: string, value = true) =>
+    automationsCall<{ run: AutomationRun }>("POST", `/api/automations/runs/${encodeURIComponent(runId)}/read`, { value }),
+  setArchive: (runId: string, value = true) =>
+    automationsCall<{ run: AutomationRun }>("POST", `/api/automations/runs/${encodeURIComponent(runId)}/archive`, { value }),
+  setPin: (runId: string, value = true) =>
+    automationsCall<{ run: AutomationRun }>("POST", `/api/automations/runs/${encodeURIComponent(runId)}/pin`, { value }),
+  apply: (runId: string, cwd?: string | null) =>
+    automationsCall<AutomationApplyResult>("POST", `/api/automations/runs/${encodeURIComponent(runId)}/apply`, cwd ? { cwd } : {}),
+  discard: (runId: string) =>
+    automationsCall<AutomationDiscardResult>("POST", `/api/automations/runs/${encodeURIComponent(runId)}/discard`, {}),
 };
 
