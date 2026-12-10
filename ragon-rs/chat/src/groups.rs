@@ -64,9 +64,27 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Groups {
-    /// Reads `groups.json`; nothing is allowed when there is none or it is unreadable.
+    /// Reads `groups.json` for a reader; nothing is allowed when there is none, and nothing is
+    /// allowed when it is unreadable or corrupt (fail closed). A writer uses `try_load`.
     pub fn load(dir: &Path) -> Groups {
-        let value: Value = std::fs::read_to_string(path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+        Groups::try_load(dir).unwrap_or_default()
+    }
+
+    /// Reads `groups.json`: an absent file is an empty store; an unreadable or corrupt one is an
+    /// error, so a writer never overwrites what it could not read.
+    ///
+    /// # Errors
+    /// The file exists and cannot be read or parsed.
+    pub fn try_load(dir: &Path) -> std::io::Result<Groups> {
+        let text = match std::fs::read_to_string(path(dir)) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Groups::default()),
+            Err(err) => return Err(err),
+        };
+        let value: Value = serde_json::from_str(&text).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("groups.json is corrupt: {err}")))?;
+        if !value.is_object() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "groups.json is corrupt: not an object"));
+        }
         let strings = |item: &Value, field: &str| -> BTreeSet<String> {
             item.get(field).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
         };
@@ -77,14 +95,36 @@ impl Groups {
                 allowed.insert(chat.clone(), Group { name, members: strings(item, "members") });
             }
         }
-        Groups { allowed, told: strings(&value, "told") }
+        Ok(Groups { allowed, told: strings(&value, "told") })
     }
 
-    /// Saves the groups, mode 0600.
+    /// Runs `f` on the groups as read under the store's lock, so every read-modify-write of
+    /// `groups.json` (the hub's, the CLI's, the Admin UI's) is serialized across threads and
+    /// processes. A corrupt store is an error and `f` does not run.
+    ///
+    /// # Errors
+    /// The lock, the read or `f` fails.
+    pub fn locked<T>(dir: &Path, f: impl FnOnce(&mut Groups) -> std::io::Result<T>) -> std::io::Result<T> {
+        std::fs::create_dir_all(dir)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let lock = options.open(dir.join("groups.lock"))?;
+        lock.lock()?;
+        let mut groups = Groups::try_load(dir)?;
+        let result = f(&mut groups);
+        let _ = lock.unlock();
+        result
+    }
+
+    /// Saves the groups, mode 0600, atomically: a temporary file made exclusively beside the
+    /// store, synced, then renamed over it, so a reader sees the old file or the new one.
     ///
     /// # Errors
     /// The file cannot be written.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        use std::io::Write;
         let allowed: serde_json::Map<String, Value> = self
             .allowed
             .iter()
@@ -92,7 +132,40 @@ impl Groups {
             .collect();
         let text = serde_json::to_string_pretty(&json!({ "allowed": allowed, "told": self.told }))?;
         std::fs::create_dir_all(dir)?;
-        crate::bindings::write_private(&path(dir), &text)
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tmp = dir.join(format!("groups.json.{}.{}.tmp", std::process::id(), COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let written = (|| {
+            let mut file = options.open(&tmp)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, path(dir))
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
+        if let Ok(handle) = std::fs::File::open(dir) {
+            let _ = handle.sync_all();
+        }
+        Ok(())
+    }
+
+    /// Notes under the lock that an unknown group was told the owner's step; true the first time
+    /// only, and only when the note was saved (a store that cannot be written or read says
+    /// nothing, rather than repeating the line).
+    pub fn tell_unknown(dir: &Path, chat: &str) -> bool {
+        Groups::locked(dir, |groups| {
+            if !groups.mark_told(chat) {
+                return Ok(false);
+            }
+            groups.save(dir)?;
+            Ok(true)
+        })
+        .unwrap_or(false)
     }
 
     /// Whether the bot answers in `chat` (GR-1). Anything not listed is not allowed.
@@ -155,41 +228,105 @@ pub enum Change<'a> {
 }
 
 impl Groups {
-    /// Makes one change: read, change, save, and one `group-admin.log` line (GR-2). The only way
-    /// the groups change, so no caller can skip the log. False, with nothing written, when the
-    /// change was not one (already allowed, unknown group, not named).
+    /// Makes one change under the store's lock: read, change, write the `group-admin.log` line,
+    /// save (GR-2). The only way the groups change, so no caller can skip the log. The audit line
+    /// comes first and a log that cannot be written fails the change with nothing saved, so the
+    /// policy and its record stand or fall together; a save that fails after the line leaves a
+    /// `<change>-failed` line. False, with nothing written, when the change was not one (already
+    /// allowed, unknown group, not named).
     ///
     /// # Errors
-    /// The groups cannot be saved.
+    /// The groups are corrupt or cannot be saved, or the log cannot be written.
     pub fn apply(dir: &Path, change: &Change<'_>) -> std::io::Result<bool> {
-        let mut groups = Groups::load(dir);
-        let (done, label, chat, user) = match *change {
-            Change::Allow { chat, name } => (groups.allow(chat, name), "allow", chat, ""),
-            Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
-            Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
-            Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
-        };
-        if done {
-            groups.save(dir)?;
-            log_change(dir, label, chat, user);
-        }
-        Ok(done)
+        Groups::locked(dir, |groups| {
+            let (done, label, chat, user) = match *change {
+                Change::Allow { chat, name } => (groups.allow(chat, name), "allow", chat, ""),
+                Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
+                Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
+                Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+            };
+            if done {
+                log_change(dir, label, chat, user)?;
+                if let Err(err) = groups.save(dir) {
+                    let _ = log_change(dir, &format!("{label}-failed"), chat, user);
+                    return Err(err);
+                }
+            }
+            Ok(done)
+        })
+    }
+}
+
+/// The messengers a group belongs to (the prefix of a chat key).
+pub const MESSENGERS: [&str; 4] = ["telegram", "discord", "matrix", "signal"];
+
+/// The usage of the group commands.
+pub const GROUP_USAGE: &str = "Usage: ragon chat <messenger> group allow <group> [name] | disallow <group> | list | members add <group> <user> | members remove <group> <user> | members list <group>";
+
+/// Runs one `ragon chat <messenger> group ...` command (`words` are what follows `group`) against
+/// the audited store: the one entry the CLI and the Admin UI's group controls share, so every
+/// change takes the store's lock, writes its `group-admin.log` line and fails closed. Returns the
+/// exit code and the line to show. The caller is the owner at this home's shell (the store is the
+/// owner's private file) or the Admin UI's own gate; a stranger in a chat never reaches it.
+pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, String) {
+    let usage = || (2, GROUP_USAGE.to_string());
+    if !MESSENGERS.contains(&messenger) {
+        return usage();
+    }
+    let key = |group: &str| -> Option<String> {
+        let id = group.strip_prefix(&format!("{messenger}:")).unwrap_or(group);
+        valid_id(id).then(|| format!("{messenger}:{id}"))
+    };
+    let failed = |err: std::io::Error| (1, format!("The groups were not changed: {err}"));
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    let change = |change: &Change<'_>, done: &str, nothing: &str| match Groups::apply(dir, change) {
+        Ok(true) => (0, done.to_string()),
+        Ok(false) => (1, nothing.to_string()),
+        Err(err) => failed(err),
+    };
+    match args.as_slice() {
+        ["allow", group, name @ ..] => match key(group) {
+            Some(chat) => change(&Change::Allow { chat: &chat, name: &name.join(" ") }, &format!("Allowed {chat}."), "That group is allowed already."),
+            None => (2, "A group id has no spaces or control characters and is at most 128 long.".to_string()),
+        },
+        ["disallow", group] => match key(group) {
+            Some(chat) => change(&Change::Disallow { chat: &chat }, &format!("Stopped answering in {chat}."), "That group is not allowed."),
+            None => usage(),
+        },
+        ["list"] => match Groups::try_load(dir) {
+            Ok(groups) => (0, groups.allowed.iter().filter(|(chat, _)| chat.starts_with(&format!("{messenger}:"))).map(|(chat, g)| format!("{chat} {}", g.name)).collect::<Vec<_>>().join("\n")),
+            Err(err) => failed(err),
+        },
+        ["members", "add", group, user] => match key(group) {
+            Some(chat) => change(&Change::AddMember { chat: &chat, user }, "Named.", "Not named: the group is not allowed, the id is not an id, or it is named already."),
+            None => usage(),
+        },
+        ["members", "remove", group, user] => match key(group) {
+            Some(chat) => change(&Change::RemoveMember { chat: &chat, user }, "Removed.", "That user is not named in the group."),
+            None => usage(),
+        },
+        ["members", "list", group] => match (key(group), Groups::try_load(dir)) {
+            (Some(chat), Ok(groups)) => (0, groups.group(&chat).map(|g| g.members.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()),
+            (None, _) => usage(),
+            (_, Err(err)) => failed(err),
+        },
+        _ => usage(),
     }
 }
 
 /// Appends one line to `group-admin.log` (GR-2, §7): the change, the group and the user id; never
-/// message text.
-fn log_change(dir: &Path, change: &str, chat: &str, user: &str) {
+/// message text. The line is synced before the change is saved.
+fn log_change(dir: &Path, change: &str, chat: &str, user: &str) -> std::io::Result<()> {
     use std::io::Write;
     let line = json!({ "at": crate::store::now_secs(), "change": change, "chat": chat, "user": user });
-    let _ = std::fs::create_dir_all(dir);
+    std::fs::create_dir_all(dir)?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    if let Ok(mut file) = options.open(dir.join("group-admin.log")) {
-        let _ = writeln!(file, "{line}");
-    }
+    let mut file = options.open(dir.join("group-admin.log"))?;
+    writeln!(file, "{line}")?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -242,6 +379,136 @@ mod tests {
         assert!(!again.mark_told("matrix:!a"));
         again.allow("matrix:!a", "Room");
         assert!(!again.mark_told("matrix:!a"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-groups-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_corrupt_store_is_refused_not_overwritten_and_readers_allow_nothing() {
+        let dir = scratch("corrupt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("groups.json"), "{ not json").unwrap();
+        assert!(Groups::try_load(&dir).is_err());
+        assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
+        let err = Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(dir.join("groups.json")).unwrap(), "{ not json");
+        assert!(!dir.join("group-admin.log").exists());
+        assert!(!Groups::tell_unknown(&dir, "matrix:!b"));
+        // A missing file is an empty store, not an error.
+        let _ = std::fs::remove_file(dir.join("groups.json"));
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_whose_audit_line_cannot_be_written_is_not_made() {
+        let dir = scratch("nolog");
+        std::fs::create_dir_all(dir.join("group-admin.log")).unwrap();
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).is_err());
+        assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
+        assert!(!dir.join("groups.json").exists());
+        // The same for a revocation: the member stays until the record can be kept.
+        std::fs::remove_dir_all(dir.join("group-admin.log")).unwrap();
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
+        assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!a", user: "7" }).unwrap());
+        std::fs::remove_file(dir.join("group-admin.log")).unwrap();
+        std::fs::create_dir_all(dir.join("group-admin.log")).unwrap();
+        assert!(Groups::apply(&dir, &Change::RemoveMember { chat: "matrix:!a", user: "7" }).is_err());
+        assert!(Groups::load(&dir).group("matrix:!a").unwrap().members.contains("7"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_modify_write_paths_are_serialized_and_the_file_is_replaced_atomically() {
+        let dir = scratch("lock");
+        assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
+        assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!a", user: "7" }).unwrap());
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder_dir = dir.clone();
+        // A notice update that read the store with "7" still named and is slow to write.
+        let holder = std::thread::spawn(move || {
+            Groups::locked(&holder_dir, |groups| {
+                held_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                groups.mark_told("matrix:!b");
+                groups.save(&holder_dir)
+            })
+            .unwrap();
+        });
+        held_rx.recv().unwrap();
+        let revoker_dir = dir.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let revoker = std::thread::spawn(move || {
+            let done = Groups::apply(&revoker_dir, &Change::RemoveMember { chat: "matrix:!a", user: "7" }).unwrap();
+            done_tx.send(done).unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(done_rx.try_recv().is_err(), "the revocation must wait for the update holding the lock");
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        revoker.join().unwrap();
+        assert!(done_rx.recv().unwrap());
+        let groups = Groups::load(&dir);
+        assert!(!groups.group("matrix:!a").unwrap().members.contains("7"), "a stale notice update restored a revoked member");
+        assert!(groups.told.contains("matrix:!b"));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_threads_changing_the_store_lose_no_update() {
+        let dir = scratch("stress");
+        let handles: Vec<_> = (0..8)
+            .map(|n| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for i in 0..10 {
+                        assert!(Groups::apply(&dir, &Change::Allow { chat: &format!("matrix:!g{n}-{i}"), name: "R" }).unwrap());
+                        Groups::tell_unknown(&dir, &format!("matrix:!u{n}-{i}"));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let groups = Groups::load(&dir);
+        assert_eq!(groups.allowed.len(), 80);
+        assert_eq!(groups.told.len(), 80);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_group_commands_use_the_audited_store_and_refuse_bad_input() {
+        let dir = scratch("cmd");
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(run_command(&dir, "telegram", &words(&["allow", "-100", "Project", "room"])).0, 0);
+        assert_eq!(run_command(&dir, "telegram", &words(&["allow", "-100"])).0, 1);
+        assert_eq!(run_command(&dir, "telegram", &words(&["members", "add", "telegram:-100", "42"])).0, 0);
+        assert!(Groups::load(&dir).group("telegram:-100").unwrap().members.contains("42"));
+        assert_eq!(run_command(&dir, "telegram", &words(&["members", "list", "-100"])), (0, "42".to_string()));
+        // Hostile input: a bad messenger, a group id with whitespace, an unknown verb, a bad user id.
+        assert_eq!(run_command(&dir, "whatsapp", &words(&["allow", "x"])).0, 2);
+        assert_eq!(run_command(&dir, "telegram", &words(&["allow", "a b"])).0, 2);
+        assert_eq!(run_command(&dir, "telegram", &words(&["frobnicate"])).0, 2);
+        assert_eq!(run_command(&dir, "telegram", &words(&["members", "add", "-100", "two words"])).0, 1);
+        assert_eq!(Groups::load(&dir).allowed.len(), 1);
+        assert_eq!(run_command(&dir, "telegram", &words(&["members", "remove", "-100", "42"])).0, 0);
+        assert_eq!(run_command(&dir, "telegram", &words(&["disallow", "-100"])).0, 0);
+        let log = std::fs::read_to_string(dir.join("group-admin.log")).unwrap();
+        assert_eq!(log.lines().count(), 4);
+        // A corrupt store makes every command fail closed.
+        std::fs::write(dir.join("groups.json"), "garbage").unwrap();
+        assert_eq!(run_command(&dir, "telegram", &words(&["allow", "-5"])).0, 1);
+        assert_eq!(run_command(&dir, "telegram", &words(&["list"])).0, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
