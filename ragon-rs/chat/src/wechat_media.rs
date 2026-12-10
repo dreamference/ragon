@@ -188,19 +188,17 @@ fn invisible(c: char) -> bool {
 const NAME_BYTES: usize = 200;
 /// The most characters a kept name takes.
 const NAME_CHARS: usize = 100;
-/// The longest final extension (dot included, in characters) that is kept whole; a longer tail is no type.
-const EXT_CHARS: usize = 16;
 
 /// A file name that is safe to keep: the last path part only, no control, invisible or separator
 /// characters, at most 100 characters and 200 bytes, never empty and never starting with a dot. A long
-/// name loses the end of its stem, never its final extension.
+/// name loses the end of its stem, never its final suffix when that fits the limits.
 pub fn clean_name(raw: &str, fallback: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
     let kept: String = last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
     let kept = kept.trim().trim_start_matches('.').trim_start();
     let kept = kept.trim_start_matches('.');
     let (stem, ext) = match kept.rfind('.') {
-        Some(i) if kept[i..].chars().count() <= EXT_CHARS => kept.split_at(i),
+        Some(i) if kept[i..].chars().count() < NAME_CHARS && kept[i..].len() < NAME_BYTES => kept.split_at(i),
         _ => (kept, ""),
     };
     let mut name = String::new();
@@ -214,7 +212,7 @@ pub fn clean_name(raw: &str, fallback: &str) -> String {
         name.push(c);
         chars += 1;
     }
-    // A cut name whose final suffix was too long to keep has no known type: an earlier suffix left at the
+    // A cut name whose final suffix is over the limits and was cut away has no known type: an earlier suffix left at the
     // cut must not pass for one, so its dots become underscores (no extension, neutral type).
     if cut && ext.is_empty() {
         name = name.replace('.', "_");
@@ -377,12 +375,27 @@ mod tests {
     #[test]
     fn a_cut_name_with_a_long_final_suffix_exposes_no_earlier_type() {
         let item = |name: String| MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name, declared: None };
-        // The long final suffix is cut away with the stem and `.pdf` sits at the cut boundary.
-        let raw = format!("{}.pdf{}.notanextensionatall", "a".repeat(95), "b".repeat(200));
+        // A long final suffix that fits both limits is kept whole, so `.pdf` at the old cut is never the type.
+        let tail = ".notanextensionatall";
+        let raw = format!("{}.pdf{}{tail}", "a".repeat(95), "b".repeat(200));
+        let name = clean_name(&raw, "f");
+        assert!(name.ends_with(tail) && name.chars().count() <= NAME_CHARS && name.len() <= NAME_BYTES, "{name}");
+        let (name, mime) = describe(&item(raw), b"MZ");
+        assert!(name.ends_with(tail) && !name.ends_with(".pdf"), "{name}");
+        assert_eq!(mime, "application/octet-stream");
+        // A final suffix over the character budget cannot be kept: the dots go, no type is left.
+        let big = format!(".{}", "z".repeat(120));
+        let raw = format!("{}.pdf{}{big}", "a".repeat(95), "b".repeat(200));
         let name = clean_name(&raw, "f");
         assert!(name.chars().count() <= NAME_CHARS && !name.contains('.'), "{name}");
         let (name, mime) = describe(&item(raw), b"MZ");
-        assert!(!name.ends_with(".pdf") && !name.contains('.'), "{name}");
+        assert!(!name.contains('.'), "{name}");
+        assert_eq!(mime, "application/octet-stream");
+        // Over the byte budget while within characters (multibyte suffix): same.
+        let wide = format!(".{}", "\u{1F600}".repeat(60));
+        let raw = format!("{}.pdf{}{wide}", "a".repeat(95), "b".repeat(200));
+        let (name, mime) = describe(&item(raw), b"MZ");
+        assert!(!name.contains('.') && name.len() <= NAME_BYTES, "{name}");
         assert_eq!(mime, "application/octet-stream");
     }
 
