@@ -16,17 +16,21 @@ import os
 import plistlib
 import re
 import shutil
+import socket
 import stat
 import subprocess
 from pathlib import Path
 from typing import Final
 
 from dreamference.remote.remote_launchd_error import LaunchdError
-from dreamference.remote.remote_public_route import RemotePublicRoute
+from dreamference.remote.remote_public_route import NODE_PUBLIC_PORT, RemotePublicRoute
 from dreamference.remote.remote_settings import BOX_TUNNEL_USER
 from dreamference.remote.remote_tunnel import RemoteTunnel
 
 LABEL: Final[str] = "ai.dreamference.ragon-remote-tunnel"
+LISTENER_LABEL: Final[str] = "ai.dreamference.ragon-web-public"
+LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "public-listener")
+READY_TIMEOUT_SECONDS: Final[float] = 2.0
 KEY_MODE: Final[int] = 0o600
 FOLDER_MODE: Final[int] = 0o700
 THROTTLE_SECONDS: Final[int] = 10
@@ -56,14 +60,35 @@ class RemoteLaunchd:
         except (FileNotFoundError, subprocess.TimeoutExpired) as error:
             return subprocess.CompletedProcess(argv, 127, "", str(error))
 
+    @classmethod
+    def _connect(cls, port: int) -> bool:
+        """Whether something accepts a TCP connection on 127.0.0.1:port; the seam the tests replace."""
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=READY_TIMEOUT_SECONDS):
+                return True
+        except OSError:
+            return False
+
+    @classmethod
+    def ready(cls) -> bool:
+        """The local readiness check: the loopback listener accepts connections.
+
+        Returns:
+            bool: True only when the public listener's loopback port answers now.
+        """
+        return cls._connect(NODE_PUBLIC_PORT)
+
     @staticmethod
-    def plist_path() -> Path:
-        """Where the agent's property list is written.
+    def plist_path(label: str = LABEL) -> Path:
+        """Where an agent's property list is written.
+
+        Args:
+            label: The agent's label; the tunnel's by default.
 
         Returns:
             Path: `~/Library/LaunchAgents/<label>.plist`, computed at call time.
         """
-        return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+        return Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
 
     @staticmethod
     def log_path() -> Path:
@@ -194,59 +219,123 @@ class RemoteLaunchd:
         }
         return plistlib.dumps(record, fmt=plistlib.FMT_XML, sort_keys=True)
 
+    @classmethod
+    def listener_arguments(cls) -> list[str]:
+        """The command the listener's agent keeps running: the public listener on loopback.
+
+        Returns:
+            list[str]: The argument vector, the program resolved to its full path.
+        """
+        program, *rest = LISTENER_COMMAND
+        return [shutil.which(program) or f"/usr/local/bin/{program}", *rest]
+
+    @classmethod
+    def render_listener_plist(cls) -> bytes:
+        """The listener agent's property list: same user session, started at sign-in, kept alive.
+
+        Returns:
+            bytes: The XML property list.
+        """
+        log = str(cls.log_path())
+        record = {
+            "Label": LISTENER_LABEL,
+            "ProgramArguments": cls.listener_arguments(),
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "ThrottleInterval": THROTTLE_SECONDS,
+            "ProcessType": "Background",
+            "LimitLoadToSessionType": "Aqua",
+            "StandardOutPath": log,
+            "StandardErrorPath": log,
+        }
+        return plistlib.dumps(record, fmt=plistlib.FMT_XML, sort_keys=True)
+
     # -- install, remove, state -------------------------------------------------------------------
 
     @classmethod
+    def _install_one(cls, label: str, data: bytes) -> bool:
+        path = cls.plist_path(label)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise LaunchdError("the agent's plist path is not a plain file")
+        temporary = path.with_suffix(".plist.new")
+        descriptor = os.open(
+            temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644
+        )
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+        temporary.replace(path)
+        cls._run(["launchctl", "bootout", f"{cls.domain()}/{label}"])
+        loaded = cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
+        started = cls._run(["launchctl", "kickstart", "-k", f"{cls.domain()}/{label}"])
+        return loaded.returncode == 0 and started.returncode == 0
+
+    @classmethod
     def install(cls, dns_name: str) -> bool:
-        """Writes the plist and loads the agent.
+        """Writes both plists (the tunnel's and the listener's) and loads and starts both agents.
 
         Args:
             dns_name: The box's public DNS name.
 
         Returns:
-            bool: True when launchd loaded and started it.
+            bool: True when launchd loaded and started both.
 
         Raises:
-            LaunchdError: The name, the key's mode or the plist's path is unsafe; nothing was written.
+            LaunchdError: The name, the key's mode or a plist's path is unsafe; nothing was written.
         """
-        data = cls.render_plist(dns_name)
+        tunnel = cls.render_plist(dns_name)
+        listener = cls.render_listener_plist()
         problem = cls.key_problem()
         if problem:
             raise LaunchdError(problem)
-        path = cls.plist_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise LaunchdError("the agent's plist path is not a plain file")
-        descriptor = os.open(
-            path.with_suffix(".plist.new"),
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
-            0o644,
-        )
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-        path.with_suffix(".plist.new").replace(path)
-        cls._run(["launchctl", "bootout", f"{cls.domain()}/{LABEL}"])
-        loaded = cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
-        started = cls._run(["launchctl", "kickstart", "-k", f"{cls.domain()}/{LABEL}"])
-        return loaded.returncode == 0 and started.returncode == 0
+        for label in (LABEL, LISTENER_LABEL):
+            path = cls.plist_path(label)
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise LaunchdError("the agent's plist path is not a plain file")
+        listener_up = cls._install_one(LISTENER_LABEL, listener)
+        tunnel_up = cls._install_one(LABEL, tunnel)
+        return listener_up and tunnel_up
+
+    @classmethod
+    def _unload(cls, label: str) -> None:
+        """Unloads one agent; a failure stands only when launchd still knows the job.
+
+        Raises:
+            LaunchdError: bootout failed and the job is still loaded (or cannot be told apart).
+        """
+        target = f"{cls.domain()}/{label}"
+        result = cls._run(["launchctl", "bootout", target])
+        if result.returncode == 0:
+            return
+        if cls._run(["launchctl", "print", target]).returncode == 0:
+            raise LaunchdError(f"launchd did not unload {label}; its plist was kept")
 
     @classmethod
     def remove(cls) -> None:
-        """Unloads the agent and deletes its plist; the key stays."""
-        cls._run(["launchctl", "bootout", f"{cls.domain()}/{LABEL}"])
-        cls.plist_path().unlink(missing_ok=True)
+        """Unloads both agents, then deletes their plists; the key stays.
+
+        Raises:
+            LaunchdError: An agent could not be unloaded and is still loaded; no plist was deleted.
+        """
+        for label in (LISTENER_LABEL, LABEL):
+            cls._unload(label)
+        for label in (LISTENER_LABEL, LABEL):
+            cls.plist_path(label).unlink(missing_ok=True)
 
     @classmethod
-    def state(cls) -> str:
-        """The agent's state.
+    def state(cls, label: str = LABEL) -> str:
+        """An agent's state.
+
+        Args:
+            label: The agent's label; the tunnel's by default.
 
         Returns:
             str: `absent` without a plist; otherwise launchd's state word (`running`, `waiting`, …);
             `not loaded` when launchd does not know the label; `unknown` when it said nothing.
         """
-        if not cls.plist_path().is_file():
+        if not cls.plist_path(label).is_file():
             return STATE_ABSENT
-        result = cls._run(["launchctl", "print", f"{cls.domain()}/{LABEL}"])
+        result = cls._run(["launchctl", "print", f"{cls.domain()}/{label}"])
         if result.returncode != 0:
             return "not loaded"
         found = _STATE_LINE.search(result.stdout)
@@ -272,27 +361,40 @@ class RemoteLaunchd:
         return last == _SLEEP
 
     @classmethod
-    def status_lines(cls, state: str, asleep: bool) -> list[str]:
+    def status_lines(
+        cls, state: str, asleep: bool, *, listener_state: str, ready: bool
+    ) -> list[str]:
         """What `ragon web public status` says on macOS.
 
         Args:
-            state: `state()`.
+            state: `state()`, the tunnel's.
             asleep: Whether the Mac is asleep (`asleep`).
+            listener_state: `state(LISTENER_LABEL)`.
+            ready: `ready()`, the loopback listener answered a connection.
 
         Returns:
             list[str]: Lines. The page is unreachable while the Mac sleeps and answers again on wake;
             after a reboot the listener returns only once the user signs in (PW-66). A state other
-            than running is never reported as reachable.
+            than running, a listener that is not running or does not answer locally is never reported
+            as reachable.
         """
         lines = []
         if state == STATE_ABSENT:
             lines.append("the page is not served: no launchd agent is installed")
         elif asleep:
             lines.append("the page is unreachable while this Mac sleeps; it answers again on wake")
-        elif state == STATE_RUNNING:
-            lines.append("the page is reachable: the launchd agent is running")
-        else:
+        elif state != STATE_RUNNING:
             lines.append(f"the page is unreachable: the launchd agent is {state}")
+        elif listener_state != STATE_RUNNING:
+            lines.append(
+                f"the page is unreachable: the listener's launchd agent is {listener_state}"
+            )
+        elif not ready:
+            lines.append("the page is unreachable: the local listener does not answer on loopback")
+        else:
+            lines.append(
+                "the page is reachable: the launchd agents are running and the listener answers"
+            )
         lines.append(
             "after a reboot the page returns only once you sign in: a launchd agent starts at sign-in, not at boot"
         )
@@ -352,9 +454,16 @@ class RemoteLaunchd:
             str: Its output.
 
         Raises:
-            LaunchdError: The tool failed; a scan that did not run is never a clean scan.
+            LaunchdError: The tool failed, wrote diagnostics or gave partial output; only exit 0
+            without diagnostics, or exit 1 with nothing at all (no listener), is a clean scan.
         """
         result = cls._run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"])
         if result.returncode not in (0, 1):
             raise LaunchdError("the socket scan did not run")
+        if (result.stderr or "").strip():
+            raise LaunchdError("the socket scan reported errors: its result is incomplete")
+        if result.returncode == 1 and result.stdout.strip():
+            raise LaunchdError(
+                "the socket scan failed with partial output: its result is incomplete"
+            )
         return result.stdout
