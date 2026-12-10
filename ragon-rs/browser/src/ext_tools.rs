@@ -73,10 +73,12 @@ struct ThreadState {
     approved_origin: Option<String>,
     /// Ref -> (kind, secret) of the active tab's last snapshot.
     refs: HashMap<String, (String, bool)>,
-    /// Origins whose page text this thread has read since its last carry-over answer.
+    /// Every origin whose page text this thread has read. Never cleared by an answer: each
+    /// source stays a source for every later destination (§7.1).
     read_origins: BTreeSet<String>,
-    /// Origins the gate has let this thread's pages be on. A tab listing shows only these.
-    vetted: BTreeSet<String>,
+    /// The (source, destination) pairs the person has approved in this thread. A pair is asked
+    /// once; an approval for one destination says nothing of another source or destination.
+    approved_pairs: BTreeSet<(String, String)>,
     lost: bool,
 }
 
@@ -332,7 +334,6 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             }
             st.approved_origin = Some(origin.clone());
         }
-        st.vetted.insert(origin.clone());
         st.refs = snap.elements.iter().map(|(r, k, _, s)| (r.clone(), (k.clone(), *s))).collect();
         st.read_origins.insert(origin);
         Ok(snap)
@@ -382,7 +383,6 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         {
             return e;
         }
-        st.vetted.insert(target_origin);
         let url = target.as_str().to_owned();
         let step = if !st.scope_open {
             self.send(st, thread, &Command::OpenScope { url: Some(url) }).map(|a| {
@@ -524,10 +524,11 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     let url = entry.and_then(|t| t.get("url")).and_then(Value::as_str).unwrap_or("(no address)");
                     let mark = if st.active == Some(i) { "*" } else { " " };
                     // The tab may have moved (a redirect, a script) since the gate looked at it:
-                    // its title and address are shown only while its origin is one the gate let
-                    // through. Otherwise nothing of it is returned.
+                    // its title and address are shown only while the gate, as it stands now, lets
+                    // that origin through without a question (a once-only grant or a changed
+                    // policy no longer does). Otherwise nothing of it is returned.
                     let shown = entry.is_none()
-                        || validate_navigation_url(url).is_ok_and(|t| url_allowed(t.as_str()) && st.vetted.contains(&origin_for_url(t.as_str())));
+                        || validate_navigation_url(url).is_ok_and(|t| url_allowed(t.as_str()) && gate.permits_without_asking(&t, call));
                     if shown {
                         body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
                     } else {
@@ -600,6 +601,9 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let here = here.to_owned();
         let sources: Vec<String> = st.read_origins.iter().filter(|o| **o != here).cloned().collect();
         for source in sources {
+            if st.approved_pairs.contains(&(source.clone(), here.clone())) {
+                continue;
+            }
             let Some(prompt) = ApprovalPrompt::carry_over(&source, &here) else {
                 return Err(ToolOutput::error("not sent: the origins could not be named"));
             };
@@ -607,8 +611,8 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             if !outcome.is_approved() {
                 return Err(ToolOutput::denied(outcome));
             }
+            st.approved_pairs.insert((source, here.clone()));
         }
-        st.read_origins.clear();
         st.read_origins.insert(here);
         Ok(())
     }

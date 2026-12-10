@@ -208,6 +208,13 @@ pub trait NavigationGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         Err(ToolOutput::error(crate::downloads::DOWNLOAD_NEEDS_APPROVAL))
     }
+
+    /// Whether `target` is allowed right now without asking anyone: current policy, live grants
+    /// and their lifetimes decide, a prompt would mean no. Used before showing metadata of a
+    /// page that may have moved. The default refuses: a gate that cannot say shows nothing.
+    fn permits_without_asking<W: Write>(&self, _target: &ValidatedUrl, _call: &Call<'_, W>) -> bool {
+        false
+    }
 }
 
 /// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
@@ -271,6 +278,20 @@ impl NavigationGate for ConfigNavigationGate {
         self.origin_gate
             .evaluate_call(target, call)
             .into_tool_result()
+    }
+
+    fn permits_without_asking<W: Write>(&self, target: &ValidatedUrl, call: &Call<'_, W>) -> bool {
+        let asked = std::cell::Cell::new(false);
+        let verdict = self.origin_gate.evaluate_with(
+            target,
+            call.scope(),
+            || !call.is_cancelled() && call.is_turn_live(),
+            |_| {
+                asked.set(true);
+                crate::elicit::Outcome::Denied(crate::elicit::DenyReason::Declined)
+            },
+        );
+        !asked.get() && matches!(verdict, crate::origins::OriginVerdict::Allow(_))
     }
 
     fn check_download<W: Write>(

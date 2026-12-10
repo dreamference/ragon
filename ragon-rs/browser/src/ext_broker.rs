@@ -154,6 +154,12 @@ impl Broker {
     /// Serves clients, each on its own thread, until the link closes or `stop` says so. Requests
     /// reach the link one at a time.
     pub fn serve(&self, link: &mut dyn ExtTransport, stop: &(dyn Fn() -> bool + Sync)) -> io::Result<()> {
+        self.serve_with(link, stop, &peer_is_ragon)
+    }
+
+    /// `serve` with the peer check named. Production passes `peer_is_ragon`; the transport tests
+    /// pass a stand-in so they hold on every platform, and the authentication has its own tests.
+    pub(crate) fn serve_with(&self, link: &mut dyn ExtTransport, stop: &(dyn Fn() -> bool + Sync), peer_ok: &(dyn Fn(&UnixStream) -> bool + Sync)) -> io::Result<()> {
         let link = Mutex::new(link);
         let alive = || !stop() && link.lock().unwrap_or_else(|p| p.into_inner()).is_open();
         std::thread::scope(|scope| {
@@ -161,7 +167,7 @@ impl Broker {
                 match self.listener.accept() {
                     Ok((stream, _)) => {
                         stream.set_nonblocking(false)?;
-                        if !peer_is_ragon(&stream) {
+                        if !peer_ok(&stream) {
                             continue; // dropped: not this user's ragon
                         }
                         scope.spawn(|| {
@@ -342,13 +348,30 @@ mod tests {
     use crate::ext_tools::tests::{Fake, page};
     use std::os::unix::fs::symlink;
 
-    fn serve_in_thread(home: &Path, fake: Fake) -> (std::thread::JoinHandle<()>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    type Served = (std::thread::JoinHandle<()>, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    /// The transport under test: any peer is let in, so these tests hold on every platform.
+    fn serve_in_thread(home: &Path, fake: Fake) -> Served {
+        serve_checked(home, fake, false)
+    }
+
+    /// The production peer authentication (`Broker::serve`), whatever the platform decides.
+    fn serve_authenticated(home: &Path, fake: Fake) -> Served {
+        serve_checked(home, fake, true)
+    }
+
+    fn serve_checked(home: &Path, fake: Fake, production_auth: bool) -> Served {
         let broker = Broker::bind(home).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop2 = stop.clone();
         let handle = std::thread::spawn(move || {
             let mut fake = fake;
-            broker.serve(&mut fake, &|| stop2.load(std::sync::atomic::Ordering::SeqCst)).unwrap();
+            let stop = || stop2.load(std::sync::atomic::Ordering::SeqCst);
+            if production_auth {
+                broker.serve(&mut fake, &stop).unwrap();
+            } else {
+                broker.serve_with(&mut fake, &stop, &|_| true).unwrap();
+            }
         });
         (handle, stop)
     }
@@ -479,7 +502,7 @@ mod tests {
     fn a_program_that_is_not_ragon_gets_nothing_through() {
         let home = tempfile::tempdir().unwrap();
         let fake = Fake::default();
-        let (handle, stop) = serve_in_thread(home.path(), fake.clone());
+        let (handle, stop) = serve_authenticated(home.path(), fake.clone());
         let script = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\ns.settimeout(3)\ntry:\n    s.sendall(b'{\"thread\":\"thr-1\",\"cmd\":\"tabs\",\"args\":{}}\\n')\n    print(len(s.recv(100)))\nexcept Exception:\n    print(0)\n";
         let out = std::process::Command::new("python3").arg("-c").arg(script).arg(socket_path(home.path())).output();
         if let Ok(out) = out {
@@ -529,7 +552,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let fake = Fake::default();
         let log = fake.clone();
-        let (handle, stop) = serve_in_thread(home.path(), fake);
+        let (handle, stop) = serve_authenticated(home.path(), fake);
         // another executable of the same user connects and sends a valid command
         let sock = socket_path(home.path());
         let out = std::process::Command::new("python3")
@@ -545,6 +568,28 @@ mod tests {
         assert!(said.trim() == "b''" || said.trim() == "none", "the wrong client got {said}");
         assert!(log.log().is_empty(), "nothing reached the link");
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        handle.join().unwrap();
+    }
+
+    /// The production check against this very process, which is the same executable and user:
+    /// Linux proves that and serves it; macOS cannot yet prove the peer and serves nobody.
+    #[test]
+    fn the_production_peer_check_serves_the_own_executable_only_where_it_can_prove_it() {
+        let home = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let log = fake.clone();
+        let (handle, stop) = serve_authenticated(home.path(), fake);
+        let mut own = BrokerClient::connect(home.path()).unwrap();
+        let answer = own.call("thr-1", &Command::Tabs, Instant::now());
+        if cfg!(target_os = "linux") {
+            answer.expect("the same executable is served on Linux");
+            assert_eq!(log.log().len(), 1);
+        } else {
+            assert!(answer.is_err(), "no peer is proven the server on this platform: denied");
+            assert!(log.log().is_empty(), "nothing reached the link");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(own);
         handle.join().unwrap();
     }
 }

@@ -159,14 +159,13 @@ pub struct ExtensionRoute {
     airgapped: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
     /// Whether a person is at the session and the `browser` setting: the same facts the normal
     /// chooser (`choice::choose_runtime`) decides on, read before any broker is tried.
-    situation: Box<dyn Fn() -> (bool, BrowserSetting) + Send + Sync>,
+    situation: Box<dyn Fn() -> crate::choice::Situation + Send + Sync>,
 }
 
-fn real_situation(home: std::path::PathBuf) -> Box<dyn Fn() -> (bool, BrowserSetting) + Send + Sync> {
+fn real_situation(home: std::path::PathBuf) -> Box<dyn Fn() -> crate::choice::Situation + Send + Sync> {
     Box::new(move || {
-        let attended = std::env::var_os(crate::turn::CHANNEL_ENV).is_some_and(|v| !v.is_empty());
         let setting = crate::policy::MutationPolicy::load(&home, &system_requirements_file()).browser();
-        (attended, setting)
+        crate::choice::Situation::from_env(|n| std::env::var_os(n), false, setting)
     })
 }
 
@@ -191,8 +190,8 @@ impl ExtensionRoute {
     }
 
     #[cfg(test)]
-    pub fn with_situation(mut self, attended: bool, setting: BrowserSetting) -> Self {
-        self.situation = Box::new(move || (attended, setting));
+    pub fn with_situation(mut self, attended: bool, screen: bool, setting: BrowserSetting) -> Self {
+        self.situation = Box::new(move || crate::choice::Situation { attended, screen, airgapped: false, setting });
         self
     }
 
@@ -227,10 +226,10 @@ impl ExtensionRoute {
         }
         if first_call {
             // The normal chooser's gates come first: an unattended session gets no browser from it
-            // (not the user's Firefox through a broker), and `browser = clean` means no signed-in
+            // (not the user's Firefox through a broker), a session with no screen is put on the
+            // clean browser ("session on a node"), and `browser = clean` means no signed-in
             // browser at all. Either way this thread is left to that chooser for good.
-            let (attended, setting) = (self.situation)();
-            if !attended || setting == BrowserSetting::Clean {
+            if !(self.situation)().may_use_users_browser() {
                 picks.insert(thread.clone(), Pick::Other);
                 return None;
             }
@@ -389,7 +388,7 @@ mod tests {
         });
 
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, BrowserSetting::User).with_timing(Duration::ZERO, Duration::from_millis(1));
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, true, BrowserSetting::User).with_airgap(|_| false).with_timing(Duration::ZERO, Duration::from_millis(1));
         let gate = TestGate::default();
         let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route"));
         let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| json!({}), dispatch);
@@ -424,7 +423,7 @@ mod tests {
     fn a_conversation_keeps_the_browser_it_began_with() {
         let home = tempfile::tempdir().unwrap();
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, BrowserSetting::User).with_timing(Duration::ZERO, Duration::from_millis(1));
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, true, BrowserSetting::User).with_airgap(|_| false).with_timing(Duration::ZERO, Duration::from_millis(1));
         let gate = TestGate::default();
         let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route"));
         // thr-a starts before anyone paired
@@ -436,7 +435,7 @@ mod tests {
         let s2 = stop.clone();
         let served = std::thread::spawn(move || {
             let mut f = fake;
-            broker.serve(&mut f, &|| s2.load(Ordering::SeqCst)).unwrap();
+            broker.serve_with(&mut f, &|| s2.load(Ordering::SeqCst), &|_| true).unwrap();
         });
         let (r, _) = run_call(&env, "thr-a", "browser_snapshot", json!({}), |_| json!({}), dispatch);
         assert_eq!(text_of(&r), "other route", "pairing later does not move a running conversation");
@@ -456,10 +455,10 @@ mod tests {
         let log = fake.clone();
         let served = std::thread::spawn(move || {
             let mut f = fake;
-            broker.serve(&mut f, &|| s2.load(Ordering::SeqCst)).unwrap();
+            broker.serve_with(&mut f, &|| s2.load(Ordering::SeqCst), &|_| true).unwrap();
         });
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, BrowserSetting::User).with_airgap(|_| true);
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, true, BrowserSetting::User).with_airgap(|_| true);
         let gate = TestGate::default();
         let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| json!({}), |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
         assert_eq!(text_of(&r), "other route");
@@ -482,14 +481,14 @@ mod tests {
         let _b = Broker::bind(home.path()).unwrap();
         std::fs::set_permissions(crate::ext_broker::broker_dir(home.path()), std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, BrowserSetting::User);
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, true, BrowserSetting::User);
         let gate = TestGate::default();
         let (r, _) = run_call(&env, "thr-1", "browser_snapshot", json!({}), |_| json!({}), |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
         assert!(is_error(&r) && text_of(&r).contains("not used"), "{}", text_of(&r));
     }
 
     /// A broker is already paired; the thread must still be left to the normal chooser.
-    fn paired_but_not_eligible(attended: bool, setting: BrowserSetting) {
+    fn paired_but_not_eligible(attended: bool, screen: bool, setting: BrowserSetting) {
         let home = tempfile::tempdir().unwrap();
         let fake = Fake::default().with_page(page("https://shop.example/", "S", "t", &[]));
         let broker = Broker::bind(home.path()).unwrap();
@@ -498,10 +497,10 @@ mod tests {
         let log = fake.clone();
         let served = std::thread::spawn(move || {
             let mut f = fake;
-            broker.serve(&mut f, &|| s2.load(Ordering::SeqCst)).unwrap();
+            broker.serve_with(&mut f, &|| s2.load(Ordering::SeqCst), &|_| true).unwrap();
         });
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(attended, setting);
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(attended, screen, setting).with_airgap(|_| false);
         let gate = TestGate::default();
         let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route"));
         for _ in 0..2 {
@@ -515,11 +514,16 @@ mod tests {
 
     #[test]
     fn an_unattended_thread_never_reaches_a_paired_firefox() {
-        paired_but_not_eligible(false, BrowserSetting::User);
+        paired_but_not_eligible(false, true, BrowserSetting::User);
     }
 
     #[test]
     fn a_clean_browser_policy_keeps_a_paired_firefox_out() {
-        paired_but_not_eligible(true, BrowserSetting::Clean);
+        paired_but_not_eligible(true, true, BrowserSetting::Clean);
+    }
+
+    #[test]
+    fn an_attended_session_with_no_screen_never_reaches_a_paired_firefox() {
+        paired_but_not_eligible(true, false, BrowserSetting::User);
     }
 }
