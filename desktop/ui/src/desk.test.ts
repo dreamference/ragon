@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, isDeskFolder, probeDeskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -26,20 +26,14 @@ const command = (id: string, text: string, output: string | null = null): Extrac
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the plain Work view", () => {
-  it("uses code view for git roots, nested git folders and top-level project files", async () => {
-    const server = new ScriptedServer({
-      "fs/readDirectory": ({ path }) => ({
-        entries: path === "/work/git" ? [file(".git")]
-          : path === "/work/site" ? [file("package.json")]
-          : path === "/work/solution" ? [file("Example.SLN")] : [file("readme.txt")],
-      }),
-      "command/exec": ({ cwd }) => ({ exitCode: cwd === "/work/git/examples" ? 0 : 128 }),
-    });
-    for (const folder of ["/work/git", "/work/git/examples", "/work/site", "/work/solution"]) {
-      expect(folderViewMode(folder, await probeDeskFolder(server.client, folder), {})).toBe("code");
+  it("opens every folder in the normal Work view: Git, package-only and document folders alike (DK-4)", () => {
+    for (const folder of ["/work/git", "/work/git/examples", "/work/site", "/work/solution", root, "/work/empty"]) {
+      expect(folderViewMode(folder, {})).toBe("code");
+      expect(folderViewMode(folder, undefined)).toBe("code");
     }
-    expect(folderViewMode(root, await probeDeskFolder(server.client, root), {})).toBe("files");
-    expect(isDeskFolder(["report.docx"], true)).toBe(false);
+    expect(folderViewMode(null, {})).toBe("code");
+    // Junk saved values never switch the view.
+    expect(folderViewMode(root, { [root]: "plain" })).toBe("code");
   });
 
   it("stores the header switch per folder across a preference reload", async () => {
@@ -48,15 +42,16 @@ describe("the plain Work view", () => {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
     });
-    const first = folderViewMode(root, true, DEFAULT_PREFS.folderViews);
-    expect(renderToStaticMarkup(createElement(DeskHeaderSwitch, { mode: first, onToggle: () => {} }))).toContain("Show as code");
+    const first = folderViewMode(root, DEFAULT_PREFS.folderViews);
+    expect(first).toBe("code");
+    expect(renderToStaticMarkup(createElement(DeskHeaderSwitch, { mode: first, onToggle: () => {} }))).toContain("Show as files");
 
-    await savePrefs(DEFAULT_PREFS, { folderViews: withFolderView(DEFAULT_PREFS.folderViews, root, "code") });
+    await savePrefs(DEFAULT_PREFS, { folderViews: withFolderView(DEFAULT_PREFS.folderViews, root, "files") });
     const reopened = await loadPrefs();
-    const remembered = folderViewMode(root + "/", true, reopened.folderViews);
-    expect(remembered).toBe("code");
-    expect(renderToStaticMarkup(createElement(DeskHeaderSwitch, { mode: remembered, onToggle: () => {} }))).toContain("Show as files");
-    expect(folderViewMode("/work/another", true, reopened.folderViews)).toBe("files");
+    const remembered = folderViewMode(root + "/", reopened.folderViews);
+    expect(remembered).toBe("files");
+    expect(renderToStaticMarkup(createElement(DeskHeaderSwitch, { mode: remembered, onToggle: () => {} }))).toContain("Show as code");
+    expect(folderViewMode("/work/another", reopened.folderViews)).toBe("code");
   });
 
   it("shows a DOCX in the file list and its existing office preview after a streamed turn", async () => {
