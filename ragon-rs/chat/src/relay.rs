@@ -586,26 +586,49 @@ async fn public_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
     let _ = tls.shutdown().await;
 }
 
-/// A request the node did not answer (refused, malformed, no tunnel): the name's minute allowance is
-/// given back (that exact reservation) and the source's up-front charge stays, so junk sent to a
-/// public name cannot starve the name's real traffic but one source cannot send it without limit.
-fn refused_request(shared: &Shared, name: &str, held: &Held) {
-    if let Ok(mut w) = shared.per_name.lock() {
-        w.refund(&name.to_string(), held.name);
-    }
-}
-
-/// A served request: the source's up-front charge is given back.
-fn served_request(shared: &Shared, source: IpAddr, held: &Held) {
-    if let Ok(mut w) = shared.refused_by_source.lock() {
-        w.refund(&source, held.source);
-    }
-}
-
 /// The reservations one request holds: its place in the name's window and in its source's window.
-struct Held {
+/// Dropping it without an outcome (the connection deadline cancelled the request mid-read) takes the
+/// name's place back and keeps the source's charge, exactly as a refused request does.
+struct Held<'a> {
+    shared: &'a Shared,
+    name_key: String,
+    source: IpAddr,
     name: Ticket,
-    source: Ticket,
+    source_ticket: Ticket,
+    settled: bool,
+}
+
+impl Held<'_> {
+    /// A request the node did not answer (refused, malformed, no tunnel, cancelled): the name's
+    /// minute allowance is given back (that exact reservation) and the source's up-front charge
+    /// stays, so junk sent to a public name cannot starve the name's real traffic but one source
+    /// cannot send it without limit.
+    fn refused(mut self) {
+        self.settled = true;
+        self.refund_name();
+    }
+
+    /// A served request: the source's up-front charge is given back.
+    fn served(mut self) {
+        self.settled = true;
+        if let Ok(mut w) = self.shared.refused_by_source.lock() {
+            w.refund(&self.source, self.source_ticket);
+        }
+    }
+
+    fn refund_name(&self) {
+        if let Ok(mut w) = self.shared.per_name.lock() {
+            w.refund(&self.name_key, self.name);
+        }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.refund_name();
+        }
+    }
 }
 
 async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, source: IpAddr, shared: &Shared, started: Instant) -> Vec<u8> {
@@ -621,45 +644,45 @@ async fn answer<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, name: &str, sou
         shared.record(name, 0, true);
         return TOO_MANY.to_vec();
     };
-    let held = Held { name: name_ticket, source: source_ticket };
+    let held = Held { shared, name_key: name.to_string(), source, name: name_ticket, source_ticket, settled: false };
     let mut target = String::new();
     let body = match hooks::read_post(stream, &|t| t.starts_with(hooks::PATH_PREFIX) && t.len() <= 128, &mut target).await {
         Ok(hooks::Parsed::Body(body)) => body,
         Ok(hooks::Parsed::TooLarge) => {
-            refused_request(shared, name, &held);
+            held.refused();
             shared.record(name, 0, true);
             return TOO_LARGE.to_vec();
         }
         _ => {
-            refused_request(shared, name, &held);
+            held.refused();
             shared.record(name, 0, true);
             return NOT_FOUND.to_vec();
         }
     };
     let sender = shared.tunnels.lock().ok().and_then(|t| t.get(name).map(|(_, s)| s.clone()));
     let Some(sender) = sender else {
-        refused_request(shared, name, &held);
+        held.refused();
         shared.record(name, body.len(), true);
         return NOT_FOUND.to_vec();
     };
     let size = body.len();
     let (reply, wait) = oneshot::channel();
     if sender.try_send(Outgoing { target, body, reply }).is_err() {
-        refused_request(shared, name, &held);
+        held.refused();
         shared.record(name, size, true);
         return NOT_FOUND.to_vec();
     }
     let left = DEADLINE.saturating_sub(started.elapsed()).saturating_sub(Duration::from_millis(500));
     match tokio::time::timeout(left, wait).await {
         Ok(Ok(Some(answer))) => {
-            served_request(shared, source, &held);
+            held.served();
             shared.record(name, size + answer.len(), false);
             let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len()).into_bytes();
             out.extend_from_slice(&answer);
             out
         }
         _ => {
-            refused_request(shared, name, &held);
+            held.refused();
             shared.record(name, size, true);
             NOT_FOUND.to_vec()
         }
@@ -816,6 +839,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
 
     #[test]
     fn frames_round_trip_and_refuse_short_or_long() {
@@ -896,6 +920,66 @@ mod tests {
         assert!(w.reserve(&1, t0 + Duration::from_secs(62), 2, span, 10).is_none(), "the later request's event must still count");
         w.refund(&1, later);
         assert!(w.reserve(&1, t0 + Duration::from_secs(62), 2, span, 10).is_some());
+    }
+
+    fn test_shared() -> Shared {
+        Shared {
+            domain: "relay.test".into(),
+            registry: Mutex::new(Registry::in_memory()),
+            tunnels: Mutex::new(HashMap::new()),
+            per_name: Mutex::new(Window::new()),
+            per_source: Mutex::new(Window::new()),
+            refused_by_source: Mutex::new(Window::new()),
+            generation: AtomicU64::new(1),
+        }
+    }
+
+    fn held_by<K: std::hash::Hash + Eq + Clone>(w: &Mutex<Window<K>>, key: &K) -> usize {
+        w.lock().unwrap().seen.get(key).map_or(0, |q| q.len())
+    }
+
+    #[tokio::test]
+    async fn a_request_cancelled_mid_read_gives_back_the_name_place_and_keeps_the_source_charge() {
+        let shared = test_shared();
+        let source: IpAddr = "192.0.2.7".parse().unwrap();
+        // The client connects and sends nothing: the read stays pending until the deadline drops it.
+        let (_client, mut server) = tokio::io::duplex(1024);
+        let cancelled = tokio::time::timeout(Duration::from_millis(50), answer(&mut server, "alice", source, &shared, Instant::now())).await;
+        assert!(cancelled.is_err(), "the read must still be pending when the deadline hits");
+        assert_eq!(held_by(&shared.per_name, &"alice".to_string()), 0, "the name's place must be refunded on cancellation");
+        assert_eq!(held_by(&shared.refused_by_source, &source), 1, "the source stays charged");
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_keeps_the_source_charge_and_frees_the_name() {
+        let shared = test_shared();
+        let source: IpAddr = "192.0.2.8".parse().unwrap();
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(b"GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let reply = answer(&mut server, "alice", source, &shared, Instant::now()).await;
+        assert_eq!(reply, NOT_FOUND.to_vec());
+        assert_eq!(held_by(&shared.per_name, &"alice".to_string()), 0);
+        assert_eq!(held_by(&shared.refused_by_source, &source), 1);
+    }
+
+    #[tokio::test]
+    async fn the_request_boundary_refuses_a_new_source_when_the_table_is_full() {
+        let shared = test_shared();
+        {
+            let mut w = shared.refused_by_source.lock().unwrap();
+            let now = Instant::now();
+            for i in 0..MAX_NAMES as u32 {
+                let ip = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i));
+                assert!(w.reserve(&ip, now, REFUSED_PER_MINUTE, Duration::from_secs(60), MAX_NAMES).is_some());
+            }
+        }
+        let source: IpAddr = "192.0.2.9".parse().unwrap();
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        client.write_all(b"POST /kakao/x HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+        let reply = answer(&mut server, "alice", source, &shared, Instant::now()).await;
+        assert_eq!(reply, TOO_MANY.to_vec(), "a full table must refuse the request, not wave it through");
+        assert_eq!(held_by(&shared.per_name, &"alice".to_string()), 0, "a refused source reserves nothing for the name");
+        assert_eq!(held_by(&shared.refused_by_source, &source), 0);
     }
 
     #[test]
