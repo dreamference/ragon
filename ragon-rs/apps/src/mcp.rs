@@ -610,12 +610,11 @@ fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u
     let mut file = options.open(&resolved).map_err(|error| format!("{name} cannot be read: {error}"))?;
     let opened = file.metadata().map_err(|error| format!("{name} cannot be read: {error}"))?;
     // A second name for a file that may sit outside the folder: the card would show only this one.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if opened.nlink() > 1 {
-            return Err(format!("{name} has more than one link and is refused; copy it into the working folder instead."));
-        }
+    // Counted on the open handle; a count that cannot be read refuses the file (fail closed).
+    match link_count(&file) {
+        Some(1) => {}
+        Some(_) => return Err(format!("{name} has more than one link and is refused; copy it into the working folder instead.")),
+        None => return Err(format!("{name} is refused: its number of links could not be verified.")),
     }
     if !opened.is_file() || opened.len() as usize > cap {
         return Err(format!("{name} is not a plain file of at most {} MiB.", cap / (1024 * 1024)));
@@ -628,6 +627,53 @@ fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u
         return Err(format!("{name} is larger than {} MiB.", cap / (1024 * 1024)));
     }
     Ok((name.to_string(), bytes))
+}
+
+/// The number of names (hard links) of an open file, read from the handle itself.
+#[cfg(unix)]
+fn link_count(file: &std::fs::File) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    file.metadata().ok().map(|meta| meta.nlink())
+}
+
+#[cfg(windows)]
+fn link_count(file: &std::fs::File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        attributes: u32,
+        created: FileTime,
+        accessed: FileTime,
+        written: FileTime,
+        volume_serial_number: u32,
+        size_high: u32,
+        size_low: u32,
+        number_of_links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, information: *mut ByHandleFileInformation) -> i32;
+    }
+    let mut information = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    // SAFETY: the handle is open for the life of `file`; the structure is the documented layout.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), information.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded and filled the structure.
+    Some(u64::from(unsafe { information.assume_init() }.number_of_links))
+}
+
+/// No way to read it on other platforms: the file is refused.
+#[cfg(not(any(unix, windows)))]
+fn link_count(_file: &std::fs::File) -> Option<u64> {
+    None
 }
 
 /// The content type for a file name, from its extension; anything else is plain bytes.
@@ -1085,8 +1131,8 @@ mod tests {
         {
             std::os::unix::fs::symlink(outside.join("secret.txt"), folder.join("link.txt")).expect("link");
             std::os::unix::fs::symlink(&outside, folder.join("dir")).expect("dirlink");
-            std::fs::hard_link(outside.join("secret.txt"), folder.join("hard.txt")).expect("hardlink");
         }
+        std::fs::hard_link(outside.join("secret.txt"), folder.join("hard.txt")).expect("hardlink");
         std::fs::create_dir(folder.join("sub")).expect("sub");
         std::fs::write(folder.join(".hidden"), b"h").expect("hidden");
         let secret_path = outside.join("secret.txt").display().to_string();

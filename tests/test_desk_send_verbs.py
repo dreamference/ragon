@@ -134,7 +134,7 @@ def _message(sent):
 
 
 @pytest.mark.parametrize(
-    "to", ["a@b.co\x00", "a@b@c.co", "a@b.co\x85Bcc: x@y.co", "a@b.co\x0bBcc: x@y.co"]
+    "to", ["a@b.co\x00", "a@b.co\n", "a@b@c.co", "a@b.co\x85Bcc: x@y.co", "a@b.co\x0bBcc: x@y.co"]
 )
 def test_a_recipient_entry_is_one_plain_address(monkeypatch, to):
     sent = connect(monkeypatch, [GMAIL_SCOPE])
@@ -174,3 +174,39 @@ def test_an_attachment_name_loses_its_directories_and_a_type_must_be_a_plain_one
         msg = _message(sent)
         assert msg.get("Bcc") is None
         assert [p.get_content_type() for p in msg.walk()][2] == "application/octet-stream", kind
+
+
+def test_a_trailing_line_break_is_refused_in_the_type_and_the_address(monkeypatch):
+    sent = connect(monkeypatch, [GMAIL_SCOPE])
+    assert "error" in GmailSearchService.send_file({**MAIL, "to": ["a@b.co\n"]}, b"%PDF")
+    assert not sent
+    assert GmailSearchService.send_file({**MAIL, "type": "application/pdf\n"}, b"%PDF")["sent"]
+    assert [p.get_content_type() for p in _message(sent).walk()][2] == "application/octet-stream"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "application/pdf\r\nX-Evil: 1",
+        "application/pdf\n",
+        "multipart/mixed; boundary=zz",
+        "message/rfc822",
+        "text/html; charset=x",
+        "",
+        None,
+        7,
+    ],
+)
+def test_a_drive_upload_sends_only_a_plain_type_in_the_multipart_header(monkeypatch, kind):
+    sent = connect(monkeypatch, [DRIVE_SCOPE])
+    meta = {"name": "l.pdf", "type": kind}
+    assert GmailSearchService.upload_file(meta, b"%PDF")["id"] == "9"
+    body = sent[0].data
+    assert b"X-Evil" not in body and body.count(b"Content-Type:") == 2
+    assert b"Content-Type: application/octet-stream\r\n\r\n%PDF" in body
+
+
+def test_a_drive_upload_keeps_a_plain_type(monkeypatch):
+    sent = connect(monkeypatch, [DRIVE_SCOPE])
+    GmailSearchService.upload_file({"name": "l.pdf", "type": "application/pdf"}, b"%PDF")
+    assert b"Content-Type: application/pdf\r\n\r\n%PDF" in sent[0].data
