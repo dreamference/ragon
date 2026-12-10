@@ -143,7 +143,16 @@ export function unsafeDirectoryReason(stat: DirStat, uid: number): string | null
   return null;
 }
 
-export function defaultSocketPath(codexHome?: string): string {
+/** The terminal's Windows endpoint (codex-rs tui ide_context/ipc.rs `default_ipc_socket_path`). */
+export const WINDOWS_PIPE_PATH = "\\\\.\\pipe\\codex-ipc";
+
+/** True for a Windows named-pipe path: no directory, lockfile, mode bits or inode apply to it. */
+export function isPipePath(p: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(p);
+}
+
+export function defaultSocketPath(codexHome?: string, platform: string = process.platform): string {
+  if (platform === "win32") return WINDOWS_PIPE_PATH;
   const home = codexHome ?? process.env.CODEX_HOME ?? path.join(os.homedir(), ".ragon");
   return path.join(home, "ipc", "ipc.sock");
 }
@@ -169,6 +178,12 @@ export class ContextSocket {
   ) {}
 
   async start(): Promise<void> {
+    if (isPipePath(this.socketPath)) {
+      // A pipe name is owned by whoever created it first: a taken name makes listen fail (EADDRINUSE), which refuses.
+      await this.listen();
+      if (this.disposed) this.dispose();
+      return;
+    }
     const dir = path.dirname(this.socketPath);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = fs.statSync(dir);
@@ -236,7 +251,8 @@ export class ContextSocket {
 
   /** Probes the path, removes a dead socket file, listens and fixes the mode. Runs under the lock. */
   private async listen(): Promise<void> {
-    await this.clearStaleSocket();
+    const pipe = isPipePath(this.socketPath);
+    if (!pipe) await this.clearStaleSocket();
     if (this.disposed) return;
     const server = net.createServer((socket) => {
       const decoder = new FrameDecoder();
@@ -268,8 +284,10 @@ export class ContextSocket {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(this.socketPath, () => {
-        fs.chmodSync(this.socketPath, 0o600);
-        this.ino = fs.statSync(this.socketPath).ino;
+        if (!pipe) {
+          fs.chmodSync(this.socketPath, 0o600);
+          this.ino = fs.statSync(this.socketPath).ino;
+        }
         resolve();
       });
     });
