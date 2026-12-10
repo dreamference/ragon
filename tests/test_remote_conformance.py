@@ -49,7 +49,7 @@ def test_a_test_with_no_file_in_the_tree_is_missing_and_red_not_skipped():
     assert rc.verdict(m) == "red"
 
 
-def test_a_failing_command_is_a_fail_with_its_tail_and_runs_once_per_t():
+def test_a_failing_command_is_a_fail_with_its_tail_and_binds_to_one_platform():
     calls = []
 
     def bad(argv, cwd, timeout):
@@ -57,10 +57,62 @@ def test_a_failing_command_is_a_fail_with_its_tail_and_runs_once_per_t():
         return _bad(argv, cwd, timeout)
 
     m = rc.run_matrix(("dgx-spark", "linux-amd"), only=("T13",), execute=bad)
-    assert m["T13"]["dgx-spark"].status == m["T13"]["linux-amd"].status == "fail"
-    assert m["T13"]["linux-amd"].tail[-1] == "1 failed"
+    assert m["T13"]["dgx-spark"].status == "fail"
+    assert m["T13"]["dgx-spark"].tail[-1] == "1 failed"
+    assert m["T13"]["linux-amd"].status == "skipped"
     assert len(calls) == 1
     assert rc.verdict(m) == "red"
+
+
+def test_one_local_pass_never_fills_a_second_linux_column_and_a_host_stays_skipped():
+    calls = []
+
+    def ok(argv, cwd, timeout):
+        calls.append(argv)
+        return _ok(argv, cwd, timeout)
+
+    m = rc.run_matrix(("linux-amd", "dgx-spark"), only=("T13", "T17"), execute=ok)
+    for t in ("T13", "T17"):
+        assert m[t]["linux-amd"].status == "pass"
+        assert m[t]["dgx-spark"].status == "skipped"
+        assert "no dgx-spark machine" in m[t]["dgx-spark"].detail
+    assert len(calls) == 2
+
+
+def _report(tmp_path, plat, status="pass", here=None):
+    cell = {"status": status, "detail": "exit 0", "seconds": 1.0, "tail": []}
+    data = {"here": here or [plat], "tests": {"T13": {"cells": {plat: cell}}}}
+    f = tmp_path / f"{plat}.json"
+    f.write_text(json.dumps(data), encoding="utf-8")
+    return f
+
+
+def test_another_column_is_filled_only_from_that_platforms_own_report(tmp_path):
+    f = _report(tmp_path, "dgx-spark")
+    plat, cells = rc.load_import(f)
+    m = rc.run_matrix(("linux-amd",), only=("T13",), execute=_ok, imported={plat: cells})
+    assert m["T13"]["dgx-spark"].status == "pass"
+    assert m["T13"]["windows-amd"].status == "skipped"
+    # a report from a multi-platform run, or for an unknown platform, is refused
+    with pytest.raises(ValueError):
+        rc.load_import(_report(tmp_path, "dgx-spark", here=["dgx-spark", "linux-amd"]))
+    with pytest.raises(ValueError):
+        rc.load_import(_report(tmp_path, "dgx-spark", here=["amiga"]))
+    # an imported failure is red
+    plat, cells = rc.load_import(_report(tmp_path, "dgx-spark", status="fail"))
+    m = rc.run_matrix(("linux-amd",), only=("T13",), execute=_ok, imported={plat: cells})
+    assert rc.verdict(m) == "red"
+
+
+def test_main_refuses_several_here_platforms_and_bad_imports(tmp_path):
+    assert rc.main(["--here", "linux-amd,dgx-spark"], execute=_ok) == rc.ERROR
+    assert (
+        rc.main(["--here", "linux-amd", "--import", str(tmp_path / "nope")], execute=_ok)
+        == rc.ERROR
+    )
+    junk = tmp_path / "j.json"
+    junk.write_text("[]", encoding="utf-8")
+    assert rc.main(["--here", "linux-amd", "--import", str(junk)], execute=_ok) == rc.ERROR
 
 
 def test_a_node_needing_test_is_skipped_never_green():
@@ -70,11 +122,30 @@ def test_a_node_needing_test_is_skipped_never_green():
     assert rc.verdict(m) == "incomplete"
 
 
-def test_verdict_green_needs_every_cell_to_pass():
+def _full(status="pass"):
+    return {t: {p: rc.Cell(status) for p in rc.PLATFORMS} for t in rc.TESTS}
+
+
+def test_verdict_green_needs_every_cell_of_the_whole_matrix_to_pass():
     cell = rc.Cell
-    assert rc.verdict({"T1": {"a": cell("pass"), "b": cell("pass")}}) == "green"
-    assert rc.verdict({"T1": {"a": cell("pass"), "b": cell("skipped")}}) == "incomplete"
-    assert rc.verdict({"T1": {"a": cell("skipped"), "b": cell("missing")}}) == "red"
+    assert rc.verdict(_full()) == "green"
+    full = _full()
+    full["T9"]["macos"] = cell("skipped")
+    assert rc.verdict(full) == "incomplete"
+    full["T9"]["macos"] = cell("missing")
+    assert rc.verdict(full) == "red"
+
+
+def test_a_passing_subset_or_an_empty_matrix_is_never_green():
+    cell = rc.Cell
+    assert rc.verdict({"T1": {"a": cell("pass"), "b": cell("pass")}}) == "incomplete"
+    assert rc.verdict({t: {"linux-amd": rc.Cell("pass")} for t in rc.TESTS}) == "incomplete"
+    only = {"T13": {p: rc.Cell("pass") for p in rc.PLATFORMS}}
+    assert rc.verdict(only) == "incomplete"
+    missing_t = _full()
+    del missing_t["T18"]
+    assert rc.verdict(missing_t) == "incomplete"
+    assert rc.verdict({}) == "incomplete"
 
 
 def test_the_manifest_files_that_exist_are_real_pytest_targets():
@@ -127,11 +198,17 @@ def test_main_writes_one_report_with_every_t_and_platform_and_no_repo_path(tmp_p
     assert capsys.readouterr().out.startswith("# Remote sessions conformance")
 
 
-def test_main_exit_zero_only_when_green(monkeypatch, tmp_path):
+def test_main_exit_zero_only_when_green_with_every_platform_reporting(monkeypatch, tmp_path):
     monkeypatch.setattr(
         rc, "MANIFEST", {t: rc.Spec("x", "RS0", argv=("{python}",)) for t in rc.TESTS}
     )
-    assert rc.main(["--here", ",".join(rc.PLATFORMS)], execute=_ok) == rc.OK
+    imports = []
+    for plat in rc.PLATFORMS[1:]:
+        assert rc.main(["--here", plat, "--out", str(tmp_path / plat)], execute=_ok) == rc.OPEN
+        imports += ["--import", str(tmp_path / plat / "conformance.json")]
+    assert rc.main(["--here", "dgx-spark", *imports], execute=_ok) == rc.OK
+    # a subset run is never exit 0, even all green
+    assert rc.main(["--here", "dgx-spark", "--only", "T1", *imports], execute=_ok) == rc.OPEN
 
 
 @pytest.mark.parametrize("flag", [["--here", "amiga"], ["--only", "T19"]])
