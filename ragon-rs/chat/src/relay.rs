@@ -626,7 +626,10 @@ impl Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         if !self.settled {
+            // Cancelled mid-read by the connection deadline: the request ended unanswered, so the
+            // name's refusal counter records it once (nothing was read, so no bytes).
             self.refund_name();
+            self.shared.record(&self.name_key, 0, true);
         }
     }
 }
@@ -934,6 +937,10 @@ mod tests {
         }
     }
 
+    fn registered(shared: &Shared) -> String {
+        shared.registry.lock().unwrap().register(100).unwrap().0
+    }
+
     fn held_by<K: std::hash::Hash + Eq + Clone>(w: &Mutex<Window<K>>, key: &K) -> usize {
         w.lock().unwrap().seen.get(key).map_or(0, |q| q.len())
     }
@@ -941,44 +948,49 @@ mod tests {
     #[tokio::test]
     async fn a_request_cancelled_mid_read_gives_back_the_name_place_and_keeps_the_source_charge() {
         let shared = test_shared();
-        let source: IpAddr = "192.0.2.7".parse().unwrap();
+        let name = registered(&shared);
+        let source = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
         // The client connects and sends nothing: the read stays pending until the deadline drops it.
         let (_client, mut server) = tokio::io::duplex(1024);
-        let cancelled = tokio::time::timeout(Duration::from_millis(50), answer(&mut server, "alice", source, &shared, Instant::now())).await;
+        let cancelled = tokio::time::timeout(Duration::from_millis(50), answer(&mut server, &name, source, &shared, Instant::now())).await;
         assert!(cancelled.is_err(), "the read must still be pending when the deadline hits");
-        assert_eq!(held_by(&shared.per_name, &"alice".to_string()), 0, "the name's place must be refunded on cancellation");
+        assert_eq!(held_by(&shared.per_name, &name), 0, "the name's place must be refunded on cancellation");
         assert_eq!(held_by(&shared.refused_by_source, &source), 1, "the source stays charged");
+        let totals = shared.registry.lock().unwrap().totals(&name);
+        assert_eq!((totals.requests, totals.refusals), (1, 1), "the cancelled request is recorded once as a refusal");
     }
 
     #[tokio::test]
     async fn a_refused_request_keeps_the_source_charge_and_frees_the_name() {
         let shared = test_shared();
-        let source: IpAddr = "192.0.2.8".parse().unwrap();
+        let name = registered(&shared);
+        let source = IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED);
         let (mut client, mut server) = tokio::io::duplex(4096);
         client.write_all(b"GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
-        let reply = answer(&mut server, "alice", source, &shared, Instant::now()).await;
+        let reply = answer(&mut server, &name, source, &shared, Instant::now()).await;
         assert_eq!(reply, NOT_FOUND.to_vec());
-        assert_eq!(held_by(&shared.per_name, &"alice".to_string()), 0);
+        assert_eq!(held_by(&shared.per_name, &name), 0);
         assert_eq!(held_by(&shared.refused_by_source, &source), 1);
     }
 
     #[tokio::test]
     async fn the_request_boundary_refuses_a_new_source_when_the_table_is_full() {
         let shared = test_shared();
+        let name = registered(&shared);
         {
             let mut w = shared.refused_by_source.lock().unwrap();
             let now = Instant::now();
             for i in 0..MAX_NAMES as u32 {
-                let ip = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i));
+                let ip = IpAddr::from(std::net::Ipv4Addr::from(i));
                 assert!(w.reserve(&ip, now, REFUSED_PER_MINUTE, Duration::from_secs(60), MAX_NAMES).is_some());
             }
         }
-        let source: IpAddr = "192.0.2.9".parse().unwrap();
+        let source = IpAddr::V4(std::net::Ipv4Addr::BROADCAST);
         let (mut client, mut server) = tokio::io::duplex(4096);
         client.write_all(b"POST /kakao/x HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
-        let reply = answer(&mut server, "alice", source, &shared, Instant::now()).await;
+        let reply = answer(&mut server, &name, source, &shared, Instant::now()).await;
         assert_eq!(reply, TOO_MANY.to_vec(), "a full table must refuse the request, not wave it through");
-        assert_eq!(held_by(&shared.per_name, &"alice".to_string()), 0, "a refused source reserves nothing for the name");
+        assert_eq!(held_by(&shared.per_name, &name), 0, "a refused source reserves nothing for the name");
         assert_eq!(held_by(&shared.refused_by_source, &source), 0);
     }
 
