@@ -625,7 +625,7 @@ pub(crate) fn approvals_off(user_args: &[String]) -> bool {
     approvals_off_in(user_args, &config_layers())
 }
 
-fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> bool {
+pub(crate) fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> bool {
     if full_access_source(user_args, layers).is_some() {
         return true;
     }
@@ -751,7 +751,9 @@ fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) ->
                 None
             }
             _ => arg.strip_prefix("--sandbox=").or_else(|| {
+                // attached short forms: `-sMODE` and `-s=MODE`
                 arg.strip_prefix("-s")
+                    .map(|mode| mode.strip_prefix('=').unwrap_or(mode))
                     .filter(|mode| matches!(*mode, "read-only" | "workspace-write" | FULL_ACCESS_SANDBOX))
             }),
         };
@@ -939,25 +941,6 @@ pub fn windows_sandbox_of(user_args: &[String], layers: &[(String, toml::Table)]
         _ if enabled(ELEVATED_FEATURE) => WindowsSandbox::Elevated,
         _ if UNELEVATED_FEATURES.iter().any(|key| enabled(key)) => WindowsSandbox::Unelevated,
         _ => WindowsSandbox::None,
-    }
-}
-
-/// A `-c key.path=value` as the table it stands for. The value is read as TOML and, failing that,
-/// as a bare string, as Codex reads it.
-fn override_table(text: &str) -> Option<toml::Table> {
-    let (key, value) = text.split_once('=')?;
-    let mut node = toml::from_str::<toml::Table>(&format!("v = {value}"))
-        .ok()
-        .and_then(|table| table.get("v").cloned())
-        .unwrap_or_else(|| toml::Value::String(value.trim().to_string()));
-    for part in key.trim().split('.').rev() {
-        let mut table = toml::Table::new();
-        table.insert(part.trim().to_string(), node);
-        node = toml::Value::Table(table);
-    }
-    match node {
-        toml::Value::Table(table) => Some(table),
-        _ => None,
     }
 }
 
@@ -1513,6 +1496,8 @@ mod tests {
         let none = layers(&[]);
         assert_eq!(full_access_source(&args(&["exec", "explain danger-full-access"]), &none), None);
         assert_eq!(full_access_source(&args(&["-sdanger-full-access"]), &none).as_deref(), Some("--sandbox danger-full-access"));
+        assert_eq!(full_access_source(&args(&["-s=danger-full-access"]), &none).as_deref(), Some("--sandbox danger-full-access"));
+        assert_eq!(full_access_source(&args(&["-s=workspace-write"]), &none), None);
         assert_eq!(full_access_source(&args(&["-c", "sandbox_mode=danger-full-access"]), &none).as_deref(), Some("-c sandbox_mode"));
         assert_eq!(full_access_source(&args(&["--config=default_permissions=\":danger-full-access\""]), &none).as_deref(), Some("-c default_permissions"));
         assert_eq!(full_access_source(&args(&["-c", "model=x"]), &none), None);
