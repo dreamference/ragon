@@ -88,28 +88,53 @@ def approved_outcome(seen: str) -> bool:
 
 def workspace_problem(workspace: Path) -> str | None:
     """None when `workspace` is a cargo workspace root that includes ragon-chat; else why not."""
+    workspace = workspace.absolute()
     manifest = workspace / "Cargo.toml"
     try:
-        text = manifest.read_text(encoding="utf-8")
-    except OSError:
-        return f"{manifest} cannot be read"
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        return f"{manifest} is not valid TOML ({error})"
-    workspace_table = data.get("workspace")
-    if not isinstance(workspace_table, dict):
-        return f"{manifest} defines no [workspace]"
-    members = workspace_table.get("members")
-    excluded = workspace_table.get("exclude")
-    excluded = excluded if isinstance(excluded, list) else []
+        with manifest.open("rb") as source:
+            table = tomllib.load(source).get("workspace")
+        if not isinstance(table, dict):
+            return f"{manifest} defines no [workspace]"
+        # Cargo can include an explicitly listed member even when it also matches exclude.
+        # The acceptance script requires an unambiguously included package.
+        exclusions = table.get("exclude", [])
+        if not isinstance(exclusions, list) or not all(isinstance(p, str) for p in exclusions):
+            return f"{manifest} has invalid workspace exclusions"
+        excluded = {path.resolve() for pattern in exclusions for path in workspace.glob(pattern)}
 
-    def is_chat(entry: object) -> bool:
-        return isinstance(entry, str) and entry.rstrip("/").rsplit("/", 1)[-1] in ("chat", "ragon-chat")
-
-    if not isinstance(members, list) or not any(is_chat(m) and m not in excluded for m in members):
-        return f"{manifest} does not include ragon-chat as a workspace member"
-    return None
+        # The launcher export brings in chat through a path dependency. Ask Cargo to resolve
+        # implicit members and member globs, without fetching or building any dependencies.
+        result = subprocess.run(
+            [
+                "cargo",
+                "metadata",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--manifest-path",
+                str(manifest),
+            ],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            return f"Cargo could not resolve the workspace at {manifest}"
+        metadata = json.loads(result.stdout)
+        if Path(metadata["workspace_root"]).resolve() == workspace.resolve():
+            for package in metadata["packages"]:
+                if (
+                    package["name"] == "ragon-chat"
+                    and package["id"] in metadata["workspace_members"]
+                ):
+                    member = Path(package["manifest_path"])
+                    if member.is_file() and excluded.isdisjoint(member.resolve().parents):
+                        return None
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return f"Cannot verify the workspace at {manifest}"
+    return f"{manifest} does not include ragon-chat as a workspace member"
 
 
 def steps_for(adapter: str) -> list[Step]:
@@ -119,8 +144,8 @@ def steps_for(adapter: str) -> list[Step]:
         Step(
             "ping",
             f'On your phone, open the chat with the Ragon bot in {name} and send: ping',
-            'The bot answers within a minute; type the answer you read (it should contain "pong")',
-            lambda seen: "pong" in seen.lower(),
+            'The bot answers within a minute; type the answer you read (it should say "pong")',
+            lambda seen: seen.strip().lower() in {"pong", "pong."},
         ),
         Step(
             "approve",
@@ -132,7 +157,7 @@ def steps_for(adapter: str) -> list[Step]:
             "decline",
             f'Send the same request again. When the bot asks for approval: {facts["decline"]}',
             "Type what the bot said after you declined (it should say it was declined)",
-            lambda seen: "declin" in seen.lower() or "denied" in seen.lower(),
+            lambda seen: seen.strip().lower() in {"declined", "declined."},
         ),
     ]
 
@@ -213,11 +238,28 @@ def write(result: Run, out: Path) -> tuple[Path, Path]:
     return json_path, md_path
 
 
+SEQUENCE = "the_acceptance_sequence_ping_pong_approve_then_decline"
+
+
 def stand_in_command(adapter: str) -> list[str] | None:
     test = ADAPTERS[adapter]["test"]
     if not test:
         return None
-    return ["cargo", "test", "--release", "-p", "ragon-chat", "--test", test, "the_acceptance_sequence_ping_pong_approve_then_decline"]
+    return [
+        "cargo",
+        "test",
+        "--release",
+        "--offline",
+        "-p",
+        "ragon-chat",
+        "--test",
+        test,
+        "--",
+        SEQUENCE,
+        "--exact",
+        "--format",
+        "pretty",
+    ]
 
 
 def main(argv: list[str] | None = None, console: Console | None = None) -> int:
@@ -241,7 +283,19 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
             console.say(f"Cannot run the stand-in: {problem}. Prepare the launcher export or pass --workspace.")
             return 2
         console.say("Step 1 of 1: the stand-in sequence (ping, pong, approve, decline): " + " ".join(command))
-        return subprocess.run(command, check=False, cwd=args.workspace).returncode
+        try:
+            completed = subprocess.run(command, check=False, cwd=args.workspace, stdout=subprocess.PIPE, text=True)
+        except OSError as error:
+            console.say(f"Cannot run the stand-in: {error}")
+            return 2
+        console.say(completed.stdout)
+        if completed.returncode:
+            return completed.returncode
+        # libtest exits zero if the filter matched zero tests or the test was ignored.
+        if f"test {SEQUENCE} ... ok" not in completed.stdout.splitlines():
+            console.say("Cargo did not report a passing stand-in sequence.")
+            return 1
+        return 0
     result = run(args.adapter, console, lambda: bridge_status(args.ragon))
     json_path, md_path = write(result, args.out)
     console.say(f"Transcript: {json_path}\n            {md_path}")
