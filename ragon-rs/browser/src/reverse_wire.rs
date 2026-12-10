@@ -12,8 +12,9 @@
 //!   `detach` and `reply`, the client end accepts only `call`;
 //! * a reply is delivered only to the call that is waiting for it, once (the first one wins); a late,
 //!   duplicate or unknown reply is dropped;
-//! * an `attach` for another session, with a zero or older epoch, is refused, so a client can name
-//!   no session but its own and an epoch never goes back;
+//! * an `attach` carries no epoch: the node issues it (one above the highest it has issued) and
+//!   answers with an `attached` frame, so a client can name no session but its own, cannot pick or
+//!   replay an epoch, and no clock or restart of the client can put it below the node's floor;
 //! * a detach, a re-attach and a closed connection wake every call in flight at once with the
 //!   detached sentence; none waits for [`crate::reverse_node::CALL_TIMEOUT`];
 //! * the client serves a call on its own thread, so an approval prompt that stays open never stops
@@ -230,22 +231,25 @@ impl<O: Outbound> NodeSession<O> {
                 if text.len() > MAX_CONTROL_FRAME {
                     return Err(FrameError::TooLarge);
                 }
-                if !exact_keys(&object, &[TAG, "session_id", "epoch"]) {
-                    return Err(FrameError::Malformed);
+                if !exact_keys(&object, &[TAG, "session_id"]) {
+                    return Err(FrameError::Malformed); // an epoch from the client is never taken
                 }
-                let (Some(session_id), Some(epoch)) =
-                    (object["session_id"].as_str(), object["epoch"].as_u64())
-                else {
+                let Some(session_id) = object["session_id"].as_str() else {
                     return Err(FrameError::Malformed);
                 };
                 if session_id != self.session_id {
                     return Err(FrameError::Refused); // a client names no session but its own
                 }
                 let g = self.wire.bump();
-                if !self.bridge.on_attached(session_id, epoch) {
+                let Some(epoch) = self.bridge.issue_attach(session_id) else {
+                    return Err(FrameError::Refused);
+                };
+                self.wire.fail_before(g, TransportError::Detached); // calls of the earlier attachment
+                let frame = json!({ TAG: "attached", "session_id": session_id, "epoch": epoch }).to_string();
+                if self.wire.out.send(&frame).is_err() {
+                    self.on_closed();
                     return Err(FrameError::Refused);
                 }
-                self.wire.fail_before(g, TransportError::Detached); // calls of the earlier attachment
                 Ok(())
             }
             "detach" => {
@@ -321,17 +325,19 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         }
     }
 
-    /// The client attaches to its session: mints the epoch and tells the node. A connection that
-    /// cannot carry the frame leaves the client detached.
-    pub fn attach(&self) -> Option<u64> {
-        let epoch = self.host.attach(&self.session_id)?;
-        let frame =
-            json!({ TAG: "attach", "session_id": self.session_id, "epoch": epoch }).to_string();
+    /// The client asks the node to attach it to its session. The node issues the epoch and answers
+    /// with an `attached` frame ([`Self::on_frame`]); until then no call is served. A connection
+    /// that cannot carry the frame leaves the client detached.
+    pub fn attach(&self) -> bool {
+        if !self.host.begin_attach(&self.session_id) {
+            return false;
+        }
+        let frame = json!({ TAG: "attach", "session_id": self.session_id }).to_string();
         if self.out.send(&frame).is_err() {
             self.host.detach();
-            return None;
+            return false;
         }
-        Some(epoch)
+        true
     }
 
     /// The client detaches: calls running here end at once; the node is told if the wire is up.
@@ -348,6 +354,25 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
     /// One text frame from the node. Returns at once: the call runs on its own thread.
     pub fn on_frame(&self, text: &str) -> Result<(), FrameError> {
         let (kind, mut object) = parse(text, MAX_CALL_FRAME)?;
+        if kind == "attached" {
+            if text.len() > MAX_CONTROL_FRAME {
+                return Err(FrameError::TooLarge);
+            }
+            if !exact_keys(&object, &[TAG, "session_id", "epoch"]) {
+                return Err(FrameError::Malformed);
+            }
+            let (Some(session_id), Some(epoch)) =
+                (object["session_id"].as_str(), object["epoch"].as_u64())
+            else {
+                return Err(FrameError::Malformed);
+            };
+            // Only the session this client asked to attach to, only while that ask is open, once.
+            return if session_id == self.session_id && self.host.adopt(session_id, epoch) {
+                Ok(())
+            } else {
+                Err(FrameError::Refused)
+            };
+        }
         if kind != "call" {
             return Err(FrameError::WrongRole); // attach, detach and reply are the client's own kinds
         }
@@ -510,7 +535,7 @@ mod tests {
     ) -> Rig {
         let acted = Arc::new(AtomicUsize::new(0));
         let asked = Arc::new(AtomicUsize::new(0));
-        let host = Arc::new(ReverseHost::starting_at(
+        let host = Arc::new(ReverseHost::new(
             Browser {
                 acted: acted.clone(),
             },
@@ -519,7 +544,6 @@ mod tests {
                 outcome,
                 gate: Mutex::new(gate),
             },
-            0, // fixed epochs: the frames below carry epoch 1
         ));
         let (to_client, to_node) = (Pipe::<ClientEnd>::new(), Pipe::<NodeEnd>::new());
         let node = Arc::new(NodeEnd(NodeSession::new(
@@ -571,7 +595,7 @@ mod tests {
             r.node.0.tool_list().is_empty(),
             "no tools before the client attaches"
         );
-        assert!(r.client.0.attach().is_some());
+        assert!(r.client.0.attach());
         assert!(r.node.0.is_attached());
         assert!(!r.node.0.tool_list().is_empty());
         let out = r
@@ -582,7 +606,12 @@ mod tests {
         assert!(out.text.starts_with(UNTRUSTED) && out.text.contains("opened browser_open"));
         assert_eq!(r.node.0.waiting(), 0);
         let sent = r.to_client.log.lock().unwrap();
-        let frame: Value = serde_json::from_str(&sent[0]).unwrap();
+        let frame: Value = serde_json::from_str(&sent[1]).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&sent[0]).unwrap()[TAG],
+            "attached",
+            "the node answers the attach with the epoch it issued"
+        );
         assert_eq!(frame[TAG], "call");
         assert_eq!(
             frame["request"].as_object().unwrap().len(),
@@ -594,7 +623,7 @@ mod tests {
     #[test]
     fn a_gated_action_is_asked_on_the_client_and_a_denial_does_nothing() {
         let yes = plain(Outcome::Approved(Grant::Once));
-        yes.client.0.attach().unwrap();
+        assert!(yes.client.0.attach());
         let out = yes
             .node
             .0
@@ -609,7 +638,7 @@ mod tests {
         );
 
         let no = plain(Outcome::Denied(DenyReason::Cancelled));
-        no.client.0.attach().unwrap();
+        assert!(no.client.0.attach());
         let out = no
             .node
             .0
@@ -627,7 +656,7 @@ mod tests {
     #[test]
     fn after_a_detach_the_tools_fail_with_a_sentence_and_touch_no_wire() {
         let r = plain(Outcome::Approved(Grant::Once));
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         r.client.0.detach();
         assert!(!r.node.0.is_attached() && r.node.0.tool_list().is_empty());
         let before = r.to_client.log.lock().unwrap().len();
@@ -655,7 +684,7 @@ mod tests {
                 Duration::from_secs(30),
                 None,
             );
-            r.client.0.attach().unwrap();
+            assert!(r.client.0.attach());
             r.to_client.hold.store(true, Ordering::SeqCst); // the call goes out and nobody answers
             let node = r.node.clone();
             let t = Instant::now();
@@ -672,13 +701,7 @@ mod tests {
                     .unwrap(),
                 "closed" => r.node.0.on_closed(),
                 _ => {
-                    let e = r.host.attach("s1").unwrap();
-                    r.node
-                        .0
-                        .on_frame(
-                            &json!({TAG: "attach", "session_id": "s1", "epoch": e}).to_string(),
-                        )
-                        .unwrap();
+                    assert!(r.client.0.attach());
                 }
             }
             let out = h.join().unwrap();
@@ -704,7 +727,7 @@ mod tests {
             Duration::from_secs(30),
             Some(gate),
         );
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         let node = r.node.clone();
         let h = std::thread::spawn(move || {
             node.0
@@ -731,29 +754,90 @@ mod tests {
     }
 
     #[test]
-    fn an_attach_for_another_session_a_zero_or_an_old_epoch_is_refused() {
+    fn an_attach_for_another_session_or_with_an_epoch_of_its_own_is_refused() {
         let r = plain(Outcome::Approved(Grant::Once));
-        let attach = |s: &str, e: u64| {
+        let attach = |s: &str| {
             r.node
                 .0
-                .on_frame(&json!({TAG: "attach", "session_id": s, "epoch": e}).to_string())
+                .on_frame(&json!({TAG: "attach", "session_id": s}).to_string())
         };
-        assert_eq!(attach("other", 1), Err(FrameError::Refused));
-        assert_eq!(attach("s1", 0), Err(FrameError::Refused));
+        assert_eq!(attach("other"), Err(FrameError::Refused));
         assert!(!r.node.0.is_attached());
-        assert_eq!(attach("s1", 5), Ok(()));
-        r.node.0.on_closed();
-        assert_eq!(
-            attach("s1", 5),
-            Err(FrameError::Refused),
-            "an epoch never goes back, even after a detach"
-        );
-        assert_eq!(attach("s1", 4), Err(FrameError::Refused));
+        // A client-chosen epoch (any value) is not a key of the frame: the node issues it.
+        for e in [0u64, 1, 5, u64::MAX] {
+            let own = json!({TAG: "attach", "session_id": "s1", "epoch": e}).to_string();
+            assert_eq!(r.node.0.on_frame(&own), Err(FrameError::Malformed), "{e}");
+        }
         assert!(!r.node.0.is_attached());
-        assert_eq!(attach("s1", 6), Ok(()));
-        let extra =
-            json!({TAG: "attach", "session_id": "s1", "epoch": 9, "grant": "always"}).to_string();
+        assert_eq!(attach("s1"), Ok(()));
+        let extra = json!({TAG: "attach", "session_id": "s1", "grant": "always"}).to_string();
         assert_eq!(r.node.0.on_frame(&extra), Err(FrameError::Malformed));
+    }
+
+    /// The node's epochs only go up, whatever the client is or was: a fresh client (a restart in
+    /// the same millisecond, a clock set back, an older process) attaches at once and is served.
+    #[test]
+    fn a_client_that_restarts_attaches_at_once_whatever_its_clock_or_history() {
+        let r = plain(Outcome::Approved(Grant::Once));
+        for _ in 0..3 {
+            assert!(r.client.0.attach());
+            assert!(r.node.0.is_attached() && r.host.is_attached());
+            let last = r.node.0.call("browser_open", &json!({"url": "https://example.com"}));
+            assert!(!last.is_error, "{}", last.text);
+            r.node.0.on_closed();
+            r.client.0.on_closed();
+        }
+        // Immediately, with no wait and a brand new client host: no epoch of its own to compare.
+        for _ in 0..3 {
+            let host = Arc::new(ReverseHost::new(
+                Browser { acted: r.acted.clone() },
+                Person { asked: r.asked.clone(), outcome: Outcome::Approved(Grant::Once), gate: Mutex::new(None) },
+            ));
+            let client = Arc::new(ClientEnd(ClientSession::new("s1", host.clone(), r.to_node.clone())));
+            *r.to_client.peer.lock().unwrap() = Some(client.clone());
+            assert!(client.0.attach());
+            let out = r.node.0.call("browser_open", &json!({"url": "https://example.com"}));
+            assert!(!out.is_error, "the restarted client was refused: {}", out.text);
+            r.node.0.on_closed();
+            client.0.on_closed();
+        }
+    }
+
+    #[test]
+    fn the_node_issues_a_higher_epoch_every_attach_and_a_replayed_attached_is_refused() {
+        let r = plain(Outcome::Approved(Grant::Once));
+        let mut seen = vec![];
+        for _ in 0..3 {
+            assert!(r.client.0.attach());
+            let frames = r.to_client.log.lock().unwrap().clone();
+            let v: Value = serde_json::from_str(frames.last().unwrap()).unwrap();
+            assert_eq!(v[TAG], "attached");
+            seen.push(v["epoch"].as_u64().unwrap());
+            r.node.0.on_closed();
+            r.client.0.on_closed();
+        }
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+        // An old `attached` frame, replayed while no attach is open, attaches nothing.
+        let old = json!({TAG: "attached", "session_id": "s1", "epoch": seen[0]}).to_string();
+        assert_eq!(r.client.0.on_frame(&old), Err(FrameError::Refused));
+        assert!(!r.host.is_attached());
+        // Open ask: another session, a zero epoch and a stray key are refused; the real one is taken once.
+        assert!(r.client.0.attach());
+        r.node.0.on_closed();
+        r.client.0.on_closed();
+        assert!(r.host.begin_attach("s1"));
+        for bad in [
+            json!({TAG: "attached", "session_id": "other", "epoch": 9}),
+            json!({TAG: "attached", "session_id": "s1", "epoch": 0}),
+        ] {
+            assert_eq!(r.client.0.on_frame(&bad.to_string()), Err(FrameError::Refused));
+        }
+        let extra = json!({TAG: "attached", "session_id": "s1", "epoch": 9, "x": 1});
+        assert_eq!(r.client.0.on_frame(&extra.to_string()), Err(FrameError::Malformed));
+        let good = json!({TAG: "attached", "session_id": "s1", "epoch": 9}).to_string();
+        assert_eq!(r.client.0.on_frame(&good), Ok(()));
+        assert_eq!(r.client.0.on_frame(&good), Err(FrameError::Refused), "taken once");
+        assert!(r.host.is_attached());
     }
 
     #[test]
@@ -817,7 +901,7 @@ mod tests {
             Duration::from_secs(30),
             None,
         );
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         r.to_client.hold.store(true, Ordering::SeqCst);
         let node = r.node.clone();
         let h = std::thread::spawn(move || {
@@ -862,7 +946,7 @@ mod tests {
             Duration::from_millis(100),
             None,
         );
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         r.to_client.hold.store(true, Ordering::SeqCst);
         let out = r
             .node
@@ -884,7 +968,7 @@ mod tests {
     #[test]
     fn a_connection_that_cannot_send_detaches_the_node_and_the_client() {
         let r = plain(Outcome::Approved(Grant::Once));
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         r.to_client.cut.store(true, Ordering::SeqCst);
         let out = r
             .node
@@ -900,11 +984,7 @@ mod tests {
 
         let r = plain(Outcome::Approved(Grant::Once));
         r.to_node.cut.store(true, Ordering::SeqCst);
-        assert_eq!(
-            r.client.0.attach(),
-            None,
-            "the attach frame could not go out"
-        );
+        assert!(!r.client.0.attach(), "the attach frame could not go out");
         assert!(!r.host.is_attached() && !r.node.0.is_attached());
     }
 
@@ -916,7 +996,7 @@ mod tests {
             Duration::from_secs(5),
             None,
         );
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         assert!(!r.node.0.is_attached() && r.node.0.tool_list().is_empty());
         let out = r
             .node
@@ -938,7 +1018,7 @@ mod tests {
             Duration::from_secs(30),
             Some(gate),
         );
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         let call = |i: usize| {
             json!({TAG: "call", "request": {"session_id": "s1", "epoch": 1, "call_id": format!("c{i}"), "tool": "browser_click", "arguments": {"ref": "e1", "element": "Send"}}}).to_string()
         };
@@ -968,7 +1048,7 @@ mod tests {
     #[test]
     fn a_finished_call_frees_its_place_so_the_count_returns_to_zero() {
         let r = plain(Outcome::Approved(Grant::Once));
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         for _ in 0..(MAX_RUNNING * 3) {
             let out = r
                 .node
@@ -982,7 +1062,7 @@ mod tests {
     #[test]
     fn the_clients_own_thread_limit_refuses_the_next_call_with_a_sentence() {
         let r = plain(Outcome::Approved(Grant::Once));
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         r.client.0.running.store(MAX_RUNNING, Ordering::SeqCst); // MAX_RUNNING calls are on threads
         let call = json!({TAG: "call", "request": {"session_id": "s1", "epoch": 1, "call_id": "c1", "tool": "browser_open", "arguments": {"url": "https://example.com"}}}).to_string();
         assert_eq!(r.client.0.on_frame(&call), Err(FrameError::Refused));
@@ -1011,7 +1091,7 @@ mod tests {
             Duration::from_secs(30),
             None,
         );
-        r.client.0.attach().unwrap();
+        assert!(r.client.0.attach());
         r.to_client.hold.store(true, Ordering::SeqCst); // the first call goes out and waits
         let node = r.node.clone();
         let first = std::thread::spawn(move || {

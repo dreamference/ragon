@@ -62,12 +62,11 @@ struct State {
     session_id: String,
     in_flight: usize,
     seen: HashSet<String>,
-}
-
-fn epoch_seed() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+    /// The session an attach was sent for and the node has not answered yet.
+    pending: Option<String>,
+    /// Counts every begin, adopt and detach of this process: a call is live only in the
+    /// generation it started in, whatever epoch the node issued.
+    generation: u64,
 }
 
 /// The client's attachment to one node session, and its browser end of the channel.
@@ -80,6 +79,7 @@ pub struct ReverseHost<B: LocalBrowser, A: Approver> {
 struct Ctx<'a, B: LocalBrowser, A: Approver> {
     host: &'a ReverseHost<B, A>,
     epoch: u64,
+    generation: u64,
 }
 
 impl<B: LocalBrowser, A: Approver> CallContext for Ctx<'_, B, A> {
@@ -92,21 +92,19 @@ impl<B: LocalBrowser, A: Approver> CallContext for Ctx<'_, B, A> {
     }
 
     fn live(&self) -> bool {
-        self.host.is_live(self.epoch)
+        self.host.is_live(self.epoch, self.generation)
     }
 }
 
 impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
-    /// A host whose attachment epochs start from the clock (milliseconds since the Unix epoch).
-    ///
-    /// The node refuses any attach whose epoch is not above the highest it has seen on its
-    /// session, so a client that restarts must not count from zero again: its first epoch is above
-    /// every epoch of the earlier process (which attached far less often than once a millisecond).
+    /// A host with no attachment. Epochs are issued by the node (see [`Self::adopt`]); the client
+    /// mints none, so no clock, restart or earlier process can leave it below the node's floor.
     pub fn new(browser: B, approver: A) -> Self {
-        Self::starting_at(browser, approver, epoch_seed())
+        Self { state: Mutex::new(State::default()), browser, approver }
     }
 
-    /// A host whose first attach carries `epoch + 1` (tests that need fixed numbers).
+    /// A host whose first locally minted attach carries `epoch + 1` (tests that need fixed numbers).
+    #[cfg(test)]
     pub fn starting_at(browser: B, approver: A, epoch: u64) -> Self {
         Self { state: Mutex::new(State { epoch, ..State::default() }), browser, approver }
     }
@@ -116,14 +114,50 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The client attached to `session_id`; returns the epoch calls must carry. An empty id
-    /// attaches nothing.
+    /// The client is about to attach to `session_id` and waits for the node to issue the epoch:
+    /// every call of the earlier attachment ends now, and none is served until [`Self::adopt`].
+    /// An unusable id attaches nothing.
+    pub fn begin_attach(&self, session_id: &str) -> bool {
+        if session_id.is_empty() || session_id.len() > 128 {
+            return false;
+        }
+        let mut s = self.lock();
+        s.generation += 1;
+        s.attached = false;
+        s.session_id.clear();
+        s.seen.clear();
+        s.pending = Some(session_id.to_owned());
+        true
+    }
+
+    /// The node answered the attach with the epoch it issued. Taken only for the session an attach
+    /// is waiting on, once, and never with a zero epoch.
+    pub fn adopt(&self, session_id: &str, epoch: u64) -> bool {
+        if epoch == 0 {
+            return false;
+        }
+        let mut s = self.lock();
+        if s.pending.as_deref() != Some(session_id) {
+            return false;
+        }
+        s.pending = None;
+        s.generation += 1;
+        s.epoch = epoch;
+        s.attached = true;
+        s.session_id = session_id.to_owned();
+        s.seen.clear();
+        true
+    }
+
+    /// Mints the next epoch locally (unit tests of this host alone; the wire never does).
+    #[cfg(test)]
     pub fn attach(&self, session_id: &str) -> Option<u64> {
         if session_id.is_empty() || session_id.len() > 128 {
             return None;
         }
         let mut s = self.lock();
         s.epoch += 1;
+        s.generation += 1;
         s.attached = true;
         s.session_id = session_id.to_owned();
         s.seen.clear();
@@ -135,6 +169,8 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
         let mut s = self.lock();
         s.attached = false;
         s.epoch += 1;
+        s.generation += 1;
+        s.pending = None;
         s.session_id.clear();
         s.seen.clear();
     }
@@ -143,9 +179,9 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
         self.lock().attached
     }
 
-    fn is_live(&self, epoch: u64) -> bool {
+    fn is_live(&self, epoch: u64, generation: u64) -> bool {
         let s = self.lock();
-        s.attached && s.epoch == epoch
+        s.attached && s.epoch == epoch && s.generation == generation
     }
 
     /// Serves one forwarded call and returns the reply envelope. Never panics on bad input.
@@ -162,6 +198,7 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
             Ok(call) => call,
             Err(reason) => return ToolOutput::error(reason),
         };
+        let generation;
         {
             let mut s = self.lock();
             if !s.attached || s.session_id != call.session_id || s.epoch != call.epoch {
@@ -178,8 +215,9 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
             }
             s.seen.insert(call.call_id.clone());
             s.in_flight += 1;
+            generation = s.generation;
         }
-        let ctx = Ctx { host: self, epoch: call.epoch };
+        let ctx = Ctx { host: self, epoch: call.epoch, generation };
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.browser.run(&call.tool, &call.arguments, &ctx)));
         self.lock().in_flight -= 1;
         match run {
@@ -308,17 +346,20 @@ mod tests {
     }
 
     #[test]
-    fn a_restarted_client_attaches_above_every_epoch_of_the_earlier_process() {
-        let (first, ..) = host(Outcome::Approved(Grant::Once));
-        let mut last = 0;
-        for _ in 0..3 {
-            last = first.attach("s1").unwrap();
-            first.detach();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let (second, ..) = host(Outcome::Approved(Grant::Once));
-        let restarted = second.attach("s1").unwrap();
-        assert!(restarted > last, "{restarted} must be above {last}");
+    fn an_attach_waits_for_the_node_epoch_and_serves_nothing_before_it() {
+        let (h, ..) = host(Outcome::Approved(Grant::Once));
+        assert!(h.begin_attach("s1"));
+        assert!(!h.is_attached());
+        let r = h.handle(&req(1, "a", "browser_open"));
+        assert_eq!(r["text"], DETACHED_SENTENCE);
+        assert!(!h.adopt("other", 7) && !h.adopt("s1", 0), "wrong session or zero epoch");
+        assert!(h.adopt("s1", 7));
+        assert!(!h.adopt("s1", 8), "taken once");
+        // Whatever the earlier history, the node's number is the epoch calls carry.
+        assert_eq!(h.handle(&req(7, "b", "browser_open"))["is_error"], false);
+        assert_eq!(h.handle(&req(1, "c", "browser_open"))["text"], DETACHED_SENTENCE);
+        h.detach();
+        assert!(!h.adopt("s1", 9), "a detach cancels the open ask");
     }
 
     #[test]
