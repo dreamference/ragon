@@ -956,7 +956,10 @@ class Router:
             return {"error": {"code": INVALID_PARAMS, "message": "Invalid limit"}}
         limit = min(limit, MAX_PAGE)
         ranked = Order.ranked(method, params)
-        state: dict[str, Any] = dict.fromkeys(sorted(self.settings.nodes))
+        # A ranked list starts every node at [no cursor, nothing taken, rank 0], so that a node
+        # that does not answer a page keeps a place its own cursor validator accepts.
+        initial: Any = [None, 0, 0] if ranked else None
+        state: dict[str, Any] = {name: initial for name in sorted(self.settings.nodes)}
         boundary: list[Any] | None = None
         if params.get("cursor") is not None:
             decoded = self.cursor.decode(method, params["cursor"])
@@ -970,7 +973,7 @@ class Router:
         starts = {
             name: (
                 (state[name][0], limit, None, state[name][1])
-                if ranked and state[name] is not None
+                if ranked
                 else (state[name], limit, boundary, 0)
             )
             for name in live
@@ -1067,7 +1070,7 @@ class Router:
             if passed or following is None:
                 return {"items": passed, "used": cursor, "next": following, "skip": skip}
             cursor = following
-            skip = 0
+            skip -= len(kept)  # the skip still owed carries on to the next upstream page
         return None
 
     def admit(

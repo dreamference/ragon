@@ -1606,3 +1606,55 @@ def test_a_boundary_is_a_stamp_and_a_bounded_list_of_ids_and_nothing_else():
         last = None
         for index in range(mgr.MAX_TIED + 1):
             last = mgr.Order.mark("thread/list", last, (-5.0, f"t{index}"))
+
+
+def test_a_section_position_cursor_stays_valid_when_a_node_misses_the_first_page():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            real = nodes["B"].handle
+
+            async def mute(link, method, message):
+                if method == "thread/list":
+                    return
+                await real(link, method, message)
+
+            nodes["B"].handle = mute
+            params = {"sortKey": "section_position", "limit": 1}
+            first = await rig.driver.call("thread/list", params)
+            assert ids(first) == ["a3"]
+            cursor = first["result"]["nextCursor"]
+            assert cursor is not None
+            nodes["B"].handle = real  # B is back for page two
+            second = await rig.driver.call("thread/list", {**params, "cursor": cursor})
+            assert "error" not in second
+            assert ids(second) == ["b3"]
+
+    run(go())
+
+
+def test_a_section_position_continuation_with_a_smaller_limit_repeats_nothing():
+    async def go():
+        nodes = {
+            "A": SimNode("A", [thread(f"a{i}", i) for i in range(1, 9)]),
+            "B": SimNode("B", [thread(f"b{i}", 100 + i) for i in range(1, 9)]),
+        }
+        _nodes, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            got, cursor = [], None
+            for limit in (4, 1, 1, 1, 1, 1, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2):
+                params = {"sortKey": "section_position", "limit": limit}
+                if cursor:
+                    params["cursor"] = cursor
+                answer = await rig.driver.call("thread/list", params)
+                assert "error" not in answer
+                got += ids(answer)
+                cursor = answer["result"]["nextCursor"]
+                if cursor is None:
+                    break
+            assert len(got) == 16
+            assert len(set(got)) == 16
+
+    run(go())
