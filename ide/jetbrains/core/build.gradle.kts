@@ -19,14 +19,6 @@ dependencies {
 
 val repoRoot = layout.projectDirectory.dir("../../..")
 
-// The policy is the file `ragon web` enforces, copied at build time and never kept as a second copy in the tree.
-val policyResource = tasks.register<Copy>("policyResource") {
-    from(repoRoot.file("ragon-rs/web/policy.json"))
-    rename { "ragon-policy.json" }
-    into(layout.buildDirectory.dir("generated/policy"))
-}
-sourceSets.main { resources.srcDir(policyResource.map { it.destinationDir }) }
-
 tasks.test {
     useTestNG()
     systemProperty("ragon.repo", repoRoot.asFile.canonicalPath)
