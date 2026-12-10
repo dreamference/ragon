@@ -11,17 +11,18 @@ written), and removes the lot to return the node to single-node behaviour.
 """
 
 import contextlib
-import fcntl
 import ipaddress
 import json
 import re
 import secrets
 import shutil
 import ssl
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_placement_error import PlacementRefusedError
 from dreamference.node.node_placement_plan import Provision
 from dreamference.node.node_placement_record import NodeRecord
@@ -45,7 +46,9 @@ DOT: Final[str] = "."
 PRIVATE_MARK: Final[str] = "PRIVATE KEY"
 LOCK_FILE: Final[str] = ".placement.lock"
 GENERATION_PREFIX: Final[str] = "g-"
-KEEP_GENERATIONS: Final[int] = 2
+CA_SUFFIX: Final[str] = ".pem"
+GRACE_S: Final[int] = 24 * 3600  # a reader may hold an older placement.json this long
+MAX_KEPT: Final[int] = 8  # most unreferenced-but-recent CA folders or files kept at all
 
 
 class NodePlacement:
@@ -161,11 +164,11 @@ class NodePlacement:
         """Holds the writers' lock of the gate folder: one provision or removal at a time."""
         gate_dir.mkdir(parents=True, exist_ok=True)
         with (gate_dir / LOCK_FILE).open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            FileLock.lock(handle)
             try:
                 yield
             finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                FileLock.unlock(handle)
 
     @classmethod
     def provision(cls, plan: Provision, gate_dir: Path = GATE_DIR) -> Path:
@@ -184,6 +187,7 @@ class NodePlacement:
         with cls.locked(gate_dir):
             root = gate_dir / CA_DIR
             generation = GENERATION_PREFIX + secrets.token_hex(8)
+            held = cls.referenced(gate_dir / PLACEMENT_FILE)
             try:
                 data = cls.document(plan, gate_dir, generation)
                 target = gate_dir / PLACEMENT_FILE
@@ -191,21 +195,68 @@ class NodePlacement:
             except BaseException:
                 shutil.rmtree(root / generation, ignore_errors=True)
                 raise
-            cls.prune(root, generation)
+            cls.prune(root, {generation} | held)
             return target
 
     @classmethod
-    def prune(cls, root: Path, current: str) -> None:
-        """Removes old generations beyond the previous one, and the flat files of old versions."""
+    def referenced(cls, path: Path) -> set[str]:
+        """The names under the CA folder that a placement file points at (empty when unusable)."""
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(data, dict):
+            return set()
+        records = [
+            data.get("primary"),
+            *(data.get("peers") if isinstance(data.get("peers"), list) else []),
+        ]
+        prefix = f"{CONTAINER_STATE_DIR}/{CA_DIR}/"
+        names: set[str] = set()
+        for record in records:
+            ca_file = record.get("ca_file") if isinstance(record, dict) else None
+            if isinstance(ca_file, str) and ca_file.startswith(prefix):
+                head = ca_file[len(prefix) :].split("/", 1)[0]
+                if head and head not in (".", ".."):
+                    names.add(head)
+        return names
+
+    @classmethod
+    def prune(cls, root: Path, keep: set[str], now: float | None = None) -> None:
+        """Removes CA folders and flat files no reader can still need.
+
+        Kept: what the current file and the one it replaced point at (`keep`), and anything
+        younger than `GRACE_S` (a reader may hold an older file across several switches, and a
+        flat file of an old version across the first upgrade), newest `MAX_KEPT` of those.
+        An abandoned folder of a crashed writer is not counted as the previous generation.
+        """
         if not root.is_dir():
             return
-        for path in root.glob("*.pem"):
+        stamp = time.time() if now is None else now
+        recent: list[tuple[int, Path]] = []
+        for path in root.iterdir():
+            if path.name in keep or not (
+                path.name.startswith(GENERATION_PREFIX) or path.suffix == CA_SUFFIX
+            ):
+                continue
+            try:
+                modified = path.lstat().st_mtime_ns
+            except OSError:
+                continue
+            if stamp - modified / 1e9 <= GRACE_S:
+                recent.append((modified, path))
+            else:
+                cls.discard(path)
+        recent.sort(key=lambda item: item[0], reverse=True)
+        for _, path in recent[MAX_KEPT:]:
+            cls.discard(path)
+
+    @classmethod
+    def discard(cls, path: Path) -> None:
+        """Removes one CA folder or file; a symlink is unlinked, never followed."""
+        if path.is_symlink() or path.is_file():
             path.unlink(missing_ok=True)
-        old = sorted(
-            (p for p in root.glob(f"{GENERATION_PREFIX}*") if p.is_dir() and p.name != current),
-            key=lambda p: p.stat().st_mtime_ns,
-        )
-        for path in old[: max(0, len(old) - (KEEP_GENERATIONS - 1))]:
+        else:
             shutil.rmtree(path, ignore_errors=True)
 
     @classmethod

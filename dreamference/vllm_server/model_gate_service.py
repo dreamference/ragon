@@ -1687,12 +1687,8 @@ class ModelGateService:
             if target is None:
                 connect = asyncio.open_unix_connection(self.app_server_socket, limit=HEAD_LIMIT)
             else:
-                address = await asyncio.wait_for(
-                    GatePlacement.dial_address(target.host, target.port),
-                    UPSTREAM_CONNECT_TIMEOUT_S,
-                )
-                connect = asyncio.open_connection(
-                    address,
+                connect = GatePlacement.open_connection(
+                    target.host,
                     target.port,
                     ssl=target.context(),
                     server_hostname=target.server_name,

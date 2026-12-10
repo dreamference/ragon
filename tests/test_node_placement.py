@@ -8,8 +8,10 @@ Stand-ins only: scratch folders, test certificates, two gates on loopback, no ne
 
 import asyncio
 import json
+import os
 import ssl
 import stat
+import time
 
 import pytest
 from test_model_gate_placement import (
@@ -25,6 +27,7 @@ from test_model_gate_placement import (
 from test_model_gate_session_ws import TEXT
 
 from dreamference.audit.egress_audit import EgressAudit
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_placement import NodePlacement
 from dreamference.node.node_placement_error import PlacementRefusedError
 from dreamference.node.node_placement_plan import Provision
@@ -489,15 +492,26 @@ def test_a_new_generation_never_rewrites_a_file_a_reader_may_hold(tmp_path):
 
 
 def test_writers_are_serialized_by_a_lock(tmp_path):
-    import fcntl
-
     gate = tmp_path / "gate"
     with (
         NodePlacement.locked(gate),
         (gate / ".placement.lock").open("a") as other,
         pytest.raises(BlockingIOError),
     ):
-        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        FileLock.lock(other, wait=False)
+
+
+def test_placement_imports_and_locks_without_fcntl(tmp_path, monkeypatch):
+    """The module has no `fcntl` import of its own; the shared lock is the only door."""
+    import dreamference.node.node_placement as module
+
+    assert not hasattr(module, "fcntl")
+    taken = []
+    monkeypatch.setattr(FileLock, "lock", classmethod(lambda cls, h, wait=True: taken.append(1)))
+    monkeypatch.setattr(FileLock, "unlock", classmethod(lambda cls, h: taken.append(2)))
+    with NodePlacement.locked(tmp_path / "gate"):
+        pass
+    assert taken == [1, 2]
 
 
 @pytest.mark.parametrize("peers", ["x", 5, {"a": 1}, True])
@@ -512,24 +526,202 @@ def test_a_peers_field_that_is_not_a_list_is_unusable_and_the_audit_survives(
     assert EgressAudit.placement_lines() == []
 
 
+LINK = ":".join(["fe80", "", "1"])
+GLOBAL = ".".join(["8", "8", "8", "8"])
+PRIVATE = ".".join(["10", "0", "0", "5"])
+V6_GLOBAL = ":".join(["2001", "4860", "4860", "", "8888"])
+
+
+def answers_of(answers, port=8000):
+    out = []
+    for a in answers:
+        if isinstance(a, tuple):  # (address, scope id): an IPv6 answer
+            out.append((10, 1, 6, "", (a[0], port, 0, a[1])))
+        else:
+            out.append((2, 1, 6, "", (a, port)))
+    return out
+
+
 def dial(host, answers, monkeypatch):
     async def getaddrinfo(self, h, port, **kw):
-        return [(2, 1, 6, "", (a, port)) for a in answers]
+        return answers_of(answers, port)
 
     monkeypatch.setattr("asyncio.base_events.BaseEventLoop.getaddrinfo", getaddrinfo)
-    return asyncio.run(mgp.GatePlacement.dial_address(host, 8000))
+    return asyncio.run(mgp.GatePlacement.dial_addresses(host, 8000))
 
 
 def test_a_local_name_that_resolves_off_the_network_is_not_dialled(monkeypatch):
     for host in ("spark", "spark-b.local", "box.lan"):
         with pytest.raises(OSError, match="local address"):
-            dial(host, ["8.8.8.8"], monkeypatch)
+            dial(host, [GLOBAL], monkeypatch)
     with pytest.raises(OSError):  # one bad answer among good ones still refuses
-        dial("spark", ["10.0.0.5", "8.8.8.8"], monkeypatch)
+        dial("spark", [PRIVATE, GLOBAL], monkeypatch)
+    with pytest.raises(OSError):
+        dial("spark", [(V6_GLOBAL, 0)], monkeypatch)
     with pytest.raises(OSError):
         dial("spark", [], monkeypatch)
 
 
 def test_a_name_that_resolves_locally_is_dialled_by_that_address(monkeypatch):
-    assert dial("spark-b.local", ["10.0.0.5"], monkeypatch) == "10.0.0.5"
-    assert dial("spark", [OVERLAY], monkeypatch) == OVERLAY
+    assert dial("spark-b.local", [PRIVATE], monkeypatch) == [PRIVATE]
+    assert dial("spark", [OVERLAY], monkeypatch) == [OVERLAY]
+
+
+def test_a_scoped_link_local_address_keeps_its_scope_id(monkeypatch):
+    assert dial("spark.local", [(LINK, 3)], monkeypatch) == [f"{LINK}%3"]
+    assert dial("spark.local", [(f"{LINK}%eth0", 3)], monkeypatch) == [f"{LINK}%eth0"]
+
+
+def test_every_validated_address_is_kept_in_order_without_repeats(monkeypatch):
+    got = dial("spark", [(LINK, 2), PRIVATE, PRIVATE], monkeypatch)
+    assert got == [f"{LINK}%2", PRIVATE]
+    many = [".".join(["10", "0", "1", str(i)]) for i in range(40)]
+    assert len(dial("spark", many, monkeypatch)) == mgp.MAX_DIAL_ADDRESSES
+
+
+def test_the_connection_falls_back_to_the_next_validated_address(monkeypatch):
+    tried = []
+
+    async def getaddrinfo(self, h, port, **kw):
+        return answers_of([(LINK, 2), PRIVATE], port)
+
+    async def open_connection(address, port, **kw):
+        tried.append((address, port, kw["server_hostname"]))
+        if address != PRIVATE:
+            raise ConnectionRefusedError
+        return "reader", "writer"
+
+    monkeypatch.setattr("asyncio.base_events.BaseEventLoop.getaddrinfo", getaddrinfo)
+    monkeypatch.setattr("asyncio.open_connection", open_connection)
+    got = asyncio.run(mgp.GatePlacement.open_connection("spark", 8000, server_hostname="spark"))
+    assert got == ("reader", "writer")
+    assert tried == [(f"{LINK}%2", 8000, "spark"), (PRIVATE, 8000, "spark")]
+
+
+def test_when_every_address_refuses_the_last_error_is_raised(monkeypatch):
+    async def getaddrinfo(self, h, port, **kw):
+        return answers_of([PRIVATE, OVERLAY], port)
+
+    async def open_connection(address, port, **kw):
+        raise ConnectionRefusedError(address)
+
+    monkeypatch.setattr("asyncio.base_events.BaseEventLoop.getaddrinfo", getaddrinfo)
+    monkeypatch.setattr("asyncio.open_connection", open_connection)
+    with pytest.raises(OSError, match=OVERLAY.replace(".", r"\.")):
+        asyncio.run(mgp.GatePlacement.open_connection("spark", 8000))
+
+
+def test_an_off_network_answer_is_never_connected_to_even_after_a_refusal(monkeypatch):
+    tried = []
+
+    async def getaddrinfo(self, h, port, **kw):
+        return answers_of([PRIVATE, GLOBAL], port)
+
+    async def open_connection(address, port, **kw):
+        tried.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr("asyncio.base_events.BaseEventLoop.getaddrinfo", getaddrinfo)
+    monkeypatch.setattr("asyncio.open_connection", open_connection)
+    with pytest.raises(OSError, match="local address"):
+        asyncio.run(mgp.GatePlacement.open_connection("spark", 8000))
+    assert tried == []
+
+
+# -- CA folders a reader may still hold --------------------------------------------------------
+
+
+def age(path, seconds):
+    stamp = time.time() - seconds
+    os.utime(path, (stamp, stamp))
+
+
+def test_a_legacy_flat_ca_survives_the_first_upgrade_for_a_reader_holding_it(tmp_path):
+    gate = tmp_path / "gate"
+    root = gate / "placement"
+    root.mkdir(parents=True)
+    flat = root / "b.pem"
+    flat.write_bytes(ca_pem(tmp_path))
+    old = {
+        "node_id": "a",
+        "role": "primary",
+        "peers": [
+            {
+                "node_id": "b",
+                "host": PRIVATE,
+                "port": 8000,
+                "ca_file": "/ragon-gate/placement/b.pem",
+                "key": KEY_HEX,
+            }
+        ],
+    }
+    (gate / mgp.PLACEMENT_FILE).write_text(json.dumps(old))
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    assert flat.is_file()  # the reader's file is still there
+    NodePlacement.prune(root, set(), now=time.time() + mgp_grace() + 5)
+    assert not flat.exists()  # and goes once nobody can hold it
+
+
+def mgp_grace():
+    from dreamference.node import node_placement
+
+    return node_placement.GRACE_S
+
+
+def test_a_reader_spanning_two_switches_keeps_its_ca(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    first = mgp.GatePlacement(str(gate)).config().peers["b"].target.ca_file
+    for name in ("one", "two"):
+        NodePlacement.provision(
+            Provision("a", "primary", others=[bad(tmp_path, ca_pem=ca_pem(tmp_path, name))]), gate
+        )
+    assert ca_on_disk(gate, first) == ca_pem(tmp_path)  # two switches later, still whole
+
+
+def test_an_abandoned_folder_does_not_displace_the_previous_generation(tmp_path):
+    gate = tmp_path / "gate"
+    NodePlacement.provision(Provision("a", "primary", others=[bad(tmp_path)]), gate)
+    first = mgp.GatePlacement(str(gate)).config().peers["b"].target.ca_file
+    root = gate / "placement"
+    abandoned = root / "g-deadbeefdeadbeef"
+    abandoned.mkdir()
+    (abandoned / "b.pem").write_bytes(b"x")
+    age(root / first.split("/")[-2], mgp_grace() - 100)  # old, but a reader still holds it
+    NodePlacement.provision(
+        Provision("a", "primary", others=[bad(tmp_path, ca_pem=ca_pem(tmp_path, "n"))]), gate
+    )
+    assert ca_on_disk(gate, first) == ca_pem(tmp_path)
+
+
+def test_old_unreferenced_folders_and_files_go_and_the_count_is_bounded(tmp_path):
+    root = tmp_path / "placement"
+    root.mkdir()
+    stale = root / "g-stale"
+    stale.mkdir()
+    age(stale, mgp_grace() + 10)
+    stray = root / "x.pem"
+    stray.write_bytes(b"x")
+    age(stray, mgp_grace() + 10)
+    other = root / "notes.txt"
+    other.write_text("keep me")
+    for i in range(20):
+        (root / f"g-{i:04d}").mkdir()
+    NodePlacement.prune(root, {"g-0000"})
+    left = sorted(p.name for p in root.iterdir())
+    assert "g-stale" not in left and "x.pem" not in left and "notes.txt" in left
+    assert "g-0000" in left
+    assert len([n for n in left if n.startswith("g-")]) <= 1 + 8
+
+
+def test_pruning_never_follows_a_symlink(tmp_path):
+    root = tmp_path / "placement"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("x")
+    link = root / "g-link"
+    link.symlink_to(outside, target_is_directory=True)
+    age_link = mgp_grace() + 10
+    NodePlacement.prune(root, set(), now=time.time() + age_link)
+    assert not link.exists() and (outside / "keep.txt").read_text() == "x"

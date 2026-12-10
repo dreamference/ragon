@@ -68,6 +68,9 @@ HTTP_UNAUTHORIZED: Final[int] = 401
 HTTP_BAD_GATEWAY: Final[int] = 502
 HTTP_UNAVAILABLE: Final[int] = 503
 MIN_KEY_BYTES: Final[int] = 16
+MAX_DIAL_ADDRESSES: Final[int] = 8
+SCOPED_SOCKADDR_LEN: Final[int] = 4
+SCOPE_MARK: Final[str] = "%"
 OVERLAY_NET: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
 
 
@@ -331,19 +334,50 @@ class GatePlacement:
         return address.is_loopback or address.is_private or address.is_link_local
 
     @classmethod
-    async def dial_address(cls, host: str, port: int) -> str:
-        """The address to dial for a node's host, checked when the connection is made.
+    async def dial_addresses(cls, host: str, port: int) -> list[str]:
+        """The addresses to dial for a node's host, checked when the connection is made.
 
         The name is resolved now and every address it gives must be local (loopback, private,
         link-local, overlay); one that is not refuses the dial (`OSError`), so a name that
-        resolves outside the local network is never connected to. The caller connects to the
-        returned address and keeps the host name for TLS.
+        resolves outside the local network is never connected to. Each address keeps its IPv6
+        scope id (`fe80::1%2`), duplicates are dropped and at most `MAX_DIAL_ADDRESSES` are
+        returned. The caller connects to them in order and keeps the host name for TLS.
         """
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        addresses = [str(info[4][0]) for info in infos]
-        if not addresses or not all(cls.local_ip(address) for address in addresses):
+        addresses: list[str] = []
+        for info in infos:
+            sockaddr = info[4]
+            text = str(sockaddr[0])
+            scope = sockaddr[3] if len(sockaddr) >= SCOPED_SOCKADDR_LEN else 0
+            if scope and SCOPE_MARK not in text:
+                text = f"{text}{SCOPE_MARK}{scope}"
+            if not cls.local_ip(text):
+                raise OSError(f"{host} does not resolve to a local address")
+            if text not in addresses:
+                addresses.append(text)
+        if not addresses:
             raise OSError(f"{host} does not resolve to a local address")
-        return addresses[0]
+        return addresses[:MAX_DIAL_ADDRESSES]
+
+    @classmethod
+    async def open_connection(
+        cls,
+        host: str,
+        port: int,
+        **kwargs: Any,  # noqa: ANN401
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """Connects to the first validated address of a host that accepts; `OSError` when none.
+
+        Raises:
+            OSError: The host resolves off the local network, or every address refused.
+        """
+        last: OSError | None = None
+        for address in await cls.dial_addresses(host, port):
+            try:
+                return await asyncio.open_connection(address, port, **kwargs)
+            except OSError as error:
+                last = error
+        raise last or OSError(f"{host} has no address to dial")
 
     @classmethod
     def key_of(cls, text: Any) -> bytes | None:  # noqa: ANN401
@@ -675,9 +709,11 @@ class GatePlacement:
         request = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body
 
         async def run() -> bytes:
-            address = await self.dial_address(target.host, target.port)
-            reader, writer = await asyncio.open_connection(
-                address, target.port, ssl=target.context(), server_hostname=target.server_name
+            reader, writer = await self.open_connection(
+                target.host,
+                target.port,
+                ssl=target.context(),
+                server_hostname=target.server_name,
             )
             try:
                 writer.write(request)
