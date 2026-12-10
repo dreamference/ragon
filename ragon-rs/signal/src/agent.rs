@@ -88,7 +88,7 @@ pub fn automation_allowed(result: &Value) -> bool {
         Some(_) => return false,
     };
     match features.get("in_app_local_automation") {
-        None | Some(Value::Null) => true,
+        None => true,
         Some(Value::Bool(allowed)) => *allowed,
         Some(_) => false,
     }
@@ -916,7 +916,8 @@ mod tests {
         for bad in [json!("x"), json!([]), json!({ "featureRequirements": "x" }), json!({ "featureRequirements": { "in_app_local_automation": "true" } }), json!({ "featureRequirements": { "in_app_local_automation": 1 } })] {
             assert!(!automation_allowed(&json!({ "requirements": bad })), "{bad}");
         }
-        assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": {} } })));
+        assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": {} } })), "an absent key is permission");
+        assert!(!automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": null } } })), "a present null is not");
     }
 
     #[test]

@@ -1586,7 +1586,7 @@ async fn a_phone_create_or_delete_is_asked_first_and_sent_with_the_yes_only_afte
 }
 
 async fn tool_call(rig: &mut Rig, id: i64, arguments: Value) {
-    rig.events.send(json!({ "id": id, "method": "item/tool/call", "params": { "threadId": "th1", "tool": "automation_update", "arguments": arguments } })).unwrap();
+    rig.events.send(json!({ "id": id, "method": "item/tool/call", "params": { "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": arguments } })).unwrap();
 }
 
 #[tokio::test]
@@ -1663,7 +1663,11 @@ async fn a_stop_or_the_end_of_the_turn_refuses_a_waiting_automation_question() {
     assert!(rig.log.params("web_request").is_empty());
     assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
 
-    // The turn ending does the same.
+    // The turn ending does the same (a stopped turn takes no call; a new turn does).
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "interrupted", "items": [] } }))).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "again")).unwrap();
+    settle().await;
     tool_call(&mut rig, 82, json!({ "mode": "delete", "id": "daily" })).await;
     let id = loop {
         if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
@@ -1691,7 +1695,8 @@ async fn requirements_that_turn_in_app_automation_off_keep_the_tool_out_of_the_t
         ("auto-str-flag", Ok(json!({ "requirements": { "featureRequirements": { "in_app_local_automation": "true" } } }))),
         ("auto-num-flag", Ok(json!({ "requirements": { "featureRequirements": { "in_app_local_automation": 1 } } }))),
         ("auto-bad-features", Ok(json!({ "requirements": { "featureRequirements": "on" } }))),
-        ("auto-bad-req", Ok(json!({ "requirements": [] })))] {
+        ("auto-bad-req", Ok(json!({ "requirements": [] }))),
+        ("auto-null-flag", Ok(json!({ "requirements": { "featureRequirements": { "in_app_local_automation": null } } })))] {
         let mut rig = rig(tag, script_with_requirements(answer), false, |_| {});
         rig.inbound.send(text(CHAT, "make me a check")).unwrap();
         settle().await;
@@ -1727,6 +1732,8 @@ fn the_requirements_gate_reads_strictly() {
     assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": true } } })));
     assert!(!automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } })));
     assert!(!automation_allowed(&json!({})));
+    assert!(!automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": null } } })), "a present null is not permission");
+    assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": {} } })), "an absent key is");
     for bad in [json!("x"), json!(true), json!([]), json!({ "featureRequirements": "x" }), json!({ "featureRequirements": [] }),
         json!({ "featureRequirements": { "in_app_local_automation": "true" } }), json!({ "featureRequirements": { "in_app_local_automation": 0 } }),
         json!({ "featureRequirements": { "in_app_local_automation": [false] } })] {
@@ -1864,4 +1871,59 @@ async fn a_resumed_thread_reads_the_requirements_again_and_a_changed_answer_refu
     let responses = rig.log.responses.lock().unwrap().clone();
     assert_eq!(responses.last().unwrap().1["success"], false, "{responses:?}");
     assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
+}
+
+async fn ask_delete(rig: &mut Rig, id: i64, turn: Option<&str>) {
+    let mut params = json!({ "threadId": "th1", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
+    if let Some(turn) = turn {
+        params["turnId"] = json!(turn);
+    }
+    rig.events.send(json!({ "id": id, "method": "item/tool/call", "params": params })).unwrap();
+}
+
+#[tokio::test]
+async fn a_call_for_another_turn_or_after_stop_is_refused_and_never_asked() {
+    let mut rig = rig("auto-turn-bind", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+    settle().await;
+    // No turn id, and another turn's id, are refused.
+    ask_delete(&mut rig, 101, None).await;
+    ask_delete(&mut rig, 102, Some("old-turn")).await;
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!(responses.iter().map(|r| (r.0.clone(), r.1["success"].clone())).collect::<Vec<_>>(), vec![(json!(101), json!(false)), (json!(102), json!(false))]);
+    assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
+    // After Stop even the right turn's call is refused while the turn winds down.
+    rig.inbound.send(text(CHAT, "/stop")).unwrap();
+    settle().await;
+    ask_delete(&mut rig, 103, Some("tu1")).await;
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses.last().unwrap().0.clone(), responses.last().unwrap().1["success"].clone()), (json!(103), json!(false)));
+    assert!(rig.log.params("web_request").is_empty());
+}
+
+#[tokio::test]
+async fn a_pending_tool_write_is_dropped_when_requirements_turn_off_across_a_reconnect() {
+    let requirements = Arc::new(Mutex::new(json!({ "requirements": null })));
+    let base = default_script();
+    let shared = requirements.clone();
+    let mut rig = rig("auto-revoke", Arc::new(move |method, params| if method == "configRequirements/read" { Ok(shared.lock().unwrap().clone()) } else { base(method, params) }), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+    settle().await;
+    ask_delete(&mut rig, 111, Some("tu1")).await;
+    let id = loop {
+        if let Outbound::Approval { id, .. } = next(&mut rig.telegram).await {
+            break id;
+        }
+    };
+    *requirements.lock().unwrap() = json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } });
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    settle().await;
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[0].1["success"].clone()), (json!(111), json!(false)), "{responses:?}");
+    // The YES that comes after finds nothing and writes nothing.
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
 }

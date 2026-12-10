@@ -228,6 +228,8 @@ struct Turn {
     limit_reason: Option<String>,
     /// When it started (milliseconds since the epoch): files changed since are the agent's.
     started_ms: u64,
+    /// The owner pressed Stop: no tool call of this turn is taken any more.
+    stopping: bool,
 }
 
 impl Turn {
@@ -535,7 +537,7 @@ pub fn automation_allowed(result: &Value) -> bool {
         Some(_) => return false,
     };
     match features.get("in_app_local_automation") {
-        None | Some(Value::Null) => true,
+        None => true,
         Some(Value::Bool(allowed)) => *allowed,
         Some(_) => false,
     }
@@ -776,7 +778,7 @@ enum Local {
     NightAdd { task: String },
     /// An automation create, edit or delete the owner must answer YES to before it is sent
     /// (AUTOMATIONS §3.3, §5).
-    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String },
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
@@ -1268,6 +1270,9 @@ impl Hub {
     async fn stop(&mut self, chat: &str) {
         let Some(thread) = self.current(chat) else { return };
         self.drop_tool_questions(&thread, "The conversation was stopped; nothing was changed.");
+        if let Some(running) = self.turns.get_mut(&thread) {
+            running.stopping = true;
+        }
         let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
             self.notice(chat, "Nothing is running.");
             return;
@@ -1312,6 +1317,9 @@ impl Hub {
             Err(_) => false,
         };
         self.automation.insert(thread.to_string(), allowed);
+        if !allowed {
+            self.drop_tool_questions(thread, "Scheduled automations were turned off; nothing was changed.");
+        }
     }
 
     async fn ensure_thread(&mut self, chat: &str, first: &str) -> Result<String, String> {
@@ -1509,6 +1517,7 @@ impl Hub {
                 watch: Watch::new(now_ms()),
                 limit_reason: None,
                 started_ms: now_ms(),
+                stopping: false,
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
@@ -1738,7 +1747,8 @@ impl Hub {
             return;
         }
         if let Some((method, path, body, text)) = auto_write_request(&op) {
-            self.auto_ask(chat, method, path, body, text, &op, Value::Null);
+            let thread = self.current(chat).unwrap_or_default();
+            self.auto_ask(chat, &thread, "", method, path, body, text, &op, Value::Null);
             return;
         }
         let agent = self.agent_for(chat);
@@ -1779,7 +1789,7 @@ impl Hub {
     /// The write is sent only on the answer, with the owner's YES on it; a chat that is not the
     /// owner's never gets here (`chat_refused`).
     #[allow(clippy::too_many_arguments)]
-    fn auto_ask(&mut self, chat: &str, method: &'static str, path: String, body: Option<Value>, text: String, op: &AutoOp, call: Value) {
+    fn auto_ask(&mut self, chat: &str, thread: &str, turn: &str, method: &'static str, path: String, body: Option<Value>, text: String, op: &AutoOp, call: Value) {
         let done = match op {
             AutoOp::Add { name, .. } => format!("Created {name}."),
             AutoOp::Edit { id, .. } => format!("Updated {id}."),
@@ -1788,11 +1798,11 @@ impl Hub {
         };
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
-        let thread = self.current(chat).unwrap_or_default();
+        let thread = thread.to_string();
         self.approvals.insert(
             id.clone(),
             Pending {
-                local: Some(Local::AutoWrite { method, path, body, done }),
+                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string() }),
                 chat: chat.to_string(),
                 thread,
                 request: call,
@@ -1819,6 +1829,19 @@ impl Hub {
         }
     }
 
+    /// The id of `thread`'s running, not-stopping turn when it is `asked` and belongs to `chat`.
+    fn live_turn(&self, thread: &str, chat: &str, asked: Option<&str>) -> Option<String> {
+        let running = self.turns.get(thread)?;
+        let (Some(id), Some(asked)) = (running.id.as_deref(), asked) else { return None };
+        (running.chat == chat && !running.stopping && id == asked).then(|| id.to_string())
+    }
+
+    /// Whether a confirmed tool write may still be sent: the requirements for its thread still allow
+    /// the tool, the owner's chat still holds, and the turn that asked is still the live one.
+    fn tool_write_allowed(&self, pending: &Pending, turn: &str) -> bool {
+        self.automation.get(&pending.thread) == Some(&true) && !self.chat_refused(&pending.chat) && self.live_turn(&pending.thread, &pending.chat, Some(turn)).is_some()
+    }
+
     /// Answers the model's tool call a question was asked for, when there was one.
     fn tool_answer(&self, pending: &Pending, success: bool, text: &str) {
         if !pending.request.is_null() {
@@ -1840,6 +1863,10 @@ impl Hub {
             agent.respond(id, tool_result(false, "Scheduled automations are not available here: this machine's requirements are off or unread."));
             return;
         }
+        let Some(turn) = self.live_turn(thread, chat, params.get("turnId").and_then(Value::as_str)) else {
+            agent.respond(id, tool_result(false, "Scheduled automations are available only while the turn that asked is running."));
+            return;
+        };
         if self.chat_refused(chat) {
             agent.respond(id, tool_result(false, "Scheduled automations are managed from the owner's own account."));
             return;
@@ -1847,7 +1874,7 @@ impl Hub {
         match parse_tool_call(params.get("arguments").unwrap_or(&Value::Null)) {
             Err(why) => agent.respond(id, tool_result(false, &why)),
             Ok(ToolCall::Write(op)) => match auto_write_request(&op) {
-                Some((method, path, body, text)) => self.auto_ask(chat, method, path, body, text, &op, id),
+                Some((method, path, body, text)) => self.auto_ask(chat, thread, &turn, method, path, body, text, &op, id),
                 None => agent.respond(id, tool_result(false, "Nothing to ask.")),
             },
             Ok(ToolCall::View(which)) => {
@@ -2637,7 +2664,12 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
-                (Local::AutoWrite { method, path, body, done }, Reply::Approve) => {
+                (Local::AutoWrite { method, path, body, done, turn }, Reply::Approve) => {
+                    if is_tool_question(&pending) && !self.tool_write_allowed(&pending, turn) {
+                        self.tool_answer(&pending, false, "Scheduled automations are no longer available in this turn; nothing was changed.");
+                        self.close(pending.chat, approval.to_string(), "Not changed.");
+                        return;
+                    }
                     self.auto_write(&pending.chat, method, path, body.clone(), done, pending.request.clone());
                     "Sending it."
                 }
@@ -2792,6 +2824,7 @@ mod tests {
             watch: Watch::new(0),
             limit_reason: None,
             started_ms: 0,
+            stopping: false,
         }
     }
 
