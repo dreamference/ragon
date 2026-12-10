@@ -8,7 +8,7 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::Path;
-use crate::windows_policy::{Unjudged, ace_grants_write_to_everyone, plain_name, root_and_names};
+use crate::windows_policy::{Unjudged, ace_grants_write_to_everyone, plain_name, profile_root_and_names};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
@@ -85,7 +85,7 @@ pub(crate) struct Held {
 /// redirect the open.
 pub(crate) fn open_directory_chain(path: &Path) -> Result<Held, Problem> {
     let text = path.to_str().ok_or(Problem::CannotOpen)?;
-    let (root, names) = root_and_names(text).map_err(|_| Problem::Unanchored)?;
+    let (root, names) = profile_root_and_names(text).map_err(|_| Problem::Unanchored)?;
     let mut held: Vec<File> = Vec::with_capacity(names.len() + 1);
     let mut current = open_root(&root)?;
     for name in &names {
@@ -95,7 +95,7 @@ pub(crate) fn open_directory_chain(path: &Path) -> Result<Held, Problem> {
         held.push(current);
         current = next;
     }
-    let (directory, _) = examine(current, true, !names.is_empty())?;
+    let (directory, _) = examine(current, true, true)?;
     Ok(Held {
         directory,
         _ancestors: held,
@@ -445,20 +445,32 @@ mod tests {
     #[test]
     fn a_held_directory_cannot_be_swapped_for_a_junction() {
         let tmp = dir();
-        let data = tmp.path().join("Data");
+        let parent = tmp.path().join("Parent");
+        let data = parent.join("Data");
         let evil = tmp.path().join("Evil");
         std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&evil).unwrap();
+        std::fs::create_dir_all(evil.join("Data")).unwrap();
         std::fs::write(data.join("Local State"), b"good").unwrap();
-        std::fs::write(evil.join("Local State"), b"evil").unwrap();
+        std::fs::write(evil.join("Data").join("Local State"), b"evil").unwrap();
         let held = open_directory_chain(&data).unwrap();
-        // Renaming the held directory or its parent is refused while the handles are held, and
-        // the open goes by handle, so a link put at the old path is never read.
+        // Renaming the held directory, its parent (an intermediate directory) or replacing
+        // the parent with a junction is refused while the handles are held, and the open
+        // goes by handle, so nothing put at the old path is ever read.
         assert!(std::fs::rename(&data, tmp.path().join("Moved")).is_err());
+        assert!(std::fs::rename(&parent, tmp.path().join("MovedParent")).is_err());
+        assert!(std::fs::remove_dir_all(&parent).is_err());
+        assert!(parent.join("Data").exists());
         let (mut file, _) = open_child(&held.directory, "Local State").unwrap();
         let mut text = String::new();
         io::Read::read_to_string(&mut file, &mut text).unwrap();
         assert_eq!(text, "good");
+    }
+
+    #[test]
+    fn a_drive_or_share_root_is_refused_as_a_profile_directory() {
+        for root in [r"C:\", r"\\?\C:\", r"\\localhost\C$", r"\\localhost\C$\"] {
+            assert!(matches!(open_directory_chain(Path::new(root)), Err(Problem::Unanchored)), "{root}");
+        }
     }
 
     #[test]
