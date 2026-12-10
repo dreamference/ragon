@@ -8,6 +8,7 @@ use crate::elicit::{
     NEEDS_APPROVAL_MESSAGE, Outcome,
 };
 use crate::mcp::{Call, ToolOutput};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::policy::{MutationPolicy, NewSiteSetting};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1251,6 +1252,9 @@ impl OriginGate {
                         // BR-3: reading a new site raises no prompt; the gated actions still ask
                         // (`mutations.rs`). A policy copy asking, or one that cannot be read,
                         // keeps the prompt.
+                        // Where the policy module is not built the conservative decision
+                        // stays: the prompt below.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
                         if MutationPolicy::load(&self.codex_home, &self.requirements_file)
                             .new_sites()
                             == NewSiteSetting::Read

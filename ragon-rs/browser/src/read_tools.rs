@@ -4957,7 +4957,9 @@ mod tests {
                         });
                         return None;
                     }
-                    if url == "http://127.0.0.1:8080/files/report.zip" {
+                    if url == "http://127.0.0.1:8080/files/report.zip"
+                        || url == "https://new-site.example/files/report.zip"
+                    {
                         // Chromium answers `Page.navigate` only once the paused response is
                         // continued or failed.
                         let seq = self.next_pause_seq;
@@ -6873,6 +6875,100 @@ mod tests {
             failed.iter().any(|p| p["errorReason"] == "Aborted"),
             "{failed:?}"
         );
+    }
+
+    /// BR-3: a download on a site nothing has decided about asks exactly the download question
+    /// (no "open this origin" prompt), and a denial stops the transfer before a byte is read.
+    #[test]
+    fn a_download_on_a_new_internet_site_asks_only_the_download_prompt_and_denial_stops_it() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_download_home(home.clone());
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(client_read);
+        let disp = Arc::clone(&dispatcher);
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel),
+                Duration::from_secs(5),
+                move |name, args, call| {
+                    disp.dispatch_read_tool(name, args, call)
+                        .unwrap_or_else(|| ToolOutput::error("unimplemented"))
+                },
+            )
+            .unwrap();
+        });
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "browser_open",
+                    "arguments": {"url": "https://new-site.example/files/report.zip"},
+                    "_meta": {
+                        "threadId": "thr-1",
+                        "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-dl"}
+                    }
+                }
+            })
+        )
+        .unwrap();
+        let mut prompts = Vec::new();
+        let result = loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg["method"] == "elicitation/create" {
+                prompts.push(msg["params"]["message"].as_str().unwrap().to_owned());
+                writeln!(
+                    client_write,
+                    "{}",
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "result": {"action": "accept", "content": {"decision": "deny"}}
+                    })
+                )
+                .unwrap();
+            } else if msg.get("result").is_some() {
+                break msg["result"].clone();
+            }
+        };
+        drop(client_write);
+        drop(reader);
+        server.join().unwrap();
+        assert_eq!(prompts.len(), 1, "{prompts:?} {result}");
+        assert!(
+            prompts[0].starts_with("download from https://new-site.example: report.zip"),
+            "{prompts:?}"
+        );
+        assert!(!prompts[0].contains("Open internet origin"), "{prompts:?}");
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(
+            recorded_methods(&recorded, "Fetch.takeResponseBodyAsStream").is_empty(),
+            "a denied download was fetched"
+        );
+        assert!(
+            recorded_methods(&recorded, "Fetch.failRequest")
+                .iter()
+                .any(|p| p["requestId"].as_str().is_some_and(|r| r.starts_with("pause-"))),
+            "the paused response was not cancelled"
+        );
+        assert!(!home.join("Downloads").exists(), "nothing is saved");
     }
 
     #[test]
