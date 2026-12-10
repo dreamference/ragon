@@ -612,7 +612,7 @@ def test_only_the_launchd_listeners_own_socket_can_be_ready(monkeypatch):
     def run(argv):
         if argv[0] == "launchctl":
             return 0, "state = running\npid = 777\n", ""
-        assert argv == ["lsof", "-nP", "-a", "-p", "777", "-iTCP:3443", "-sTCP:LISTEN"]
+        assert argv == ["lsof", "-nP", "-a", "-p", "777", "-iTCP:3443", "-sTCP:LISTEN", "-Fpn"]
         return 1, "", ""
 
     _calls(monkeypatch, script=run)
@@ -825,3 +825,26 @@ def test_a_shared_launch_agent_directory_is_rejected_before_launchctl(monkeypatc
     with pytest.raises(LaunchdError, match="writable by another user"):
         RemoteLaunchd.install(NAME, PUBLIC)
     assert not calls and not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("fields", "after_pid", "ready"),
+    [
+        ("p42\nf7\nn127.0.0.1:3443", "42", True),
+        ("p43\nf7\nn127.0.0.1:3443", "42", False),
+        ("p42\nf7\nn*:3443", "42", False),
+        ("p42\nf7\nn127.0.0.1:3443", "43", False),
+    ],
+)
+def test_socket_observation_belongs_to_the_same_live_job(monkeypatch, fields, after_pid, ready):
+    pids = iter(["42", after_pid])
+    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: next(pids))
+    _calls(monkeypatch, code=0, out=fields)
+    assert RemoteLaunchd.owns_listener(3443) is ready
+
+
+@pytest.mark.parametrize("out", ["", "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"])
+def test_a_successful_scan_without_records_is_inconclusive(monkeypatch, out):
+    _calls(monkeypatch, code=0, out=out)
+    with pytest.raises(LaunchdError, match="incomplete"):
+        RemoteLaunchd.scan()

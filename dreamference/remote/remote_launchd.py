@@ -42,6 +42,7 @@ LISTENER_LABEL: Final[str] = "ai.dreamference.ragon-web-public"
 RENEW_LABEL: Final[str] = "ai.dreamference.ragon-web-public-renew"
 LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "public", "serve")
 LAUNCHCTL_NOT_FOUND: Final[int] = 113
+_TOOLS: Final = {"launchctl": "/bin/launchctl", "lsof": "/usr/sbin/lsof", "pmset": "/usr/bin/pmset"}
 READY_TIMEOUT_SECONDS: Final[float] = 2.0
 SIGN_IN_NOTE: Final[str] = (
     "after a reboot the page returns only once you sign in: a launchd agent starts at sign-in, not at boot"
@@ -71,7 +72,13 @@ class RemoteLaunchd:
     @classmethod
     def _run(cls, argv: list[str]) -> subprocess.CompletedProcess:
         try:
-            return subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
+            return subprocess.run(
+                [_TOOLS[argv[0]], *argv[1:]],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
         except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(argv, 127, "", str(error))
 
@@ -111,13 +118,18 @@ class RemoteLaunchd:
         pid = cls.listener_pid()
         if pid is None:
             return False
-        scan = cls._run(["lsof", "-nP", "-a", "-p", pid, f"-iTCP:{port}", "-sTCP:LISTEN"])
+        scan = cls._run(["lsof", "-nP", "-a", "-p", pid, f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpn"])
         if scan.returncode or scan.stderr:
             return False
-        try:
-            return cls.listeners(scan.stdout) == {("127.0.0.1", port)}
-        except LaunchdError:
-            return False
+        fields = scan.stdout.splitlines()
+        processes = [field for field in fields if field.startswith("p")]
+        endpoints = [field for field in fields if field.startswith("n")]
+        return (
+            processes == [f"p{pid}"]
+            and endpoints == [f"n127.0.0.1:{port}"]
+            and all(field.startswith(("p", "n", "f")) for field in fields)
+            and cls.listener_pid() == pid
+        )
 
     @classmethod
     def wait_for_listener(cls, port: int) -> bool:
@@ -704,5 +716,9 @@ class RemoteLaunchd:
         if result.returncode == 1 and result.stdout.strip():
             raise LaunchdError(
                 "the socket scan failed with partial output: its result is incomplete"
+            )
+        if result.returncode == 0 and not cls.listeners(result.stdout):
+            raise LaunchdError(
+                "the successful socket scan returned no records: its result is incomplete"
             )
         return result.stdout
