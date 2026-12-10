@@ -251,8 +251,14 @@ struct Directory {
 
 #[cfg(windows)]
 fn open_directory(root: &Path) -> Result<Directory, AttachReason> {
-    use crate::windows_files::{Problem, open_checked};
-    match open_checked(root, true) {
+    use crate::windows_files::{Problem, open_checked, reject_link_ancestors};
+    // The directory is opened and held first, then its ancestors are checked: while the handle
+    // is held the directory and the path above it cannot be renamed away.
+    let opened = open_checked(root, true).and_then(|opened| {
+        reject_link_ancestors(root)?;
+        Ok(opened)
+    });
+    match opened {
         Ok((handle, _)) => Ok(Directory {
             _handle: handle,
             path: root.to_path_buf(),
@@ -272,8 +278,8 @@ fn read_file(
     name: &str,
     limit: u64,
 ) -> Result<Option<Vec<u8>>, AttachReason> {
-    use crate::windows_files::{Problem, open_checked};
-    let (file, size) = match open_checked(&directory.path.join(name), false) {
+    use crate::windows_files::{Problem, open_child};
+    let (file, size) = match open_child(&directory._handle, &directory.path, name) {
         Ok(opened) => opened,
         Err(Problem::Absent) => return Ok(None),
         Err(problem) => return Err(unsafe_file(&format!("`{name}` {problem}"))),

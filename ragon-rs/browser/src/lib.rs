@@ -32,6 +32,8 @@ pub mod triggers;
 pub mod websocket;
 #[cfg(windows)]
 mod windows_files;
+#[cfg(any(windows, test))]
+mod windows_policy;
 
 #[cfg(unix)]
 pub mod turn;
