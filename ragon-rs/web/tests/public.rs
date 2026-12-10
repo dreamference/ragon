@@ -383,6 +383,7 @@ async fn hsts_follows_the_flag_and_never_includes_subdomains() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_public_certificate_loads_only_when_its_files_are_safe() {
     use std::os::unix::fs::PermissionsExt;
@@ -634,6 +635,7 @@ async fn shutdown_ends_open_connections_in_time() {
 }
 
 /// The route secret is read from the one path the writer uses, and only in the writer's form.
+#[cfg(unix)]
 #[test]
 fn the_route_secret_is_read_from_the_writers_path_and_form_only() {
     use std::os::unix::fs::PermissionsExt;
@@ -675,8 +677,10 @@ fn the_route_secret_is_read_from_the_writers_path_and_form_only() {
 
 /// A test directory this run created itself: `create_dir` fails on a path that already exists, so a
 /// predictable name planted by someone else is never adopted or removed. Removed on drop.
+#[cfg(unix)]
 struct ScratchDir(std::path::PathBuf);
 
+#[cfg(unix)]
 impl ScratchDir {
     fn new(tag: &str) -> Self {
         use std::os::unix::fs::DirBuilderExt;
@@ -703,6 +707,7 @@ impl ScratchDir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ScratchDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -711,6 +716,7 @@ impl Drop for ScratchDir {
 
 /// The private-file check counts every permission bit, the special ones included: a secret and a
 /// key whose mode is 0o4600 or 0o1600 are refused, and the filesystem really kept the bit.
+#[cfg(unix)]
 #[test]
 fn the_private_file_check_counts_the_special_bits() {
     use std::os::unix::fs::PermissionsExt;
