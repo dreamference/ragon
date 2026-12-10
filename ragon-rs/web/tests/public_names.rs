@@ -14,7 +14,7 @@ use axum::http::{StatusCode, header};
 use axum::routing::any;
 use ragon_web_server::public::{PublicConfig, public_router_names};
 use ragon_web_server::public_cert::{CertStore, SERVING};
-use ragon_web_server::public_names::{NameSet, challenge_router_names, names_tls_config};
+use ragon_web_server::public_names::{NameSet, challenge_router_names, challenge_router_names_pending, names_tls_config};
 use rustls::pki_types::ServerName;
 use tower::ServiceExt;
 
@@ -195,5 +195,31 @@ async fn port_80_answers_the_challenge_and_redirects_each_name_to_itself() {
     }
     assert!(challenge_router_names(&[], dir.clone()).is_none());
     assert!(challenge_router_names(&["bad name".to_string()], dir.clone()).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_host_being_issued_its_first_certificate_gets_the_challenge_answer_only() {
+    let dir = scratch("pending");
+    let pending = dir.join("pending");
+    std::fs::create_dir_all(&pending).unwrap();
+    std::fs::write(dir.join("tok_en-1"), "tok_en-1.thumb").unwrap();
+    std::fs::set_permissions(dir.join("tok_en-1"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let router = challenge_router_names_pending(&[PROJECT.to_string()], dir.clone(), Some(pending.clone())).unwrap();
+    let path = "/.well-known/acme-challenge/tok_en-1";
+    // Not yet marked: 404, as before.
+    assert_eq!(port80(&router, path, Some(OWN)).await.0, StatusCode::NOT_FOUND);
+    std::fs::write(pending.join(OWN), "").unwrap();
+    let (status, _, body) = port80(&router, path, Some(OWN)).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "tok_en-1.thumb"));
+    // Challenge only: no redirect, no other path; another host is still refused.
+    let (status, location, _) = port80(&router, "/anything", Some(OWN)).await;
+    assert_eq!((status, location), (StatusCode::NOT_FOUND, None));
+    assert_eq!(port80(&router, path, Some("evil.example.com")).await.0, StatusCode::NOT_FOUND);
+    // A marker for another name or a link does not open a host; removing the marker closes it at once.
+    std::os::unix::fs::symlink(pending.join(OWN), pending.join("link.example.net")).unwrap();
+    assert_eq!(port80(&router, path, Some("link.example.net")).await.0, StatusCode::NOT_FOUND);
+    std::fs::remove_file(pending.join(OWN)).unwrap();
+    assert_eq!(port80(&router, path, Some(OWN)).await.0, StatusCode::NOT_FOUND);
     let _ = std::fs::remove_dir_all(dir);
 }
