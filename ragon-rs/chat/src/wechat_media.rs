@@ -177,23 +177,42 @@ fn image_ext(mime: &str) -> &'static str {
 /// Characters that draw nothing or reorder what is drawn (bidirectional overrides and isolates, zero-width
 /// and joiner marks, the soft hyphen, the byte-order mark): `invoice<U+202E>fdp.exe` shows as `invoiceexe.pdf`.
 fn invisible(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// The most bytes a kept name takes: file systems cut a name at 255, and an extension may be added.
 const NAME_BYTES: usize = 200;
+/// The most characters a kept name takes.
+const NAME_CHARS: usize = 100;
+/// The longest final extension (dot included, in characters) that is kept whole; a longer tail is no type.
+const EXT_CHARS: usize = 16;
 
 /// A file name that is safe to keep: the last path part only, no control, invisible or separator
-/// characters, at most 100 characters and 200 bytes, never empty and never starting with a dot.
+/// characters, at most 100 characters and 200 bytes, never empty and never starting with a dot. A long
+/// name loses the end of its stem, never its final extension.
 pub fn clean_name(raw: &str, fallback: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
+    let kept: String = last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let kept = kept.trim().trim_start_matches('.').trim_start();
+    let kept = kept.trim_start_matches('.');
+    let (stem, ext) = match kept.rfind('.') {
+        Some(i) if kept[i..].chars().count() <= EXT_CHARS => kept.split_at(i),
+        _ => (kept, ""),
+    };
     let mut name = String::new();
-    for c in last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
-        if name.chars().count() >= 100 || name.len() + c.len_utf8() > NAME_BYTES {
+    let mut chars = 0;
+    for c in stem.chars() {
+        if chars + ext.chars().count() >= NAME_CHARS || name.len() + ext.len() + c.len_utf8() > NAME_BYTES {
             break;
         }
         name.push(c);
+        chars += 1;
     }
+    name.push_str(ext);
     let name = name.trim().trim_start_matches('.').to_string();
     if name.is_empty() { fallback.to_string() } else { name }
 }
@@ -329,6 +348,31 @@ mod tests {
         assert_eq!(describe(&item(Kind::Image, "x.exe"), b"MZ not an image").1, "application/octet-stream");
         assert_eq!(describe(&item(Kind::File, "evil.png"), &png).1, "application/octet-stream", "a file named .png is not an image");
         assert_eq!(describe(&item(Kind::File, "r.pdf"), b"%PDF").1, "application/pdf");
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_final_extension_on_a_character_boundary() {
+        let item = |name: String| MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name, declared: None };
+        // Multibyte stem past both caps, an earlier suffix and a final extension.
+        let raw = format!("{}.png{}.pdf", "\u{1F600}".repeat(150), "\u{00e9}".repeat(150));
+        let (name, mime) = describe(&item(raw), b"%PDF");
+        assert!(name.ends_with(".pdf"), "{name}");
+        assert!(name.len() <= NAME_BYTES && name.chars().count() <= NAME_CHARS, "{} {}", name.len(), name.chars().count());
+        assert_eq!(mime, "application/pdf");
+        let ascii = format!("{}.txt", "a".repeat(300));
+        assert_eq!(clean_name(&ascii, "f").len(), 100);
+        assert!(clean_name(&ascii, "f").ends_with(".txt"));
+        // A name whose cut would expose an earlier suffix as the type keeps the real one.
+        let tricky = format!("{}.exe.pdf", "b".repeat(300));
+        assert!(clean_name(&tricky, "f").ends_with(".exe.pdf") || clean_name(&tricky, "f").ends_with(".pdf"));
+    }
+
+    #[test]
+    fn default_ignorables_and_line_separators_are_dropped() {
+        for c in ['\u{e0001}', '\u{e0020}', '\u{2028}', '\u{2029}', '\u{34f}', '\u{180e}', '\u{3164}', '\u{fe0f}', '\u{115f}', '\u{ffa0}'] {
+            assert_eq!(clean_name(&format!("{c}{c}"), "file"), "file", "{c:?} alone falls back");
+            assert_eq!(clean_name(&format!("a{c}b.txt"), "file"), "ab.txt", "{c:?} is removed");
+        }
     }
 
     #[test]
