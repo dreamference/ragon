@@ -1079,7 +1079,7 @@ impl OriginGate {
                 return access == Access::Deny;
             }
         }
-        if let Some(hit) = self.session.lock().unwrap().lookup(
+        if let Some(hit) = self.session_hit_aliased(
             scope,
             canonical,
             policy.access_approval_lifetime,
@@ -1087,12 +1087,53 @@ impl OriginGate {
         ) {
             return hit == SessionHit::Blocked;
         }
-        match self.saved_store.load_origin(canonical) {
+        match self.saved_origin_aliased(canonical) {
             Ok(Some(Access::Deny)) | Err(_) => return true,
             Ok(Some(Access::Allow)) if policy.persistent_approval_permitted => return false,
             Ok(Some(Access::Allow)) | Ok(None) => {}
         }
         tiers.user_default_access == Some(Access::Deny)
+    }
+
+    /// Session decision for `canonical`, alias-aware. The plain and the trailing-dot spelling
+    /// are one server (RT-02): a block on either one holds for both; an approval never crosses
+    /// to the other spelling. Shared by `evaluate_with` and `denies_origin`.
+    fn session_hit_aliased(
+        &self,
+        scope: &CallScope,
+        canonical: &str,
+        lifetime: ApprovalLifetime,
+        is_live: bool,
+    ) -> Option<SessionHit> {
+        let mut hit_own = None;
+        let spellings = std::iter::once(canonical.to_owned()).chain(crate::config::dot_twin(canonical));
+        for (index, spelling) in spellings.enumerate() {
+            match self
+                .session
+                .lock()
+                .unwrap()
+                .lookup(scope, &spelling, lifetime, is_live)
+            {
+                Some(SessionHit::Blocked) => return Some(SessionHit::Blocked),
+                Some(hit) if index == 0 => hit_own = Some(hit),
+                _ => {}
+            }
+        }
+        hit_own
+    }
+
+    /// Saved `sites.toml` decision for `canonical`, alias-aware: a saved deny on either spelling
+    /// denies both, an unreadable file on either fails closed.
+    fn saved_origin_aliased(&self, canonical: &str) -> io::Result<Option<Access>> {
+        let own = self.saved_store.load_origin(canonical);
+        match crate::config::dot_twin(canonical) {
+            Some(alias) => match (own, self.saved_store.load_origin(&alias)) {
+                (Err(e), _) | (_, Err(e)) => Err(e),
+                (_, Ok(Some(Access::Deny))) => Ok(Some(Access::Deny)),
+                (own, Ok(_)) => own,
+            },
+            None => own,
+        }
     }
 
     /// Evaluate `target` for a live MCP [`Call`].
@@ -1230,28 +1271,12 @@ impl OriginGate {
 
                 // 4. Session (`turn`, `thread`, thread `deny`) and saved (`sites.toml` `always`) decisions.
                 let is_live = turn_live();
-                // The plain and the trailing-dot spelling are one server (RT-02): a block on
-                // either one holds for both.
-                let spellings: Vec<String> = std::iter::once(canonical.clone())
-                    .chain(crate::config::dot_twin(&canonical))
-                    .collect();
-                let mut session_hit = None;
-                for (index, spelling) in spellings.iter().enumerate() {
-                    match self.session.lock().unwrap().lookup(
-                        scope,
-                        spelling,
-                        policy.access_approval_lifetime,
-                        is_live,
-                    ) {
-                        Some(SessionHit::Blocked) => {
-                            session_hit = Some(SessionHit::Blocked);
-                            break;
-                        }
-                        // an approval never crosses to the other spelling
-                        Some(hit) if index == 0 => session_hit = Some(hit),
-                        _ => {}
-                    }
-                }
+                let session_hit = self.session_hit_aliased(
+                    scope,
+                    &canonical,
+                    policy.access_approval_lifetime,
+                    is_live,
+                );
                 if let Some(hit) = session_hit {
                     return match hit {
                         SessionHit::Blocked => OriginVerdict::Deny {
@@ -1263,14 +1288,7 @@ impl OriginGate {
                     };
                 }
 
-                let mut saved = self.saved_store.load_origin(&canonical);
-                if let Some(alias) = spellings.get(1) {
-                    saved = match (saved, self.saved_store.load_origin(alias)) {
-                        (Err(e), _) | (_, Err(e)) => Err(e),
-                        (_, Ok(Some(Access::Deny))) => Ok(Some(Access::Deny)),
-                        (own, Ok(_)) => own,
-                    };
-                }
+                let saved = self.saved_origin_aliased(&canonical);
                 match saved {
                     Ok(Some(Access::Deny)) => {
                         return OriginVerdict::Deny {
@@ -1303,10 +1321,15 @@ impl OriginGate {
 
                 // 6. Built-in reachability defaults when `default_origin_policy.access` is absent (§4.6, §7.1).
                 match target {
-                    ValidatedUrl::Loopback { .. } | ValidatedUrl::Lan { .. } => {
+                    ValidatedUrl::Loopback { .. } => {
                         OriginVerdict::Allow(AllowSource::LocalReachDefault)
                     }
-                    ValidatedUrl::Internet { .. } => {
+                    // A LAN target that is link-local, metadata, CGNAT, wildcard or an internal
+                    // name keeps the prompt (D1, §7.1) instead of the LAN default.
+                    ValidatedUrl::Lan { .. } if !is_never_silent_target(target.as_str()) => {
+                        OriginVerdict::Allow(AllowSource::LocalReachDefault)
+                    }
+                    ValidatedUrl::Lan { .. } | ValidatedUrl::Internet { .. } => {
                         // BR-3: reading a new site raises no prompt; the gated actions still ask
                         // (`mutations.rs`). A policy copy asking, or one that cannot be read,
                         // keeps the prompt.
@@ -1571,7 +1594,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_allow_loopback_lan_link_local_and_file_while_internet_and_metadata_ask() {
+    fn defaults_allow_loopback_lan_and_file_while_internet_link_local_and_metadata_ask() {
         let dir = tempfile::tempdir().unwrap();
         let reqs = dir.path().join("requirements.toml");
         crate::policy::ask_on_new_sites(dir.path());
@@ -1594,8 +1617,6 @@ mod tests {
             "http://172.16.0.1/admin",
             "http://172.31.255.254/metrics",
             "http://192.168.1.42:8080/",
-            "http://169.254.12.34:9000/node",
-            "http://[fe80::1234]:8080/link",
             "http://[fd12:3456:789a::1]:8443/ula",
         ];
         for raw in auto_allowed {
@@ -1624,6 +1645,8 @@ mod tests {
             "http://[::ffff:169.254.169.254]/latest/meta-data/",
             "http://169.254.170.2/v2/credentials",
             "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://169.254.12.34:9000/node",
+            "http://[fe80::1234]:8080/link",
         ];
         for (idx, raw) in internet_targets.iter().enumerate() {
             let url = validate_navigation_url(raw).unwrap();
@@ -1832,6 +1855,78 @@ mod tests {
             Arc::new(FailingStore),
         );
         assert!(broken.denies_origin(&config, "https://plain.example", &scope, true));
+    }
+
+    #[test]
+    fn denies_origin_checks_both_spellings_of_a_session_block_and_a_saved_deny() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
+        let store = Arc::new(MemorySavedOriginsStore::new());
+        let gate = OriginGate::with_airgap_and_store(
+            home.clone(),
+            reqs.clone(),
+            |_| ragon_airgapped::Level::Off,
+            store.clone(),
+        );
+        let scope = make_scope(Some("thr-alias"), Some("turn-1"));
+        let config = BrowserConfig::load(&home, &reqs).unwrap();
+        let policy = config.origin_access_tiers("https://x.example").to_origin_policy();
+        for blocked in ["https://sess.example", "https://sess-dot.example."] {
+            gate.session
+                .lock()
+                .unwrap()
+                .thread_mut("thr-alias")
+                .thread_blocks
+                .insert(blocked.to_owned());
+        }
+        for denied in ["https://saved.example", "https://saved-dot.example."] {
+            store.save_origin(denied, Access::Deny, &policy).unwrap();
+        }
+        for origin in [
+            "https://sess.example",
+            "https://sess.example.",
+            "https://sess-dot.example",
+            "https://sess-dot.example.",
+            "https://saved.example",
+            "https://saved.example.",
+            "https://saved-dot.example",
+            "https://saved-dot.example.",
+        ] {
+            assert!(gate.denies_origin(&config, origin, &scope, true), "{origin}");
+        }
+        assert!(!gate.denies_origin(&config, "https://other.example", &scope, true));
+        assert!(!gate.denies_origin(&config, "https://other.example.", &scope, true));
+    }
+
+    #[test]
+    fn a_link_local_lan_target_obeys_explicit_policy_and_airgap_before_the_prompt_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
+        std::fs::write(
+            home.join("config.toml"),
+            "[browser_use.origins.\"http://169.254.12.34:9000\"]\naccess = \"allow\"\n",
+        )
+        .unwrap();
+        let airgap = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&airgap);
+        let gate = OriginGate::with_airgap_reader(home, reqs, move |_| {
+            if flag.load(Ordering::SeqCst) {
+                ragon_airgapped::Level::On
+            } else {
+                ragon_airgapped::Level::Off
+            }
+        });
+        let scope = make_scope(Some("thr-ll"), Some("turn-1"));
+        let url = validate_navigation_url("http://169.254.12.34:9000/node").unwrap();
+        let v = gate.evaluate_with(&url, &scope, || true, |_| panic!("explicit allow must not prompt"));
+        assert_eq!(v, OriginVerdict::Allow(AllowSource::UserOrigin));
+        airgap.store(true, Ordering::SeqCst);
+        let v = gate.evaluate_with(&url, &scope, || true, |_| panic!("airgap must not prompt"));
+        assert!(matches!(v, OriginVerdict::Deny { reason: OriginDenyReason::Airgapped, .. }));
     }
 
     #[test]
