@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn the_png_is_a_whole_valid_image() {
-        let image = png("http://192.168.50.105:3100/pair?code=01234567").unwrap();
+        let image = png("http://node.test:3100/pair?code=01234567").unwrap();
         assert_eq!(&image[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&image[12..16], b"IHDR");
         let width = u32::from_be_bytes(image[16..20].try_into().unwrap());
@@ -219,16 +219,16 @@ mod tests {
 
     #[test]
     fn the_svg_is_a_whole_code_on_white() {
-        let image = svg("http://192.168.50.105:3100/pair?code=01234567").unwrap();
+        let image = svg("http://node.test:3100/pair?code=01234567").unwrap();
         assert!(image.starts_with("<svg") && image.ends_with("</svg>"));
         assert!(image.contains("fill=\"#ffffff\"") && image.contains("M4,4h1v1h-1z"), "the finder pattern starts inside the quiet zone");
         // The same text, the same image: nothing random goes in.
-        assert_eq!(image, svg("http://192.168.50.105:3100/pair?code=01234567").unwrap());
+        assert_eq!(image, svg("http://node.test:3100/pair?code=01234567").unwrap());
     }
 
     #[test]
     fn the_terminal_code_is_square_in_modules() {
-        let text = "http://192.168.50.105:3100/pair?code=01234567";
+        let text = "http://node.test:3100/pair?code=01234567";
         let qr = encode(text).unwrap();
         let drawn = terminal(text).unwrap();
         let lines: Vec<&str> = drawn.lines().collect();
