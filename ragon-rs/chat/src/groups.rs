@@ -46,7 +46,7 @@ pub struct Group {
 }
 
 /// The one line an unknown group gets, once (GR-1).
-/// How many unknown groups are remembered as told (red-team F4); a full list tells no more.
+/// How many unknown groups are remembered as told (red-team F4); past it the oldest is forgotten.
 pub const TOLD_MAX: usize = 256;
 
 pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner allows it on the primary with `ragon chat <messenger> group allow <group>`; until then I stay silent.";
@@ -55,7 +55,8 @@ pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner a
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Groups {
     allowed: BTreeMap<String, Group>,
-    told: BTreeSet<String>,
+    /// In the order told, oldest first.
+    told: Vec<String>,
 }
 
 fn path(dir: &Path) -> PathBuf {
@@ -80,7 +81,15 @@ impl Groups {
                 allowed.insert(chat.clone(), Group { name, members: strings(item, "members") });
             }
         }
-        Groups { allowed, told: strings(&value, "told") }
+        let mut told: Vec<String> = Vec::new();
+        for chat in value.get("told").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            if !told.iter().any(|seen| seen == chat) {
+                told.push(chat.to_string());
+            }
+        }
+        let excess = told.len().saturating_sub(TOLD_MAX);
+        told.drain(..excess);
+        Groups { allowed, told }
     }
 
     /// Saves the groups, mode 0600.
@@ -112,7 +121,7 @@ impl Groups {
         if self.allowed.contains_key(chat) {
             return false;
         }
-        self.told.remove(chat);
+        self.told.retain(|seen| seen != chat);
         self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new() });
         true
     }
@@ -143,11 +152,19 @@ impl Groups {
     }
 
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
-    /// The list is capped (`TOLD_MAX`): past it a new unknown group is told nothing and nothing is
-    /// written, so a flood of groups the bot is added to cannot grow `groups.json` or make every
-    /// group message rewrite it.
+    /// The list is capped (`TOLD_MAX`): when full, the oldest entry is forgotten so every new
+    /// unknown group still gets its first notice (GR-1) and `groups.json` stays bounded. A group
+    /// forgotten that way may be told once more if it writes again; that is the safer side of the
+    /// trade, since a new group is never left unanswered about why the bot is silent.
     pub fn mark_told(&mut self, chat: &str) -> bool {
-        !self.is_allowed(chat) && !self.told.contains(chat) && self.told.len() < TOLD_MAX && self.told.insert(chat.to_string())
+        if self.is_allowed(chat) || self.told.iter().any(|seen| seen == chat) {
+            return false;
+        }
+        if self.told.len() >= TOLD_MAX {
+            self.told.remove(0);
+        }
+        self.told.push(chat.to_string());
+        true
     }
 }
 
@@ -202,6 +219,30 @@ fn log_change(dir: &Path, change: &str, chat: &str, user: &str) {
 mod tests {
     use super::*;
 
+    /// A fresh directory this test alone owns: `create_dir` fails on an existing one, so a
+    /// directory that was there before is never taken over or deleted.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Scratch {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            loop {
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+                let dir = std::env::temp_dir().join(format!("ragon-groups-{label}-{}-{n}-{nanos}", std::process::id()));
+                if std::fs::create_dir(&dir).is_ok() {
+                    return Scratch(dir);
+                }
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn roles_follow_ids_and_unknown_groups_get_nothing() {
         let mut groups = Groups::default();
@@ -221,8 +262,8 @@ mod tests {
 
     #[test]
     fn every_change_is_one_log_line_with_ids_and_no_text() {
-        let dir = std::env::temp_dir().join(format!("ragon-groups-log-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = Scratch::new("log");
+        let dir = scratch.0.clone();
         assert!(Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
         assert!(!Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
         assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!a", user: "@u:node" }).unwrap());
@@ -233,7 +274,6 @@ mod tests {
         assert_eq!(changes, ["allow", "member-add", "member-remove", "disallow"]);
         assert!(log.contains("@u:node") && !log.contains("Room"));
         assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -242,19 +282,20 @@ mod tests {
         for i in 0..TOLD_MAX {
             assert!(groups.mark_told(&format!("telegram:-{i}")));
         }
-        assert!(!groups.mark_told("telegram:-overflow"), "a full list tells no more");
-        assert!(!groups.mark_told("telegram:-0"), "and still tells nobody twice");
-        let dir = std::env::temp_dir().join(format!("ragon-groups-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(groups.mark_told("telegram:-overflow"), "a full list still tells a new group once (GR-1)");
+        assert!(!groups.mark_told("telegram:-overflow"), "and not twice");
+        assert!(groups.mark_told("telegram:-0"), "the oldest was forgotten to make room");
+        assert_eq!(groups.told.len(), TOLD_MAX);
+        let scratch = Scratch::new("cap");
+        let dir = scratch.0.clone();
         groups.save(&dir).unwrap();
         assert!(std::fs::metadata(dir.join("groups.json")).unwrap().len() < 16 * 1024);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_unknown_group_is_told_once_and_saved() {
-        let dir = std::env::temp_dir().join(format!("ragon-groups-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = Scratch::new("told");
+        let dir = scratch.0.clone();
         let mut groups = Groups::load(&dir);
         assert!(groups.mark_told("matrix:!a"));
         assert!(!groups.mark_told("matrix:!a"));
@@ -263,6 +304,18 @@ mod tests {
         assert!(!again.mark_told("matrix:!a"));
         again.allow("matrix:!a", "Room");
         assert!(!again.mark_told("matrix:!a"));
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scratch_dir_is_fresh_and_cleans_up_only_itself() {
+        let a = Scratch::new("same");
+        let b = Scratch::new("same");
+        assert_ne!(a.0, b.0);
+        let old = std::env::temp_dir().join(format!("ragon-groups-same-preexisting-{}", std::process::id()));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("keep"), "x").unwrap();
+        drop(Scratch::new("same"));
+        assert!(old.join("keep").exists(), "a directory that was there before is untouched");
+        let _ = std::fs::remove_dir_all(&old);
     }
 }

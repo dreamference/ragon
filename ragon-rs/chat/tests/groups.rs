@@ -440,6 +440,8 @@ async fn a_flood_of_unknown_groups_does_not_grow_the_groups_file_without_bound()
     let size = std::fs::metadata(rig.dir.join("groups.json")).unwrap().len();
     assert!(size < 16 * 1024, "groups.json grew to {size} bytes from 3000 unknown groups");
     let lines = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
-    assert_eq!(lines, ragon_chat::groups::TOLD_MAX, "only the first TOLD_MAX unknown groups are told");
+    assert_eq!(lines, 3000, "every new unknown group is told once (GR-1), even past TOLD_MAX");
+    let told = std::fs::read_to_string(rig.dir.join("groups.json")).unwrap();
+    assert!(told.contains("telegram:-9002999") && !told.contains("telegram:-9000000"), "the oldest are forgotten, the newest kept");
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
 }
