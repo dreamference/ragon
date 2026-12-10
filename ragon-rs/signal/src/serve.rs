@@ -58,17 +58,6 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// What a failed write of a refusal or decline ends: the link it was meant for, and no other.
-#[derive(Debug, PartialEq, Eq)]
-enum OnFailedReply {
-    DropAnswers,
-    Disconnect,
-}
-
-fn on_failed_reply(answers: bool) -> OnFailedReply {
-    if answers { OnFailedReply::DropAnswers } else { OnFailedReply::Disconnect }
-}
-
 struct Agent {
     connection: Connection,
     incoming: UnboundedReceiver<Incoming>,
@@ -758,9 +747,10 @@ impl Daemon {
     async fn reply_group(&mut self, answers: bool, message: Value) {
         let Some(agent) = (if answers { self.answers.as_mut() } else { self.agent.as_mut() }) else { return };
         if agent.connection.send(message).await.is_err() {
-            match on_failed_reply(answers) {
-                OnFailedReply::DropAnswers => self.drop_answers(),
-                OnFailedReply::Disconnect => self.disconnect().await,
+            if answers {
+                self.drop_answers();
+            } else {
+                self.disconnect().await;
             }
         }
     }
@@ -1364,12 +1354,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failed_reply_on_the_answers_only_link_ends_that_link_and_not_the_owners() {
-        assert_eq!(on_failed_reply(true), OnFailedReply::DropAnswers);
-        assert_eq!(on_failed_reply(false), OnFailedReply::Disconnect);
-    }
-
-    #[test]
     fn an_attachment_goes_after_two_minutes_or_an_hour_if_held() {
         assert!(!swept(Duration::from_secs(119), false));
         assert!(swept(Duration::from_secs(120), false));
@@ -1385,13 +1369,14 @@ mod tests {
         assert_eq!(STATUS_EDITS, 8, "§19.8: at most 8 edits");
     }
 
-    #[tokio::test]
-    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+    #[cfg(unix)]
+    fn test_daemon(port: u16) -> (Daemon, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let dir = std::env::temp_dir().join(format!("ragon-signal-autorep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        use rand::Rng;
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         let log = dir.join("sent.log");
@@ -1402,32 +1387,6 @@ mod tests {
         );
         std::fs::write(&cli, script).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let mut buf = [0u8; 2048];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
-                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
-                    json!({
-                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                        "latest": 500
-                    })
-                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
-                    json!({
-                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
-                        "latest": 900
-                    })
-                } else {
-                    json!({ "reports": [], "latest": 900 })
-                }
-                .to_string();
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = stream.write_all(reply.as_bytes()).await;
-            }
-        });
 
         let config = Config {
             mode: Mode::Dedicated,
@@ -1451,7 +1410,7 @@ mod tests {
         let mut bridge = Bridge::new(None, vec![], info);
         bridge.on_airgap(false, 0);
         let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
-        let mut daemon = Daemon {
+        let daemon = Daemon {
             state_dir: state.clone(),
             runtime_dir: None,
             config: config.clone(),
@@ -1486,6 +1445,79 @@ mod tests {
             timing: None,
         };
 
+        (daemon, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_answers_reply_preserves_the_open_owner_link_and_running_turn() {
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (mut daemon, dir) = test_daemon(port);
+        let peer = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut owner = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut answers = tokio_tungstenite::accept_async(stream).await.unwrap();
+            answers.close(None).await.unwrap();
+            let Some(Ok(Message::Text(text))) = owner.next().await else { panic!("owner link closed") };
+            serde_json::from_str::<Value>(&text).unwrap()
+        });
+        let (connection, incoming) = Connection::open(port, "owner").await.unwrap();
+        daemon.agent = Some(Agent { connection, incoming, starting: None });
+        daemon.bridge.on_agent(AgentEvent::Connected, 0);
+        daemon.bridge.on_message(crate::gate::OwnerMessage { text: "question".into(), timestamp: 1, attachments: vec![] }, 1);
+        daemon.bridge.on_agent(AgentEvent::ThreadReady { thread: "current".into() }, 1);
+        daemon.bridge.on_agent(AgentEvent::TurnStarted { thread: "current".into(), turn: "turn".into() }, 1);
+        assert_eq!(daemon.bridge.running_thread(), Some("current"));
+        let (connection, mut incoming) = Connection::open(port, "answers").await.unwrap();
+        // Tungstenite has consumed the close frame: writing the refusal now deterministically fails.
+        assert!(matches!(incoming.recv().await, Some(Incoming::Closed)));
+        daemon.answers = Some(Agent { connection, incoming, starting: None });
+        daemon.reply_group(true, json!({ "id": 7, "result": { "decision": "decline" } })).await;
+        assert!(daemon.answers.is_none());
+        assert_eq!(daemon.bridge.running_thread(), Some("current"));
+        daemon.agent.as_mut().expect("owner link").connection.send(json!({"id":8})).await.unwrap();
+        assert_eq!(peer.await.unwrap().pointer("/message/message/id"), Some(&json!(8)));
+        drop(daemon);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn automation_reports_push_once_and_respect_airgap_and_setting() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let first = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_string();
+                let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
+                        "latest": 500
+                    })
+                } else if first.starts_with("GET /api/automations/reports?after=500 ") {
+                    json!({
+                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
+                        "latest": 900
+                    })
+                } else {
+                    json!({ "reports": [], "latest": 900 })
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let (mut daemon, dir) = test_daemon(port);
+        let state = daemon.state_dir.clone();
+        let log = dir.join("sent.log");
         // First look notes `latest` (500) without sending old reports.
         daemon.push_automation_reports().await;
         assert_eq!(daemon.automation_seen, Some(500));
