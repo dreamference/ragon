@@ -1270,3 +1270,19 @@ def test_desk_check_spreadsheet_rejects_adjacent_operands_and_accepts_references
     assert [line for line in result.stdout.splitlines() if "invalid formula syntax" in line] == [
         f"- Sheet!E{row} has invalid formula syntax." for row in (1, 2, 3)
     ]
+
+
+@pytest.mark.parametrize(("console", "expected"), [(True, "soffice.com"), (False, "soffice.exe")])
+def test_windows_office_prefers_the_console_launcher(tmp_path, monkeypatch, console, expected):
+    # soffice.exe shows --version in a dialog that hangs a headless session on Windows;
+    # soffice.com beside it answers on the console, so the shim runs it when it is there.
+    monkeypatch.syspath_prepend(str(BIN))
+    desk_tool = runpy.run_path(str(BIN / "desk_tool.py"))
+    office = tmp_path / "office"
+    _executable(office / "soffice.exe", "")
+    if console:
+        _executable(office / "soffice.com", "")
+    office_command = desk_tool["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "ROOT", tmp_path)
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", True)
+    assert office_command() == office / expected
