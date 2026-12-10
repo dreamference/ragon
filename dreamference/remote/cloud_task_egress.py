@@ -214,7 +214,7 @@ class TaskEgress:
         )
 
     def input_chain_drops(self, host: str, slot: int) -> bool:
-        """True when the host table's input chain has the hook and EXACTLY the allow, then the drop.
+        """True when the ACTIVE host table's input chain has the hook and EXACTLY the allow, then the drop.
 
         The whole effective rule sequence of the input chain is compared, so an earlier terminal
         verdict (an accept, a jump, a stray rule) that could make the drop unreachable fails it.
@@ -222,6 +222,11 @@ class TaskEgress:
         """
         start = host.find("chain input")
         if start < 0:
+            return False
+        # The table metadata (everything before the first chain) must name the expected active
+        # table: a dormant table lists its hook and rules, but nft does not evaluate them.
+        meta = " ".join(host[: host.find("chain ")].replace("{", " ").replace("}", " ").split())
+        if not meta.startswith(f"table ip {TABLE}_{slot}") or "dormant" in meta.replace(",", " ").split():
             return False
         end = host.find("chain ", start + len("chain input"))
         chain = host[start : end if end >= 0 else len(host)]

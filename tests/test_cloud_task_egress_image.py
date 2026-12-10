@@ -395,6 +395,29 @@ def test_a_trailing_extra_rule_after_the_drop_fails_the_read_back():
     assert node.make("ragon-task-a") is False
 
 
+@pytest.mark.parametrize("flag", ["flags dormant", "flags dormant,owner"])
+def test_a_dormant_host_table_fails_the_read_back(flag):
+    node, _ = egress()
+    original = node.host_rules
+    node.host_rules = lambda slot: original(slot).replace(" {\n  chain input", f" {{\n  {flag}\n  chain input", 1)
+    assert "dormant" in node.host_rules(0)
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def test_a_host_table_with_another_name_fails_the_read_back():
+    kernel = Kernel()
+    node = TaskEgress(PRIMARY, PORT, lambda argv, stdin="": _renamed(kernel, argv, stdin))
+    assert node.make("ragon-task-a") is False
+
+
+def _renamed(kernel, argv, stdin):
+    code, out = kernel(argv, stdin)
+    if argv[:4] == ["nft", "list", "table", "ip"]:
+        out = out.replace("table ip ragon_task_", "table ip other_task_", 1)
+    return code, out
+
+
 def test_the_exact_input_chain_passes_the_read_back():
     node, _ = egress()
     assert node.make("ragon-task-a") is True
