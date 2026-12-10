@@ -268,7 +268,12 @@ impl IlinkApi {
     /// Fetches and opens one inbound item. The declared size is checked first, then the bytes as
     /// they arrive (at most the limit plus one block of padding), then the padding.
     pub async fn download_media(&self, item: &MediaRef) -> Result<Vec<u8>, MediaError> {
-        if item.declared.is_some_and(|n| n > wechat_media::LIMIT as u64) {
+        // An image's `mid_size` is the sealed (padded) length, a file's `len` the plaintext length.
+        let declared_cap = match item.kind {
+            wechat_media::Kind::Image => wechat_media::padded_len(wechat_media::LIMIT),
+            _ => wechat_media::LIMIT,
+        };
+        if item.declared.is_some_and(|n| n > declared_cap as u64) {
             return Err(MediaError::TooBig);
         }
         let cap = wechat_media::padded_len(wechat_media::LIMIT);
