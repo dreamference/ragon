@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Connections served at once; one more is closed at once (a stalled handshake holds a thread for
 /// at most the read timeout, so this bounds what a flood can hold).
@@ -65,8 +65,8 @@ fn read_request<R: Read>(r: &mut BufReader<R>) -> Option<(String, String, String
     None
 }
 
-/// Answers one request on any stream; `peer` is the TCP peer, taken before any wrapping.
-fn handle_stream<Z: DnsZone, S: Read + Write>(stream: S, peer: IpAddr, svc: &Arc<Mutex<Service<Z>>>) -> S {
+/// Answers one request on any stream (public so a test can drive a stand-in stream); `peer` is the TCP peer, taken before any wrapping.
+pub fn handle_stream<Z: DnsZone, S: Read + Write>(stream: S, peer: IpAddr, svc: &Arc<Mutex<Service<Z>>>) -> S {
     let mut r = BufReader::new(stream);
     if let Some((method, path, body)) = read_request(&mut r) {
         let resp = svc.lock().unwrap().handle(&Request { method, path, body, peer }, now_secs());
@@ -83,25 +83,90 @@ fn handle_stream<Z: DnsZone, S: Read + Write>(stream: S, peer: IpAddr, svc: &Arc
     r.into_inner()
 }
 
-fn timeouts(stream: &TcpStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+/// The most one connection may last, handshake and request together (an absolute deadline: a peer
+/// that makes slow progress on every read still loses its slot when this has passed).
+pub const CONNECTION_DEADLINE: Duration = Duration::from_secs(10);
+/// The longest single socket operation inside that deadline.
+const OP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Time since a connection began; a test injects a controlled one.
+pub trait Clock {
+    fn elapsed(&self) -> Duration;
+}
+
+pub struct RealClock(Instant);
+impl RealClock {
+    pub fn start() -> Self {
+        RealClock(Instant::now())
+    }
+}
+impl Clock for RealClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// A stream whose sockets can be given a per-operation timeout.
+pub trait SetTimeouts {
+    fn set_timeouts(&self, t: Duration);
+}
+impl SetTimeouts for TcpStream {
+    fn set_timeouts(&self, t: Duration) {
+        let _ = self.set_read_timeout(Some(t));
+        let _ = self.set_write_timeout(Some(t));
+    }
+}
+
+/// Every read and write first checks the absolute deadline (a `TimedOut` error once it has passed)
+/// and caps the socket's own timeout at what is left of it.
+pub struct Deadline<S, C> {
+    inner: S,
+    clock: C,
+    limit: Duration,
+}
+impl<S: SetTimeouts, C: Clock> Deadline<S, C> {
+    pub fn new(inner: S, clock: C, limit: Duration) -> Self {
+        Deadline { inner, clock, limit }
+    }
+    fn arm(&self) -> std::io::Result<()> {
+        let left = self.limit.saturating_sub(self.clock.elapsed());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "connection deadline passed"));
+        }
+        self.inner.set_timeouts(left.min(OP_TIMEOUT));
+        Ok(())
+    }
+}
+impl<S: Read + SetTimeouts, C: Clock> Read for Deadline<S, C> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.inner.read(buf)
+    }
+}
+impl<S: Write + SetTimeouts, C: Clock> Write for Deadline<S, C> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.arm()?;
+        self.inner.flush()
+    }
 }
 
 /// Serves one plain connection with the shared service.
 pub fn serve_one<Z: DnsZone>(stream: TcpStream, svc: &Arc<Mutex<Service<Z>>>) {
-    timeouts(&stream);
     let Ok(peer) = stream.peer_addr() else { return };
-    handle_stream(stream, peer.ip(), svc);
+    handle_stream(Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE), peer.ip(), svc);
 }
 
-/// Serves one TLS connection: the handshake (bounded by the socket timeouts) must complete before
+/// Serves one TLS connection: the handshake (bounded, with the request, by the absolute [`CONNECTION_DEADLINE`]) must complete before
 /// a byte is read as HTTP; a failed handshake drops the connection with no answer.
 pub fn serve_tls_one<Z: DnsZone>(stream: TcpStream, cfg: &Arc<ServerConfig>, svc: &Arc<Mutex<Service<Z>>>) {
-    timeouts(&stream);
     let Ok(peer) = stream.peer_addr() else { return };
     let Ok(conn) = ServerConnection::new(cfg.clone()) else { return };
-    let mut tls_stream = handle_stream(StreamOwned::new(conn, stream), peer.ip(), svc);
+    let guarded = Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE);
+    let mut tls_stream = handle_stream(StreamOwned::new(conn, guarded), peer.ip(), svc);
     tls_stream.conn.send_close_notify();
     let _ = tls_stream.flush();
 }
@@ -260,4 +325,88 @@ pub fn post_with(base: &str, path: &str, body: &str, tls_cfg: Option<&Arc<Client
     let name = rustls::pki_types::ServerName::try_from(host).map_err(|_| "the service host is not a valid name".to_string())?;
     let conn = ClientConnection::new(cfg.clone(), name).map_err(|e| format!("TLS setup failed: {e}"))?;
     exchange(StreamOwned::new(conn, s), &hostport, path, body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dns::MemoryZone;
+    use crate::service::Config;
+    use crate::store::Store;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A clock the stand-in stream advances by hand.
+    #[derive(Clone)]
+    struct Manual(Rc<Cell<Duration>>);
+    impl Clock for Manual {
+        fn elapsed(&self) -> Duration {
+            self.0.get()
+        }
+    }
+
+    /// A peer that sends one byte per read and takes 4 s (controlled time) over each: it never
+    /// trips a per-operation timeout, and never finishes a request.
+    struct Drip {
+        clock: Manual,
+        reads: usize,
+        last_timeout: Cell<Duration>,
+    }
+    impl SetTimeouts for Drip {
+        fn set_timeouts(&self, t: Duration) {
+            self.last_timeout.set(t);
+        }
+    }
+    impl Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            self.clock.0.set(self.clock.0.get() + Duration::from_secs(4));
+            buf[0] = b'G';
+            Ok(1)
+        }
+    }
+    impl Write for Drip {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn svc() -> Arc<Mutex<Service<MemoryZone>>> {
+        Arc::new(Mutex::new(Service::new(Config::new("names.test"), Store::in_memory(), MemoryZone::new())))
+    }
+
+    #[test]
+    fn an_intermittent_peer_loses_its_slot_at_the_absolute_deadline() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let slot = Slot::take(&count).expect("a free slot");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        let clock = Manual(Rc::new(Cell::new(Duration::ZERO)));
+        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO) };
+        let stream = Deadline::new(drip, clock.clone(), CONNECTION_DEADLINE);
+        let peer: IpAddr = "192.0.2.9".parse().unwrap();
+        let back = handle_stream(stream, peer, &svc());
+        // The connection ended by the deadline, after a bounded number of reads, not by progress.
+        assert!(clock.elapsed() >= CONNECTION_DEADLINE && clock.elapsed() < CONNECTION_DEADLINE + Duration::from_secs(5));
+        assert!(back.inner.reads <= 3, "reads: {}", back.inner.reads);
+        drop(slot);
+        assert_eq!(count.load(Ordering::SeqCst), 0, "the slot is free again");
+        assert!(Slot::take(&count).is_some());
+    }
+
+    #[test]
+    fn the_socket_timeout_never_exceeds_what_is_left() {
+        let clock = Manual(Rc::new(Cell::new(Duration::from_secs(8))));
+        let drip = Drip { clock: clock.clone(), reads: 0, last_timeout: Cell::new(Duration::ZERO) };
+        let mut s = Deadline::new(drip, clock, CONNECTION_DEADLINE);
+        let mut b = [0u8; 1];
+        s.read(&mut b).unwrap();
+        assert_eq!(s.inner.last_timeout.get(), Duration::from_secs(2));
+        // Past the deadline nothing is read or written.
+        s.clock.0.set(CONNECTION_DEADLINE);
+        assert_eq!(s.read(&mut b).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(s.write(b"x").unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
 }

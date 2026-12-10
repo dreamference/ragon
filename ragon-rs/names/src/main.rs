@@ -12,40 +12,17 @@ use ragon_names::store::Store;
 use std::sync::{Arc, Mutex};
 
 fn main() {
-    let mut listen = "127.0.0.1:8053".to_string();
-    let mut zone = None;
-    let mut data = None;
-    let mut cert = None;
-    let mut tls_key = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--listen" => listen = args.next().unwrap_or_default(),
-            "--zone" => zone = args.next(),
-            "--data" => data = args.next(),
-            "--tls-cert" => cert = args.next(),
-            "--tls-key" => tls_key = args.next(),
-            _ => {
-                eprintln!("usage: ragon-names-service --listen ADDR --zone SUFFIX --data DIR [--tls-cert PEM --tls-key PEM]");
-                std::process::exit(2);
-            }
-        }
-    }
-    let (Some(zone), Some(data)) = (zone, data) else {
-        eprintln!("--zone and --data are required");
-        std::process::exit(2);
-    };
-    let tls_cfg = match (cert, tls_key) {
-        (None, None) => None,
-        (Some(c), Some(k)) => Some(ragon_names::tls::server_config(std::path::Path::new(&c), std::path::Path::new(&k)).unwrap_or_else(|e| {
+    let parsed = ragon_names::args::parse(std::env::args().skip(1)).unwrap_or_else(|(m, code)| {
+        eprintln!("{m}");
+        std::process::exit(code);
+    });
+    let (listen, zone, data) = (parsed.listen, parsed.zone, parsed.data);
+    let tls_cfg = parsed.tls.map(|(c, k)| {
+        ragon_names::tls::server_config(std::path::Path::new(&c), std::path::Path::new(&k)).unwrap_or_else(|e| {
             eprintln!("TLS: {e}");
             std::process::exit(1);
-        })),
-        _ => {
-            eprintln!("--tls-cert and --tls-key go together");
-            std::process::exit(2);
-        }
-    };
+        })
+    });
     let data = std::path::PathBuf::from(data);
     if let Err(e) = std::fs::create_dir_all(&data) {
         eprintln!("cannot create the data folder: {e}");
