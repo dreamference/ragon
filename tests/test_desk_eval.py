@@ -992,3 +992,21 @@ def test_the_internal_worker_caps_memory_the_platforms_way(
     argv = [str(tmp_path), "off", desk_eval.WORKER_EXEC, "4096", "true"]
     assert desk_eval._internal_desk_worker(argv) == 0
     assert calls == [(expected, 4096)]
+
+
+def test_the_ragon_desk_check_report_is_read_as_utf8(tmp_path, monkeypatch):
+    # The checker's report is UTF-8; read with the Windows code page, an en dash in a
+    # text excerpt failed to decode and the eval crashed on a missing stdout.
+    seen: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, stdout="Opened report.docx\n", stderr="")
+
+    monkeypatch.setattr(desk_eval.subprocess, "run", fake_run)
+    cfg = desk_eval.Stage1Options(desk_check_mode=desk_eval.DESK_CHECK_RAGON)
+    _images, _findings, errors = desk_eval._check_binary_deliverable(
+        tmp_path / "report.docx", tmp_path, cfg
+    )
+    assert (seen["encoding"], seen["errors"]) == ("utf-8", "replace")
+    assert errors == []

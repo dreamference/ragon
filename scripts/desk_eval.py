@@ -677,6 +677,8 @@ def run_agent(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
             check=False,
         )
@@ -850,6 +852,8 @@ def _check_binary_deliverable(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=DEFAULT_CHECK_TIMEOUT_S,
             check=False,
         )
@@ -1187,6 +1191,8 @@ def grade_correct(task: DeskTask, workdir: Path) -> CorrectResult:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=DEFAULT_CHECK_TIMEOUT_S,
             check=False,
         )

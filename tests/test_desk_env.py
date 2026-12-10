@@ -2,6 +2,7 @@
 
 import contextlib
 import fcntl
+import io
 import json
 import os
 import runpy
@@ -1286,3 +1287,18 @@ def test_windows_office_prefers_the_console_launcher(tmp_path, monkeypatch, cons
     monkeypatch.setitem(office_command.__globals__, "ROOT", tmp_path)
     monkeypatch.setitem(office_command.__globals__, "WINDOWS", True)
     assert office_command() == office / expected
+
+
+def test_the_check_report_is_utf8_whatever_the_code_page(monkeypatch):
+    # Windows runs the checker under -I, which ignores PYTHONUTF8, so a pipe gets cp1252
+    # and an en dash in a text excerpt reached the eval as byte 0x96; the report is UTF-8.
+    monkeypatch.syspath_prepend(str(BIN))
+    desk_tool = runpy.run_path(str(BIN / "desk_tool.py"))
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    desk_tool["_utf8_output"]()
+    excerpt = f"Lease Renewal {chr(0x2013)} Suite 4B"
+    print(excerpt)
+    stdout.flush()
+    assert raw.getvalue().decode("utf-8").strip() == excerpt
