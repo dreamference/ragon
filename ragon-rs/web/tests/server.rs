@@ -1110,6 +1110,7 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("POST", "/api/docs/{action}", "/api/docs/add"),
     ("POST", "/api/night/add", "/api/night/add"),
     ("POST", "/api/bridge/conversation", "/api/bridge/conversation"),
+    ("POST", "/api/bridge/answers-session", "/api/bridge/answers-session"),
     ("POST", "/api/telegram/check", "/api/telegram/check"),
     ("POST", "/api/telegram/launch-pair", "/api/telegram/launch-pair"),
     ("POST", "/api/telegram/pending-pairs/approve", "/api/telegram/pending-pairs/approve"),

@@ -507,6 +507,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/airgapped", get(airgapped))
         .route("/api/chat/settings", get(chat_settings))
         .route("/api/bridge/conversation", get(bridge_conversation_get).post(bridge_conversation_put))
+        .route("/api/bridge/answers-session", post(bridge_answers_session))
         .route("/api/ask/files", get(ask_files))
         .route("/api/night/repos", get(night_repos))
         .route("/api/night/add", post(night_add))
@@ -653,7 +654,7 @@ pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its 
 /// The paths a phone bridge's binding key opens beside the socket and the uploads: what the
 /// Signal bridge asks `ragon web` besides its turns (signal/src/agent.rs, signal/src/serve.rs).
 pub fn bridge_only_path(path: &str) -> bool {
-    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
+    matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION | BRIDGE_ANSWERS_SESSION) || path.starts_with("/api/night/")
 }
 
 /// The header a phone bridge sets on an automation write once the owner has answered YES.
@@ -1236,6 +1237,9 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
 /// messages it has seen): in the account's own home, never in the bridge's folder (AUTH §14.1).
 pub const BRIDGE_CONVERSATION: &str = "/api/bridge/conversation";
 
+/// Where a phone bridge asks for the answers-only session of its group link (GR-9).
+pub const BRIDGE_ANSWERS_SESSION: &str = "/api/bridge/answers-session";
+
 /// The largest conversation a bridge may store.
 const BRIDGE_CONVERSATION_MAX: usize = 256 << 10;
 
@@ -1247,6 +1251,30 @@ async fn bridge_conversation_file(server: &Server, headers: &HeaderMap) -> Optio
     let key = identity.key_name?;
     let safe = !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     safe.then(|| server.config.codex_home.join("chat").join("bridges").join(format!("{key}.json")))
+}
+
+/// Mints a `profile=answers` session for a phone bridge, so the answers-only link never rests on a
+/// cookie someone put in a file: the server issues it, to the caller it has verified as a bridge
+/// (a binding key, or a paired non-`watch` bridge device) and to nobody else. An ordinary session, a
+/// browser's device, a `watch` device and an unknown credential are refused; the cookie is returned
+/// in `Set-Cookie` as `ragon_session=<token>` and opens only what the answers-only profile does.
+async fn bridge_answers_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
+    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
+        Some(token) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding() && identity.key_name.is_some()),
+        None => false,
+    };
+    let device = !server.answers_session(&headers)
+        && !server.watch_device(&headers)
+        && server.paired_device_name(&headers).as_deref().is_some_and(ask::is_bridge_device);
+    if !binding && !device {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "a phone bridge's credential is needed" }));
+    }
+    let token = server.new_session_as(false, true);
+    let mut response = json_response(StatusCode::OK, json!({ "ok": true }));
+    if let Ok(value) = HeaderValue::from_str(&format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", auth::SESSION_COOKIE)) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
 }
 
 /// `{"conversation": …}`: what the bridge stored last, null when it stored nothing yet.

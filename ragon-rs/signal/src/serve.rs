@@ -99,7 +99,6 @@ struct Daemon {
     /// on it and nowhere else. `None` means a stranger's tag starts nothing (fail closed).
     answers: Option<Agent>,
     answers_translator: Translator,
-    answers_cookie: Option<String>,
     next_answers_ms: u64,
     attempts: usize,
     next_attempt_ms: u64,
@@ -261,7 +260,6 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         agent: None,
         answers: None,
         answers_translator: Translator::default(),
-        answers_cookie: state::load_answers_cookie(state_dir),
         next_answers_ms: 0,
         attempts: 0,
         next_attempt_ms: 0,
@@ -333,7 +331,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 if daemon.agent.is_none() && now >= daemon.next_attempt_ms {
                     daemon.connect().await;
                 }
-                if daemon.agent.is_some() && daemon.answers.is_none() && daemon.answers_cookie.is_some() && now >= daemon.next_answers_ms {
+                if daemon.agent.is_some() && daemon.answers.is_none() && now >= daemon.next_answers_ms {
                     daemon.connect_answers().await;
                 }
                 let actions = daemon.bridge.on_tick(now);
@@ -532,7 +530,11 @@ impl Daemon {
     /// is dropped until it opens.
     async fn connect_answers(&mut self) {
         self.next_answers_ms = now_ms() + 10_000;
-        let Some(cookie) = self.answers_cookie.clone() else { return };
+        // The session is minted by `ragon web` for this bridge's verified credential, never read from a file.
+        let cookie = match agent::answers_session(self.config.port, &self.cookie).await {
+            Ok(cookie) => cookie,
+            Err(err) => return self.note_error(format!("the answers-only link is not open: {err}")),
+        };
         match Connection::open(self.config.port, &cookie).await {
             Ok((mut connection, incoming)) => {
                 let starting = connection.call(json!({ "type": "work/start" })).await.ok();
@@ -576,8 +578,8 @@ impl Daemon {
                             self.carry_out_groups(todo).await;
                         }
                         // Only a stranger's lane hears this link; any other event is dropped, never the owner's bridge's.
-                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
-                            let todo = self.group_turns.event(&event);
+                        Translated::Event(event) if self.group_turns.owns_event(&event, true) => {
+                            let todo = self.group_turns.event(true, &event);
                             self.carry_out_groups(todo).await;
                         }
                         Translated::Event(_) => {}
@@ -638,8 +640,8 @@ impl Daemon {
                             self.carry_out_groups(todo).await;
                         }
                         // A group thread's event is the group's, never the owner conversation's.
-                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
-                            let todo = self.group_turns.event(&event);
+                        Translated::Event(event) if self.group_turns.owns_event(&event, false) => {
+                            let todo = self.group_turns.event(false, &event);
                             self.carry_out_groups(todo).await;
                         }
                         Translated::Event(event) => {
@@ -1443,7 +1445,6 @@ mod tests {
             agent: None,
             answers: None,
             answers_translator: Translator::default(),
-            answers_cookie: None,
             next_answers_ms: 0,
             attempts: 0,
             next_attempt_ms: 0,

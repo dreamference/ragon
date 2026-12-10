@@ -120,6 +120,7 @@ impl Translator {
                     return vec![Translated::Event(AgentEvent::ToolCall {
                         id: id.clone(),
                         thread: thread_of(&params).unwrap_or_default(),
+                        turn: params.get("turnId").and_then(Value::as_str).unwrap_or_default().to_string(),
                         tool: params.get("tool").and_then(Value::as_str).unwrap_or_default().to_string(),
                         arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
                     })];
@@ -415,6 +416,8 @@ pub async fn web_request_confirmed(port: u16, cookie: &str, method: &str, path: 
 /// Where a bound bridge's conversation lives: the account's own home, through `ragon web`
 /// (`chat/bridges/<key>.json` there), never this bridge's folder.
 pub const CONVERSATION_PATH: &str = "/api/bridge/conversation";
+/// Where `ragon web` mints the answers-only session for a verified bridge.
+pub const ANSWERS_SESSION_PATH: &str = "/api/bridge/answers-session";
 
 /// What `ragon web` holds of this bridge's conversation: `Ok(None)` when it holds nothing yet,
 /// `Err((status, why))` when it did not answer (status 0) or refused.
@@ -427,6 +430,24 @@ pub async fn stored_conversation(port: u16, credential: &str) -> Result<Option<V
     }
     let value: Value = serde_json::from_slice(&raw).map_err(|_| (status, "ragon web answered without JSON".to_string()))?;
     Ok(value.get("conversation").filter(|stored| stored.is_object()).cloned())
+}
+
+/// Asks `ragon web` for the answers-only session of the group link (`POST /api/bridge/answers-session`,
+/// GR-9) with the bridge's own credential. The server verifies the caller as a phone bridge and
+/// issues the restricted session itself; the cookie it returns (`ragon_session=…`) is the only one the
+/// answers-only link ever uses. Anything but a 200 with a session cookie is an error: no link opens.
+pub async fn answers_session(port: u16, credential: &str) -> Result<String, String> {
+    let auth = credential_line(credential);
+    let request = format!("POST {ANSWERS_SESSION_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let (status, head, _) = http(port, request.as_bytes()).await?;
+    if status != 200 {
+        return Err(format!("ragon web did not open an answers-only session (HTTP {status})"));
+    }
+    header_value(&head, "set-cookie")
+        .into_iter()
+        .filter_map(|value| value.split(';').next().map(|pair| pair.trim().to_string()))
+        .find(|pair| pair.starts_with("ragon_session=") && pair.len() > "ragon_session=".len())
+        .ok_or_else(|| "ragon web sent no answers-only session".to_string())
 }
 
 /// Stores this bridge's conversation in the account's home, replacing it whole.
@@ -709,6 +730,21 @@ mod tests {
         assert!(ChatSettings::from_json(&json!({ "syncNoticesTo": ["signal", "matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": ["matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": [] })).sync_notices);
+    }
+
+    #[test]
+    fn a_tool_call_carries_its_turn_id_and_none_when_the_server_names_none() {
+        let mut t = Translator::default();
+        let mut call = |params: Value| events(&mut t, json!({"id": 5, "method": "item/tool/call", "params": params}));
+        assert_eq!(
+            call(json!({"threadId": "a", "turnId": "u7", "tool": "x", "arguments": {}})),
+            vec![AgentEvent::ToolCall { id: json!(5), thread: "a".to_string(), turn: "u7".to_string(), tool: "x".to_string(), arguments: json!({}) }]
+        );
+        // No turn id: an empty one, which the bridge never matches.
+        assert_eq!(
+            call(json!({"threadId": "a", "tool": "x", "arguments": {}})),
+            vec![AgentEvent::ToolCall { id: json!(5), thread: "a".to_string(), turn: String::new(), tool: "x".to_string(), arguments: json!({}) }]
+        );
     }
 
     #[test]
