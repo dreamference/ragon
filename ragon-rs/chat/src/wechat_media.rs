@@ -205,12 +205,19 @@ pub fn clean_name(raw: &str, fallback: &str) -> String {
     };
     let mut name = String::new();
     let mut chars = 0;
+    let mut cut = false;
     for c in stem.chars() {
         if chars + ext.chars().count() >= NAME_CHARS || name.len() + ext.len() + c.len_utf8() > NAME_BYTES {
+            cut = true;
             break;
         }
         name.push(c);
         chars += 1;
+    }
+    // A cut name whose final suffix was too long to keep has no known type: an earlier suffix left at the
+    // cut must not pass for one, so its dots become underscores (no extension, neutral type).
+    if cut && ext.is_empty() {
+        name = name.replace('.', "_");
     }
     name.push_str(ext);
     let name = name.trim().trim_start_matches('.').to_string();
@@ -365,6 +372,18 @@ mod tests {
         // A name whose cut would expose an earlier suffix as the type keeps the real one.
         let tricky = format!("{}.exe.pdf", "b".repeat(300));
         assert!(clean_name(&tricky, "f").ends_with(".exe.pdf") || clean_name(&tricky, "f").ends_with(".pdf"));
+    }
+
+    #[test]
+    fn a_cut_name_with_a_long_final_suffix_exposes_no_earlier_type() {
+        let item = |name: String| MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name, declared: None };
+        // The long final suffix is cut away with the stem and `.pdf` sits at the cut boundary.
+        let raw = format!("{}.pdf{}.notanextensionatall", "a".repeat(95), "b".repeat(200));
+        let name = clean_name(&raw, "f");
+        assert!(name.chars().count() <= NAME_CHARS && !name.contains('.'), "{name}");
+        let (name, mime) = describe(&item(raw), b"MZ");
+        assert!(!name.ends_with(".pdf") && !name.contains('.'), "{name}");
+        assert_eq!(mime, "application/octet-stream");
     }
 
     #[test]
