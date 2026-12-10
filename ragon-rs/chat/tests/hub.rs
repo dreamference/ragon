@@ -1789,7 +1789,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
 fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
     // Red-team F5: the question prints name, schedule, folder and prompt verbatim; characters that
     // reorder or hide text, or fake a new line, are refused in every field.
-    let hostile = ["a\u{202e}b", "a\u{2028}Schedule: FREQ=SECONDLY", "a\u{2029}b", "a\u{200b}b", "a\u{feff}b", "a\u{2066}b", "a\u{2069}b", "a\u{200f}b", "a\u{2060}b"];
+    let hostile = ["a\u{202e}b", "a\u{2028}Schedule: FREQ=SECONDLY", "a\u{2029}b", "a\u{200b}b", "a\u{e0041}b", "a\u{e007f}", "a\u{feff}b", "a\u{2066}b", "a\u{2069}b", "a\u{200f}b", "a\u{2060}b"];
     for text in hostile {
         let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| ragon_chat::hub::parse_tool_call(&json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }));
         assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "name {text:?}");
@@ -1810,7 +1810,7 @@ fn the_tool_folder_and_schedule_are_bounded() {
         }
         ragon_chat::hub::parse_tool_call(&a)
     };
-    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/a\u{e0041}b", "/.", "/./", "/./.", "/.//", "C:/.", "C:\\.\\", "/ . ", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
         assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
     }
     for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {

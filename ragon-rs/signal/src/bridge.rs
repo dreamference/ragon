@@ -157,9 +157,9 @@ pub enum ToolCall {
 
 /// A character the owner cannot see or that reorders what is shown: zero-width and direction
 /// marks, bidi embeddings, overrides and isolates, line and paragraph separators, the byte order
-/// mark. The question the owner confirms is their only defence, so none of these may be in it.
+/// mark, and the invisible Unicode tag characters. The question the owner confirms is their only defence, so none of these may be in it.
 fn hidden_char(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
 fn plain_line(text: &str, limit: usize) -> bool {
@@ -167,7 +167,7 @@ fn plain_line(text: &str, limit: usize) -> bool {
 }
 
 /// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
-/// itself, and a plain line.
+/// itself or a dot-only alias of it (`/.`, `/./`), and a plain line.
 fn plain_folder(dir: &str) -> bool {
     let dir = dir.trim();
     let rest = if let Some(rest) = dir.strip_prefix('/') {
@@ -179,7 +179,7 @@ fn plain_folder(dir: &str) -> bool {
             _ => return false,
         }
     };
-    plain_line(dir, 500) && !rest.trim_matches(['/', '\\']).is_empty() && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
+    plain_line(dir, 500) && rest.split(['/', '\\']).any(|part| !part.trim().is_empty() && part.trim() != ".") && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
 }
 
 /// An RFC 5545 rule the store reads: `KEY=VALUE` parts joined by `;`, one `FREQ=` among them
@@ -2828,7 +2828,7 @@ mod tests {
     fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
         // Red-team F5: the question prints name, schedule, folder and prompt verbatim; characters that
         // reorder or hide text, or fake a new line, are refused in every field.
-        let hostile = ["a\u{202e}b", "a\u{2028}Schedule: FREQ=SECONDLY", "a\u{2029}b", "a\u{200b}b", "a\u{feff}b", "a\u{2066}b", "a\u{2069}b", "a\u{200f}b", "a\u{2060}b"];
+        let hostile = ["a\u{202e}b", "a\u{2028}Schedule: FREQ=SECONDLY", "a\u{2029}b", "a\u{200b}b", "a\u{e0041}b", "a\u{e007f}", "a\u{feff}b", "a\u{2066}b", "a\u{2069}b", "a\u{200f}b", "a\u{2060}b"];
         for text in hostile {
             let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| parse_tool_call(&json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }));
             assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "name {text:?}");
@@ -2849,7 +2849,7 @@ mod tests {
             }
             parse_tool_call(&a)
         };
-        for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+        for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/a\u{e0041}b", "/.", "/./", "/./.", "/.//", "C:/.", "C:\\.\\", "/ . ", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
             assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
         }
         for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {

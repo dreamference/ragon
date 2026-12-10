@@ -419,9 +419,9 @@ pub enum ToolCall {
 
 /// A character the owner cannot see or that reorders what is shown: zero-width and direction
 /// marks, bidi embeddings, overrides and isolates, line and paragraph separators, the byte order
-/// mark. The question the owner confirms is their only defence, so none of these may be in it.
+/// mark, and the invisible Unicode tag characters. The question the owner confirms is their only defence, so none of these may be in it.
 fn hidden_char(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
 }
 
 fn plain_line(text: &str, limit: usize) -> bool {
@@ -429,7 +429,7 @@ fn plain_line(text: &str, limit: usize) -> bool {
 }
 
 /// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
-/// itself, and a plain line.
+/// itself or a dot-only alias of it (`/.`, `/./`), and a plain line.
 fn plain_folder(dir: &str) -> bool {
     let dir = dir.trim();
     let rest = if let Some(rest) = dir.strip_prefix('/') {
@@ -441,7 +441,7 @@ fn plain_folder(dir: &str) -> bool {
             _ => return false,
         }
     };
-    plain_line(dir, 500) && !rest.trim_matches(['/', '\\']).is_empty() && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
+    plain_line(dir, 500) && rest.split(['/', '\\']).any(|part| !part.trim().is_empty() && part.trim() != ".") && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
 }
 
 /// An RFC 5545 rule the store reads: `KEY=VALUE` parts joined by `;`, one `FREQ=` among them
