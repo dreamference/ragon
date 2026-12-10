@@ -324,6 +324,7 @@ pub struct Device {
     pub last_used: u64,
     pub kind: DeviceKind,
     pub scope: Scope,
+    pub answers_generation: String,
 }
 
 fn devices_path(state: &Path) -> PathBuf {
@@ -346,6 +347,10 @@ pub fn load_devices(state: &Path) -> Vec<Device> {
                     Some("sync") => DeviceKind::Sync,
                     _ => DeviceKind::Browser,
                 },
+                answers_generation: match item.get("answers_generation") {
+                    None => String::new(),
+                    Some(value) => value.as_str()?.to_owned(),
+                },
                 scope: item.get("scope").and_then(Value::as_str).and_then(Scope::parse).unwrap_or(Scope::Control),
             })
         })
@@ -357,7 +362,7 @@ fn save_devices(state: &Path, devices: &[Device]) -> std::io::Result<()> {
         .iter()
         .map(|d| {
             json!({"id": d.id, "name": d.name, "token_sha256": d.token_sha256, "created": d.created, "last_used": d.last_used,
-                "kind": d.kind.name(), "scope": d.scope.name()})
+                "kind": d.kind.name(), "scope": d.scope.name(), "answers_generation": d.answers_generation})
         })
         .collect();
     write_private(&devices_path(state), &serde_json::to_string_pretty(&items).unwrap_or_default())
@@ -404,6 +409,7 @@ pub fn add_device_of(state: &Path, name: &str, kind: DeviceKind) -> std::io::Res
             last_used: now_secs(),
             kind,
             scope: Scope::Control,
+            answers_generation: String::new(),
         });
         ((), true)
     })?;
@@ -415,6 +421,10 @@ pub fn set_scope(state: &Path, which: &str, scope: Scope) -> std::io::Result<Vec
     change_devices(state, |devices| {
         let mut changed = Vec::new();
         for device in devices.iter_mut().filter(|d| d.id == which || d.name == which) {
+            if scope == Scope::Watch && device.scope == Scope::Control {
+                // Restoring control must never restore sessions issued before the narrowing.
+                device.answers_generation = random_hex(16);
+            }
             device.scope = scope;
             changed.push(device.clone());
         }

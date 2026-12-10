@@ -93,6 +93,8 @@ pub struct Shared {
     /// Thread openers whose new thread works in an Ask folder, by request id: answered, the folder
     /// is named after the thread.
     pub openers: Mutex<HashMap<String, PathBuf>>,
+    /// Threads opened by this answers-only tab (correlated thread/start responses only).
+    answer_threads: Mutex<HashSet<String>>,
     /// Thread openers for `chat-work` threads (and forks of `chat-work` threads) in a repository
     /// checkout, by request id: answered, the checkout's `app_threads` list is updated in
     /// `$CODEX_HOME/chat-repos/index.json`.
@@ -116,6 +118,7 @@ impl Shared {
             pending: Mutex::new(HashSet::new()),
             internal_ids: Mutex::new(HashSet::new()),
             openers: Mutex::new(HashMap::new()),
+            answer_threads: Mutex::new(HashSet::new()),
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
@@ -153,19 +156,24 @@ pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_n
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
 /// every message, so a device revoked or narrowed to `watch` while its tab is open is held to it
 /// at once, as its next HTTP request is.
-pub async fn run_tab_with_bridge(
+pub(crate) async fn run_tab_with_bridge(
     socket: WebSocket,
     server: Arc<Server>,
     device_token: Option<String>,
     bridge: bool,
-    answers_parent: Option<crate::server::AnswersParent>,
+    session: Option<crate::server::AnswersSession>,
     watch: bool,
 ) {
-    let answers = answers_parent.is_some();
+    let answers = session.is_some();
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let writer_session = session.clone();
+    let writer_server = server.clone();
     let writer = tokio::spawn(async move {
         while let Some(value) = outgoing.recv().await {
+            if let Some(session) = &writer_session && !session.live(&writer_server).await {
+                break;
+            }
             if to_browser.send(Message::Text(value.to_string().into())).await.is_err() {
                 break;
             }
@@ -174,7 +182,7 @@ pub async fn run_tab_with_bridge(
     // The launcher's lines while a server this process started gets going.
     let mut stderr = server.app_server.stderr();
     let stderr_out = out.clone();
-    let stderr_task = tokio::spawn(async move {
+    let stderr_task = (!answers).then(|| tokio::spawn(async move {
         loop {
             match stderr.recv().await {
                 Ok(line) => {
@@ -184,7 +192,7 @@ pub async fn run_tab_with_bridge(
                 Err(_) => break,
             }
         }
-    });
+    }));
     let tab_id = server.new_tab_id();
     let mut tab = Tab {
         id: tab_id,
@@ -199,36 +207,56 @@ pub async fn run_tab_with_bridge(
         answers,
         watch,
     };
-    while let Some(Ok(frame)) = from_browser.next().await {
-        let text = match frame {
-            Message::Text(text) => text,
-            Message::Close(_) => break,
-            _ => continue,
-        };
-        let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
-        let id = call.get("call").cloned().unwrap_or(Value::Null);
-        // An answers-only tab lives only while the credential that issued its session does.
-        if let Some(parent) = answers_parent.as_ref()
-            && !tab.server.answers_parent_live(parent).await
-        {
-            let _ = out.send(json!({ "answer": id, "error": "This answers-only link's credential was revoked." }));
-            break;
+    let session_server = tab.server.clone();
+    let expired = async {
+        let Some(mut session) = session.clone() else { return std::future::pending::<()>().await };
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                biased;
+                _ = session.ended.changed() => break,
+                _ = tick.tick() => if !session.live(&session_server).await { break; },
+            }
         }
-        if let Some(token) = device_token.as_deref() {
-            let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
-                let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
-                break;
+    };
+    let receive = async {
+        while let Some(Ok(frame)) = from_browser.next().await {
+            let text = match frame {
+                Message::Text(text) => text,
+                Message::Close(_) => break,
+                _ => continue,
             };
-            tab.watch = device.scope == crate::auth::Scope::Watch;
+            let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
+            let id = call.get("call").cloned().unwrap_or(Value::Null);
+            // An answers-only tab lives only while the credential that issued its session does.
+            if let Some(session) = &session && !session.live(&tab.server).await {
+                break;
+            }
+            if let Some(token) = device_token.as_deref() {
+                let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
+                    let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
+                    break;
+                };
+                tab.watch = device.scope == crate::auth::Scope::Watch;
+            }
+            let answer = match tab.handle(call.get("message").cloned().unwrap_or(Value::Null)).await {
+                Ok(result) => json!({ "answer": id, "result": result }),
+                Err(error) => json!({ "answer": id, "error": error }),
+            };
+            let _ = out.send(answer);
         }
-        let answer = match tab.handle(call.get("message").cloned().unwrap_or(Value::Null)).await {
-            Ok(result) => json!({ "answer": id, "result": result }),
-            Err(error) => json!({ "answer": id, "error": error }),
-        };
-        let _ = out.send(answer);
+    };
+    tokio::select! {
+        biased;
+        _ = expired => {},
+        _ = receive => {},
+    }
+    if answers {
+        // Discard pending events, including a write stalled on the client.
+        writer.abort();
     }
     tab.close(false).await;
-    stderr_task.abort();
+    if let Some(task) = stderr_task { task.abort(); }
     // The writer ends when the last sender is gone, and the tab holds one.
     drop(tab);
     drop(out);
@@ -333,6 +361,11 @@ impl Tab {
             return Err("the agent's server is not running".to_string());
         };
         let message = watch_message(self.watch, message)?;
+        if self.answers && let Some(thread) = message.pointer("/params/threadId").and_then(Value::as_str)
+            && !self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).contains(thread)
+        {
+            return Err("The thread was not opened on this answers-only link.".to_string());
+        }
         let policy = &self.server.policy;
         // A named prompt's text is read before vetting: composing it may take a moment.
         let named = message
@@ -833,7 +866,11 @@ pub fn deliver(
             if let Some(folder) = folder
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
             {
-                let _ = ask::link_thread(&server.ask_root(), thread, &folder);
+                if ask::link_thread(&server.ask_root(), thread, &folder).is_ok()
+                    && server.policy.answers_only.owns_folder(&folder)
+                {
+                    shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.to_string());
+                }
             }
             let repo_folder = shared
                 .repo_openers

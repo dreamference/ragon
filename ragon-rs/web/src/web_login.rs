@@ -193,13 +193,15 @@ impl Login {
                 return Some(identity.clone());
             }
         }
-        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
-        if status != 200 {
-            return None;
-        }
-        let identity = Identity::from_profile(&profile)?;
+        let identity = self.verify_fresh(token).await?;
         self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (Instant::now(), identity.clone()));
         Some(identity)
+    }
+
+    /// Check the current attestation of the credential that issued a restricted session.
+    pub(crate) async fn verify_fresh(&self, token: &str) -> Option<Identity> {
+        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
+        (status == 200).then(|| Identity::from_profile(&profile)).flatten()
     }
 
     /// Ask Accounts on every poll so an unbound or revoked credential cannot use cached identity.

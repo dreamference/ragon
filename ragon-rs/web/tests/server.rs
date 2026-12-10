@@ -35,9 +35,15 @@ impl Drop for Scratch {
 
 /// A scratch folder short enough for a Unix socket path.
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let base = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    let dir = base.join(format!("lw-{tag}-{}", ragon_web_server::auth::random_hex(8)));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).unwrap();
     Scratch { dir }
 }
 
@@ -1085,11 +1091,22 @@ async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() 
         "prompt": "ask", "cwd": "/", "sandbox": "danger-full-access", "approvalPolicy": "on-request" } } });
     let started = browser.call(start).await;
     assert_eq!(started["result"], Value::Null, "{started}");
-    let (frame, _) = next_frame(&mut app_server).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "thread/start", "{frame}");
     assert_eq!(frame["params"]["sandbox"], "read-only", "{frame}");
     assert_eq!(frame["params"]["approvalPolicy"], "never", "{frame}");
-    assert!(frame["params"]["cwd"].as_str().is_some_and(|cwd| cwd.rsplit('/').next().unwrap().starts_with("answers-")), "{frame}");
+    assert!(frame["params"]["cwd"].as_str().is_some_and(|cwd| Path::new(cwd).file_name().unwrap().to_string_lossy().starts_with("answers-")), "{frame}");
+
+    reply.send(json!({"id":40, "result":{"thread":{"id":"own-thread","cwd":frame["params"]["cwd"]}}})).unwrap();
+    browser.message().await;
+    let input = |thread: &str| json!({"type":"work/send", "message":{"id":41, "method":"turn/start",
+        "params":{"threadId":thread, "input":[{"type":"text","text":"hello"}]}}});
+    let own = browser.call(input("own-thread")).await;
+    assert!(own.get("error").is_none(), "{own}");
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "turn/start");
+    let other = ragon_web_server::ask::new_folder_for(&server.ask_root(), "answers").unwrap();
+    ragon_web_server::ask::link_thread(&server.ask_root(), "other-thread", &other).unwrap();
+    assert!(browser.call(input("other-thread")).await.get("error").is_some());
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();

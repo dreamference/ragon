@@ -109,11 +109,38 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AnswersParent {
     /// A paired bridge device, by id.
-    Device(String),
+    Device { id: String, token_hash: String, generation: String },
     /// A binding key (its bearer secret, held in memory only, and its name).
     Binding { token: String, key_name: String },
     /// This machine's own one-time login code (`ragon web open`), spent on use: nothing to revoke.
     LoginCode,
+}
+
+/// A handle to one issuance. Removing its entry closes the watch channel for every open tab.
+#[derive(Clone)]
+pub(crate) struct AnswersSession {
+    hash: String,
+    parent: AnswersParent,
+    pub(crate) ended: tokio::sync::watch::Receiver<()>,
+}
+
+impl AnswersSession {
+    pub(crate) async fn live(&self, server: &Server) -> bool {
+        if self.ended.has_changed().is_err() {
+            return false;
+        }
+        if !server.answers_parent_live(&self.parent).await {
+            server.answers_sessions.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.hash);
+            return false;
+        }
+        self.ended.has_changed().is_ok()
+    }
+}
+
+#[derive(Clone)]
+enum SocketIdentity {
+    Answers(AnswersSession),
+    Regular { device_token: Option<String>, bridge: bool, watch: bool },
 }
 
 pub struct Server {
@@ -126,7 +153,7 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     bridge_sessions: Mutex<HashSet<String>>,
     /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
-    answers_sessions: Mutex<HashMap<String, AnswersParent>>,
+    answers_sessions: Mutex<HashMap<String, (AnswersParent, tokio::sync::watch::Sender<()>)>>,
     pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -323,10 +350,8 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // An answers-only session is no owner session: every check of the owner's refuses it.
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE)
-            .find(|token| sessions.contains(&auth::sha256_hex(token)) && !answers.contains_key(&auth::sha256_hex(token)))
+            .find(|token| sessions.contains(&auth::sha256_hex(token)))
     }
 
     /// The paired device name when the request is authenticated by a paired device cookie and not
@@ -363,24 +388,48 @@ impl Server {
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains_key(&auth::sha256_hex(token)))
     }
 
-    /// The parent credential of the request's answers-only session, if it carries one.
-    pub fn answers_parent(&self, headers: &HeaderMap) -> Option<AnswersParent> {
-        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| answers.get(&auth::sha256_hex(token)).cloned())
+    fn answers_handle(&self, headers: &HeaderMap) -> Option<AnswersSession> {
+        let answers = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
+            let hash = auth::sha256_hex(token);
+            let (parent, ended) = answers.get(&hash)?;
+            Some(AnswersSession { hash, parent: parent.clone(), ended: ended.subscribe() })
+        })
+    }
+
+    async fn socket_identity(&self, headers: &HeaderMap) -> Option<SocketIdentity> {
+        if let Some(session) = self.answers_handle(headers) {
+            return session.live(self).await.then_some(SocketIdentity::Answers(session));
+        }
+        if let Some(token) = self.session_token(headers) {
+            let bridge = self.bridge_sessions.lock().unwrap_or_else(|p| p.into_inner()).contains(&auth::sha256_hex(token));
+            return Some(SocketIdentity::Regular { device_token: None, bridge, watch: false });
+        }
+        if let Some((token, device)) = auth::device_cookie(&self.config.state_dir, header_str(headers, header::COOKIE)) {
+            return Some(SocketIdentity::Regular {
+                device_token: Some(token.to_owned()), bridge: ask::is_bridge_device(&device.name), watch: device.scope == auth::Scope::Watch,
+            });
+        }
+        let token = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))?;
+        if same_owner_token(self, token) {
+            return None;
+        }
+        let identity = self.verify_served(token).await?;
+        Some(SocketIdentity::Regular { device_token: None, bridge: identity.is_binding(), watch: false })
     }
 
     /// Whether the credential that issued an answers-only session is still good: the device is still
     /// paired, a bridge device and not narrowed to `watch`; the binding key is still attested.
-    pub async fn answers_parent_live(&self, parent: &AnswersParent) -> bool {
+    async fn answers_parent_live(&self, parent: &AnswersParent) -> bool {
         match parent {
-            AnswersParent::Device(id) => auth::load_devices(&self.config.state_dir)
+            AnswersParent::Device { id, token_hash, generation } => auth::load_devices(&self.config.state_dir)
                 .iter()
-                .any(|d| &d.id == id && d.scope != auth::Scope::Watch && ask::is_bridge_device(&d.name)),
+                .any(|d| &d.id == id && &d.token_sha256 == token_hash && &d.answers_generation == generation && d.scope != auth::Scope::Watch && ask::is_bridge_device(&d.name)),
             AnswersParent::LoginCode => true,
-            AnswersParent::Binding { token, key_name } => self
-                .verify_served(token)
+            AnswersParent::Binding { token, key_name } => self.login
+                .verify_fresh(token)
                 .await
-                .is_some_and(|identity| identity.is_binding() && identity.key_name.as_deref() == Some(key_name.as_str())),
+                .is_some_and(|identity| identity.is_binding() && self.served_account().as_deref() == Some(identity.user_id.as_str()) && identity.key_name.as_deref() == Some(key_name.as_str())),
         }
     }
 
@@ -448,17 +497,14 @@ impl Server {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
         let mut answers = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
-        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-        answers.retain(|old, existing| {
-            let same = *existing == parent
-                || matches!((existing, &parent), (AnswersParent::Binding { key_name: a, .. }, AnswersParent::Binding { key_name: b, .. }) if a == b);
-            if same {
-                sessions.remove(old);
+        answers.retain(|_, (existing, _)| {
+            match (&*existing, &parent) {
+                (AnswersParent::Binding { key_name: a, .. }, AnswersParent::Binding { key_name: b, .. }) => a != b,
+                (AnswersParent::Device { id: a, .. }, AnswersParent::Device { id: b, .. }) => a != b,
+                _ => *existing != parent,
             }
-            !same
         });
-        sessions.insert(hash.clone());
-        answers.insert(hash, parent);
+        answers.insert(hash, (parent, tokio::sync::watch::channel(()).0));
         token
     }
 
@@ -612,7 +658,7 @@ pub fn router(server: Arc<Server>) -> Router {
 
 /// What every request passes first: the `Host` it names, its `Origin` when it changes something
 /// or opens the bridge, and a credential everywhere but the three pages that hand one out.
-async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) -> Response {
+async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
     let headers = request.headers();
     if !server.addresses.host_ok(header_str(headers, header::HOST)) {
         return secured(text(StatusCode::MISDIRECTED_REQUEST, "This server does not answer to that name.\n"));
@@ -650,8 +696,15 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     // Ask thread made.
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
+    if path == "/ws" {
+        let Some(identity) = server.socket_identity(headers).await else {
+            return secured(text(StatusCode::UNAUTHORIZED, "Sign in first.\n"));
+        };
+        request.extensions_mut().insert(identity);
+        return secured(next.run(request).await);
+    }
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
-    if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
+    if (matches!(path, "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
@@ -1244,24 +1297,16 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let device_token = server
-        .paired_device_name(&headers)
-        .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
-    // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
-    // the phone-bridge limits as the bridge's device cookie was.
-    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
-        _ => false,
+async fn websocket(State(server): State<Arc<Server>>, axum::Extension(identity): axum::Extension<SocketIdentity>, upgrade: WebSocketUpgrade) -> Response {
+    let (device_token, bridge, answers, watch) = match identity {
+        SocketIdentity::Answers(session) => {
+            if !session.live(&server).await {
+                return text(StatusCode::UNAUTHORIZED, "The answers-only session ended.\n");
+            }
+            (None, true, Some(session), false)
+        }
+        SocketIdentity::Regular { device_token, bridge, watch } => (device_token, bridge, None, watch),
     };
-    let answers = server.answers_parent(&headers);
-    if let Some(parent) = answers.as_ref()
-        && !server.answers_parent_live(parent).await
-    {
-        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "This answers-only link's credential was revoked." }));
-    }
-    let bridge = server.is_bridge_caller(&headers) || binding || answers.is_some();
-    let watch = server.watch_device(&headers);
     upgrade
         .max_message_size(64 << 20)
         .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, answers, watch))
@@ -1317,7 +1362,8 @@ async fn bridge_conversation_file(server: &Server, headers: &HeaderMap) -> Optio
 async fn bridge_answers_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     let mut parent = None;
     if let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION))
-        && let Some(identity) = server.verify_served(token).await
+        && let Some(identity) = server.login.verify_fresh(token).await
+        && server.served_account().as_deref() == Some(identity.user_id.as_str())
         && identity.is_binding()
         && let Some(key_name) = identity.key_name
     {
@@ -1325,11 +1371,11 @@ async fn bridge_answers_session(State(server): State<Arc<Server>>, headers: Head
     }
     if parent.is_none()
         && !server.answers_session(&headers)
-        && !server.watch_device(&headers)
-        && server.paired_device_name(&headers).as_deref().is_some_and(ask::is_bridge_device)
+        && !server.owner_session(&headers)
         && let Some((_, device)) = auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE))
+        && device.scope == auth::Scope::Control && ask::is_bridge_device(&device.name)
     {
-        parent = Some(AnswersParent::Device(device.id));
+        parent = Some(AnswersParent::Device { id: device.id, token_hash: device.token_sha256, generation: device.answers_generation });
     }
     let Some(parent) = parent else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "a phone bridge's credential is needed" }));
@@ -2064,6 +2110,56 @@ pub async fn serve_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn replacing_a_session_between_authentication_and_upgrade_refuses_the_socket() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let dir = std::env::temp_dir().join(format!("web-upgrade-{}", auth::random_hex(16)));
+        std::fs::create_dir(&dir).unwrap();
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = Server::new(Config::for_test(&dir, dir.join("home"), addr.port())).unwrap();
+        let cookie = format!("{}={}", auth::SESSION_COOKIE, server.new_answers_session(AnswersParent::LoginCode));
+        let replace = server.clone();
+        let app = Router::new().route("/ws", get(websocket))
+            .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                let replace = replace.clone();
+                async move {
+                    replace.new_answers_session(AnswersParent::LoginCode);
+                    next.run(request).await
+                }
+            }))
+            .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+            .with_state(server);
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+        req.headers_mut().insert(header::ORIGIN, format!("http://{addr}").parse().unwrap());
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let result = tokio_tungstenite::client_async(req, stream).await;
+        assert!(matches!(result, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == StatusCode::UNAUTHORIZED));
+        serving.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restricted_session_issuance_is_independent_of_the_owner_session_lock() {
+        let dir = std::env::temp_dir().join(format!("web-lock-{}", auth::random_hex(16)));
+        std::fs::create_dir(&dir).unwrap();
+        let server = Server::new(Config::for_test(&dir, dir.join("home"), 9)).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let owner_lock = server.sessions.lock().unwrap();
+        let issuer = server.clone();
+        let thread = std::thread::spawn(move || {
+            let cookie = issuer.new_answers_session(AnswersParent::LoginCode);
+            done.send(cookie).ok();
+        });
+        let issued = result.recv_timeout(std::time::Duration::from_secs(3));
+        drop(owner_lock);
+        thread.join().unwrap();
+        assert!(issued.is_ok(), "restricted issuance waited for the owner session lock");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_names_are_made_safe() {

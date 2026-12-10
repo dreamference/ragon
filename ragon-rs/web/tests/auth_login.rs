@@ -35,7 +35,7 @@ impl Drop for Scratch {
 /// The accounts service: `at1` and `at2` are valid access tokens of `ann`, a refresh gives `at2`.
 const FIRST_ELSEWHERE: &str = "box has no accounts yet. Its first account is made on box itself.";
 
-async fn accounts() -> String {
+async fn accounts(group_binding: Arc<AtomicBool>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -43,6 +43,7 @@ async fn accounts() -> String {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let binding_active = binding_active.clone();
+            let group_binding = group_binding.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -78,6 +79,8 @@ async fn accounts() -> String {
                 } else if first.starts_with("GET /ragon/v1/users/me") && bearer_ok {
                     // A session JWT, as accounts_oauth.py answers it: never a binding's key.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "must_change": false, "has_password": true, "binding_verified": false }))
+                } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer group-fixture") {
+                    (200, json!({ "username": "fixture", "user_id": "7", "key_name": "bridge-group", "binding_verified": group_binding.load(Ordering::SeqCst) }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
                     (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-reserved-name") {
@@ -123,10 +126,15 @@ async fn server_for(tag: &str) -> (Arc<Server>, Scratch) {
 /// fails on an existing path or a planted link): nothing is ever removed that this test did not make.
 fn fresh_root(tag: &str) -> PathBuf {
     use rand::Rng;
-    use std::os::unix::fs::DirBuilderExt;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
     for _ in 0..16 {
         let path = std::env::temp_dir().join(format!("al-{tag}-{}-{:016x}", std::process::id(), rand::rng().random::<u64>()));
-        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+        if builder.create(&path).is_ok() {
             return path;
         }
     }
@@ -136,7 +144,7 @@ fn fresh_root(tag: &str) -> PathBuf {
 /// A `ragon web` whose home names no account yet.
 async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
     let dir = fresh_root(tag);
-    let config = Config { accounts_addr: accounts().await, ..Config::for_test(&dir, dir.join("home"), 3100) };
+    let config = Config { accounts_addr: accounts(Arc::new(AtomicBool::new(true))).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
     (Server::new(config).unwrap(), Scratch(dir))
 }
 
@@ -698,58 +706,95 @@ async fn a_paired_signal_bridge_device_gets_an_answers_only_session_and_a_browse
 #[test]
 fn a_fresh_root_is_never_a_path_that_already_exists() {
     let first = fresh_root("fresh");
+    std::fs::write(first.join("keep"), "x").unwrap();
     let second = fresh_root("fresh");
     assert_ne!(first, second);
-    std::fs::write(first.join("keep"), "x").unwrap();
     assert!(first.join("keep").exists(), "a second root did not clear the first");
     let _ = std::fs::remove_dir_all(&first);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&second).unwrap().permissions().mode() & 0o777, 0o700);
+    }
     let _ = std::fs::remove_dir_all(&second);
 }
 
 /// The answers-only session is bound to the credential that issued it (GR-9): revoking or narrowing
 /// that device ends the live link and refuses reuse, and a reconnect replaces the session.
-#[tokio::test]
-async fn an_answers_only_session_ends_with_the_device_that_issued_it() {
-    let (server, _dir) = server_without_account("answersparent").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone()).oneshot(pair_form(&code, "signal-bridge")).await.unwrap();
-    let device = response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string()).find(|c| c.starts_with("ragon_device=")).expect("a device cookie");
-    let (status, first) = answers_session_for(&server, header::COOKIE, Some(device.clone())).await;
-    assert_eq!(status, StatusCode::OK);
-    let first = first.unwrap();
-    let with = |cookie: &str| {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(header::COOKIE, cookie.parse().unwrap());
-        headers
-    };
-    let parent = server.answers_parent(&with(&first)).expect("the session names its parent");
-    assert!(server.answers_parent_live(&parent).await);
-    // A reconnect replaces the session: the earlier cookie is no longer a session at all.
-    let (_, second) = answers_session_for(&server, header::COOKIE, Some(device.clone())).await;
-    let second = second.unwrap();
-    assert_ne!(first, second);
-    assert!(!server.answers_session(&with(&first)), "the replaced session must not be reusable");
-    assert!(server.answers_session(&with(&second)));
-    // Revoking the parent ends the session's standing, and its websocket is refused.
-    let devices = ragon_web_server::auth::load_devices(&server.config.state_dir);
-    assert_eq!(devices.len(), 1);
-    ragon_web_server::auth::revoke_device_by_id(&server.config.state_dir, &devices[0].id).unwrap();
-    let parent = server.answers_parent(&with(&second)).unwrap();
-    assert!(!server.answers_parent_live(&parent).await, "a revoked parent ends the session");
+type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn connect_socket(port: u16, cookie: &str) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = format!("ws://{HOST}/ws").into_client_request()?;
+    request.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    request.headers_mut().insert(header::ORIGIN, format!("http://{HOST}").parse().unwrap());
+    let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+    tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+}
+
+async fn assert_idle_socket_ended(mut socket: Socket) {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await.expect("idle tab stayed open");
+    assert!(matches!(frame, None | Some(Ok(Message::Close(_))) | Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)))));
+}
+
+async fn assert_cookie_refused(port: u16, cookie: &str) {
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = connect_socket(port, cookie).await else { panic!("expected handshake refusal") };
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
-async fn narrowing_the_issuing_device_to_watch_ends_its_answers_only_session() {
-    let (server, _dir) = server_without_account("answersnarrow").await;
-    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
-    let response = server::router(server.clone()).oneshot(pair_form(&code, "signal-bridge")).await.unwrap();
-    let device = response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string()).find(|c| c.starts_with("ragon_device=")).expect("a device cookie");
-    let (_, cookie) = answers_session_for(&server, header::COOKIE, Some(device)).await;
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(header::COOKIE, cookie.unwrap().parse().unwrap());
-    let parent = server.answers_parent(&headers).unwrap();
-    assert!(server.answers_parent_live(&parent).await);
-    let id = ragon_web_server::auth::load_devices(&server.config.state_dir)[0].id.clone();
-    ragon_web_server::auth::set_scope(&server.config.state_dir, &id, ragon_web_server::auth::Scope::Watch).unwrap();
-    assert!(!server.answers_parent_live(&parent).await);
+async fn replacement_revocation_and_narrowing_end_idle_tabs_and_refuse_cookie_reuse() {
+    use ragon_web_server::auth;
+    let (server, _dir) = server_without_account("answersparent").await;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = server::router(server.clone());
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (id, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let device = format!("ragon_device={token}");
+    let mint = || answers_session_for(&server, header::COOKIE, Some(device.clone()));
+    let first = mint().await.1.unwrap();
+    let old = connect_socket(port, &first).await.unwrap();
+    let second = mint().await.1.unwrap();
+    assert_idle_socket_ended(old).await;
+    assert_cookie_refused(port, &first).await;
+
+    let old = connect_socket(port, &second).await.unwrap();
+    auth::set_scope(&server.config.state_dir, &id, auth::Scope::Watch).unwrap();
+    // Even an idle socket that misses both changes loses its original grant.
+    auth::set_scope(&server.config.state_dir, &id, auth::Scope::Control).unwrap();
+    assert_idle_socket_ended(old).await;
+    assert_cookie_refused(port, &second).await;
+
+    let third = mint().await.1.unwrap();
+    let old = connect_socket(port, &third).await.unwrap();
+    auth::revoke_device_by_id(&server.config.state_dir, &id).unwrap();
+    assert_idle_socket_ended(old).await;
+    assert_cookie_refused(port, &third).await;
+    serving.abort();
+}
+
+#[tokio::test]
+async fn withdrawing_binding_attestation_ends_an_idle_tab_and_refuses_a_cached_binding() {
+    let dir = Scratch(fresh_root("group-binding"));
+    let active = Arc::new(AtomicBool::new(true));
+    let server = Server::new(Config {
+        accounts_addr: accounts(active.clone()).await,
+        ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
+    }).unwrap();
+    std::fs::write(server.config.state_dir.join(server::SERVED_ACCOUNT), r#"{"user_id":"7"}"#).unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = server::router(server.clone());
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mint = || answers_session_for(&server, header::AUTHORIZATION, Some("Bearer group-fixture".into()));
+    let cookie = mint().await.1.unwrap();
+    let socket = connect_socket(port, &cookie).await.unwrap();
+    active.store(false, Ordering::SeqCst);
+    assert_idle_socket_ended(socket).await;
+    assert_cookie_refused(port, &cookie).await;
+    assert_eq!(mint().await.0, StatusCode::UNAUTHORIZED);
+    serving.abort();
 }

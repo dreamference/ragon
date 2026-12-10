@@ -181,6 +181,12 @@ pub struct AnswersOnly {
     pub thread_config: Map<String, Value>,
 }
 
+impl AnswersOnly {
+    pub(crate) fn owns_folder(&self, path: &std::path::Path) -> bool {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&format!("{}-", self.folder)))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct MonitorNotices {
     path: String,
@@ -572,7 +578,7 @@ impl Policy {
     fn answers_thread(&self, thread_id: &str, prompts: &dyn PromptSource) -> bool {
         prompts
             .scratch_folder_of(thread_id)
-            .is_some_and(|folder| folder.rsplit('/').next().unwrap_or_default().starts_with(&format!("{}-", self.answers_only.folder)))
+            .is_some_and(|folder| self.answers_only.owns_folder(std::path::Path::new(&folder)))
     }
 
     /// The answers-only profile (GR-9, GR-13). Nothing the caller wrote is forwarded as written: each
