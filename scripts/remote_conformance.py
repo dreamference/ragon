@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import platform as _platform
 import subprocess
 import sys
@@ -237,7 +238,13 @@ def _import_cell(t: str, raw: object) -> Cell:
     detail = raw.get("detail", "")
     if not isinstance(detail, str):
         raise ValueError(f"{t}: an imported cell's detail must be a string")
-    return Cell(raw["status"], detail, float(seconds), list(tail))
+    try:
+        value = float(seconds)  # an int beyond the float range raises OverflowError
+    except OverflowError:
+        value = math.nan
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{t}: an imported cell's seconds must be a finite, non-negative number")
+    return Cell(raw["status"], detail, value, list(tail))
 
 
 def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
@@ -254,10 +261,12 @@ def load_import(path: Path) -> tuple[str, dict[str, Cell]]:
     for t, body in tests.items():
         if t not in TESTS:
             continue
-        raw = body.get("cells", {}).get(plat) if isinstance(body, dict) else None
-        if raw is None:
+        body_cells = body.get("cells", {}) if isinstance(body, dict) else {}
+        if not isinstance(body_cells, dict):
+            raise ValueError(f"{t}: an imported test's cells must be an object")
+        if plat not in body_cells:
             continue  # this report holds no cell for t: the aggregate fills it as before
-        cells[t] = _import_cell(t, raw)
+        cells[t] = _import_cell(t, body_cells[plat])  # a present null or invalid cell is refused
     return plat, cells
 
 
