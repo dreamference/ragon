@@ -46,11 +46,11 @@ Run the two columns one after the other and stop the first column's `ragon web` 
 | column | n | correct | incorrect | not attempted | accuracy given attempted | F1 |
 |---|---|---|---|---|---|---|
 | airgapped (no search) | 1000 | 16.7 | 71.0 | 12.3 | 19.0 | 17.8 |
-| airgapped, the first 372 questions | 372 | 15.3 | 72.6 | 12.1 | 17.4 | 16.3 |
-| web (search on) | 372 | 84.9 | 5.9 | 9.1 | 93.5 | 89.0 |
+| airgapped, the 486 questions the web column answered | 486 | 15.0 | 72.6 | 12.3 | 17.1 | 16.0 |
+| web (search on), answered questions only | 486 | 92.0 | 7.2 | 0.8 | 92.7 | 92.4 |
 
-The grader agreement with a second (worker) model on a fixed 100-answer sample is 92 of 100. The web column stopped at its time limit after 372 of 1,000 questions (about a minute each), so its figures are compared with the airgapped column on the same questions; the sampling spread at 372 is about four points. The airgapped F1 of 17.8 sits near the paper's Claude Sonnet 4 (18.7) and below Claude Opus 4 (28.3) and GPT-4.1 (39.9), with the caveat that the grader differs from the official one.
+The grader agreement with a second (worker) model on a fixed 100-answer sample is 92 of 100. The web column is **partial**: 486 of 1,000 questions have an answer; the rest timed out (a web question pulls pages into a prompt of 40,000 to 95,000 tokens, prefill took 30 to 150 s on a shared server, and a question took 60 to 300 s). Timeouts are empty answers and are left out of the web row (counting them as "not attempted" would read 28 % not attempted and F1 78 for an earlier 524 rows). The airgapped row beside it uses the same questions; the sampling spread at 486 is about three points. The airgapped F1 of 17.8 sits near the paper's Claude Sonnet 4 (18.7) and below Claude Opus 4 (28.3) and GPT-4.1 (39.9), with the caveat that the grader differs from the official one.
 
-What search adds: accuracy given attempted rises from 17 to 94 points and F1 from 16 to 89, in line with the paper's finding that the benchmark is nearly solved with tools. 227 of the 372 web answers cite a golden-answer URL, against 19 of the same questions without search. The web column is therefore a measure of the product as used, not comparable with the published no-tools scores.
+What search adds: accuracy given attempted rises from 17 to 93 points and F1 from 16 to 92, in line with the paper's finding that the benchmark is nearly solved with tools. 311 of the 486 web answers cite a golden-answer URL, against a small share without search. The web column measures the product as used and is not comparable with published no-tools scores.
 
-Proposed release-gate rule: report both columns, gate each on its own previous baseline, and fail a release when either F1 falls more than three points (the airgapped column at n=1,000; the web column on a fixed 372-question prefix until a full run exists) below the previous release.
+Proposed release-gate rule: report both columns, gate each on its own previous baseline, and fail a release when either F1 falls more than three points (the airgapped column at n=1,000; the web column on the answered questions of a fixed id list, with a per-question limit of 600 s and a timeout count reported beside it) below the previous release.
