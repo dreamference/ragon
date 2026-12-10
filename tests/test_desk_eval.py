@@ -1010,3 +1010,23 @@ def test_the_ragon_desk_check_report_is_read_as_utf8(tmp_path, monkeypatch):
     )
     assert (seen["encoding"], seen["errors"]) == ("utf-8", "replace")
     assert errors == []
+
+
+def test_exec_json_turn_usage_is_summed():
+    # `ragon exec --json` reports usage once per turn as turn.completed, not as token_count.
+    stream = "\n".join(
+        json.dumps(event)
+        for event in (
+            {"type": "thread.started", "thread_id": "t"},
+            {
+                "type": "turn.completed",
+                "usage": {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 7},
+            },
+            {
+                "type": "turn.completed",
+                "usage": {"input_tokens": 50, "cached_input_tokens": 0, "output_tokens": 3},
+            },
+        )
+    )
+    usage, _message = desk_eval.parse_ragon_json_stream(stream)
+    assert (usage.input_tokens, usage.cached_input_tokens, usage.output_tokens) == (150, 40, 10)

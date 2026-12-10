@@ -111,6 +111,7 @@ MODE_NONE: Final[str] = "none"
 
 EVENT_MSG_TYPE: Final[str] = "event_msg"
 TOKEN_COUNT_SUBTYPE: Final[str] = "token_count"
+TURN_COMPLETED_TYPE: Final[str] = "turn.completed"
 AGENT_MESSAGE_SUBTYPE: Final[str] = "agent_message"
 RESPONSE_ITEM_TYPE: Final[str] = "response_item"
 MESSAGE_SUBTYPE: Final[str] = "message"
@@ -569,6 +570,9 @@ def parse_ragon_json_stream(stream_text: str) -> tuple[TokenUsage, str]:
         updated_usage = _extract_event_usage(record)
         if updated_usage is not None:
             usage = updated_usage
+        turn_usage = _extract_turn_usage(record)
+        if turn_usage is not None:
+            usage = usage.add(turn_usage)
         msg = _extract_assistant_text(record)
         if msg:
             last_message = msg
@@ -584,6 +588,20 @@ def _loads_dict(raw: str) -> dict[str, object] | None:
     except json.JSONDecodeError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _extract_turn_usage(record: Mapping[str, object]) -> TokenUsage | None:
+    """Read one turn's usage from ``ragon exec --json``, which reports it per turn."""
+    if record.get("type") != TURN_COMPLETED_TYPE:
+        return None
+    usage = record.get("usage")
+    if not isinstance(usage, Mapping):
+        return None
+    return TokenUsage(
+        input_tokens=_as_int(usage.get("input_tokens")),
+        cached_input_tokens=_as_int(usage.get("cached_input_tokens")),
+        output_tokens=_as_int(usage.get("output_tokens")),
+    )
 
 
 def _extract_event_usage(record: Mapping[str, object]) -> TokenUsage | None:
