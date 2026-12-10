@@ -18,6 +18,40 @@ use serde_json::{Value, json};
 pub const KEEP_SECS: u64 = 30 * 24 * 3600;
 /// The most records one answer carries (the newest); `truncated` says when there were more.
 pub const MAX_RECORDS: usize = 2_000;
+/// The most bytes one encoded record may take; a longer line is discarded as it is read, never held.
+pub const MAX_LINE_BYTES: usize = 64 * 1024;
+
+/// Reads one line into `buf` (without the newline), holding at most [`MAX_LINE_BYTES`]: past that the
+/// rest of the line is consumed and dropped. Returns None at the end of the file, Some(false) for an
+/// oversized line (skip it), Some(true) for a line in `buf`.
+fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut seen = false;
+    let mut oversized = false;
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(if seen { Some(!oversized) } else { None });
+        }
+        seen = true;
+        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(i) => (i, true),
+            None => (chunk.len(), false),
+        };
+        if !oversized {
+            if buf.len() + take > MAX_LINE_BYTES {
+                oversized = true;
+                buf.clear();
+            } else {
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take + usize::from(done));
+        if done {
+            return Ok(Some(!oversized));
+        }
+    }
+}
 
 /// The log file under a node's `~/.ragon`.
 pub fn path(codex_home: &Path) -> PathBuf {
@@ -42,8 +76,12 @@ pub fn list(codex_home: &Path, now: u64) -> std::io::Result<Value> {
     };
     let mut records: VecDeque<Value> = VecDeque::new();
     let mut truncated = false;
-    for line in std::io::BufReader::new(file).split(b'\n') {
-        let line = line?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    while let Some(fits) = read_bounded_line(&mut reader, &mut line)? {
+        if !fits {
+            continue;
+        }
         let Some(record) = std::str::from_utf8(&line).ok().and_then(parse) else { continue };
         if expired(record["time"].as_u64().unwrap_or(0), now) {
             continue;
@@ -73,10 +111,34 @@ fn parse(line: &str) -> Option<Value> {
 mod tests {
     use super::*;
 
+    /// A fresh directory this test alone owns: created exclusively (never an existing path), removed
+    /// on drop with only its own tree.
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static N: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            loop {
+                let candidate = std::env::temp_dir().join(format!("ragon-admin-messages-{nanos}-{}", N.fetch_add(1, Ordering::Relaxed)));
+                match std::fs::create_dir(&candidate) {
+                    Ok(()) => return Self(candidate),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("fixture dir: {e}"),
+                }
+            }
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_record_past_30_days_is_not_listed_and_a_missing_file_is_an_empty_log() {
-        let dir = std::env::temp_dir().join(format!("ragon-admin-messages-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let fixture = Fixture::new();
+        let dir = fixture.0.clone();
         assert_eq!(list(&dir, 10).unwrap()["enabled"], false);
         std::fs::create_dir_all(dir.join("chat")).unwrap();
         let now = 100 * 24 * 3600;
@@ -94,13 +156,12 @@ mod tests {
         let texts: Vec<&str> = answer["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
         assert_eq!(texts, ["edge", "new"], "day 30 stays, day 30 + 1 s goes, a broken line is skipped");
         assert_eq!(answer["messages"][1]["chat"], "wechat:b");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn only_the_newest_records_come_back_and_the_answer_says_so() {
-        let dir = std::env::temp_dir().join(format!("ragon-admin-messages-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let fixture = Fixture::new();
+        let dir = fixture.0.clone();
         std::fs::create_dir_all(dir.join("chat")).unwrap();
         let body: String = (0..MAX_RECORDS + 3).map(|n| format!("{}\n", json!({ "t": 1000 + n, "dir": "in", "chat": "kakao:a", "sender": "a", "text": n.to_string() }))).collect();
         std::fs::write(path(&dir), body).unwrap();
@@ -108,23 +169,21 @@ mod tests {
         assert_eq!(answer["truncated"], true);
         assert_eq!(answer["messages"].as_array().unwrap().len(), MAX_RECORDS);
         assert_eq!(answer["messages"][0]["text"], "3");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_read_error_other_than_a_missing_file_is_an_error_not_a_disabled_log() {
-        let dir = std::env::temp_dir().join(format!("ragon-admin-messages-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let fixture = Fixture::new();
+        let dir = fixture.0.clone();
         // a directory where the log file should be: opening works, reading fails (or opening does)
         std::fs::create_dir_all(path(&dir)).unwrap();
         assert!(list(&dir, 10).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_log_far_over_the_cap_keeps_only_the_newest_in_order() {
-        let dir = std::env::temp_dir().join(format!("ragon-admin-messages-big-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let fixture = Fixture::new();
+        let dir = fixture.0.clone();
         std::fs::create_dir_all(dir.join("chat")).unwrap();
         let total = MAX_RECORDS * 5;
         let mut body: Vec<u8> = (0..total).flat_map(|n| format!("{}\n", json!({ "t": 1000 + n, "dir": "in", "chat": "kakao:a", "sender": "a", "text": n.to_string() })).into_bytes()).collect();
@@ -136,6 +195,26 @@ mod tests {
         assert_eq!(answer["truncated"], true);
         assert_eq!(messages[0]["text"], (total - MAX_RECORDS).to_string());
         assert_eq!(messages[MAX_RECORDS - 1]["text"], (total - 1).to_string());
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_oversized_line_is_dropped_without_being_held_and_the_next_line_survives() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.clone();
+        std::fs::create_dir_all(dir.join("chat")).unwrap();
+        let mut body = vec![b'x'; MAX_LINE_BYTES * 4];
+        body.push(b'\n');
+        body.extend_from_slice(json!({ "t": 1500, "dir": "in", "chat": "kakao:a", "sender": "a", "text": "after" }).to_string().as_bytes());
+        body.push(b'\n');
+        // a final oversized line with no newline at all
+        body.extend(std::iter::repeat(b'y').take(MAX_LINE_BYTES * 2));
+        std::fs::write(path(&dir), body).unwrap();
+        let answer = list(&dir, 2000).unwrap();
+        let texts: Vec<&str> = answer["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+        assert_eq!(texts, ["after"]);
+        let mut buf = Vec::new();
+        let mut reader = std::io::BufReader::with_capacity(16, &b"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"[..]);
+        assert_eq!(read_bounded_line(&mut reader, &mut buf).unwrap(), Some(true));
+        assert_eq!(read_bounded_line(&mut reader, &mut buf).unwrap(), None);
     }
 }
