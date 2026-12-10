@@ -16,6 +16,7 @@ import pytest
 
 from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel
 from dreamference.remote.remote_public_route import (
+    NODE_PUBLIC_PORT,
     PROXY_V2_SIGNATURE,
     PUBLIC_READY_MARK,
     PUBLIC_REMOVED_MARK,
@@ -657,3 +658,13 @@ def test_the_node_reads_the_secret_from_the_path_the_writer_uses(monkeypatch, tm
         and re.fullmatch("[0-9a-f]+", secret)
     )
     assert written.stat().st_mode & 0o777 == 0o600
+
+
+def test_the_cli_default_public_port_is_the_tunnels_node_port():
+    source = (
+        Path(__file__).resolve().parents[1].joinpath("ragon-rs", "web", "src", "public.rs").read_text()
+    )
+    default = re.search(r"pub const DEFAULT_PUBLIC_PORT: u16 = (\d+);", source)
+    assert default
+    assert int(default.group(1)) == NODE_PUBLIC_PORT
+    assert any(f.endswith(f":127.0.0.1:{default.group(1)}") for f in RemotePublicRoute.forwards())

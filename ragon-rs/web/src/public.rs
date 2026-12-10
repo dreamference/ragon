@@ -350,7 +350,9 @@ pub const ROUTE_SECRET_PATH: &str = ".config/dreamference/remote/public/route-se
 /// The writer's form of the secret: this many lowercase hexadecimal characters.
 pub const ROUTE_SECRET_HEX: usize = 64;
 /// The public listener's loopback port when `--public-port` is not given (3100 is the LAN/loopback UI).
-pub const DEFAULT_PUBLIC_PORT: u16 = 3101;
+/// It is the node end of the tunnel's TLS forward, `NODE_PUBLIC_PORT` in
+/// `dreamference/remote/remote_public_route.py`; `tests/test_remote_public_route.py` pins that they agree.
+pub const DEFAULT_PUBLIC_PORT: u16 = 3443;
 
 /// `ragon web start|serve --public <name> [--public-port N]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -406,8 +408,8 @@ fn plain_file(path: &std::path::Path, private: bool) -> Result<(), String> {
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(format!("{} must be readable by its owner only (mode 0600)", path.display()));
+        if meta.permissions().mode() & 0o777 != 0o600 {
+            return Err(format!("{} must have mode exactly 0600", path.display()));
         }
     }
     #[cfg(not(unix))]
