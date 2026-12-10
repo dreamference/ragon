@@ -617,10 +617,19 @@ impl Api {
         if matches!(self.store.load_run(&id, &run_id), Ok(_)) {
             return error(409, "that run was already handed to this node");
         }
-        match self.store.load(&id) {
-            Ok(existing) if existing.sidecar.placed_from.as_deref() != Some(from.as_str()) => {
-                return error(409, "a different automation has that id here");
-            }
+        // The one queue slot is taken before anything is written: a second handoff refused here
+        // changes neither the pending run's definition nor the run list.
+        if !self.control.reserve_run(&id, &run_id) {
+            return error(409, "a run of this automation is already waiting to start");
+        }
+        let existing = self.store.load(&id);
+        if let Ok(existing) = &existing
+            && existing.sidecar.placed_from.as_deref() != Some(from.as_str())
+        {
+            self.control.release_run(&id, &run_id);
+            return error(409, "a different automation has that id here");
+        }
+        let written = match &existing {
             Ok(_) => {
                 let patch = AutomationPatch {
                     name: Some(file.name.clone()),
@@ -631,22 +640,32 @@ impl Api {
                     reasoning_effort: Some(file.reasoning_effort.clone()),
                     ..AutomationPatch::default()
                 };
-                if let Err(err) = self.store.update(&id, &patch, Some(&copy), now_ms) {
-                    return from_store(&err);
-                }
+                self.store.update(&id, &patch, Some(&copy), now_ms).map(|_| ())
             }
-            Err(_) => {
-                if let Err(err) = self.store.create(&file, Some(&copy)) {
-                    return from_store(&err);
-                }
-            }
+            Err(_) => self.store.create(&file, Some(&copy)).map(|_| ()),
+        };
+        if let Err(err) = written {
+            self.control.release_run(&id, &run_id);
+            return from_store(&err);
         }
         // Durable before the answer: a restart before the run starts leaves a visible failure, not a lost run.
         let record = RunRecord::starting(run_id.clone(), id.clone(), now_ms, now_ms, Some(self.machine.clone()));
         if let Err(err) = self.store.save_run(&record) {
+            self.control.release_run(&id, &run_id);
+            match &existing {
+                Ok(previous) => {
+                    if let Some(old) = &previous.file {
+                        let _ = self.store.save_file(old);
+                    }
+                    let _ = self.store.save_sidecar(&id, &previous.sidecar);
+                }
+                Err(_) => {
+                    let _ = self.store.remove_to_trash(&id, now_ms);
+                }
+            }
             return from_store(&err);
         }
-        if !self.control.request_run(&id, &run_id) {
+        if !self.control.commit_run(&id, &run_id) {
             return error(409, "a run of this automation is already waiting to start");
         }
         (self.wake)();
