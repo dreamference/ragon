@@ -424,9 +424,18 @@ struct Shared {
     per_name: Mutex<Window<String>>,
     per_source: Mutex<Window<IpAddr>>,
     generation: AtomicU64,
+    /// Every accepted connection's task: a stop cancels and joins them before the final write.
+    connections: Mutex<tokio::task::JoinSet<()>>,
 }
 
 impl Shared {
+    fn spawn_connection(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
+        if let Ok(mut set) = self.connections.lock() {
+            while set.try_join_next().is_some() {}
+            set.spawn(work);
+        }
+    }
+
     /// The registered name a TLS server name (SNI) calls: exactly one label under the domain.
     fn name_of(&self, sni: &str) -> Option<String> {
         let sni = sni.to_ascii_lowercase();
@@ -468,13 +477,18 @@ impl Relay {
         self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.flush()
     }
 
-    /// A stop: ends the background tasks, closes the table to further changes and writes it for the
+    /// A stop: ends the background tasks and every connection, closes the table to further changes and writes it for the
     /// last time. A failed write is returned, never dropped (the service then exits non-zero).
     pub async fn shutdown(mut self) -> io::Result<()> {
         for task in std::mem::take(&mut self.tasks) {
             task.abort();
             let _ = task.await;
         }
+        // No accept task is left: cancel every connection task and wait until each has stopped, so no
+        // request in flight can count, release or touch the table after the final write.
+        let mut connections = self.shared.connections.lock().map(|mut set| std::mem::take(&mut *set)).unwrap_or_default();
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
         self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.finish()
     }
 
@@ -517,6 +531,7 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
         per_name: Mutex::new(Window::new()),
         per_source: Mutex::new(Window::new()),
         generation: AtomicU64::new(1),
+        connections: Mutex::new(tokio::task::JoinSet::new()),
     });
     // Two pools: tunnels held open for hours cannot starve Kakao's requests, and a flood of requests
     // cannot keep a node from dialling in.
@@ -530,7 +545,8 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
                 let Ok((stream, _)) = public.accept().await else { continue };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                 let (shared, tls) = (shared.clone(), tls.clone());
-                tokio::spawn(async move {
+                let owner = shared.clone();
+                owner.spawn_connection(async move {
                     let _permit = permit;
                     let _ = tokio::time::timeout(DEADLINE, public_connection(stream, tls, shared)).await;
                 });
@@ -544,7 +560,8 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
                 let Ok((stream, peer)) = tunnel.accept().await else { continue };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                 let (shared, tls) = (shared.clone(), tls.clone());
-                tokio::spawn(async move {
+                let owner = shared.clone();
+                owner.spawn_connection(async move {
                     let _permit = permit;
                     tunnel_connection(stream, peer.ip(), tls, shared).await;
                 });
