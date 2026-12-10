@@ -7,6 +7,7 @@ the checkers read fake tool output laid out as Windows prints it.
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -161,7 +162,9 @@ def test_script_line_endings_are_all_crlf_and_owner_is_checked() -> None:
         Service.uninstall_script(purge_key=True),
     ):
         assert "\n" not in text.replace("\r\n", "")
-    assert ").Owner -ne 'BUILTIN" in Service.install_script(BOX, "tunnel")
+    assert "GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $adminSid.Value" in (
+        Service.install_script(BOX, "tunnel")
+    )
 
 
 def _install() -> list[str]:
@@ -174,7 +177,7 @@ def test_a_stale_directory_is_reset_and_read_back_before_the_key_exists() -> Non
     text = "\r\n".join(lines)
     assert "/inheritance:r /grant:r" not in text  # the partial icacls form is gone
     lock = text.index("Lock-Path $dir $true")
-    assert lock < text.index("Assert-Exact $dir") < text.index("ssh-keygen.exe")
+    assert lock < text.index("Assert-Exact $dir") < text.index("& $keygen -q")
     body = text[text.index("function Lock-Path") : text.index("function Assert-Exact")]
     # a fresh security descriptor: owner set, inheritance cut, exactly one administrators entry
     assert "New-Object Security.AccessControl.DirectorySecurity" in body
@@ -189,13 +192,13 @@ def test_a_stale_directory_is_reset_and_read_back_before_the_key_exists() -> Non
 def test_a_failed_install_removes_the_service_and_a_key_made_here() -> None:
     text = "\r\n".join(_install())
     try_at, catch_at = text.index("\r\ntry {"), text.index("} catch {")
-    assert try_at < text.index("ssh-keygen.exe") < text.index("Assert-Exact $key") < catch_at
-    assert text.index("Get-Acl -LiteralPath $item).Owner") < catch_at
+    assert try_at < text.index("& $keygen -q") < text.index("Assert-Exact $key") < catch_at
+    assert text.index("unexpected access or owner on") < catch_at
     assert text[catch_at:].startswith("} catch {\r\n  & $rollback\r\n  throw\r\n}")
     rollback = text[text.index("$rollback = {") : try_at]
     assert "sc.exe delete $name" in rollback and "$LASTEXITCODE -ne 0" in rollback
     assert "if ($madeKey)" in rollback and "Remove-Item -LiteralPath $key" in rollback
-    assert text.index("$madeKey = $true") < text.index("ssh-keygen.exe")
+    assert text.index("$madeKey = $true") < text.index("& $keygen -q")
     # the start is inside the guarded block too (a failed start rolls back)
     assert text.index("Start-Service") < catch_at
 
@@ -208,7 +211,7 @@ def test_a_failed_install_removes_the_service_and_a_key_made_here() -> None:
         ("sc.exe failure", "sc.exe failure failed"),
         ("icacls.exe $dir /grant:r", "icacls failed granting the directory"),
         ("icacls.exe $key /grant:r", "icacls failed granting the key"),
-        ("ssh-keygen.exe", "ssh-keygen failed"),
+        ("& $keygen -q", "ssh-keygen failed"),
     ],
 )
 def test_every_native_step_is_checked_inside_the_rollback_block(step: str, message: str) -> None:
@@ -312,21 +315,22 @@ def _between(text: str, start: str, end: str) -> str:
 def test_an_existing_key_is_reused_only_when_its_acl_and_type_are_trusted() -> None:
     # Round 2 finding 1: an admin-owned key that others could read is revoked and replaced.
     text = "\r\n".join(_install())
-    trusted = _between(text, "function Test-KeyTrusted", "$mutex =")
-    for needle in ("AreAccessRulesProtected", "GetOwner(", "IsInherited", "'Allow'", "S-1-5-80-*"):
+    trusted = _between(text, "function Test-Trusted", "function Test-NoForeignWrite")
+    for needle in ("AreAccessRulesProtected", "GetOwner(", "IsInherited", "'Allow'", "$serviceSid"):
         assert needle in trusted
-    assert trusted.count("return $false") == 4 and "return $true" in trusted
-    reuse = _between(text, "  Assert-Regular $key", "ssh-keygen.exe")
-    assert "-not (Test-KeyTrusted $key)" in reuse
-    assert "Remove-Item -LiteralPath $key, ($key + '.pub') -Force -ErrorAction Stop" in reuse
-    assert reuse.index("Test-KeyTrusted") < reuse.index("Test-Path -LiteralPath $key)) {")
+    assert "S-1-5-80-*" not in text and "-notlike" not in text
+    assert trusted.count("return $false") == 5 and "return $true" in trusted
+    reuse = _between(text, "  Assert-Regular $key\r", "& $keygen -q")
+    assert "-not (Test-Trusted $key)" in reuse
+    assert "Remove-Item -LiteralPath $key, $pub -Force -ErrorAction Stop" in reuse
+    assert reuse.index("Test-Trusted") < reuse.index("Test-Path -LiteralPath $key)) {")
     # type check: a directory or a link is refused for the key, its .pub, known_hosts, service.json
-    regular = _between(text, "function Assert-Regular", "function Test-KeyTrusted")
+    regular = _between(text, "function Assert-Regular", "function Test-Trusted")
     assert "PSIsContainer" in regular and "ReparsePoint" in regular and "throw" in regular
     for target in (
         "Assert-Regular $key\r",
-        "Assert-Regular ($key + '.pub')",
-        "known_hosts')",
+        "Assert-Regular $pub",
+        "Assert-Regular $hosts",
         "Assert-Regular $record",
     ):
         assert target in text
@@ -346,6 +350,7 @@ def test_rollback_is_scoped_to_this_install_and_covers_start() -> None:
     # conflicting installs: one at a time, the mutex is always released
     assert "another install of the service is running" in text
     assert text.index("WaitOne(0)") < text.index("Lock-Path $dir $true")
+    assert text.index("$mutex.ReleaseMutex()") > text.index("} finally {")
     assert text.index("} finally {") < text.index("ReleaseMutex()")
     assert (
         text.index("} catch {") < text.index("} finally {") < text.index("ragon-public-web-ready")
@@ -355,7 +360,7 @@ def test_rollback_is_scoped_to_this_install_and_covers_start() -> None:
 def test_purge_trusts_a_validated_record_and_keeps_it_until_the_rest_is_gone() -> None:
     # Round 2 finding 2: a text match is no proof; the marker is removed last, after success.
     text = Service.uninstall_script(purge_key=True)
-    ours = _between(text, "function Assert-Ours", "$marker = Join-Path")
+    ours = _between(text, "function Assert-Acl", "$marker = Join-Path")
     for needle in ("PSIsContainer", "ReparsePoint", "GetOwner(", "'Allow'", "unexpected access"):
         assert needle in ours
     assert "-notmatch" not in text
@@ -374,3 +379,84 @@ def test_purge_trusts_a_validated_record_and_keeps_it_until_the_rest_is_gone() -
         "Remove-Item -LiteralPath $dir"
     )
     assert "catch { throw 'could not remove: service.json' }" in text
+
+
+def _purge() -> str:
+    return Service.uninstall_script(purge_key=True)
+
+
+def test_service_sid_is_derived_from_the_name() -> None:
+    # Round 3 finding 1: the exact virtual-account SID, never any service SID.
+    from dreamference.remote.remote_windows_service import service_sid
+
+    sid = service_sid()
+    assert re.fullmatch(r"S-1-5-80(-\d{1,10}){5}", sid)
+    assert service_sid("Other") != sid and service_sid("RAGON-PUBLIC-WEB") == sid
+    for text in ("\r\n".join(_install()), _purge()):
+        assert f"$serviceSid = '{sid}'" in text
+        assert "S-1-5-80-*" not in text and "-notlike" not in text
+
+
+def test_the_service_sid_may_hold_read_rights_only() -> None:
+    # Round 3 findings 1 and 3: write bits are tested against a read mask on the trust check
+    # and again in the purge check.
+    install, purge = "\r\n".join(_install()), _purge()
+    assert "$readMask = 1179817" in install and "$readMask = 1179817" in purge
+    trusted = _between(install, "function Test-Trusted", "function Test-NoForeignWrite")
+    assert "-bnot $readMask" in trusted
+    assert "-bnot $readMask" in _between(purge, "function Assert-Acl", "function Assert-Ours")
+
+
+def test_a_replaced_key_needs_the_old_one_confirmed_revoked_first() -> None:
+    # Round 3 finding 1: local deletion alone leaves the relay's authorization active.
+    text = "\r\n".join(_install())
+    assert text.startswith("# Written by") and "\r\nparam([string]$ConfirmRevoked = '')" in text
+    block = _between(
+        text, "    $old = (& $keygen -l -f $key)", "  if (-not (Test-Path -LiteralPath $key)) {"
+    )
+    assert "$ConfirmRevoked -ne $fingerprint" in block and "revoke ' + $fingerprint" in block
+    assert block.index("throw ('the existing key is not trusted") < block.index("Remove-Item")
+    assert "cannot read the old key" in block
+
+
+def test_the_public_key_and_known_hosts_are_validated_before_use() -> None:
+    # Round 3 finding 2: ownership, write access and key/pub agreement.
+    text = "\r\n".join(_install())
+    assert "$derived = (& $keygen -y -f $key)" in text and "-ne $derivedBody" in text
+    assert (
+        text.index("Assert-Exact $key")
+        < text.index("& $keygen -y")
+        < text.index("Assert-Exact $pub")
+    )
+    foreign = _between(text, "function Test-NoForeignWrite", "function Get-PubBody")
+    assert "GetOwner(" in foreign and "-bnot $readMask" in foreign and "S-1-5-18" in foreign
+    assert "known_hosts is writable by others" in text
+    assert text.index("Test-NoForeignWrite $hosts") < text.index("Lock-Path $hosts $false")
+    # the service reads the record and known_hosts through explicit read grants
+    assert "icacls.exe $record /grant:r" in text and "icacls.exe $hosts /grant:r" in text
+
+
+def test_the_record_is_protected_at_install_and_the_purge_verifies_every_acl() -> None:
+    # Round 3 finding 3: directory, record and each target are checked before anything is deleted.
+    install, purge = "\r\n".join(_install()), _purge()
+    assert install.index("Set-Content -LiteralPath $record") < install.index(
+        "Lock-Path $record $false"
+    )
+    assert "$checked = @($dir, $key, $pub, $record)" in install
+    assert purge.index("Assert-Acl $dir") < purge.index("Assert-Ours $marker")
+    assert purge.index("Assert-Ours $marker") < purge.index("Remove-Item")
+    acl = _between(purge, "function Assert-Acl", "function Assert-Ours")
+    for needle in ("AreAccessRulesProtected", "IsInherited", "$serviceSid", "GetOwner("):
+        assert needle in acl
+
+
+def test_the_mutex_is_held_before_the_service_check_and_both_scripts_take_it() -> None:
+    # Round 3 finding 4: check-then-act under one lock, rechecked before the service is created.
+    text = "\r\n".join(_install())
+    first = text.index("the service exists; uninstall it first")
+    assert text.index("WaitOne(0)") < first < text.index("New-Item -ItemType Directory")
+    assert text.index("the service appeared during the install") < text.index("New-Service")
+    assert first > text.index("\r\ntry {") and text.index("New-Service") < text.index("} finally {")
+    for script in (_purge(), Service.uninstall_script()):
+        assert script.index("WaitOne(0)") < script.index("Get-Service -Name $name")
+        assert script.index("ReleaseMutex()") > script.index("} finally")
