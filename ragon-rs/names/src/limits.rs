@@ -63,6 +63,12 @@ pub enum Kind {
 #[derive(Default)]
 pub struct Counters {
     events: HashMap<(Kind, String), Vec<u64>>,
+    /// Entries of every kind but `AddrRequest`, kept in step with `events` on insertion and
+    /// expiry so the capacity check is O(1), not a scan of the table on every new subject.
+    protected: usize,
+    /// The last second a full expiry sweep ran; entries live a day, so a second sweep in the
+    /// same second frees nothing and a saturated table cannot be made to rescan on every request.
+    last_gc: Option<u64>,
 }
 
 impl Counters {
@@ -77,21 +83,52 @@ impl Counters {
             .map_or(0, |l| l.iter().filter(|t| now.saturating_sub(**t) < window).count())
     }
 
-    /// Records one event. Returns false when the table is full and the subject is new.
-    pub fn add(&mut self, kind: Kind, subject: &str, now: u64, max_subjects: usize) -> bool {
-        if kind != Kind::AddrRequest && !self.events.contains_key(&(kind, subject.to_string())) {
-            // Protected counters (claim, failure, key) may never take the last slots: the reserve
-            // stays for request logs, so request accounting (and health) keeps working.
-            let cap = max_subjects.saturating_sub(Self::request_reserve(max_subjects));
-            if self.protected() >= cap {
-                self.gc(now);
-                if self.protected() >= cap {
+    /// Slots kept for request logs: an eighth of the table, at least one.
+    pub fn request_reserve(max_subjects: usize) -> usize {
+        (max_subjects / 8).max(1)
+    }
+
+    /// Slots kept for the address failure counters on top of the request reserve: an eighth of
+    /// the table (none for a table under eight), so claim and key counters cannot crowd out the
+    /// accounting of a refused request.
+    pub fn failure_reserve(max_subjects: usize) -> usize {
+        max_subjects / 8
+    }
+
+    /// The most entries of `kind` (all protected kinds together) the table may hold.
+    fn cap(kind: Kind, max_subjects: usize) -> usize {
+        let base = max_subjects.saturating_sub(Self::request_reserve(max_subjects));
+        if kind == Kind::AddrFailure { base } else { base.saturating_sub(Self::failure_reserve(max_subjects)) }
+    }
+
+    /// True when a counter of `kind` for `subject` can be recorded now: it exists already, or
+    /// there is a slot for it (a sweep of expired counters is tried first). Does not record.
+    pub fn admit(&mut self, kind: Kind, subject: &str, now: u64, max_subjects: usize) -> bool {
+        if self.events.contains_key(&(kind, subject.to_string())) {
+            return true;
+        }
+        if kind != Kind::AddrRequest {
+            // Protected counters (claim, failure, key) may never take the reserved slots: the
+            // reserve stays for request logs, so request accounting (and health) keeps working.
+            let cap = Self::cap(kind, max_subjects);
+            if self.protected >= cap {
+                self.gc_if_due(now);
+                if self.protected >= cap {
                     return false;
                 }
             }
         }
-        if self.events.len() >= max_subjects && !self.events.contains_key(&(kind, subject.to_string())) {
-            self.gc(now);
+        true
+    }
+
+    /// Records one event. Returns false when the table is full and the subject is new.
+    pub fn add(&mut self, kind: Kind, subject: &str, now: u64, max_subjects: usize) -> bool {
+        if !self.admit(kind, subject, now, max_subjects) {
+            return false;
+        }
+        let key = (kind, subject.to_string());
+        if self.events.len() >= max_subjects && !self.events.contains_key(&key) {
+            self.gc_if_due(now);
             if self.events.len() >= max_subjects {
                 // A request-rate log is a throttle, not a record of abuse, so it is the disposable
                 // entry: when the table is full, the oldest request logs make room for any new
@@ -103,19 +140,14 @@ impl Counters {
                 }
             }
         }
-        let list = self.events.entry((kind, subject.to_string())).or_default();
+        let is_new = !self.events.contains_key(&key);
+        let list = self.events.entry(key).or_default();
         Self::prune(list, now);
         list.push(now);
+        if is_new && kind != Kind::AddrRequest {
+            self.protected += 1;
+        }
         true
-    }
-
-    /// Slots kept for request logs: an eighth of the table, at least one.
-    pub fn request_reserve(max_subjects: usize) -> usize {
-        (max_subjects / 8).max(1)
-    }
-
-    fn protected(&self) -> usize {
-        self.events.keys().filter(|(k, _)| *k != Kind::AddrRequest).count()
     }
 
     fn evict_oldest_requests(&mut self, max_subjects: usize) -> bool {
@@ -132,15 +164,96 @@ impl Counters {
         self.events.len() < max_subjects
     }
 
+    fn gc_if_due(&mut self, now: u64) {
+        if self.last_gc != Some(now) {
+            self.gc(now);
+            self.last_gc = Some(now);
+        }
+    }
+
     /// Drops every counter older than 24 hours.
     pub fn gc(&mut self, now: u64) {
-        self.events.retain(|_, l| {
+        let mut protected = 0;
+        self.events.retain(|(k, _), l| {
             Self::prune(l, now);
-            !l.is_empty()
+            let keep = !l.is_empty();
+            if keep && *k != Kind::AddrRequest {
+                protected += 1;
+            }
+            keep
         });
+        self.protected = protected;
     }
 
     pub fn subjects(&self) -> usize {
         self.events.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn real_protected(c: &Counters) -> usize {
+        c.events.keys().filter(|(k, _)| *k != Kind::AddrRequest).count()
+    }
+
+    #[test]
+    fn the_protected_count_follows_insertion_eviction_and_expiry() {
+        let mut c = Counters::default();
+        for i in 0..40 {
+            assert!(c.add(Kind::AddrRequest, &format!("r{i}"), 10, 64));
+        }
+        for i in 0..5 {
+            assert!(c.add(Kind::KeyRequest, &format!("k{i}"), 10, 64));
+            assert!(c.add(Kind::KeyRequest, &format!("k{i}"), 11, 64)); // same subject: no new entry
+        }
+        assert!(c.add(Kind::AddrFailure, "f", 10, 64));
+        assert_eq!(c.protected, 6);
+        assert_eq!(c.protected, real_protected(&c));
+        // Request logs evicted at capacity do not move the protected count.
+        for i in 0..200 {
+            c.add(Kind::AddrRequest, &format!("x{i}"), 12, 64);
+        }
+        assert_eq!(c.protected, real_protected(&c));
+        // Expiry (pruning) of the protected counters brings it back down.
+        c.gc(10 + DAY + 1);
+        assert_eq!(c.protected, 0);
+        assert_eq!(c.protected, real_protected(&c));
+    }
+
+    #[test]
+    fn a_full_protected_table_is_not_rescanned_for_every_new_subject() {
+        // 50 refusals in one second at capacity: the sweep ran once, and the count is exact.
+        let mut c = Counters::default();
+        let max = 16;
+        let cap = Counters::cap(Kind::KeyRequest, max);
+        for i in 0..cap {
+            assert!(c.add(Kind::KeyRequest, &format!("k{i}"), 5, max));
+        }
+        for i in 0..50 {
+            assert!(!c.add(Kind::KeyRequest, &format!("n{i}"), 6, max));
+        }
+        assert_eq!(c.last_gc, Some(6));
+        assert_eq!(c.protected, cap);
+        // After expiry the slots are free again and the count is still right.
+        assert!(c.add(Kind::KeyRequest, "late", 5 + DAY + 1, max));
+        assert_eq!(c.protected, 1);
+    }
+
+    #[test]
+    fn failure_counters_have_a_reserve_the_other_protected_kinds_cannot_take() {
+        let max = 16; // request reserve 2, failure reserve 2
+        let mut c = Counters::default();
+        let mut i = 0;
+        while c.add(Kind::KeyRequest, &format!("k{i}"), 5, max) {
+            i += 1;
+        }
+        assert_eq!(c.protected, max - 2 - 2);
+        assert!(!c.add(Kind::AddrClaim, "c", 5, max));
+        assert!(c.add(Kind::AddrFailure, "f1", 5, max));
+        assert!(c.add(Kind::AddrFailure, "f2", 5, max));
+        assert!(!c.add(Kind::AddrFailure, "f3", 5, max)); // the request reserve still stands
+        assert!(c.add(Kind::AddrRequest, "health", 5, max));
     }
 }

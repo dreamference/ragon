@@ -127,6 +127,12 @@ impl<Z: DnsZone> Service<Z> {
         if req.method == "GET" && req.path == "/v1/health" {
             return Response { status: 200, body: serde_json::json!({"ok": true}).to_string() };
         }
+        // Fail closed: a request whose refusal could not be counted against its address would let
+        // that address probe without ever reaching its failure budget, so with no room to account
+        // for it the request is not served (health, above, always is).
+        if !self.counters.admit(Kind::AddrFailure, &peer, now, lim.max_subjects) {
+            return fail(503, "busy", "the service is busy");
+        }
         if req.method != "POST" {
             return self.refuse(&peer, now, 405, "method", "use POST");
         }
