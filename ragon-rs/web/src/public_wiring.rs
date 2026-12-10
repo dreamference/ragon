@@ -204,7 +204,16 @@ pub fn stop_tunnel_unit() -> Result<(), String> {
     {
         close_unit_with(&|args| systemctl_user(args, Duration::from_secs(15)))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or("no user home for the public tunnel")?;
+        let admin = std::path::Path::new(&home).join(".local/bin/ragon-admin");
+        let status = std::process::Command::new(admin)
+            .args(["web", "public", "close-tunnel"])
+            .status().map_err(|error| error.to_string())?;
+        if status.success() { Ok(()) } else { Err("the public launch agent could not be unloaded".into()) }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         Ok(())
     }
@@ -317,6 +326,29 @@ pub async fn start_bounded(
     close_route: CloseRoute,
     close_limit: Duration,
 ) -> Result<Option<Running>, String> {
+    start_for(home, tls_addr, http_addr, airgap_on, airgap_check, close_route, close_limit, None).await
+}
+
+/// Runs the public listener alone for a signed-in primary. The argument selects an already enabled
+/// name. Only the persisted setting and the existing public-page gates can authorize a bind.
+pub async fn start_agent(home: &Path, name: &str, port: u16) -> Result<Option<Running>, String> {
+    if port != TLS_PORT { return Err("unconfigured public port".into()); }
+    let primary_home = home.to_path_buf();
+    let closed = Arc::new(move || {
+        ragon_node_locator::node_role(&primary_home) != ragon_node_locator::NodeRole::Primary
+            || crate::server::user_airgap_level().level == ragon_airgapped::Level::On
+    });
+    start_for(
+        home, SocketAddr::from(([127, 0, 0, 1], port)), SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
+        closed, AIRGAP_CHECK, Arc::new(stop_tunnel_unit), ROUTE_CLOSE_TIMEOUT, Some(name),
+    ).await
+}
+
+async fn start_for(
+    home: &Path, tls_addr: SocketAddr, http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>, airgap_check: Duration,
+    close_route: CloseRoute, close_limit: Duration, expected_name: Option<&str>,
+) -> Result<Option<Running>, String> {
     let settings = match read_settings(&home.join(SETTINGS)) {
         Ok(Some(settings)) => settings,
         Ok(None) => return Ok(None),
@@ -326,6 +358,9 @@ pub async fn start_bounded(
             return Err(error);
         }
     };
+    if expected_name.is_some_and(|name| name != settings.name) {
+        return Err("the configured public name differs from the launch agent's name".into());
+    }
     if airgap_on() {
         // PW-55: the level closes the page for good; `off` does not reopen it.
         close_page(home, &close_route, close_limit).await;
@@ -371,6 +406,13 @@ pub async fn start_bounded(
         let _ = rx.wait_for(|stopped| *stopped).await;
     };
     let mut tasks = Vec::new();
+    if expected_name.is_some() {
+        use sha2::{Digest, Sha256};
+        let leaf = store.as_ref().map(|cert| format!("{:x}", Sha256::digest(cert.leaf())));
+        let receipt = serde_json::json!({ "pid": std::process::id(), "name": settings.name, "leaf": leaf });
+        crate::auth::write_private(&home.join(STORE).join("launchd-ready.json"), &receipt.to_string())
+            .map_err(|error| format!("could not record launch agent readiness: {error}"))?;
+    }
     let watch = store.map(|store| store.watch(RELOAD_EVERY));
     {
         let stopped = stopped.clone();

@@ -598,6 +598,19 @@ pub async fn run_cli_with_runner_gate(
         },
         Some("devices") => devices(&state),
         Some("ask") => ask_command(&args[1..], &state).await,
+        Some("public") if words.get(1) == Some(&"serve") => {
+            public_agent_command(&words[2..], |name, port| async move {
+                match crate::public_wiring::start_agent(&environment.home, name, port).await {
+                    Ok(Some(running)) => {
+                        running.closed().await;
+                        running.stop().await;
+                        0
+                    }
+                    Ok(None) => { eprintln!("The public page is disabled."); 1 }
+                    Err(error) => { eprintln!("The public listener could not start: {error}"); 1 }
+                }
+            }).await
+        }
         Some("public") => crate::public_control::run_cli(
             &args[1..],
             &crate::public_serve::state_dir_for(&public_state_root(&environment)),
@@ -620,6 +633,19 @@ pub async fn run_cli_with_runner_gate(
             2
         }
     }
+}
+
+/// Dispatches the foreground launch agent to the public listener alone.
+async fn public_agent_command<'a, F: std::future::Future<Output = i32>>(
+    words: &[&'a str], serve: impl FnOnce(&'a str, u16) -> F,
+) -> i32 {
+    let [name, port] = words else { return 2 };
+    let Ok(port) = port.parse::<u16>() else { return 2 };
+    if port != crate::public_wiring::TLS_PORT { return 2; }
+    if !crate::public::PublicConfig::new(name, false).is_some_and(|config| config.name() == *name) {
+        return 2;
+    }
+    serve(name, port).await
 }
 
 /// The listeners a server binds: loopback alone, or every interface on an advertised node.
@@ -770,7 +796,8 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
-    let public = match crate::public_wiring::start(
+    // On macOS the dedicated public user agent owns both public sockets.
+    let public = if cfg!(target_os = "macos") { None } else { match crate::public_wiring::start(
         &environment.home,
         std::sync::Arc::new(|| server::user_airgap_level().level == ragon_airgapped::Level::On),
     )
@@ -781,7 +808,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             eprintln!("The public page is not served: {reason}");
             None
         }
-    };
+    }};
     if let Some(running) = &public {
         eprintln!(
             "Public page for {} on loopback {} (TLS) and {} (port 80){}",
@@ -1131,6 +1158,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn launchd_public_argv_dispatches_only_the_guarded_listener() {
+        let argv: Vec<String> = serde_json::from_str(include_str!("../vectors/launchd-public.json")).unwrap();
+        let words: Vec<_> = argv.iter().map(String::as_str).collect();
+        let ["web", "public", "serve", rest @ ..] = words.as_slice() else { panic!("wrong command") };
+        assert_eq!(public_agent_command(rest, |name, port| async move {
+            assert_eq!(port, 3443);
+            assert_eq!(name, "chat.example.org");
+            37
+        }).await, 37);
+        for bad in [&[][..], &["--lan"][..], &["chat.example.org", "--lan"][..]] {
+            assert_eq!(public_agent_command(bad, |_, _| async { panic!("started listener") }).await, 2);
+        }
+        let home = scratch("launchd-policy");
+        let environment = Environment { home: home.clone(), codex_home: home.join("state"),
+            ragon: home.join("ragon"), child_env: vec![] };
+        assert_eq!(run_cli(&argv[1..], environment.clone()).await, 1, "disabled setting");
+        let path = home.join(crate::public_wiring::SETTINGS);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "enabled = true\nname = \"other.example.org\"\n").unwrap();
+        assert_eq!(run_cli(&argv[1..], environment.clone()).await, 1, "different configured name");
+        assert!(!server_file(&environment.state_dir()).exists());
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
