@@ -27,7 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
-const LAN: &str = "192.168.1.5:3100";
+const LAN: &str = "lan-box.test:3100";
 const OVERLAY: &str = "ragon-0001.netbird.selfhosted:3100";
 const INTERNET: &str = "home.example.org:3100";
 
@@ -65,7 +65,7 @@ fn config(dir: &Path, port: u16) -> Config {
         state_dir,
         port,
         // The names this node answers to: the LAN address, the overlay name and the relay box's name.
-        lan_names: vec!["192.168.1.5".to_string(), "ragon-0001.netbird.selfhosted".to_string(), "home.example.org".to_string()],
+        lan_names: vec!["lan-box.test".to_string(), "ragon-0001.netbird.selfhosted".to_string(), "home.example.org".to_string()],
         public_names: Vec::new(),
     }
 }
@@ -211,7 +211,7 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(good.clone()))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     // A primary that is not on loopback is not used.
-    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), "10.1.2.3:8000").unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), "primary.example.org:8000").unwrap();
     let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(good.clone()))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (address, received) = fake_primary().await;

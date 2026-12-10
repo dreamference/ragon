@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn routes_fail_toward_the_internet() {
-        assert_eq!(route_of(Some("192.168.1.5:8000"), false, false), Route::Lan);
+        assert_eq!(route_of(Some("lan-box.test:8000"), false, false), Route::Lan);
         assert_eq!(route_of(Some("127.0.0.1:8000"), false, false), Route::Lan);
         assert_eq!(route_of(None, false, false), Route::Lan);
         assert_eq!(route_of(Some("ragon-1.netbird.selfhosted:8000"), false, false), Route::Overlay);
@@ -224,7 +224,7 @@ mod tests {
         let set = |v: &str| std::fs::write(dir.join(PRIMARY_MARKER), v).unwrap();
         set("127.0.0.1:8000\n");
         assert_eq!(primary_address(&dir).as_deref(), Some("127.0.0.1:8000"));
-        set("10.0.0.2:8000");
+        set("primary.example.org:8000");
         assert_eq!(primary_address(&dir), None);
         set("127.0.0.1:0");
         assert_eq!(primary_address(&dir), None);
