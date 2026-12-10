@@ -32,14 +32,29 @@ the certificate request; the project sees no password, thread or file.
 
 ## Turning it on and off
 
+Before `enable` shows the notice, it checks that the page can work, and refuses otherwise:
+
+- the relay box's half of the page is set up (its route and units on the relay box) and remote access to the relay box is
+  configured,
+- at least one account has a password that passes the internet sign-in rule (at least 12 characters, not
+  a common one),
+- `/airgapped` is off.
+
 ```bash
-ragon-admin web public enable --name <the name>   # prints the notice, asks you to type the confirmation
+name="the-name-you-chose"
+ragon-admin web public enable --name "$name"
 ragon-admin web public status
 ragon-admin web public renew
 ragon-admin web public disable
 ```
 
-`enable` prints the notice above and opens the page only after the exact confirmation phrase is typed at a
-terminal; a pipe or a script cannot confirm for you. While the page is on, the admin banner repeats the
-notice. `/airgapped on` closes the page at once, and it stays closed until you enable it again.
-`disable --forget` also forgets the acceptance, so the next `enable` asks again.
+The first `enable` prints the notice above and opens the page only after the exact confirmation phrase is
+typed at a terminal; a pipe or a script cannot confirm for you. Once you have confirmed, the node keeps
+the acceptance, and a later `enable` does not ask again, as long as the risk text is unchanged. If the
+text of either risk paragraph changes in a new version, the next `enable` shows the notice and asks again.
+While the page is on, the admin banner repeats the notice. `/airgapped on` closes the page at once, and it
+stays closed until you enable it again.
+
+`disable --forget` deletes the certificate and key of the name. It does not remove the acceptance, so the
+next `enable` does not ask again. To be asked again, also delete the file
+`~/.config/dreamference/web-public-accepted`.

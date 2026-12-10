@@ -88,8 +88,9 @@ class PublicWebFirstNotice:
 
     @classmethod
     def digest(cls) -> str:
-        """The hash of the risk paragraph, which the acceptance records."""
-        return hashlib.sha256(RISK_PARAGRAPH.encode("utf-8")).hexdigest()
+        """The hash of the risk paragraph and the certificate warning, which the acceptance records."""
+        both = RISK_PARAGRAPH + "\n" + CERTIFICATE_RISK
+        return hashlib.sha256(both.encode("utf-8")).hexdigest()
 
     def accepted(self) -> bool:
         """True when the node holds an acceptance of this notice's paragraph."""
