@@ -206,6 +206,8 @@ pub enum Why {
     WrongPassword,
     Unavailable,
     StoreFull,
+    /// The revoke queue is at its limit: no grant is asked for until the primary confirms some.
+    RevokeBacklog,
 }
 
 /// An answer, built in one place.
@@ -437,6 +439,14 @@ impl Service {
             }
         };
 
+        // Backpressure (PW-30): while revokes pile up unconfirmed, no further grant is asked of
+        // the primary, so no refresh token is issued that this node could not revoke. Not a guess,
+        // so not counted; the answer is the same 401.
+        if lock(&self.store).backlogged() {
+            self.accounts.dummy_grant(password).await;
+            return (Reply::failure(401, None), Why::RevokeBacklog);
+        }
+
         match self.accounts.grant(&key, password).await {
             Grant::Granted(g) => {
                 let made = lock(&self.store).create(
@@ -640,6 +650,14 @@ async fn change_password(
     if n < svc.cfg.min_password_chars || n > MAX_PASSWORD_CHARS {
         return json_body(StatusCode::BAD_REQUEST, json!({ "error": "password_too_short", "min_chars": svc.cfg.min_password_chars }));
     }
+    // The same per-account guard as the sign-in holds: the failure budget is read, spent and
+    // recorded under it, so overlapping attempts cannot share one remaining failure. Held to the
+    // end of this function. Fail closed: refused when the account is being checked right now.
+    let Some(_guard) = InFlight::take(&svc.in_flight, &view.account) else {
+        let mut resp = json_body(StatusCode::TOO_MANY_REQUESTS, json!({ "error": "refused" }));
+        resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(1u64));
+        return resp;
+    };
     let now = svc.now();
     if let Decision::Refuse(r) = lock(&svc.limiter).check_signin(addr, &view.account, now) {
         let mut resp = json_body(StatusCode::from_u16(r.public_status()).unwrap_or(StatusCode::TOO_MANY_REQUESTS), json!({ "error": "refused" }));

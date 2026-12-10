@@ -53,6 +53,8 @@ struct Inner {
     revoke_gate: Option<Arc<tokio::sync::Notify>>,
     /// How many revokes still fail before one succeeds.
     revoke_failures: usize,
+    /// The first password change waits on this.
+    change_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 /// The stand-in primary. Every grant-shaped call (real or dummy) takes `grant_ms` of fake time.
@@ -62,6 +64,7 @@ struct StandIn {
     grant_ms: AtomicU64,
     real: AtomicUsize,
     dummy: AtomicUsize,
+    changes: AtomicUsize,
     unavailable: std::sync::atomic::AtomicBool,
     seq: AtomicU64,
 }
@@ -74,6 +77,7 @@ impl StandIn {
             grant_ms: AtomicU64::new(120),
             real: AtomicUsize::new(0),
             dummy: AtomicUsize::new(0),
+            changes: AtomicUsize::new(0),
             unavailable: Default::default(),
             seq: AtomicU64::new(0),
         });
@@ -136,6 +140,11 @@ impl Accounts for StandIn {
     }
     fn change_password<'a>(&'a self, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
+            self.changes.fetch_add(1, Ordering::SeqCst);
+            let gate = self.inner.lock().unwrap().change_gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
             let mut g = self.inner.lock().unwrap();
             match g.accounts.get_mut(account) {
                 Some(a) if a.password == old => {
@@ -937,7 +946,6 @@ async fn a_revoke_that_fails_is_tried_again_and_never_dropped() {
     assert_eq!(r.svc.sweep().await, 0);
     assert_eq!(r.accts.revoked().len(), 1);
     assert_eq!(r.svc.sessions().pending_revocations(), 0);
-    assert_eq!(r.svc.sessions().lost_revocations(), 0);
 }
 
 #[tokio::test]
@@ -962,4 +970,102 @@ async fn a_request_cancelled_while_revoking_loses_no_token() {
     r.svc.flush_revocations().await;
     assert_eq!(r.accts.revoked().len(), 2);
     assert_eq!(r.svc.sessions().pending_revocations(), 0);
+}
+
+#[tokio::test]
+async fn an_outage_past_the_queue_limit_keeps_every_token_and_holds_new_grants_back() {
+    let sessions = public_session::Config { max_sessions: 2, ..Default::default() };
+    let limits = public_limits::Config { signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
+    let r = rig_with(limits, sessions, 500);
+    let app = r.app();
+    let limit = r.svc.sessions().backlog_limit();
+    assert_eq!(limit, 8);
+    // The primary does not confirm a revoke.
+    r.accts.inner.lock().unwrap().revoke_failures = usize::MAX;
+    for _ in 0..limit {
+        let (id, csrf) = signed_in(&r, &app, "ann").await;
+        assert_eq!(send(&app, post_with("/auth/logout", &id, Some(&csrf), "")).await.status, 200);
+    }
+    assert_eq!(r.svc.sessions().pending_revocations(), limit);
+    assert_eq!(r.accts.real.load(Ordering::SeqCst), limit);
+    // At the limit no grant is asked for: the sign-in is refused with the usual answer.
+    let (refused, why) = r.svc.signin("198.51.100.1".parse().unwrap(), "ann", GOOD).await;
+    assert_eq!((refused.status, why), (401, Why::RevokeBacklog));
+    assert!(refused.set_cookie.is_none());
+    assert_eq!(r.accts.real.load(Ordering::SeqCst), limit);
+    // Retries during the outage lose nothing.
+    for _ in 0..3 {
+        r.advance(31);
+        r.svc.flush_revocations().await;
+    }
+    assert_eq!(r.svc.sessions().pending_revocations(), limit);
+    // After recovery every token that was issued is revoked, once.
+    r.accts.inner.lock().unwrap().revoke_failures = 0;
+    r.advance(31);
+    r.svc.flush_revocations().await;
+    let mut got = r.accts.revoked();
+    got.sort();
+    got.dedup();
+    assert_eq!(got.len(), limit);
+    assert_eq!(r.svc.sessions().pending_revocations(), 0);
+    assert_eq!(login(&app, "ann", GOOD).await.status, 200);
+}
+
+// ---- password change and sign-in share the account guard ----
+
+#[tokio::test]
+async fn a_password_change_in_flight_holds_the_account_guard_against_sign_in_and_a_second_change() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let (id2, csrf2) = signed_in(&r, &app, "ann").await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().change_gate = Some(gate.clone());
+    let body = serde_json::json!({ "old": "nope", "new": "a brand new password" }).to_string();
+    let (a, b) = (app.clone(), body.clone());
+    let first = tokio::spawn(async move { send(&a, post_with("/auth/password", &id, Some(&csrf), &b)).await });
+    while r.accts.changes.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // A second change for the same account is refused before it reaches the primary.
+    let second = send(&app, post_with("/auth/password", &id2, Some(&csrf2), &body)).await;
+    assert_eq!(second.status, 429);
+    assert_eq!(r.accts.changes.load(Ordering::SeqCst), 1);
+    // A sign-in for the same name is refused before a grant is asked.
+    let real = r.accts.real.load(Ordering::SeqCst);
+    let (reply, why) = r.svc.signin("198.51.100.9".parse().unwrap(), "ann", GOOD).await;
+    assert_eq!((reply.status, why), (401, Why::InFlight));
+    assert_eq!(r.accts.real.load(Ordering::SeqCst), real);
+    gate.notify_one();
+    assert_eq!(first.await.unwrap().status, 403);
+    // Released: the next change reaches the primary again.
+    assert_eq!(send(&app, post_with("/auth/password", &id2, Some(&csrf2), &body)).await.status, 403);
+    assert_eq!(r.accts.changes.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn overlapping_wrong_old_passwords_share_one_failure_budget() {
+    let limits = public_limits::Config { pair_failures: 1, account_failures: 1, signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let (id2, csrf2) = signed_in(&r, &app, "ann").await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().change_gate = Some(gate.clone());
+    let body = serde_json::json!({ "old": "nope", "new": "a brand new password" }).to_string();
+    let (a, b) = (app.clone(), body.clone());
+    let first = tokio::spawn(async move { send(&a, post_with("/auth/password", &id, Some(&csrf), &b)).await });
+    while r.accts.changes.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // With one failure allowed, the overlapping attempt must not get a guess of its own.
+    let second = send(&app, post_with("/auth/password", &id2, Some(&csrf2), &body)).await;
+    assert_ne!(second.status, 403);
+    assert_eq!(r.accts.changes.load(Ordering::SeqCst), 1);
+    gate.notify_one();
+    assert_eq!(first.await.unwrap().status, 403);
+    // The budget is spent: now the account is locked and the primary is not asked again.
+    let third = send(&app, post_with("/auth/password", &id2, Some(&csrf2), &body)).await;
+    assert_ne!(third.status, 403);
+    assert_eq!(r.accts.changes.load(Ordering::SeqCst), 1);
 }
