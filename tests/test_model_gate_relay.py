@@ -1209,7 +1209,7 @@ def fresh_relay(tmp_path):
     return mgr.Relay(str(tmp_path))
 
 
-def enrolled(r, user="alice", inst="inst-1"):
+def enrolled(r, user="acct-1", inst="inst-1"):
     code, doc = r.enroll(user, {"name": "box", "installation_id": inst}, inst)
     assert code == 200
     return doc
@@ -1220,7 +1220,7 @@ def test_a_failed_save_on_re_enrolment_keeps_the_enrolled_host_and_its_token(tmp
     doc = enrolled(r)
     token = doc["remote_control_token"]
     r.save = lambda: False
-    code, _ = r.enroll("alice", {"name": "box2", "installation_id": "inst-1"}, "inst-1")
+    code, _ = r.enroll("acct-1", {"name": "box2", "installation_id": "inst-1"}, "inst-1")
     assert code == 503
     host = (r.load() or {}).get(doc["server_id"])
     assert host is not None and host.name == "box"
@@ -1230,7 +1230,7 @@ def test_a_failed_save_on_re_enrolment_keeps_the_enrolled_host_and_its_token(tmp
 def test_a_failed_save_on_a_new_enrolment_leaves_no_host(tmp_path):
     r = fresh_relay(tmp_path)
     r.save = lambda: False
-    code, _ = r.enroll("alice", {"name": "box", "installation_id": "inst-1"}, "inst-1")
+    code, _ = r.enroll("acct-1", {"name": "box", "installation_id": "inst-1"}, "inst-1")
     assert code == 503
     assert not (r.load() or {})
 
@@ -1241,10 +1241,10 @@ def test_a_failed_save_on_refresh_keeps_the_token_the_host_holds(tmp_path):
     old = doc["remote_control_token"]
     r.save = lambda: False
     args = {"server_id": doc["server_id"], "installation_id": "inst-1"}
-    assert r.refresh("alice", args, "inst-1")[0] == 503
+    assert r.refresh("acct-1", args, "inst-1")[0] == 503
     assert r.host_of_token(old) is not None
     del r.save
-    code, fresh = r.refresh("alice", args, "inst-1")
+    code, fresh = r.refresh("acct-1", args, "inst-1")
     assert code == 200 and r.host_of_token(old) is None
     assert r.host_of_token(fresh["remote_control_token"]) is not None
 
@@ -1253,3 +1253,124 @@ def test_deeply_nested_json_from_a_host_or_client_is_refused_not_raised():
     for deep in (b"[" * 5000, b"[" * 100_000):
         assert mgr.Relay.parse_envelope(deep) is None
         assert mgr.Relay.body_of(deep) is None
+
+
+# -- isolated branch tests (cross-family review of the red-team fixes) ---------------------------
+
+
+class Recorder:
+    """Stands in for the relay's I/O methods so one branch runs alone."""
+
+    def __init__(self, relay):
+        self.ended, self.delivered, self.forwarded, self.acked = [], [], [], []
+
+        async def end_stream(link, stream, code):
+            self.ended.append(code)
+
+        async def deliver(link, stream, text):
+            self.delivered.append(text)
+
+        async def to_host(link, stream, message):
+            self.forwarded.append(message)
+
+        async def ack(link, stream, seq, segment):
+            self.acked.append(seq)
+
+        relay.end_stream, relay.deliver, relay.to_host, relay.ack = (
+            end_stream,
+            deliver,
+            to_host,
+            ack,
+        )
+
+
+def new_stream():
+    return mgr.Stream("acct-1", "client-1", "stream-1")
+
+
+def chunk_envelope(raw, seq=0, segment=0, count=1, part=None):
+    return {
+        "type": mgr.KIND_CHUNK,
+        "client_id": "client-1",
+        "stream_id": "stream-1",
+        "seq_id": seq,
+        "segment_id": segment,
+        "segment_count": count,
+        "message_size_bytes": len(raw),
+        "message_chunk_base64": base64.b64encode(raw).decode() if part is None else part,
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"{not json", b"[" * 100_000, b'"unterminated'],
+)
+def test_a_reassembly_that_is_not_json_ends_the_stream_and_delivers_nothing(tmp_path, raw):
+    r = fresh_relay(tmp_path)
+    rec = Recorder(r)
+    stream = new_stream()
+    asyncio.run(r.take(None, stream, chunk_envelope(raw)))
+    assert rec.ended == [mgr.CLOSE_PROTOCOL]
+    assert rec.delivered == [] and rec.acked == [] and stream.seen_seq == -1
+
+
+def test_a_chunk_of_the_wrong_size_or_bad_base64_ends_the_stream(tmp_path):
+    r = fresh_relay(tmp_path)
+    rec = Recorder(r)
+    short = chunk_envelope(b'{"a":1}')
+    short["message_size_bytes"] = 99
+    asyncio.run(r.take(None, new_stream(), short))
+    asyncio.run(r.take(None, new_stream(), chunk_envelope(b"x", part="@@@@")))
+    assert rec.ended == [mgr.CLOSE_PROTOCOL] * 2 and rec.delivered == []
+
+
+def test_a_whole_chunked_message_is_delivered_and_acked(tmp_path):
+    r = fresh_relay(tmp_path)
+    rec = Recorder(r)
+    stream = new_stream()
+    asyncio.run(r.take(None, stream, chunk_envelope(b'{"id": 1}')))
+    assert rec.ended == [] and rec.delivered == ['{"id":1}'] and rec.acked == [0]
+
+
+@pytest.mark.parametrize("text", ["{oops", "[" * 100_000, ""])
+def test_a_controller_parse_failure_is_a_parse_error_and_is_not_forwarded(tmp_path, text):
+    r = fresh_relay(tmp_path)
+    rec = Recorder(r)
+    asyncio.run(r.from_controller(None, new_stream(), text))
+    assert rec.forwarded == []
+    assert len(rec.delivered) == 1
+    answer = json.loads(rec.delivered[0])
+    assert answer["id"] is None and answer["error"]["code"] == mgr.PARSE_ERROR
+
+
+def test_a_controller_message_that_is_not_an_object_is_invalid_and_not_forwarded(tmp_path):
+    r = fresh_relay(tmp_path)
+    rec = Recorder(r)
+    asyncio.run(r.from_controller(None, new_stream(), "[1]"))
+    assert rec.forwarded == []
+    assert json.loads(rec.delivered[0])["error"]["code"] == mgr.INVALID_REQUEST
+
+
+def test_the_initialize_reader_keeps_only_the_hosts_answer_to_the_initialize_id():
+    stream = new_stream()
+    stream.init_id = 7
+    for text in ("{broken", "[" * 100_000, "[1]", '{"id":8,"result":{}}', '{"id":7,"error":{}}'):
+        mgr.Relay.learn_initialize(stream, text)
+        assert not stream.initialized
+    mgr.Relay.learn_initialize(stream, '{"id":7,"result":{"ok":true}}')
+    assert stream.initialized and stream.init_result == {"ok": True}
+    mgr.Relay.learn_initialize(stream, '{"id":7,"result":{"ok":false}}')
+    assert stream.init_result == {"ok": True}  # the first answer is kept
+
+
+def test_a_controller_initialize_records_its_id_before_going_to_the_host(tmp_path):
+    r = fresh_relay(tmp_path)
+    rec = Recorder(r)
+    stream = new_stream()
+
+    async def not_here(link, stream, message):
+        return False
+
+    r.answered_here = not_here
+    asyncio.run(r.from_controller(None, stream, '{"id":5,"method":"initialize"}'))
+    assert stream.init_id == 5 and len(rec.forwarded) == 1
