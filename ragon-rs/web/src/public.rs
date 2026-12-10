@@ -405,8 +405,9 @@ pub struct PublicTls {
     pub config: Arc<rustls::ServerConfig>,
     /// HSTS goes out once a certificate has been issued (PW-13): true whenever one was loaded.
     pub hsts: bool,
-    /// The route secret, when the file exists (a present but empty or unreadable file is an error).
-    pub route_secret: Option<Vec<u8>>,
+    /// The route secret (PW-10): required, so only the tunnel can name a client address. A missing,
+    /// empty or unreadable file is an error.
+    pub route_secret: Vec<u8>,
 }
 
 /// Loads the public certificate, key and optional route secret. Refuses (fails closed) a symlink,
@@ -426,7 +427,9 @@ pub fn load_public_tls(dir: &std::path::Path) -> Result<PublicTls, String> {
     let key = PrivateKeyDer::from_pem_file(&key_path).map_err(|err| err.to_string())?;
     let config = tls_config(chain, key).map_err(|err| format!("the public certificate and key do not match: {err}"))?;
     let route_secret = match std::fs::symlink_metadata(&secret_path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(format!("{} is missing: public mode needs the route secret", secret_path.display()));
+        }
         Err(err) => return Err(format!("{}: {err}", secret_path.display())),
         Ok(_) => {
             plain_file(&secret_path, true)?;
@@ -435,26 +438,33 @@ pub fn load_public_tls(dir: &std::path::Path) -> Result<PublicTls, String> {
             if secret.is_empty() {
                 return Err(format!("{} is empty", secret_path.display()));
             }
-            Some(secret)
+            secret
         }
     };
     Ok(PublicTls { config, hsts: true, route_secret })
 }
 
-/// Binds the public listener on loopback `port` and serves the deny router behind the public
-/// checks (sign-in is a later row) until `shutdown` resolves.
+/// Binds the public listener on loopback `port` and builds the deny router behind the public
+/// checks (sign-in is a later row). The bind happens here, so a caller can fail startup before it
+/// reports readiness. The listener only ever accepts PROXY headers that carry the route secret.
+pub fn bind_public_deny(options: &PublicOptions, tls: PublicTls) -> io::Result<(PublicListener, Router)> {
+    if tls.route_secret.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "public mode needs a route secret"));
+    }
+    let tcp = bind_loopback(SocketAddr::from((Ipv4Addr::LOCALHOST, options.port)))?;
+    let listener = PublicListener::with_route_secret(tcp, tls.config, tls.route_secret)?;
+    let config = PublicConfig::new(&options.name, tls.hsts).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad public name"))?;
+    Ok((listener, public_router(config, deny_router())))
+}
+
+/// `bind_public_deny` and then serve until `shutdown` resolves.
 pub async fn serve_public_deny(
     options: &PublicOptions,
     tls: PublicTls,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let tcp = bind_loopback(SocketAddr::from((Ipv4Addr::LOCALHOST, options.port)))?;
-    let listener = match tls.route_secret {
-        Some(secret) => PublicListener::with_route_secret(tcp, tls.config, secret)?,
-        None => PublicListener::new(tcp, tls.config)?,
-    };
-    let config = PublicConfig::new(&options.name, tls.hsts).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad public name"))?;
-    serve_public(listener, public_router(config, deny_router()), shutdown).await
+    let (listener, router) = bind_public_deny(options, tls)?;
+    serve_public(listener, router, shutdown).await
 }
 
 /// Every path answers 401 with no body (PW-34): the router until sign-in is wired.

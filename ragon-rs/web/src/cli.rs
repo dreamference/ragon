@@ -40,7 +40,7 @@ use crate::server;
 use crate::server::Config;
 use crate::server::DEFAULT_PORT;
 use crate::server::Server;
-use crate::public::{PublicOptions, PUBLIC_DIR, load_public_tls, parse_public_options, serve_public_deny};
+use crate::public::{PublicOptions, PUBLIC_DIR, bind_public_deny, load_public_tls, parse_public_options, serve_public};
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
@@ -711,6 +711,17 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 1;
         }
     };
+    // The public listener binds before anything reports readiness: an occupied port fails startup.
+    let public_bound = match (&public, public_tls) {
+        (Some(options), Some(public_tls)) => match bind_public_deny(options, public_tls) {
+            Ok(bound) => Some(bound),
+            Err(err) => {
+                eprintln!("Could not listen on public port {}: {err}", options.port);
+                return 1;
+            }
+        },
+        _ => None,
+    };
     let tls = match crate::tls::load(&environment.home.join(crate::tls::TLS_DIR)) {
         Ok(tls) => tls,
         Err(err) => {
@@ -768,14 +779,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         shutdown.await;
         let _ = stop_tx.send(true);
     });
-    let public_task = match (public, public_tls) {
-        (Some(options), Some(public_tls)) => {
+    let public_task = match (public, public_bound) {
+        (Some(options), Some((listener, router))) => {
             eprintln!("Public listener on 127.0.0.1:{} for {}", options.port, options.name);
             Some(tokio::spawn(async move {
                 let stopped = async move {
                     let _ = stop_public.wait_for(|stop| *stop).await;
                 };
-                if let Err(err) = serve_public_deny(&options, public_tls, stopped).await {
+                if let Err(err) = serve_public(listener, router, stopped).await {
                     eprintln!("The public listener stopped: {err}");
                 }
             }))
@@ -786,9 +797,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         let _ = stop_ui.wait_for(|stop| *stop).await;
     };
     let result = server::serve_with(server, listeners, tls, ui_stop).await;
-    if let Some(task) = public_task {
-        task.abort();
-    }
+    finish_public(public_task, PUBLIC_STOP_DEADLINE).await;
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
@@ -798,6 +807,18 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             eprintln!("{err}");
             1
         }
+    }
+}
+
+/// How long the public listener gets to drain its connections after the stop signal: the
+/// connection grace plus the drain's own one-second margin, and a little more.
+const PUBLIC_STOP_DEADLINE: Duration = Duration::from_secs(8);
+
+/// Waits for the public task (already told to stop) to drain, aborting it only past `deadline`.
+async fn finish_public(task: Option<tokio::task::JoinHandle<()>>, deadline: Duration) {
+    let Some(mut task) = task else { return };
+    if tokio::time::timeout(deadline, &mut task).await.is_err() {
+        task.abort();
     }
 }
 
@@ -1128,6 +1149,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn the_public_task_is_awaited_to_drain_and_aborted_only_past_the_deadline() {
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let draining = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        finish_public(Some(draining), Duration::from_secs(5)).await;
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst), "the drain finished before shutdown returned");
+        let stuck = tokio::spawn(std::future::pending::<()>());
+        let started = std::time::Instant::now();
+        finish_public(Some(stuck), Duration::from_millis(200)).await;
+        assert!(started.elapsed() < Duration::from_secs(3), "a stuck task is aborted at the deadline");
+        finish_public(None, Duration::from_millis(1)).await;
     }
 
     #[test]

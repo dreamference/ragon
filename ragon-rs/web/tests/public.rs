@@ -483,7 +483,6 @@ async fn hsts_follows_the_flag_and_never_includes_subdomains() {
 
 #[test]
 fn the_public_certificate_loads_only_when_its_files_are_safe() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("ragon-public-cert-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -494,32 +493,68 @@ fn the_public_certificate_loads_only_when_its_files_are_safe() {
         let path = dir.join(name);
         let _ = std::fs::remove_file(&path);
         std::fs::write(&path, text).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
     };
     assert!(public::load_public_tls(&dir).is_err(), "no files");
     write(public::CHAIN_FILE, &cert.pem(), 0o644);
     write(public::KEY_FILE, &key.serialize_pem(), 0o600);
+    // PW-10: no route secret, no public mode.
+    let missing = public::load_public_tls(&dir).err().expect("a missing route secret");
+    assert!(missing.contains("route secret"), "{missing}");
+    write(public::SECRET_FILE, "tag-value", 0o600);
     let loaded = public::load_public_tls(&dir).unwrap();
-    assert!(loaded.hsts && loaded.route_secret.is_none());
-    write(public::KEY_FILE, &key.serialize_pem(), 0o640);
-    assert!(public::load_public_tls(&dir).is_err(), "a group-readable key");
+    assert!(loaded.hsts && loaded.route_secret == b"tag-value");
+    #[cfg(unix)]
+    {
+        write(public::KEY_FILE, &key.serialize_pem(), 0o640);
+        assert!(public::load_public_tls(&dir).is_err(), "a group-readable key");
+    }
     write(public::KEY_FILE, &other.serialize_pem(), 0o600);
     assert!(public::load_public_tls(&dir).is_err(), "a key that does not match");
     write(public::KEY_FILE, "not a key", 0o600);
     assert!(public::load_public_tls(&dir).is_err(), "garbage key");
     write(public::KEY_FILE, &key.serialize_pem(), 0o600);
     write(public::SECRET_FILE, " tag-value \n", 0o600);
-    assert_eq!(public::load_public_tls(&dir).unwrap().route_secret.as_deref(), Some(&b"tag-value"[..]));
-    write(public::SECRET_FILE, "tag", 0o644);
-    assert!(public::load_public_tls(&dir).is_err(), "a world-readable secret");
+    assert_eq!(public::load_public_tls(&dir).unwrap().route_secret, b"tag-value".to_vec());
+    #[cfg(unix)]
+    {
+        write(public::SECRET_FILE, "tag", 0o644);
+        assert!(public::load_public_tls(&dir).is_err(), "a world-readable secret");
+    }
     write(public::SECRET_FILE, "  \n", 0o600);
     assert!(public::load_public_tls(&dir).is_err(), "an empty secret");
-    let _ = std::fs::remove_file(dir.join(public::SECRET_FILE));
-    // A symlinked key is refused.
-    std::fs::rename(dir.join(public::KEY_FILE), dir.join("real.key")).unwrap();
-    std::os::unix::fs::symlink(dir.join("real.key"), dir.join(public::KEY_FILE)).unwrap();
-    assert!(public::load_public_tls(&dir).is_err(), "a symlinked key");
+    write(public::SECRET_FILE, "tag-value", 0o600);
+    // A symlinked key is refused (symlinks are a Unix-only part of this check).
+    #[cfg(unix)]
+    {
+        std::fs::rename(dir.join(public::KEY_FILE), dir.join("real.key")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real.key"), dir.join(public::KEY_FILE)).unwrap();
+        assert!(public::load_public_tls(&dir).is_err(), "a symlinked key");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_occupied_public_port_fails_the_bind_and_an_empty_secret_never_binds() {
+    let f = fixture();
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = holder.local_addr().unwrap().port();
+    let options = public::PublicOptions { name: NAME.to_string(), port };
+    let tls = |secret: &[u8]| public::PublicTls { config: f.server.clone(), hsts: true, route_secret: secret.to_vec() };
+    let err = public::bind_public_deny(&options, tls(b"s")).err().expect("the port is taken");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    // The serving entry point reports the same failure instead of swallowing it.
+    let served = public::serve_public_deny(&options, tls(b"s"), std::future::pending()).await;
+    assert_eq!(served.err().map(|e| e.kind()), Some(std::io::ErrorKind::AddrInUse));
+    drop(holder);
+    assert!(public::bind_public_deny(&options, tls(b"")).is_err(), "an empty route secret is refused");
+    assert!(public::bind_public_deny(&options, tls(b"s")).is_ok(), "a free port binds");
 }
 
 #[test]
