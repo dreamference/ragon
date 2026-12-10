@@ -35,7 +35,8 @@ def test_cleanup_deletes_nothing_the_ledger_does_not_list() -> None:
     assert '"profile|*"' in cleanup
     # the SID, the host binary and the profile's SID are checked first
     assert "(Sid-Of $U) -ne $Want" in cleanup
-    assert "$S.PathName -notlike" in cleanup and "Execute -ne $Host_" in cleanup
+    ver = _function(PROBE, "Variant-Verified")
+    assert "$S.PathName -notlike" in ver and "$A.Execute -ne $Host_" in ver and "Variant-Verified" in cleanup
     assert "$_.SID -eq $Sid" in cleanup
     # a user is removed only after the ledger check, never by a bare name
     assert cleanup.index("(Sid-Of $U) -ne $Want") < cleanup.index("Remove-LocalUser")
@@ -128,3 +129,50 @@ def test_the_doc_keeps_sc1_open_until_real_boot_evidence() -> None:
     assert "unattended-boot evidence" in DOC
     assert "same-account startup-task fallback" in DOC
     assert "ledger" in DOC and "dryrun-" in DOC and "VERDICT" in DOC
+
+
+def test_stop_delete_and_unregister_verify_the_exact_principal_and_action_first() -> None:
+    ver = _function(PROBE, "Variant-Verified")
+    assert "Principal.UserId" in ver and "StartName" in ver and 'run $V' in ver and "service $V" in ver
+    assert ver.count("throw") >= 4
+    stop = _function(PROBE, "Stop-Variant")
+    assert stop.index("Variant-Verified") < stop.index("Stop-Service") < len(stop)
+    assert stop.index("Variant-Verified") < stop.index("Stop-ScheduledTask")
+    cleanup = _function(PROBE, "Phase-Cleanup")
+    assert cleanup.count("Variant-Verified") >= 3
+
+
+def test_the_task_folder_is_removed_only_when_this_tool_created_it() -> None:
+    assert 'Own "taskfolder"' in _function(PROBE, "Phase-Setup")
+    cleanup = _function(PROBE, "Phase-Cleanup")
+    assert 'Owned "taskfolder"' in cleanup
+    assert cleanup.index('Owned "taskfolder"') < cleanup.index("DeleteFolder")
+
+
+def test_the_snapshot_uses_an_exclusive_temp_folder_and_checks_secedit() -> None:
+    snap = _function(PROBE, "Phase-Snapshot")
+    assert "sc1-secpol.inf" not in snap and "NewGuid" in snap
+    assert "-ItemType Directory" in snap and "$LASTEXITCODE -ne 0" in snap and "throw" in snap
+    assert "Remove-Item -Recurse -Force $TmpDir" in snap
+
+
+def test_the_boot_verdict_checks_sid_session_and_unattended_state() -> None:
+    after = _function(PROBE, "Phase-AfterBoot")
+    for needle in ('$Id["sid"]', "Sid-Of", '$Id["session"] -ne "0"', '$Id["interactive"]', '$Id["admin"]', "Win32_LogonSession"):
+        assert needle in after, needle
+
+
+def test_a_distribution_is_owned_only_after_its_account_imported_it() -> None:
+    setup = _function(PROBE, "Phase-Setup")
+    assert 'Own "distro" "SC1-$V"' not in setup
+    assert 'Own "distro" "SC1-$V" $Vhdx' in _function(PROBE, "Confirm-Distro")
+    assert "import exit 0" in _function(PROBE, "Confirm-Distro")
+    dv = _function(PROBE, "Distro-Verified")
+    assert "Owned-Extra" in dv and "Distro-AsAccount" in dv
+    cleanup = _function(PROBE, "Phase-Cleanup")
+    assert "Distro-Verified" in cleanup and "ext4.vhdx is still under it" in cleanup
+
+
+def test_the_doc_lists_the_required_results_as_not_obtained() -> None:
+    assert "Unattended WSL2 result" in DOC and "Same-account startup-task fallback result" in DOC
+    assert DOC.count("NOT OBTAINED") >= 2

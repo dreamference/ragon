@@ -22,6 +22,18 @@ with a stand-in payload (a `cmd` loop instead of `wsl.exe`). Nothing in it says 
 itself works. It does show what Windows does with the service accounts, the services and the
 tasks the real run depends on. Every Windows feature was left as found.
 
+## Required results: none obtained yet
+
+| Required evidence | State |
+| --- | --- |
+| Unattended WSL2 result: a distribution started at boot with nobody signed in under a non-administrator service account, still running afterwards | NOT OBTAINED (needs the authorized Windows run with WSL enabled) |
+| Same-account startup-task fallback result, when a service variant fails | NOT OBTAINED (same run) |
+
+`-Phase afterboot` prints PASS for a variant only when the evidence written after the boot shows
+the variant account's own SID, the noninteractive session 0, a non-administrator host, no interactive
+logon session between the boot and the host's start, a fresh heartbeat and a rising distro uptime.
+Row SC1 stays open until those two rows hold real results.
+
 ## The harness: `scratch/sc1/`
 
 | File | What it is |

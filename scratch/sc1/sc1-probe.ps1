@@ -186,6 +186,52 @@ function Variant-State([string]$V) {
 
 function Variant-Name([string]$V) { "RagonSc1-$V" }
 function Variant-Owned([string]$V) { (Owned "service" (Variant-Name $V)) -or (Owned "task" (Variant-Name $V)) }
+function Norm-Account([string]$A) { (($A -replace '^\.\\', '') -replace ("^" + [regex]::Escape($env:COMPUTERNAME) + "\\"), '').ToLower() }
+function Task-Folder-Exists {
+    try { $Svc = New-Object -ComObject Schedule.Service; $Svc.Connect(); [void]$Svc.GetFolder($TaskPath.TrimEnd('\')); $true } catch { $false }
+}
+# Proves the service or task of this name is the one this tool registered: the host binary, the
+# variant argument and the exact principal. $false = absent; a foreign object THROWS, so no
+# caller stops, deletes or unregisters it.
+function Variant-Verified([string]$V) {
+    $Spec = $AllVariants[$V]; $N = Variant-Name $V
+    if ($Spec.Kind -eq "service") {
+        $S = Get-CimInstance Win32_Service -Filter "Name='$N'" -ErrorAction SilentlyContinue
+        if (-not $S) { return $false }
+        if ($S.PathName -notlike "*$Host_*" -or $S.PathName -notlike "*service $V") { throw "service $N does not run '$Host_ service $V' ($($S.PathName)): not ours, left alone" }
+        if ((Norm-Account $S.StartName) -ne (Norm-Account $Spec.Account)) { throw "service $N runs as $($S.StartName), not $($Spec.Account): not ours, left alone" }
+        return $true
+    }
+    $T = Get-ScheduledTask -TaskPath $TaskPath -TaskName $N -ErrorAction SilentlyContinue
+    if (-not $T) { return $false }
+    $A = @($T.Actions)[0]
+    if (-not $A -or $A.Execute -ne $Host_ -or $A.Arguments -ne "run $V") { throw "task $N does not run '$Host_ run $V': not ours, left alone" }
+    if ((Norm-Account $T.Principal.UserId) -ne (Norm-Account $Spec.Account)) { throw "task $N runs as $($T.Principal.UserId), not $($Spec.Account): not ours, left alone" }
+    return $true
+}
+# A distribution is the tool's only after its own account imported it: the install path exists
+# with its ext4.vhdx, and the account's log shows the import (or the vhdx was already ours).
+function Distro-Path([string]$V) { Join-Path (Join-Path (Join-Path $Base $V) "distro") "ext4.vhdx" }
+function Distro-AsAccount([string]$V) {
+    $IdFile = Join-Path (Join-Path $Base $V) "identity.txt"
+    if (-not (Test-Path $IdFile)) { return $false }
+    $U = (@(Get-Content $IdFile | Where-Object { $_ -like "user=*" }) | Select-Object -First 1) -replace "^user=", ""
+    [bool]($U -and ((Norm-Account $U) -eq (Norm-Account $AllVariants[$V].Account)))
+}
+function Confirm-Distro([string]$V) {
+    if ($Payload -ne "wsl" -or $DryRun) { return }
+    $Vhdx = Distro-Path $V
+    $Log = Join-Path (Join-Path $Base $V) "payload.log"
+    $Imported = (Test-Path $Vhdx) -and (Distro-AsAccount $V) -and (Test-Path $Log) -and [bool](@(Get-Content $Log) -match "import exit 0")
+    if ($Imported) { Own "distro" "SC1-$V" $Vhdx }
+}
+function Distro-Verified([string]$V) {
+    if (-not (Owned "distro" "SC1-$V")) { return $false }
+    if ((Owned-Extra "distro" "SC1-$V") -ne (Distro-Path $V)) { throw "SC1-$V is listed with another install path ($(Owned-Extra 'distro' "SC1-$V")): not ours, left alone" }
+    if (-not (Test-Path (Distro-Path $V))) { return $false }
+    if (-not (Distro-AsAccount $V)) { throw "SC1-$V has no identity of its account $($AllVariants[$V].Account): not verified, left alone" }
+    $true
+}
 function Variant-Present([string]$V) {
     if ($AllVariants[$V].Kind -eq "service") { [bool](Get-Service (Variant-Name $V) -ErrorAction SilentlyContinue) }
     else { [bool](Get-ScheduledTask -TaskPath $TaskPath -TaskName (Variant-Name $V) -ErrorAction SilentlyContinue) }
@@ -204,7 +250,7 @@ function Start-Variant([string]$V) {
         $Id = Join-Path (Join-Path $Base $V) "identity.txt"
         $Until = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $Until -and -not ((Test-Path $Id) -and (Get-Item $Id).LastWriteTime -ge $Since)) { Start-Sleep 2 }
-        if ((Test-Path $Id) -and (Get-Item $Id).LastWriteTime -ge $Since) { Outcome $V "started" (Variant-State $V) }
+        if ((Test-Path $Id) -and (Get-Item $Id).LastWriteTime -ge $Since) { Outcome $V "started" (Variant-State $V); Confirm-Distro $V }
         else { Outcome $V "failed" "no fresh identity.txt within 30 s: $(Variant-State $V)" }
     } catch { Outcome $V "failed" $_.Exception.Message }
 }
@@ -215,6 +261,7 @@ function Assert-Expected {
 
 function Stop-Variant([string]$V) {
     if (-not (Variant-Owned $V)) { return }
+    if (-not (Variant-Verified $V)) { return }
     if ($AllVariants[$V].Kind -eq "service") {
         Step "stop service RagonSc1-$V" { if (Get-Service "RagonSc1-$V" -ErrorAction SilentlyContinue) { Stop-Service "RagonSc1-$V" -Force -ErrorAction SilentlyContinue } }
     } else {
@@ -254,10 +301,15 @@ function Phase-Snapshot {
     Get-WindowsOptionalFeature -Online | Where-Object { $_.FeatureName -match "VirtualMachinePlatform|Subsystem-Linux|HypervisorPlatform" } |
         Sort-Object FeatureName | ForEach-Object { "feature $($_.FeatureName) $($_.State)" }
     "path $Base exists=$(Test-Path $Base)"
-    $Tmp = Join-Path $env:TEMP "sc1-secpol.inf"
-    & secedit.exe /export /cfg $Tmp /areas USER_RIGHTS /quiet | Out-Null
-    Get-Content $Tmp | Where-Object { $_ -match "^(SeServiceLogonRight|SeBatchLogonRight)" } | ForEach-Object { "right $_" }
-    Remove-Item $Tmp -ErrorAction SilentlyContinue
+    # An exclusive, unpredictable folder (New-Item fails when it exists); only it is removed.
+    $TmpDir = Join-Path $env:TEMP ("sc1-secpol-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null
+    try {
+        $Tmp = Join-Path $TmpDir "secpol.inf"
+        & secedit.exe /export /cfg $Tmp /areas USER_RIGHTS /quiet | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $Tmp)) { throw "secedit /export failed (exit $LASTEXITCODE): no user-rights listing" }
+        Get-Content $Tmp | Where-Object { $_ -match "^(SeServiceLogonRight|SeBatchLogonRight)" } | ForEach-Object { "right $_" }
+    } finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }
 }
 
 function Phase-Enable {
@@ -312,6 +364,9 @@ function Phase-Setup {
     }
     Assert-NoCollisions
     Step "record the base folder in the ledger and create $Bin" { Own "dir" $Base; New-Item -ItemType Directory -Force $Bin | Out-Null }
+    Step "record the task folder $TaskPath in the ledger when this run is the one to create it" {
+        if (-not (Task-Folder-Exists)) { Own "taskfolder" $TaskPath } else { "exists already: not ours unless the ledger lists it" }
+    }
     Step "build $Host_ with the .NET Framework's csc" {
         if (Get-Process sc1-host -ErrorAction SilentlyContinue) { return "a variant runs: keeping the built host" }
         Copy-Item (Join-Path $PSScriptRoot "sc1-host.cs") (Join-Path $Bin "sc1-host.cs") -Force
@@ -368,7 +423,7 @@ function Phase-Setup {
         Step "write $Dir\payload.cmd ($Payload) and stop.cmd" {
             New-Item -ItemType Directory -Force $Dir | Out-Null
             Set-Content -Encoding Ascii (Join-Path $Dir "payload.cmd") (Payload-Text $V)
-            if ($Payload -eq "wsl") { Set-Content -Encoding Ascii (Join-Path $Dir "stop.cmd") "@echo off`r`nwsl.exe --terminate SC1-$V"; Own "distro" "SC1-$V" $V }
+            if ($Payload -eq "wsl") { Set-Content -Encoding Ascii (Join-Path $Dir "stop.cmd") "@echo off`r`nwsl.exe --terminate SC1-$V"; }
             foreach ($F in @("identity.txt", "heartbeat.txt", "payload.log")) { Remove-Item (Join-Path $Dir $F) -ErrorAction SilentlyContinue }
         }
         $Exe = "`"$Host_`""
@@ -461,7 +516,7 @@ function Phase-Check {
     Say "boot=$($Os.LastBootUpTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) signed in: $(Signed-In)"
     Say "this session: user=$([Security.Principal.WindowsIdentity]::GetCurrent().Name) session=$((Get-Process -Id $PID).SessionId)"
     if ($Payload -eq "wsl" -and (Wsl-Ready)) { Say "administrator's view:"; Native "wsl.exe" @("--list", "--verbose") $true | ForEach-Object { "    $_" } }
-    foreach ($V in $Variants) { Show-Variant $V }
+    foreach ($V in $Variants) { Show-Variant $V; Confirm-Distro $V }
 }
 
 function Phase-Cycle {
@@ -496,6 +551,8 @@ function Phase-Cleanup {
             $Dir = Join-Path $Base $V
             if (-not (Owned "distro" "SC1-$V") -or -not (Variant-Owned $V)) { continue }
             if (-not (Test-Path (Join-Path $Dir "distro\ext4.vhdx"))) { Disown "distro" "SC1-$V"; continue }
+            if (-not (Variant-Verified $V)) { continue }
+            if (-not (Distro-Verified $V)) { continue }
             Stop-Variant $V
             Step "unregister SC1-$V as its own account" {
                 Set-Content -Encoding Ascii (Join-Path $Dir "payload.cmd") (Unregister-Text $V)
@@ -523,8 +580,7 @@ function Phase-Cleanup {
         Stop-Variant $V
         if (Owned "service" $N) {
             Step "delete service $N" {
-                $S = Get-CimInstance Win32_Service -Filter "Name='$N'"
-                if ($S -and $S.PathName -notlike "*$Host_*") { throw "service $N does not run $Host_ ($($S.PathName)): not ours, left alone" }
+                $S = Variant-Verified $V
                 if ($S) { Native "sc.exe" @("delete", $N) | Out-Null }
                 if (Get-Service $N -ErrorAction SilentlyContinue) { Say "service $N is marked for deletion (removed when its handles close)" }
                 Disown "service" $N
@@ -532,8 +588,7 @@ function Phase-Cleanup {
         }
         if (Owned "task" $N) {
             Step "unregister task $N" {
-                $T = Get-ScheduledTask -TaskPath $TaskPath -TaskName $N -ErrorAction SilentlyContinue
-                if ($T -and @($T.Actions)[0].Execute -ne $Host_) { throw "task $N does not run $Host_: not ours, left alone" }
+                $T = Variant-Verified $V
                 if ($T) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $N -Confirm:$false -ErrorAction Stop }
                 Disown "task" $N
             }
@@ -545,10 +600,13 @@ function Phase-Cleanup {
             Disown "task" "RagonSc1-register"
         }
     }
-    Step "remove the task folder $TaskPath when empty" {
-        $Svc = New-Object -ComObject Schedule.Service; $Svc.Connect()
-        try { $F = $Svc.GetFolder($TaskPath.TrimEnd('\')); if ($F.GetTasks(1).Count -eq 0) { $Svc.GetFolder("\").DeleteFolder("RagonSc1", 0); "removed" } else { "not empty: left" } } catch { "absent" }
-    }
+    if (Owned "taskfolder" $TaskPath) {
+        Step "remove the task folder $TaskPath when empty (this tool created it)" {
+            $Svc = New-Object -ComObject Schedule.Service; $Svc.Connect()
+            try { $F = $Svc.GetFolder($TaskPath.TrimEnd('\')) } catch { Disown "taskfolder" $TaskPath; return "absent" }
+            if ($F.GetTasks(1).Count -eq 0) { $Svc.GetFolder("\").DeleteFolder("RagonSc1", 0); Disown "taskfolder" $TaskPath; "removed" } else { "not empty: left" }
+        }
+    } else { Say "task folder $TaskPath is not in the ledger (this tool did not create it): left alone" }
     foreach ($U in @($SvcUser, $TaskUser)) {
         if (-not (Owned "user" $U)) { continue }
         $Want = Owned-Extra "user" $U
@@ -572,6 +630,8 @@ function Phase-Cleanup {
     }
     if ((Owned "dir" $Base) -and (@(Ledger-Lines | Where-Object { $_ -like "distro|*" }).Count -gt 0)) {
         Say "$Base kept: a distribution is still listed in the ledger (run cleanup with -Payload wsl)"
+    } elseif ((Owned "dir" $Base) -and @(Get-ChildItem $Base -Recurse -Filter ext4.vhdx -ErrorAction SilentlyContinue).Count -gt 0) {
+        Say "$Base kept: an ext4.vhdx is still under it that the ledger does not list (an unfinished import); inspect it by hand"
     } elseif (Owned "dir" $Base) {
         Step "remove $Base" { if (Test-Path $Base) { Remove-Item -Recurse -Force $Base -ErrorAction Stop }; Disown "dir" $Base }
     }
@@ -596,6 +656,17 @@ function Phase-AfterBoot {
             $Id = @{}; foreach ($L in (Get-Content $IdFile)) { if ($L -match "^(\w+)=(.*)$") { $Id[$Matches[1]] = $Matches[2] } }
             $T = Parse-Utc $Id["time"]
             if (-not $T -or $T -le $Boot) { $Why += "identity.txt not written after this boot" } else { $Who = $Id["user"]; $Sess = $Id["session"] }
+            $WantSid = Sid-Of $AllVariants[$V].Account
+            if (-not $WantSid) { $Why += "cannot resolve the SID of $($AllVariants[$V].Account)" }
+            elseif ($Id["sid"] -ne $WantSid) { $Why += "identity SID $($Id['sid']) is not the variant account's ($WantSid)" }
+            if ($Id["session"] -ne "0") { $Why += "session $($Id['session']) is not the noninteractive session 0" }
+            if ($Id["interactive"] -ne "False") { $Why += "the host reports interactive=$($Id['interactive'])" }
+            if ($Id["admin"] -ne "False") { $Why += "the host reports admin=$($Id['admin'])" }
+            if ($T) {
+                # Unattended: no interactive or remote logon session may exist between this boot and the host's identity.
+                $Seen = @(Get-CimInstance Win32_LogonSession | Where-Object { $_.LogonType -in 2, 10, 11 -and $_.StartTime -and $_.StartTime.ToUniversalTime() -ge $Boot -and $_.StartTime.ToUniversalTime() -le $T.AddSeconds(5) })
+                if ($Seen.Count -gt 0) { $Why += "an interactive logon session existed between boot and the host's start (not unattended)" }
+            }
         } else { $Why += "no identity.txt" }
         $HbFile = Join-Path $Dir "heartbeat.txt"
         $Hb = if (Test-Path $HbFile) { Parse-Utc (((Get-Content $HbFile -TotalCount 1) -split " ")[0]) } else { $null }
