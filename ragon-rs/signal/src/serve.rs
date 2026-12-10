@@ -1511,4 +1511,117 @@ mod tests {
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A websocket peer that accepts one connection, then (when `hold` is false) drops it at once.
+    async fn ws_connection(hold: bool) -> Agent {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await
+                && let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await
+            {
+                if hold {
+                    while futures::StreamExt::next(&mut socket).await.is_some() {}
+                } else {
+                    drop(socket);
+                }
+            }
+        });
+        let (connection, incoming) = Connection::open(port, "ragon_device=test").await.unwrap();
+        Agent { connection, incoming, starting: None }
+    }
+
+    /// A failed write of a refusal on the answers-only link, during an owner's turn, drops that link
+    /// and its lanes only: the owner's link and the owner's turn survive (`reply_group` itself).
+    #[tokio::test]
+    async fn reply_group_failing_on_the_answers_link_keeps_the_owner_link_and_turn() {
+        let dir = std::env::temp_dir().join(format!("ragon-signal-replygroup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        let cli = dir.join("fake-signal-cli");
+        std::fs::write(&cli, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+        std::fs::set_permissions(&cli, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port: 1,
+            node: "test-node".to_string(),
+            signal_cli: cli.clone(),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let launch = Launch::json_rpc(cli, &dir.join("state").join("signal-cli"), &config.account, vec![]);
+        let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
+        let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
+        let mut bridge = Bridge::new(None, vec![], info);
+        bridge.on_airgap(false, 0);
+        let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
+        let mut daemon = Daemon {
+            state_dir: dir.join("state"),
+            runtime_dir: None,
+            config: config.clone(),
+            cookie: "ragon_device=test".to_string(),
+            fallback_cookie: None,
+            conversation_out,
+            binding_answered_ms: None,
+            signal,
+            gate: Gate::new(config.owner),
+            bridge,
+            translator: Translator::default(),
+            agent: Some(ws_connection(true).await),
+            answers: Some(ws_connection(false).await),
+            answers_translator: Translator::default(),
+            next_answers_ms: 0,
+            attempts: 0,
+            next_attempt_ms: 0,
+            last_owner_message_ms: None,
+            last_error: None,
+            airgap_known: true,
+            group_turns: GroupTurns::default(),
+            group_memory: groups::Memory::default(),
+            held: Vec::new(),
+            held_attachments: HashSet::new(),
+            night_seen: None,
+            night_reports: true,
+            automation_seen: None,
+            automation_reports: true,
+            sync_seen: None,
+            sync_notices: true,
+            status: None,
+            timing: None,
+        };
+        let _ = daemon.group_turns.message("owner-group", false, "owner turn");
+        let _ = daemon.group_turns.message("stranger-group", true, "stranger turn");
+        assert!(daemon.group_turns.has_lane("owner-group", false) && daemon.group_turns.has_lane("stranger-group", true));
+        // The peer is gone; a write may succeed into the buffer once or twice before it fails.
+        for _ in 0..50 {
+            daemon.reply_group(true, json!({ "id": 1, "result": { "decision": "decline" } })).await;
+            if daemon.answers.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(daemon.answers.is_none(), "the failed write drops the answers-only link");
+        assert!(daemon.agent.is_some(), "the owner's link survives it");
+        assert!(daemon.group_turns.has_lane("owner-group", false), "the owner's turn survives it");
+        assert!(!daemon.group_turns.has_lane("stranger-group", true), "the strangers' lanes go with their link");
+        // Bypass guard: a failed write on the OWNER's link does disconnect it.
+        daemon.agent = Some(ws_connection(false).await);
+        for _ in 0..50 {
+            daemon.reply_group(false, json!({ "id": 2, "result": { "decision": "decline" } })).await;
+            if daemon.agent.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(daemon.agent.is_none(), "the owner's own failed write still disconnects it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

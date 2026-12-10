@@ -116,6 +116,14 @@ pub enum AnswersParent {
     LoginCode,
 }
 
+/// One answers-only session as issued: the hash of its cookie (its generation) and its parent. A
+/// socket carries this and not the parent alone, so a replaced session is not mistaken for the new one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnswersSession {
+    pub hash: String,
+    pub parent: AnswersParent,
+}
+
 pub struct Server {
     pub config: Config,
     pub policy: Policy,
@@ -127,6 +135,8 @@ pub struct Server {
     bridge_sessions: Mutex<HashSet<String>>,
     /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
     answers_sessions: Mutex<HashMap<String, AnswersParent>>,
+    /// The hash of each answers-only session that was replaced: open sockets of it close at once.
+    answers_ended: tokio::sync::broadcast::Sender<String>,
     pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -192,6 +202,7 @@ impl Server {
             sessions: Mutex::new(HashSet::new()),
             bridge_sessions: Mutex::new(HashSet::new()),
             answers_sessions: Mutex::new(HashMap::new()),
+            answers_ended: tokio::sync::broadcast::channel(64).0,
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
@@ -369,6 +380,28 @@ impl Server {
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| answers.get(&auth::sha256_hex(token)).cloned())
     }
 
+    /// The request's answers-only session as one identity (cookie generation and parent), read under
+    /// one lock, so what is checked afterwards is the session that authenticated.
+    pub fn answers_identity(&self, headers: &HeaderMap) -> Option<AnswersSession> {
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
+            let hash = auth::sha256_hex(token);
+            answers.get(&hash).cloned().map(|parent| AnswersSession { hash, parent })
+        })
+    }
+
+    /// Hashes of answers-only sessions as they are replaced.
+    pub fn answers_ended(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.answers_ended.subscribe()
+    }
+
+    /// Whether this exact session generation is still the issued one and its parent is still good:
+    /// a replaced session fails even while its parent is live.
+    pub async fn answers_session_live(&self, session: &AnswersSession) -> bool {
+        let current = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&session.hash).cloned();
+        current.as_ref() == Some(&session.parent) && self.answers_parent_live(&session.parent).await
+    }
+
     /// Whether the credential that issued an answers-only session is still good: the device is still
     /// paired, a bridge device and not narrowed to `watch`; the binding key is still attested.
     pub async fn answers_parent_live(&self, parent: &AnswersParent) -> bool {
@@ -444,16 +477,18 @@ impl Server {
 
     /// An answers-only session bound to its parent; the parent's earlier answers-only sessions are
     /// dropped, so a reconnect replaces the session and one credential holds one.
-    fn new_answers_session(&self, parent: AnswersParent) -> String {
+    pub fn new_answers_session(&self, parent: AnswersParent) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
-        let mut answers = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
+        // Lock order everywhere: `sessions`, then `answers_sessions` (see `session_token`).
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let mut answers = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
         answers.retain(|old, existing| {
             let same = *existing == parent
                 || matches!((existing, &parent), (AnswersParent::Binding { key_name: a, .. }, AnswersParent::Binding { key_name: b, .. }) if a == b);
             if same {
                 sessions.remove(old);
+                let _ = self.answers_ended.send(old.clone());
             }
             !same
         });
@@ -1254,9 +1289,18 @@ async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrad
         Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let answers = server.answers_parent(&headers);
-    if let Some(parent) = answers.as_ref()
-        && !server.answers_parent_live(parent).await
+    // The session that authenticated the upgrade is read once and carried to the socket. A session
+    // replaced between the middleware and here no longer authenticates and is refused, never
+    // upgraded as an unrestricted tab.
+    let answers = server.answers_identity(&headers);
+    if answers.is_none()
+        && !server.authenticated("/ws", &headers)
+        && crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)).is_none()
+    {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "This session is no longer valid." }));
+    }
+    if let Some(session) = answers.as_ref()
+        && !server.answers_session_live(session).await
     {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "This answers-only link's credential was revoked." }));
     }

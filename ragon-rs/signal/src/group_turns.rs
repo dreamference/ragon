@@ -131,6 +131,12 @@ impl GroupTurns {
         }
     }
 
+    /// Whether a lane of this group exists (tests: what a dropped link left standing).
+    #[cfg(test)]
+    pub fn has_lane(&self, group: &str, answers: bool) -> bool {
+        self.groups.contains_key(&lane(group, answers))
+    }
+
     /// Forgets the strangers' lanes: the answers-only link was lost.
     pub fn reset_answers(&mut self) {
         self.groups.retain(|_, s| !s.answers);

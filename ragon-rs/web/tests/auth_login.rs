@@ -123,10 +123,16 @@ async fn server_for(tag: &str) -> (Arc<Server>, Scratch) {
 /// fails on an existing path or a planted link): nothing is ever removed that this test did not make.
 fn fresh_root(tag: &str) -> PathBuf {
     use rand::Rng;
-    use std::os::unix::fs::DirBuilderExt;
     for _ in 0..16 {
         let path = std::env::temp_dir().join(format!("al-{tag}-{}-{:016x}", std::process::id(), rand::rng().random::<u64>()));
-        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+        let mut builder = std::fs::DirBuilder::new();
+        // Owner-only on Unix; on Windows `create` is still exclusive (it fails on an existing path).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        if builder.create(&path).is_ok() {
             return path;
         }
     }
@@ -752,4 +758,54 @@ async fn narrowing_the_issuing_device_to_watch_ends_its_answers_only_session() {
     let id = ragon_web_server::auth::load_devices(&server.config.state_dir)[0].id.clone();
     ragon_web_server::auth::set_scope(&server.config.state_dir, &id, ragon_web_server::auth::Scope::Watch).unwrap();
     assert!(!server.answers_parent_live(&parent).await);
+}
+
+/// Lock order: issuing answers-only sessions while others authenticate must not deadlock
+/// (`sessions` then `answers_sessions` everywhere).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn issuing_and_authenticating_answers_sessions_concurrently_does_not_deadlock() {
+    let (server, _dir) = server_without_account("answerslock").await;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::COOKIE, "ragon_session=x".parse().unwrap());
+    let issuer = {
+        let server = server.clone();
+        tokio::task::spawn_blocking(move || {
+            for _ in 0..20_000 {
+                server.new_answers_session(ragon_web_server::server::AnswersParent::LoginCode);
+            }
+        })
+    };
+    let reader = {
+        let server = server.clone();
+        tokio::task::spawn_blocking(move || {
+            for _ in 0..20_000 {
+                let _ = server.owner_session(&headers);
+                let _ = server.answers_session(&headers);
+            }
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), async { issuer.await.unwrap(); reader.await.unwrap(); })
+        .await
+        .expect("a lock-order inversion deadlocked the session state");
+}
+
+/// A replaced session is not live while its parent is, an old cookie is no session, and a socket
+/// open on it is told at once (GR-9).
+#[tokio::test]
+async fn a_replaced_answers_session_is_dead_though_its_parent_is_live_and_open_sockets_hear_of_it() {
+    let (server, _dir) = server_without_account("answersgen").await;
+    let mut ended = server.answers_ended();
+    let first = server.new_answers_session(ragon_web_server::server::AnswersParent::LoginCode);
+    let with = |cookie: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::COOKIE, format!("ragon_session={cookie}").parse().unwrap());
+        headers
+    };
+    let old = server.answers_identity(&with(&first)).expect("issued");
+    assert!(server.answers_session_live(&old).await);
+    let second = server.new_answers_session(ragon_web_server::server::AnswersParent::LoginCode);
+    assert_eq!(ended.recv().await.unwrap(), old.hash, "the open socket of the replaced session is told");
+    assert!(!server.answers_session_live(&old).await, "same parent, replaced generation: not live");
+    assert!(server.answers_identity(&with(&first)).is_none(), "cookie reuse after replacement");
+    assert!(server.answers_session_live(&server.answers_identity(&with(&second)).unwrap()).await);
 }
