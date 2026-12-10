@@ -1,4 +1,5 @@
 """public-sessions.js sign-out (PUBLIC_WEB PW-31): a refused or failed logout never redirects."""
+
 import json
 import shutil
 import subprocess
@@ -39,11 +40,20 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
 
 
 def run(mode):
-    out = subprocess.run(["node", "-e", HARNESS, str(JS), mode], capture_output=True, text=True, timeout=30, check=True)
+    out = subprocess.run(
+        ["node", "-e", HARNESS, str(JS), mode],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
     return json.loads(out.stdout)
 
 
-pytestmark = [pytest.mark.skipif(shutil.which("node") is None, reason="node missing"), pytest.mark.installed_binary]
+pytestmark = [
+    pytest.mark.skipif(shutil.which("node") is None, reason="node missing"),
+    pytest.mark.installed_binary,
+]
 
 
 @pytest.mark.parametrize("mode", ["refused", "error", "network"])
