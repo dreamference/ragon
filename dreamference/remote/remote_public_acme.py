@@ -45,6 +45,7 @@ JOSE_TYPE: Final[str] = "application/jose+json"
 PEM_CHAIN: Final[str] = "application/pem-certificate-chain"
 BAD_NONCE: Final[str] = "urn:ietf:params:acme:error:badNonce"
 HTTP_01: Final[str] = "http-01"
+MAX_COMMON_NAME: Final[int] = 64
 VALID: Final[str] = "valid"
 P256: Final[str] = "secp256r1"
 DIRECTORY_KEYS: Final[tuple[str, ...]] = ("newNonce", "newAccount", "newOrder")
@@ -253,9 +254,13 @@ class AcmeClient:
             raise AcmeError("the order does not have exactly one authorisation")
         self._prove(name, _https(authorisations[0]), store)
         key = ec.generate_private_key(ec.SECP256R1())
+        # A common name is at most 64 bytes; a longer (valid) name goes in the SAN only.
+        subject = (
+            [x509.NameAttribute(NameOID.COMMON_NAME, name)] if len(name) <= MAX_COMMON_NAME else []
+        )
         csr = (
             x509.CertificateSigningRequestBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+            .subject_name(x509.Name(subject))
             .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
             .sign(key, hashes.SHA256())
         )
