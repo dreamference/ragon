@@ -18,6 +18,7 @@ folder with a wider mode, another owner or a symlink in its place is refused.
 import json
 import os
 import re
+import secrets
 import stat
 from pathlib import Path
 from typing import Any, Final
@@ -119,18 +120,21 @@ class PublicWebStore:
     def _write(self, path: Path, data: bytes, mode: int = FILE_MODE) -> None:
         """Writes `data` to a new file of the final mode beside `path`, then renames it over `path`."""
         self._private_dir(path.parent)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.new")
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(8)}.new")
+        created = False
         try:
             descriptor = os.open(
                 temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode
             )
+            created = True
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
             temporary.replace(path)
         finally:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
 
     def _read(self, path: Path) -> bytes | None:
         """The file's bytes, None when absent; raises on a wider mode, another owner or a symlink."""
