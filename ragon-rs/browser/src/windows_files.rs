@@ -8,34 +8,22 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+use crate::windows_policy::{Unjudged, ace_grants_write_to_everyone, is_direct_child, plain_name};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, PSID};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-    GetTokenInformation, INHERIT_ONLY_ACE, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetTokenInformation, GetLengthSid, IsValidSid, IsWellKnownSid, OWNER_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
     WinAnonymousSid, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinInteractiveSid, WinWorldSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_NORMALIZED,
+    GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, READ_CONTROL,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-/// `ACCESS_ALLOWED_ACE_TYPE`.
-const ACCESS_ALLOWED: u8 = 0;
-
-/// Rights that let a holder change an object or what it names: write or append data, add or
-/// delete children, delete, change the permissions or the owner, and the generic forms.
-const WRITE_RIGHTS: u32 = 0x0000_0002 // FILE_WRITE_DATA, FILE_ADD_FILE
-    | 0x0000_0004 // FILE_APPEND_DATA, FILE_ADD_SUBDIRECTORY
-    | 0x0000_0040 // FILE_DELETE_CHILD
-    | 0x0001_0000 // DELETE
-    | 0x0004_0000 // WRITE_DAC
-    | 0x0008_0000 // WRITE_OWNER
-    | 0x1000_0000 // GENERIC_ALL
-    | 0x4000_0000; // GENERIC_WRITE
 
 /// Groups that stand for "everyone" on a machine: an allow ACE with write rights for one of
 /// them is the Windows form of a world-writable mode bit.
@@ -54,6 +42,7 @@ pub(crate) enum Problem {
     CannotOpen,
     CannotExamine,
     Link,
+    Unanchored,
     WrongKind { directory: bool },
     Foreign,
     WorldWritable,
@@ -66,6 +55,7 @@ impl fmt::Display for Problem {
             Self::CannotOpen => "is a link or cannot be opened",
             Self::CannotExamine => "cannot be examined",
             Self::Link => "is a link (a symlink or a junction)",
+            Self::Unanchored => "is not directly inside the verified directory",
             Self::WrongKind { directory: true } => "is not a directory",
             Self::WrongKind { directory: false } => "is not a regular file",
             Self::Foreign => "is owned by another user",
@@ -120,6 +110,80 @@ pub(crate) fn open_checked(path: &Path, directory: bool) -> Result<(File, u64), 
     Ok((file, metadata.len()))
 }
 
+/// Opens `name` inside the verified directory and checks it like `open_checked`, then checks
+/// that the handle really names `name` directly in that directory: Windows has no `openat`, so
+/// the open goes by path, and the final path of the handle must equal the final path of the
+/// held directory handle plus the name. A link in an ancestor, or a directory swapped for
+/// another, makes the final paths differ and the file is refused.
+pub(crate) fn open_child(
+    directory: &File,
+    directory_path: &Path,
+    name: &str,
+) -> Result<(File, u64), Problem> {
+    if !plain_name(name) {
+        return Err(Problem::Unanchored);
+    }
+    let (file, size) = open_checked(&directory_path.join(name), false)?;
+    let held = final_path(directory).map_err(|_| Problem::CannotExamine)?;
+    let opened = final_path(&file).map_err(|_| Problem::CannotExamine)?;
+    match is_direct_child(&held, &opened, name) {
+        Ok(true) => Ok((file, size)),
+        Ok(false) | Err(_) => Err(Problem::Unanchored),
+    }
+}
+
+/// Refuses a path with a reparse point (a symlink or a junction) in any ancestor component of
+/// `path`; the last component is checked by `open_checked`.
+pub(crate) fn reject_link_ancestors(path: &Path) -> Result<(), Problem> {
+    for ancestor in path.ancestors().skip(1) {
+        // A drive root or a UNC share root has no parent and no reparse point of its own.
+        if ancestor.parent().is_none() || ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let (_, _) = open_checked_kind(ancestor)?;
+    }
+    Ok(())
+}
+
+/// Opens an ancestor directory without following a reparse point and refuses a link.
+fn open_checked_kind(path: &Path) -> Result<(File, u64), Problem> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| Problem::CannotOpen)?;
+    let metadata = file.metadata().map_err(|_| Problem::CannotExamine)?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Problem::Link);
+    }
+    Ok((file, metadata.len()))
+}
+
+/// The normalized final path of an open handle, in DOS form.
+fn final_path(file: &File) -> io::Result<String> {
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut buffer = vec![0u16; 512];
+    loop {
+        // SAFETY: buffer has room for buffer.len() units; the handle is open.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                handle,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < buffer.len() {
+            return Ok(String::from_utf16_lossy(&buffer[..length]));
+        }
+        buffer.resize(length + 1, 0);
+    }
+}
+
 /// An object's owner and DACL, freed on drop.
 struct Security {
     owner: PSID,
@@ -172,15 +236,14 @@ impl Security {
         }
     }
 
-    /// Whether an allow ACE that applies to this object gives one of the everyone groups a
-    /// write right. A missing DACL allows everything to everyone.
+    /// Whether an allow entry of any grant type that applies to this object gives one of the
+    /// everyone groups a write right; an entry it cannot judge is an error. A missing DACL allows everything to everyone.
     fn writable_by_everyone(&self) -> io::Result<bool> {
         if self.dacl.is_null() {
             return Ok(true);
         }
         // SAFETY: dacl points to a valid ACL inside the descriptor; GetAce returns pointers to
-        // ACEs inside it, each starting with an ACE_HEADER, and an ACCESS_ALLOWED_ACE's SID
-        // starts at SidStart.
+        // ACEs inside it, each starting with an ACE_HEADER, and each is judged by its type.
         unsafe {
             for index in 0..u32::from((*self.dacl).AceCount) {
                 let mut ace = std::ptr::null_mut();
@@ -188,18 +251,21 @@ impl Security {
                     return Err(io::Error::last_os_error());
                 }
                 let header = &*(ace as *const ACE_HEADER);
-                if header.AceType != ACCESS_ALLOWED
-                    || u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0
-                {
-                    continue;
-                }
-                let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
-                if allowed.Mask & WRITE_RIGHTS == 0 {
-                    continue;
-                }
-                let sid = std::ptr::addr_of!(allowed.SidStart) as PSID;
-                if EVERYONE.iter().any(|kind| IsWellKnownSid(sid, *kind) != 0) {
-                    return Ok(true);
+                let size = usize::from(header.AceSize);
+                let bytes = std::slice::from_raw_parts(ace as *const u8, size);
+                // A SID that does not validate is judged an everyone group: fail closed.
+                let is_everyone = |sid: &[u8]| {
+                    let sid = sid.as_ptr() as PSID;
+                    IsValidSid(sid) == 0
+                        || GetLengthSid(sid) as usize > size
+                        || EVERYONE.iter().any(|kind| IsWellKnownSid(sid, *kind) != 0)
+                };
+                match ace_grants_write_to_everyone(bytes, is_everyone) {
+                    Ok(true) => return Ok(true),
+                    Ok(false) => {}
+                    Err(Unjudged::Entry | Unjudged::Name) => {
+                        return Err(io::Error::other("an access entry cannot be judged"));
+                    }
                 }
             }
         }

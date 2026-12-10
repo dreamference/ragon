@@ -13,6 +13,7 @@
 //! opens its own window, navigates it and reads it; and nothing it receives carries the user
 //! tab's marker. The consent dialog itself needs a person and a headed browser: an owner script.
 //!
+//! The test launches real browsers only when `RAGON_LIVE_BROWSER_TESTS=1`; otherwise it skips.
 //! `RAGON_BROWSER_EXECUTABLE` names the binaries (`;`-separated); otherwise the installed Edge
 //! and Chrome are used. It skips, saying so, when none is found; `RAGON_REQUIRE_CHROME=1` turns
 //! the skip into a failure.
@@ -31,6 +32,23 @@ use std::time::{Duration, Instant};
 
 const USER_MARKER: &str = "USER-SECRET-7f3a";
 const AGENT_MARKER: &str = "AGENT-PAGE-91c2";
+
+/// The switch that allows launching real browsers: without it the test does nothing.
+const LIVE_SWITCH: &str = "RAGON_LIVE_BROWSER_TESTS";
+
+/// Whether the live switch value opts in: exactly `1`.
+fn live_enabled(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|value| value == "1")
+}
+
+#[test]
+fn live_tests_need_the_explicit_switch() {
+    assert!(!live_enabled(None));
+    assert!(!live_enabled(Some("".into())));
+    assert!(!live_enabled(Some("0".into())));
+    assert!(!live_enabled(Some("true".into())));
+    assert!(live_enabled(Some("1".into())));
+}
 
 /// The binaries to test: the named ones, or the installed Edge and Chrome.
 fn browsers() -> Vec<PathBuf> {
@@ -414,6 +432,10 @@ fn refuses_without_consent(executable: &Path) {
 
 #[test]
 fn attaches_to_real_edge_and_chrome_on_windows() {
+    if !live_enabled(std::env::var_os(LIVE_SWITCH)) {
+        eprintln!("skipped: set {LIVE_SWITCH}=1 to launch the installed browsers");
+        return;
+    }
     let browsers = browsers();
     if browsers.is_empty() {
         assert!(
