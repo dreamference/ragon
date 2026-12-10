@@ -345,6 +345,13 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         self.host.detach();
     }
 
+    /// Writes a frame; a connection that cannot carry it is a dropped connection.
+    fn send_or_detach(&self, frame: &str) {
+        if self.out.send(frame).is_err() {
+            self.host.detach();
+        }
+    }
+
     /// One text frame from the node. Returns at once: the call runs on its own thread.
     pub fn on_frame(&self, text: &str) -> Result<(), FrameError> {
         let (kind, mut object) = parse(text, MAX_CALL_FRAME)?;
@@ -365,9 +372,7 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
         };
         if self.running.fetch_add(1, Ordering::SeqCst) >= MAX_RUNNING {
             self.running.fetch_sub(1, Ordering::SeqCst);
-            let _ = self
-                .out
-                .send(&error_reply(&call_id, "too many browser calls at once"));
+            self.send_or_detach(&error_reply(&call_id, "too many browser calls at once"));
             return Err(FrameError::Refused);
         }
         let guard = Running(self.running.clone());
@@ -380,7 +385,11 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
                 if frame.len() > MAX_REPLY_FRAME {
                     frame = error_reply(&call_id, "the browser answer was too large");
                 }
-                let _ = out.send(&frame);
+                // A reply that cannot be written means the connection is gone: detach the
+                // client at once so no other call (an open approval prompt included) lingers.
+                if out.send(&frame).is_err() {
+                    host.detach();
+                }
             }
         };
         if std::thread::Builder::new()
@@ -388,12 +397,110 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
             .spawn(work)
             .is_err()
         {
-            let _ = self
-                .out
-                .send(&error_reply(&call_id, "the browser tool could not start"));
+            self.send_or_detach(&error_reply(&call_id, "the browser tool could not start"));
             return Err(FrameError::Refused);
         }
         Ok(())
+    }
+}
+
+/// One end of the channel, as the session's connection sees it.
+pub trait Channel: Send + Sync {
+    /// The connection came up: the client attaches (and tells the node); the node waits for it.
+    fn on_open(&self);
+    /// One frame already known to carry [`TAG`].
+    fn on_frame(&self, text: &str) -> Result<(), FrameError>;
+    /// The connection dropped.
+    fn on_closed(&self);
+}
+
+impl<O: Outbound> Channel for NodeSession<O> {
+    fn on_open(&self) {}
+    fn on_frame(&self, text: &str) -> Result<(), FrameError> {
+        NodeSession::on_frame(self, text)
+    }
+    fn on_closed(&self) {
+        NodeSession::on_closed(self)
+    }
+}
+
+impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static> Channel
+    for ClientSession<B, A, O>
+{
+    fn on_open(&self) {
+        let _ = self.attach();
+    }
+    fn on_frame(&self, text: &str) -> Result<(), FrameError> {
+        ClientSession::on_frame(self, text)
+    }
+    fn on_closed(&self) {
+        ClientSession::on_closed(self)
+    }
+}
+
+/// What the connection did with a text frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Routed {
+    /// Not a frame of this channel: the session's own reader handles it.
+    Foreign,
+    /// A frame of this channel, handled (or refused) here; it never reaches the session's reader.
+    Taken(Result<(), FrameError>),
+}
+
+/// The remote-session connection's hook for the reverse channel: the session opens it when the
+/// connection comes up, hands it every text frame its reader receives, and closes it when the
+/// connection drops. Once closed it takes no frame, so a late `attach` cannot revive a dead
+/// connection.
+pub struct SessionConnection<E: Channel> {
+    end: E,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl<E: Channel> SessionConnection<E> {
+    /// Session setup: the connection is up.
+    pub fn open(end: E) -> Self {
+        end.on_open();
+        Self {
+            end,
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// The session reader's entry point for one text frame. A frame is this channel's when it is
+    /// within the size cap and a JSON object with a top-level [`TAG`]; a larger one is never parsed
+    /// here and goes to the session's reader as it is.
+    pub fn dispatch(&self, text: &str) -> Routed {
+        if text.len() > MAX_REPLY_FRAME || !text.contains(TAG) {
+            return Routed::Foreign;
+        }
+        let ours = matches!(
+            serde_json::from_str::<Value>(text),
+            Ok(Value::Object(ref o)) if o.contains_key(TAG)
+        );
+        if !ours {
+            return Routed::Foreign;
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            return Routed::Taken(Err(FrameError::Refused));
+        }
+        Routed::Taken(self.end.on_frame(text))
+    }
+
+    /// Session teardown: the connection dropped. Idempotent.
+    pub fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.end.on_closed();
+        }
+    }
+
+    pub fn end(&self) -> &E {
+        &self.end
+    }
+}
+
+impl<E: Channel> Drop for SessionConnection<E> {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -448,6 +555,14 @@ mod tests {
         hold: AtomicBool,
     }
     impl<P> Pipe<P> {
+        fn new_unshared() -> Self {
+            Self {
+                peer: Mutex::new(None),
+                log: Mutex::new(vec![]),
+                cut: AtomicBool::new(false),
+                hold: AtomicBool::new(false),
+            }
+        }
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 peer: Mutex::new(None),
@@ -1040,5 +1155,131 @@ mod tests {
             "the first call waited for the timeout"
         );
         assert_eq!(r.node.0.waiting(), 0);
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_sent_detaches_the_client_and_ends_an_open_approval() {
+        let (open, gate) = channel();
+        let r = rig(
+            Outcome::Approved(Grant::Once),
+            false,
+            Duration::from_secs(30),
+            Some(gate),
+        );
+        r.client.0.attach().unwrap();
+        let node = r.node.clone();
+        let first = std::thread::spawn(move || {
+            node.0
+                .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
+        });
+        until(|| r.asked.load(Ordering::SeqCst) != 0); // the first call waits for approval
+        r.to_node.cut.store(true, Ordering::SeqCst); // the client's replies can no longer go out
+        let node = r.node.clone();
+        let second = std::thread::spawn(move || {
+            node.0
+                .call("browser_open", &json!({"url": "https://example.com"}))
+        });
+        until(|| !r.host.is_attached()); // the failed reply detached the client
+        let _ = open.send(());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            r.acted.load(Ordering::SeqCst),
+            0,
+            "the approval left open is a denial after the disconnect"
+        );
+        // The node learns of the drop from its own connection; both calls end at once.
+        r.node.0.on_closed();
+        for out in [first.join().unwrap(), second.join().unwrap()] {
+            assert!(
+                out.is_error && out.text == DETACHED_SENTENCE,
+                "{}",
+                out.text
+            );
+        }
+    }
+
+    struct NodeConn(SessionConnection<NodeSession<Arc<Pipe<ClientConn>>>>);
+    struct ClientConn(SessionConnection<ClientSession<Browser, Person, Pipe<NodeConn>>>);
+    impl Reader for NodeConn {
+        fn read(&self, frame: &str) {
+            let _ = self.0.dispatch(frame);
+        }
+    }
+    impl Reader for ClientConn {
+        fn read(&self, frame: &str) {
+            let _ = self.0.dispatch(frame);
+        }
+    }
+
+    #[test]
+    fn the_session_connection_opens_routes_and_closes_the_channel() {
+        let acted = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: acted.clone(),
+            },
+            Person {
+                asked: Arc::new(AtomicUsize::new(0)),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(None),
+            },
+        ));
+        let (to_client, to_node) = (
+            Pipe::<ClientConn>::new(),
+            Arc::new(Pipe::<NodeConn>::new_unshared()),
+        );
+        let node_end = NodeSession::new("s1", to_client.clone(), false, Duration::from_secs(20));
+        let node = Arc::new(NodeConn(SessionConnection::open(node_end)));
+        *to_node.peer.lock().unwrap() = Some(node.clone());
+        let client_end = ClientSession::new("s1", host.clone(), to_node.clone());
+        assert!(!host.is_attached() && !node.0.end().is_attached());
+        // Session setup: opening the client's connection attaches both ends.
+        let client = Arc::new(ClientConn(SessionConnection::open(client_end)));
+        *to_client.peer.lock().unwrap() = Some(client.clone());
+        // The pipes were wired after the open's attach frame went out; attach again as the
+        // session's reconnect would (an open on a wired connection).
+        client.0.end().attach().unwrap();
+        assert!(host.is_attached() && node.0.end().is_attached());
+        // The session's own frames pass through untouched; ours never reach its reader.
+        assert_eq!(
+            node.0.dispatch(r#"{"type":"chat","text":"hi"}"#),
+            Routed::Foreign
+        );
+        assert_eq!(node.0.dispatch("not json"), Routed::Foreign);
+        assert_eq!(
+            node.0.dispatch(&format!("{{\"{TAG}\":\"call\"}}")),
+            Routed::Taken(Err(FrameError::WrongRole))
+        );
+        let big = format!(
+            "{{\"{TAG}\":\"attach\",\"pad\":\"{}\"}}",
+            "x".repeat(MAX_REPLY_FRAME)
+        );
+        assert_eq!(
+            node.0.dispatch(&big),
+            Routed::Foreign,
+            "oversize is never parsed here"
+        );
+        // A call goes through the connections to the client's browser.
+        let out = node
+            .0
+            .end()
+            .call("browser_open", &json!({"url": "https://example.com"}));
+        assert!(!out.is_error, "{}", out.text);
+        // Teardown: closing the node's connection ends the node end and refuses a late attach.
+        node.0.close();
+        node.0.close();
+        assert!(!node.0.end().is_attached());
+        let attach = json!({TAG: "attach", "session_id": "s1", "epoch": 99}).to_string();
+        assert_eq!(
+            node.0.dispatch(&attach),
+            Routed::Taken(Err(FrameError::Refused))
+        );
+        assert!(
+            !node.0.end().is_attached(),
+            "a closed connection is not revived"
+        );
+        // Closing the client's connection detaches its host.
+        client.0.close();
+        assert!(!host.is_attached());
     }
 }
