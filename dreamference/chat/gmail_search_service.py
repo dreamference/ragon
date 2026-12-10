@@ -1282,7 +1282,7 @@ class GmailSearchService:
         if (
             not isinstance(recipients, list)
             or not 0 < len(recipients) <= MAX_RECIPIENTS
-            or not all(isinstance(a, str) and ADDRESS_PATTERN.match(a) for a in recipients)
+            or not all(isinstance(a, str) and ADDRESS_PATTERN.fullmatch(a) for a in recipients)
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
@@ -1309,11 +1309,7 @@ class GmailSearchService:
         message["From"] = account["email"]
         message["Subject"] = subject
         message.set_content(body)
-        content_type = str(meta.get("type") or "")
-        if not CONTENT_TYPE_PATTERN.match(content_type) or content_type.startswith(
-            ("multipart/", "message/")
-        ):
-            content_type = "application/octet-stream"
+        content_type = cls.safe_content_type(meta.get("type"))
         kind, _, sub = content_type.partition("/")
         message.add_attachment(
             data, maintype=kind or "application", subtype=sub or "octet-stream", filename=name
@@ -1340,6 +1336,25 @@ class GmailSearchService:
             }
         return {"sent": True, "to": recipients, "from": account["email"], "file": name}
 
+    @staticmethod
+    def safe_content_type(value: Any) -> str:
+        """Returns the caller's content type if it is one plain type, else plain bytes.
+
+        Used by both sends, so a type never reaches a mail or a Drive multipart header unchecked.
+
+        Args:
+            value (Any): The caller's `type`.
+
+        Returns:
+            str: The type, or `application/octet-stream`.
+        """
+        content_type = value if isinstance(value, str) else ""
+        if not CONTENT_TYPE_PATTERN.fullmatch(content_type) or content_type.startswith(
+            ("multipart/", "message/")
+        ):
+            return "application/octet-stream"
+        return content_type
+
     @classmethod
     def upload_file(cls, meta: dict[str, Any], data: bytes) -> dict[str, Any]:
         """Uploads one new file to Drive (see `send_file` for who may call it).
@@ -1360,7 +1375,7 @@ class GmailSearchService:
         if not accounts:
             return {"error": NOT_CONNECTED_MESSAGE}
         return GoogleWorkspaceReader.drive_upload(
-            accounts, name, str(meta.get("type") or "application/octet-stream"), data
+            accounts, name, cls.safe_content_type(meta.get("type")), data
         )
 
     @classmethod
