@@ -559,3 +559,41 @@ fn many_claimants_cannot_fill_the_table_with_protected_counters() {
         assert_eq!(h.status, 200, "health after claimant {i}");
     }
 }
+
+// Cross-family finding 2 (round 4): at saturation an address whose refusals cannot be counted is
+// not served; an address that already has a failure counter still reaches its budget; health works.
+#[test]
+fn saturation_does_not_let_a_new_address_probe_without_a_failure_budget() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 16;
+    let bad = |s: &mut Service<MemoryZone>, from: u8, now: u64| {
+        s.handle(&Request { method: "GET".into(), path: "/v1/nope".into(), body: String::new(), peer: peer(from) }, now)
+    };
+    // The healthy peer's failure counter exists before saturation.
+    assert_eq!(bad(&mut s, 1, NOW).status, 405);
+    // Fill the protected slots with failure counters of other addresses until a new one is refused.
+    let mut refused_at = None;
+    for i in 10..120u8 {
+        let r = bad(&mut s, i, NOW);
+        if r.status == 503 {
+            refused_at = Some(i);
+            break;
+        }
+        assert_eq!(r.status, 405);
+        assert!(s.counter_subjects() <= 16);
+    }
+    let i = refused_at.expect("the table saturates and a new address is refused, not served unaccounted");
+    assert_eq!(code(&bad(&mut s, i, NOW)), "busy");
+    // Health keeps working for everyone.
+    for p in [1u8, i, 250] {
+        let h = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(p) }, NOW);
+        assert_eq!(h.status, 200, "health, peer {p}");
+    }
+    // The address that has a counter still accrues its per-address failure budget (10 a day).
+    let mut last = 0;
+    for _ in 0..12 {
+        last = bad(&mut s, 1, NOW).status;
+    }
+    assert_eq!(last, 429, "the per-address limit holds under saturation");
+    assert!(s.counter_subjects() <= 16);
+}
