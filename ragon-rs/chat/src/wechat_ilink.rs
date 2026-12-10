@@ -448,6 +448,22 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
     out
 }
 
+/// The iLink users that may be written to or listened to right now: the bound ones on a node
+/// with accounts, `wechat.json`'s `users` otherwise. A missing config (after `wechat remove`)
+/// or an unreadable binding file gives nobody.
+fn paired_users(dir: &Path, accounts: bool) -> Vec<String> {
+    if accounts {
+        crate::bindings::Bindings::load(dir).identities("wechat")
+    } else {
+        WechatConfig::load_unchecked(dir).map(|config| config.users).unwrap_or_default()
+    }
+}
+
+/// Whether `user` is still paired, read fresh from disk.
+fn still_paired(dir: &Path, accounts: bool, user: &str) -> bool {
+    paired_users(dir, accounts).iter().any(|paired| paired == user)
+}
+
 /// The hub's chat key for an iLink user.
 pub fn chat_key(user: &str) -> String {
     format!("wechat:{user}")
@@ -593,11 +609,7 @@ impl Poller {
     /// The identities that may talk: the bound ones on a node with accounts, `wechat.json`'s
     /// `users` otherwise. Read at every message, so `wechat remove` takes effect at once.
     fn paired(&self) -> Vec<String> {
-        if self.accounts {
-            crate::bindings::Bindings::load(&self.dir).identities("wechat")
-        } else {
-            WechatConfig::load_unchecked(&self.dir).map(|config| config.users).unwrap_or_default()
-        }
+        paired_users(&self.dir, self.accounts)
     }
 
     pub async fn run(mut self) {
@@ -771,16 +783,24 @@ pub struct Renderer {
     language: Option<Lang>,
     typing: HashMap<String, tokio::task::JoinHandle<()>>,
     typing_every: Duration,
+    accounts: bool,
 }
 
 impl Renderer {
     pub fn new(api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
-        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY }
+        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY, accounts: false }
     }
 
     #[must_use]
     pub fn with_language(mut self, language: Option<Lang>) -> Renderer {
         self.language = language;
+        self
+    }
+
+    /// Whether the node uses accounts (bindings) instead of `wechat.json`'s `users` for pairing.
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: bool) -> Renderer {
+        self.accounts = accounts;
         self
     }
 
@@ -809,7 +829,7 @@ impl Renderer {
     /// iLink is reply-only (spec §6.2).
     async fn send(&self, chat: &str, text: &str) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
-        if paused(&self.dir) {
+        if paused(&self.dir) || !still_paired(&self.dir, self.accounts, user) {
             return;
         }
         for part in crate::render::split(text, MESSAGE_LIMIT) {
@@ -836,14 +856,14 @@ impl Renderer {
             return;
         }
         let (Some(user), Some(context)) = (target(chat).map(str::to_string), self.context(chat)) else { return };
-        let (api, every, dir) = (self.api.clone(), self.typing_every, self.dir.clone());
+        let (api, every, dir, accounts) = (self.api.clone(), self.typing_every, self.dir.clone(), self.accounts);
         let task = tokio::spawn(async move {
-            if paused(&dir) {
+            if paused(&dir) || !still_paired(&dir, accounts, &user) {
                 return;
             }
             let Some(ticket) = api.typing_ticket(&user, &context).await else { return };
             loop {
-                if paused(&dir) {
+                if paused(&dir) || !still_paired(&dir, accounts, &user) {
                     return;
                 }
                 api.send_typing(&user, &ticket, 1).await;
@@ -921,7 +941,7 @@ pub fn start(
 ) -> String {
     let api = IlinkApi::new(&config.baseurl, &config.bot_token);
     let shared: SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_language(language).run(outbound));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_language(language).with_accounts(accounts).run(outbound));
     let mut poller = Poller::new(api, config, dir, hub, shared).with_accounts(accounts);
     poller.language = language;
     tokio::spawn(poller.run());

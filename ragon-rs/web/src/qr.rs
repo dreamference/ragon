@@ -85,6 +85,74 @@ pub fn svg(text: &str) -> Option<String> {
     ))
 }
 
+/// Pixels per module of [`png`].
+const PNG_SCALE: usize = 8;
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let mut body = kind.to_vec();
+    body.extend_from_slice(data);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&crc32(&body).to_be_bytes());
+}
+
+/// The code as a PNG image (1-bit grey, black on white, quiet zone included), for a phone that
+/// cannot read the terminal drawing. Written with stored (uncompressed) deflate blocks.
+pub fn png(text: &str) -> Option<Vec<u8>> {
+    let qr = encode(text)?;
+    let size = qr.size();
+    let modules = (size + 2 * QUIET_ZONE) as usize;
+    let pixels = modules * PNG_SCALE;
+    let stride = pixels.div_ceil(8);
+    let mut raw = Vec::with_capacity((stride + 1) * pixels);
+    for py in 0..pixels {
+        raw.push(0); // filter: none
+        let y = (py / PNG_SCALE) as i32 - QUIET_ZONE;
+        let mut row = vec![0xffu8; stride];
+        for px in 0..pixels {
+            let x = (px / PNG_SCALE) as i32 - QUIET_ZONE;
+            if x >= 0 && y >= 0 && x < size && y < size && qr.get_module(x, y) {
+                row[px / 8] &= !(0x80 >> (px % 8));
+            }
+        }
+        raw.extend_from_slice(&row);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut blocks = raw.chunks(65_535).peekable();
+    while let Some(block) = blocks.next() {
+        z.push(u8::from(blocks.peek().is_none()));
+        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        z.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&(pixels as u32).to_be_bytes());
+    header.extend_from_slice(&(pixels as u32).to_be_bytes());
+    header.extend_from_slice(&[1, 0, 0, 0, 0]); // 1 bit, grey, deflate, filter 0, no interlace
+    png_chunk(&mut out, b"IHDR", &header);
+    png_chunk(&mut out, b"IDAT", &z);
+    png_chunk(&mut out, b"IEND", &[]);
+    Some(out)
+}
+
 /// The code as text for a terminal: two rows of modules per line in half blocks, black on white
 /// set explicitly, so it reads on a dark terminal and a light one alike.
 pub fn terminal(text: &str) -> Option<String> {
@@ -132,6 +200,21 @@ mod tests {
         assert_eq!(invite_link("node.local", 3100, "abc_-9"), "http://node.local:3100/invite?token=abc_-9");
         assert_eq!(invite_link("fd00::1", 3100, "t"), "http://[fd00::1]:3100/invite?token=t");
         assert!(svg(&invite_link("node.local", 3100, "abc")).is_some());
+    }
+
+    #[test]
+    fn the_png_is_a_whole_valid_image() {
+        let image = png("http://192.168.50.105:3100/pair?code=01234567").unwrap();
+        assert_eq!(&image[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&image[12..16], b"IHDR");
+        let width = u32::from_be_bytes(image[16..20].try_into().unwrap());
+        assert_eq!(width, u32::from_be_bytes(image[20..24].try_into().unwrap()));
+        assert_eq!(width as usize % PNG_SCALE, 0);
+        assert_eq!(&image[image.len() - 8..image.len() - 4], b"IEND");
+        assert_eq!(&image[image.len() - 12..image.len() - 8], &0u32.to_be_bytes());
+        // the IHDR checksum is the PNG one
+        assert_eq!(u32::from_be_bytes(image[29..33].try_into().unwrap()), crc32(&image[12..29]));
+        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
     }
 
     #[test]

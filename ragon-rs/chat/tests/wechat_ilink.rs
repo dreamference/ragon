@@ -347,7 +347,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     tokio::spawn(hub.run(inbound_rx, events_rx));
     let api = IlinkApi::new(&root, TOKEN);
     let shared: wechat_ilink::SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).run(out_rx));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).with_accounts(accounts).run(out_rx));
     let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared).with_accounts(accounts);
     Rig { stand, dir, poller, events, hub_in, agent_log, responses, root }
 }
@@ -455,6 +455,40 @@ async fn only_paired_users_are_answered_and_a_redelivery_is_dropped() {
 }
 
 #[tokio::test]
+async fn a_removal_between_the_message_and_the_reply_sends_nothing_more() {
+    for accounts in [false, true] {
+        let mut rig = rig(if accounts { "removed-acc" } else { "removed" }, false, accounts).await;
+        if accounts {
+            let mut bindings = ragon_chat::bindings::Bindings::load(&rig.dir);
+            bindings.bind("wechat", USER, ragon_chat::bindings::Binding { username: "acct-1".into(), key: "sk-ragon-1".into(), chat: format!("wechat:{USER}") });
+            bindings.save(&rig.dir).unwrap();
+        }
+        rig.poll(batch("c1", vec![msg(1, USER, "What is the weather in Paris today?", "ctx-1")])).await;
+        until("the agent got the task", || !rig.turn_starts().is_empty()).await;
+        // `wechat remove` lands while the turn runs.
+        if accounts {
+            let mut bindings = ragon_chat::bindings::Bindings::load(&rig.dir);
+            bindings.remove_kind("wechat");
+            bindings.save(&rig.dir).unwrap();
+        } else {
+            let mut cfg = WechatConfig::load_unchecked(&rig.dir).unwrap();
+            cfg.users.clear();
+            cfg.save(&rig.dir).unwrap();
+        }
+        rig.events.send(event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "Looking" }))).unwrap();
+        rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "**18 °C**, sunny.", "phase": "final_answer" } }))).unwrap();
+        rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+        settle().await;
+        // Typing that was already under way may have gone out before the removal; none follows it.
+        let typed = rig.stand.calls_to("/ilink/bot/sendtyping").len();
+        settle().await;
+        settle().await;
+        assert!(rig.stand.calls_to("/ilink/bot/sendmessage").is_empty(), "no text to a removed user (accounts={accounts})");
+        assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), typed, "no typing to a removed user (accounts={accounts})");
+    }
+}
+
+#[tokio::test]
 async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
     let mut rig = rig("accounts", false, true).await;
     rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1"), msg(2, "stranger@im.wechat", "hello", "ctx-2")])).await;
@@ -462,7 +496,7 @@ async fn on_a_node_with_accounts_only_a_bound_identity_talks() {
     assert!(rig.turn_starts().is_empty(), "nobody is bound, so nobody is served");
     // A binding of the binder (what `bindings::pair` writes) makes them paired; the stranger stays out.
     let mut bindings = ragon_chat::bindings::Bindings::load(&rig.dir);
-    bindings.bind("wechat", USER, ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-1".into(), chat: format!("wechat:{USER}") });
+    bindings.bind("wechat", USER, ragon_chat::bindings::Binding { username: "acct-1".into(), key: "sk-ragon-1".into(), chat: format!("wechat:{USER}") });
     bindings.save(&rig.dir).unwrap();
     let (tx, mut seen) = mpsc::unbounded_channel();
     let api = IlinkApi::new(&rig.root, TOKEN);

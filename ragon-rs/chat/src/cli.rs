@@ -305,7 +305,7 @@ pub async fn run_cli_with_browse(
             }
         },
         Some("wechat") => match args.get(1).map(String::as_str) {
-            Some("setup") => wechat_setup(&dir, &environment.user_config()).await,
+            Some("setup") => wechat_setup(&dir, &environment.user_config(), environment.accounts_mode()).await,
             Some("users") => wechat_users(&dir, environment.accounts_mode()),
             Some("remove") => match args.get(2) {
                 Some(which) => wechat_remove(&dir, which, environment.accounts_mode()),
@@ -638,7 +638,9 @@ pub fn chat_language(text: &str) -> Option<wechat_ilink::Lang> {
 }
 
 /// The terminal, for `wechat setup`.
-struct TerminalIo;
+struct TerminalIo {
+    png: PathBuf,
+}
 
 impl wechat_ilink::SetupIo for TerminalIo {
     fn say(&mut self, text: &str) {
@@ -652,20 +654,52 @@ impl wechat_ilink::SetupIo for TerminalIo {
             Some(code) => println!("{code}"),
             None => println!("(The code is too long to draw here.)"),
         }
+        if let Some(image) = ragon_web_server::qr::png(content) {
+            match write_private(&self.png, &image) {
+                Ok(()) => println!("The same code as an image: {}", self.png.display()),
+                Err(err) => eprintln!("(The code could not be saved as an image: {err}.)"),
+            }
+        }
         println!("If it does not scan, open this address on the phone: {content}");
     }
 }
 
-async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
+/// Writes `bytes` to `path`, readable by this user only (the code is a one-time bind).
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path)?.write_all(bytes)
+}
+
+/// The line after a successful `wechat setup`: with accounts the identity is paired by its
+/// binding, not by setup.
+fn wechat_setup_next(accounts: bool) -> &'static str {
+    if accounts {
+        "WeChat is on, but nobody is paired yet. Next: `ragon pair wechat` (it links this WeChat account to your Ragon account), then `ragon chat start`."
+    } else {
+        "WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat."
+    }
+}
+
+async fn wechat_setup(dir: &Path, user_config: &Path, accounts: bool) -> i32 {
     if !stdin_is_terminal() {
         eprintln!("`ragon chat wechat setup` asks for your consent at a terminal; run it in one.");
         return 1;
     }
     let text = std::fs::read_to_string(user_config).unwrap_or_default();
     let lang = chat_language(&text).unwrap_or(wechat_ilink::Lang::En);
-    match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo).await {
+    let png = dir.join("wechat-qr.png");
+    let result = wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo { png: png.clone() }).await;
+    let _ = std::fs::remove_file(&png);
+    match result {
         wechat_ilink::SetupResult::Bound(_) => {
-            println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
+            println!("{}", wechat_setup_next(accounts));
             0
         }
         wechat_ilink::SetupResult::NoConsent => 1,
@@ -727,6 +761,7 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
 }
 
 fn wechat_off(dir: &Path) -> i32 {
+    let mut failed = Vec::new();
     // Bindings of a node with accounts go too, so a later setup starts from nothing.
     let mut bindings = crate::bindings::Bindings::load(dir);
     let bound = bindings.identities("wechat");
@@ -734,10 +769,21 @@ fn wechat_off(dir: &Path) -> i32 {
         for identity in bound {
             bindings.remove("wechat", &identity);
         }
-        let _ = bindings.save(dir);
+        if let Err(err) = bindings.save(dir) {
+            failed.push(format!("the pairings could not be deleted ({err})"));
+        }
     }
-    let _ = std::fs::remove_file(WechatConfig::path(dir));
-    let _ = std::fs::remove_file(store::WechatState::path(dir));
+    for path in [WechatConfig::path(dir), store::WechatState::path(dir)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => failed.push(format!("{} could not be deleted ({err})", path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))),
+        }
+    }
+    if !failed.is_empty() {
+        eprintln!("WeChat is NOT off: {}. Fix that and run `ragon chat wechat off` again.", failed.join("; "));
+        return 1;
+    }
     println!(
         "WeChat is off: the bot token and the pairings are deleted. Remove the ClawBot in WeChat too (Me → Settings → Plugins → ClawBot): unbinding there is Tencent's.\n\
          A running bridge stops reading WeChat at once; restart it (`ragon chat start`) to drop the adapter entirely."
@@ -1416,8 +1462,8 @@ mod tests {
         config.users.insert("alice".into());
         config.save(&dir).unwrap();
         let mut bindings = crate::bindings::Bindings::default();
-        bindings.bind("kakao", "alice", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:alice".into() });
-        bindings.bind("telegram", "7", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "telegram:7".into() });
+        bindings.bind("kakao", "alice", crate::bindings::Binding { username: "acct-1".into(), key: "sk-1".into(), chat: "kakao:alice".into() });
+        bindings.bind("telegram", "7", crate::bindings::Binding { username: "acct-1".into(), key: "sk-2".into(), chat: "telegram:7".into() });
         bindings.save(&dir).unwrap();
         let code = crate::kakao::issue_pairing_code(&dir).unwrap();
         // The same bot again: everything stays.
@@ -1470,7 +1516,7 @@ mod tests {
         config.users.insert("alice".into());
         config.save(&dir).unwrap();
         let mut bindings = crate::bindings::Bindings::default();
-        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
+        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "acct-1".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
         bindings.save(&dir).unwrap();
         assert_eq!(kakao_remove(&dir, "alice", true), 1, "alice has no binding");
         assert_eq!(kakao_remove(&dir, "bob", true), 0);
@@ -1478,8 +1524,8 @@ mod tests {
         assert_eq!(kakao_users(&dir, true), 0);
         // Off deletes the setup, the codes and every kakao binding; other kinds stay.
         let mut bindings = crate::bindings::Bindings::default();
-        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
-        bindings.bind("matrix", "@a:b", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "matrix:!r".into() });
+        bindings.bind("kakao", "bob", crate::bindings::Binding { username: "acct-1".into(), key: "sk-1".into(), chat: "kakao:bob".into() });
+        bindings.bind("matrix", "@a:b", crate::bindings::Binding { username: "acct-1".into(), key: "sk-2".into(), chat: "matrix:!r".into() });
         bindings.save(&dir).unwrap();
         crate::kakao::issue_pairing_code(&dir).unwrap();
         assert_eq!(kakao_off(&dir), 0);
@@ -1523,14 +1569,57 @@ mod tests {
     }
 
     #[test]
+    fn wechat_off_reports_a_failed_cleanup_and_does_not_say_off() {
+        let dir = kakao_dir("wechat-off-fail");
+        // A config path that cannot be removed as a file: a directory with something in it.
+        std::fs::create_dir_all(WechatConfig::path(&dir).join("x")).unwrap();
+        assert_eq!(wechat_off(&dir), 1);
+        std::fs::remove_dir_all(WechatConfig::path(&dir)).unwrap();
+        // A binding file that cannot be rewritten.
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("wechat", "u2@im.wechat", crate::bindings::Binding { username: "acct-1".into(), key: "sk-1".into(), chat: "wechat:u2@im.wechat".into() });
+        bindings.save(&dir).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("bindings.json");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let denied = std::fs::OpenOptions::new().write(true).open(&file).is_err();
+        let result = wechat_off(&dir);
+        if denied {
+            assert_eq!(result, 1, "a pairing file that stays is not 'off'");
+            assert!(!crate::bindings::Bindings::load(&dir).identities("wechat").is_empty());
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(wechat_off(&dir), 0);
+        assert!(crate::bindings::Bindings::load(&dir).identities("wechat").is_empty());
+    }
+
+    #[test]
+    fn wechat_setup_in_accounts_mode_does_not_claim_a_pairing() {
+        assert!(wechat_setup_next(true).contains("ragon pair wechat") && wechat_setup_next(true).contains("nobody is paired"));
+        assert!(wechat_setup_next(false).contains("is paired"));
+    }
+
+    #[test]
+    fn the_qr_image_is_written_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = kakao_dir("wechat-qr");
+        let file = dir.join("wechat-qr.png");
+        let image = ragon_web_server::qr::png("https://example.test/x").unwrap();
+        write_private(&file, &image).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), image);
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        write_private(&file, &image).unwrap();
+    }
+
+    #[test]
     fn wechat_users_and_remove_follow_the_bindings_on_a_node_with_accounts() {
         let dir = kakao_dir("wechat-users");
         assert_eq!(wechat_remove(&dir, "u1@im.wechat", true), 1, "off");
         let config = WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u1@im.wechat".into(), consented: 1, users: vec!["u1@im.wechat".into()] };
         config.save(&dir).unwrap();
         let mut bindings = crate::bindings::Bindings::default();
-        bindings.bind("wechat", "u2@im.wechat", crate::bindings::Binding { username: "ada".into(), key: "sk-1".into(), chat: "wechat:u2@im.wechat".into() });
-        bindings.bind("kakao", "k", crate::bindings::Binding { username: "ada".into(), key: "sk-2".into(), chat: "kakao:k".into() });
+        bindings.bind("wechat", "u2@im.wechat", crate::bindings::Binding { username: "acct-1".into(), key: "sk-1".into(), chat: "wechat:u2@im.wechat".into() });
+        bindings.bind("kakao", "k", crate::bindings::Binding { username: "acct-1".into(), key: "sk-2".into(), chat: "kakao:k".into() });
         bindings.save(&dir).unwrap();
         // With accounts the file's list does not pair anyone: it cannot be removed, only a binding can.
         assert_eq!(wechat_remove(&dir, "u1@im.wechat", true), 1);
