@@ -630,63 +630,104 @@ fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> b
         return true;
     }
     let never = |text: &str| text.trim().trim_matches(['"', '\'']) == "never";
-    // A `-c` override is TOML (`key=value`): the CLI reads the whole text as one assignment, so
-    // inline tables (`profiles.x={approval_policy="never"}`), quoted keys, spaces and trailing
-    // comments are all valid. Parse it the same way and look for `approval_policy = "never"`
-    // anywhere in it. Text that does not parse is read as the CLI would (a raw string value);
-    // when in doubt (it names both `approval_policy` and `never`) approvals count as off.
-    let override_never = |text: &str| {
-        if let Ok(table) = text.parse::<toml::Table>() {
-            return table_has_never(&table);
-        }
-        match text.split_once('=') {
-            Some((key, value)) => {
-                let last = key.rsplit('.').next().unwrap_or(key);
-                (last.trim().trim_matches(['"', '\'']) == "approval_policy" && never(value))
-                    || (text.contains("approval_policy") && text.contains("never"))
-            }
-            None => false,
-        }
-    };
     let mut args = user_args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         let hit = match arg {
             "-a" | "--ask-for-approval" => args.next().is_some_and(never),
-            "-c" | "--config" => args.next().is_some_and(override_never),
+            "-c" | "--config" => {
+                args.next();
+                false
+            }
             _ => {
-                // attached short forms too: `-anever`, `-a=never`, `-capproval_policy=never`
+                // attached short forms too: `-anever`, `-a=never`
                 let attached = |flag: &str| {
                     arg.strip_prefix(flag).filter(|_| !arg.starts_with("--")).map(|v| v.strip_prefix('=').unwrap_or(v))
                 };
                 arg.strip_prefix("--ask-for-approval=").or_else(|| attached("-a")).is_some_and(never)
-                    || arg.strip_prefix("--config=").or_else(|| attached("-c")).is_some_and(override_never)
             }
         };
         if hit {
             return true;
         }
     }
-    layers.iter().any(|(_, table)| {
-        let top = table.get("approval_policy").and_then(toml::Value::as_str) == Some("never");
-        let profiles = table.get("profiles").and_then(toml::Value::as_table).is_some_and(|profiles| {
-            profiles.values().any(|profile| profile.get("approval_policy").and_then(toml::Value::as_str) == Some("never"))
-        });
-        top || profiles
-    })
+    // `-c` overrides are read by the one launch-configuration parser the Full Access check uses.
+    // A text that does not parse as an assignment is read as a raw string value; when in doubt
+    // (it names both `approval_policy` and `never`) approvals count as off.
+    let overrides = config_override_texts(user_args);
+    if overrides.iter().any(|text| override_table(text).is_none() && text.contains("approval_policy") && text.contains("never")) {
+        return true;
+    }
+    launch_layers(user_args, layers).iter().any(|(_, table)| launcher_policy_never(table))
 }
 
-/// Whether a parsed `-c` override sets `approval_policy = "never"` at any depth.
-fn table_has_never(table: &toml::Table) -> bool {
-    fn walk(value: &toml::Value) -> bool {
-        match value {
-            toml::Value::Table(table) => table_has_never(table),
-            toml::Value::Array(items) => items.iter().any(walk),
-            _ => false,
+/// Whether a configuration table sets the launcher's `approval_policy` to `never`: at its root or
+/// in a profile (a profile chosen later cannot reopen it). Nested application or tool settings
+/// (`mcp_servers.x`, `tools.y`, ...) are not the launcher's policy and are not read.
+fn launcher_policy_never(table: &toml::Table) -> bool {
+    let never = |value: Option<&toml::Value>| value.and_then(toml::Value::as_str).is_some_and(|v| v.trim() == "never");
+    never(table.get("approval_policy"))
+        || table
+            .get("profiles")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|profiles| profiles.values().any(|profile| never(profile.get("approval_policy"))))
+}
+
+/// The text of every `-c`/`--config` override on the command line, in order, in all forms:
+/// `-c X`, `--config X`, `--config=X`, `-cX` and `-c=X`.
+fn config_override_texts(user_args: &[String]) -> Vec<&str> {
+    let mut texts = Vec::new();
+    let mut args = user_args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let text = match arg {
+            "-c" | "--config" => args.next(),
+            "-s" | "--sandbox" | "-p" | "--profile" | "-a" | "--ask-for-approval" => {
+                args.next();
+                None
+            }
+            _ => arg.strip_prefix("--config=").or_else(|| {
+                arg.strip_prefix("-c").filter(|_| !arg.starts_with("--")).map(|v| v.strip_prefix('=').unwrap_or(v))
+            }),
+        };
+        texts.extend(text);
+    }
+    texts
+}
+
+/// A `-c key=value` as a configuration table: TOML first (dotted keys, inline tables, quoted keys,
+/// comments), then the value as a bare string, as Codex reads it. `None` if neither parses.
+fn override_table(text: &str) -> Option<toml::Table> {
+    if let Ok(table) = text.parse::<toml::Table>() {
+        return Some(table);
+    }
+    let (key, value) = text.split_once('=')?;
+    format!("{} = {}", key.trim(), toml::Value::String(value.trim().to_string())).parse().ok()
+}
+
+/// `over` laid on `base`: tables merge key by key, anything else is replaced.
+fn merge_tables(base: &mut toml::Table, over: toml::Table) {
+    for (key, value) in over {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(into)), toml::Value::Table(from)) => merge_tables(into, from),
+            (_, value) => {
+                base.insert(key, value);
+            }
         }
     }
-    table.iter().any(|(key, value)| {
-        (key == "approval_policy" && value.as_str().is_some_and(|v| v.trim() == "never")) || walk(value)
-    })
+}
+
+/// The configuration the launch will run with: the files' layers with every `-c` override merged
+/// into one last layer named `-c`, the strongest. Full Access and the approval policy are both read
+/// from this, so a form either check understands the other does too.
+fn launch_layers(user_args: &[String], layers: &[(String, toml::Table)]) -> Vec<(String, toml::Table)> {
+    let mut overlay = toml::Table::new();
+    for text in config_override_texts(user_args) {
+        if let Some(table) = override_table(text) {
+            merge_tables(&mut overlay, table);
+        }
+    }
+    let mut all = layers.to_vec();
+    all.push(("-c".to_string(), overlay));
+    all
 }
 
 /// What selects Full Access for this launch, if anything does, following Codex's precedence: a
@@ -694,7 +735,6 @@ fn table_has_never(table: &toml::Table) -> bool {
 /// top level's, a later file before an earlier one). `layers` are (name, table), lowest first.
 fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) -> Option<String> {
     let mut profile: Option<String> = None;
-    let mut cli_override: Option<(String, bool)> = None;
     let mut args = user_args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
         let sandbox = match arg {
@@ -707,9 +747,7 @@ fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) ->
                 None
             }
             "-c" | "--config" => {
-                if let Some(found) = args.next().and_then(config_override) {
-                    cli_override = Some(found);
-                }
+                args.next();
                 None
             }
             _ => arg.strip_prefix("--sandbox=").or_else(|| {
@@ -720,16 +758,28 @@ fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) ->
         if let Some(mode) = sandbox {
             return (mode == FULL_ACCESS_SANDBOX).then(|| format!("--sandbox {mode}"));
         }
-        if let Some(name) = arg.strip_prefix("--profile=") {
+        // `--profile=x`, and the attached short form `-px` / `-p=x`
+        if let Some(name) = arg
+            .strip_prefix("--profile=")
+            .or_else(|| arg.strip_prefix("-p").filter(|_| !arg.starts_with("--")).map(|v| v.strip_prefix('=').unwrap_or(v)))
+            .filter(|name| !name.is_empty())
+        {
             profile = Some(name.to_string());
         }
-        if let Some(found) = arg.strip_prefix("--config=").and_then(config_override) {
-            cli_override = Some(found);
+    }
+    // Every `-c` form (attached, `=`, inline table, dotted key into a profile) lands in the last layer.
+    let layers = launch_layers(user_args, layers);
+    let describe = |file: &str, key: &str, scope: Option<&str>| {
+        let base = match scope {
+            Some(name) => format!("{key} in profile \"{name}\" of {file}"),
+            None => format!("{key} in {file}"),
+        };
+        if file == "-c" {
+            format!("-c {key}")
+        } else {
+            base
         }
-    }
-    if let Some((text, full_access)) = cli_override {
-        return full_access.then(|| format!("-c {text}"));
-    }
+    };
     let profile = profile.or_else(|| {
         layers.iter().rev().find_map(|(_, table)| table.get("profile")?.as_str().map(str::to_string))
     });
@@ -737,13 +787,13 @@ fn full_access_source(user_args: &[String], layers: &[(String, toml::Table)]) ->
         for (file, table) in layers.iter().rev() {
             let section = table.get("profiles").and_then(|profiles| profiles.get(name.as_str())).and_then(toml::Value::as_table);
             if let Some((key, full_access)) = section.and_then(table_mode) {
-                return full_access.then(|| format!("{key} in profile \"{name}\" of {file}"));
+                return full_access.then(|| describe(file, key, Some(name)));
             }
         }
     }
     for (file, table) in layers.iter().rev() {
         if let Some((key, full_access)) = table_mode(table) {
-            return full_access.then(|| format!("{key} in {file}"));
+            return full_access.then(|| describe(file, key, None));
         }
     }
     None
@@ -756,23 +806,6 @@ fn table_mode(table: &toml::Table) -> Option<(&'static str, bool)> {
     }
     let value = table.get("sandbox_mode").and_then(toml::Value::as_str)?;
     Some(("sandbox_mode", value == FULL_ACCESS_SANDBOX))
-}
-
-/// A `-c key=value` that decides the sandbox: the text and whether it selects Full Access. The value
-/// is read as TOML and, failing that, as a bare string, as Codex reads it.
-fn config_override(text: &str) -> Option<(String, bool)> {
-    let (key, value) = text.split_once('=')?;
-    let key = key.trim();
-    if key != "sandbox_mode" && key != "default_permissions" {
-        return None;
-    }
-    let parsed = toml::from_str::<toml::Table>(&format!("v = {value}"))
-        .ok()
-        .and_then(|table| table.get("v")?.as_str().map(str::to_string))
-        .unwrap_or_else(|| value.trim().to_string());
-    let mut table = toml::Table::new();
-    table.insert(key.to_string(), toml::Value::String(parsed));
-    table_mode(&table).map(|(_, full_access)| (text.to_string(), full_access))
 }
 
 /// What the model is told about the read-only sandbox while it has the network: Codex's own sentence
@@ -1480,8 +1513,8 @@ mod tests {
         let none = layers(&[]);
         assert_eq!(full_access_source(&args(&["exec", "explain danger-full-access"]), &none), None);
         assert_eq!(full_access_source(&args(&["-sdanger-full-access"]), &none).as_deref(), Some("--sandbox danger-full-access"));
-        assert_eq!(full_access_source(&args(&["-c", "sandbox_mode=danger-full-access"]), &none).as_deref(), Some("-c sandbox_mode=danger-full-access"));
-        assert_eq!(full_access_source(&args(&["--config=default_permissions=\":danger-full-access\""]), &none).as_deref(), Some("-c default_permissions=\":danger-full-access\""));
+        assert_eq!(full_access_source(&args(&["-c", "sandbox_mode=danger-full-access"]), &none).as_deref(), Some("-c sandbox_mode"));
+        assert_eq!(full_access_source(&args(&["--config=default_permissions=\":danger-full-access\""]), &none).as_deref(), Some("-c default_permissions"));
         assert_eq!(full_access_source(&args(&["-c", "model=x"]), &none), None);
 
         let user = layers(&[("user.toml", "sandbox_mode = \"danger-full-access\"\n")]);
@@ -1649,5 +1682,50 @@ mod tests {
         assert!(approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), top)]));
         assert!(approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), profiled)]));
         assert!(!approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), asking)]));
+    }
+
+    #[test]
+    fn full_access_and_send_availability_agree_for_every_override_form() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let none: Vec<(String, toml::Table)> = Vec::new();
+        let profiled: toml::Table = "[profiles.wild]\nsandbox_mode = \"danger-full-access\"".parse().expect("toml");
+        let files = vec![("user.toml".to_string(), profiled)];
+        for form in [
+            vec!["ragon", "-csandbox_mode=danger-full-access"],
+            vec!["ragon", "-c=sandbox_mode=danger-full-access"],
+            vec!["ragon", "--config=sandbox_mode=\"danger-full-access\""],
+            vec!["ragon", "-c", "profiles.x.sandbox_mode=danger-full-access", "-c", "profile=x"],
+            vec!["ragon", "-c", "profiles.x={sandbox_mode=\"danger-full-access\"}", "-px"],
+            vec!["ragon", "-c", "profiles={x={default_permissions=\":danger-full-access\"}}", "--profile=x"],
+            vec!["ragon", "-csandbox_mode=danger-full-access", "-c", "model=y"],
+        ] {
+            assert!(full_access_source(&args(&form), &none).is_some(), "{form:?}");
+            assert!(approvals_off_in(&args(&form), &none), "send tools must be withheld: {form:?}");
+        }
+        // the selected profile in a file, chosen by an attached or table `-c`
+        for form in [vec!["ragon", "-c", "profile=wild"], vec!["ragon", "-c", "profile=\"wild\""], vec!["ragon", "--profile=wild"]] {
+            assert!(approvals_off_in(&args(&form), &files), "{form:?}");
+        }
+        assert!(!approvals_off_in(&args(&["ragon", "-csandbox_mode=workspace-write"]), &none));
+        assert!(!approvals_off_in(&args(&["ragon", "-c", "profiles.x.sandbox_mode=workspace-write", "-c", "profile=x"]), &none));
+    }
+
+    #[test]
+    fn a_never_policy_in_unrelated_nested_settings_is_not_the_launchers() {
+        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let none: Vec<(String, toml::Table)> = Vec::new();
+        for on in [
+            vec!["ragon", "-c", "mcp_servers.x.approval_policy=\"never\""],
+            vec!["ragon", "-c", "tools.y={approval_policy=\"never\"}"],
+            vec!["ragon", "-c", "apps.z={nested={approval_policy=\"never\"}}"],
+            vec!["ragon", "-capps.z.approval_policy=never"],
+        ] {
+            assert!(!approvals_off_in(&args(&on), &none), "{on:?}");
+        }
+        let nested: toml::Table = "[mcp_servers.x]\napproval_policy = \"never\"\n[tools.y.deep]\napproval_policy = \"never\"".parse().expect("toml");
+        assert!(!approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), nested)]));
+        // the launcher's own forms still count
+        assert!(approvals_off_in(&args(&["ragon", "-c", "profiles.q.approval_policy=never"]), &none));
+        assert!(approvals_off_in(&args(&["ragon", "-capproval_policy=never"]), &none));
     }
 }
