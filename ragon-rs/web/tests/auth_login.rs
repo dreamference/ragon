@@ -619,3 +619,66 @@ async fn a_bound_bridge_keeps_its_conversation_in_the_account_s_home() {
     let (status, _) = call(&server, post_json("/api/bridge/conversation", Some("sk-ragon-bk1"), json!([1, 2]))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "only an object");
 }
+
+/// POST `/api/bridge/answers-session` with the given headers; the `Set-Cookie` pair it issued, if any.
+async fn answers_session_for(server: &Arc<Server>, header_name: header::HeaderName, value: Option<String>) -> (StatusCode, Option<String>) {
+    let mut builder = req("POST", "/api/bridge/answers-session");
+    if let Some(value) = value {
+        builder = builder.header(header_name, value);
+    }
+    let response = server::router(server.clone()).oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+    let cookie = response.headers().get(header::SET_COOKIE).and_then(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string());
+    (response.status(), cookie)
+}
+
+#[tokio::test]
+async fn the_server_mints_an_answers_only_session_for_a_verified_bridge_and_nobody_else() {
+    let (server, _dir) = server_for("answerssession").await;
+    // A binding key gets a session the server itself marks answers-only (never a bridge or owner session).
+    let (status, cookie) = answers_session_for(&server, header::AUTHORIZATION, Some("Bearer sk-ragon-bk1".to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.expect("a session cookie");
+    assert!(cookie.starts_with("ragon_session="), "{cookie}");
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::COOKIE, cookie.parse().unwrap());
+    assert!(server.answers_session(&headers) && !server.bridge_session(&headers) && !server.owner_session(&headers));
+    // That session opens no ordinary route and cannot mint another.
+    let (status, again) = answers_session_for(&server, header::COOKIE, Some(cookie.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(again.is_none());
+    let (status, _) = call(&server, req("GET", "/api/chat/settings").header(header::COOKIE, &cookie).body(Body::empty()).unwrap()).await;
+    assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || status == StatusCode::SEE_OTHER, "{status}");
+    // An ordinary credential (a person's token or own key, another account's key), an arbitrary cookie and no credential: refused, nothing issued.
+    for other in ["at1", "sk-ragon-own", "bt1"] {
+        let (status, cookie) = answers_session_for(&server, header::AUTHORIZATION, Some(format!("Bearer {other}"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{other}");
+        assert!(cookie.is_none(), "{other}");
+    }
+    for value in [Some("ragon_device=guess".to_string()), Some("ragon_session=guess".to_string()), None] {
+        let (status, cookie) = answers_session_for(&server, header::COOKIE, value.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{value:?}");
+        assert!(cookie.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_paired_signal_bridge_device_gets_an_answers_only_session_and_a_browser_device_does_not() {
+    let (server, _dir) = server_without_account("answersdevice").await;
+    let paired = |name: &'static str| {
+        let server = server.clone();
+        async move {
+            let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+            let response = server::router(server.clone()).oneshot(pair_form(&code, name)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{name}");
+            response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string()).find(|c| c.starts_with("ragon_device=")).expect("a device cookie")
+        }
+    };
+    let bridge = paired("signal-bridge").await;
+    let (status, cookie) = answers_session_for(&server, header::COOKIE, Some(bridge)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(cookie.is_some_and(|c| c.starts_with("ragon_session=")));
+    let phone = paired("phone").await;
+    let (status, cookie) = answers_session_for(&server, header::COOKIE, Some(phone)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "an ordinary paired device is no bridge");
+    assert!(cookie.is_none());
+}

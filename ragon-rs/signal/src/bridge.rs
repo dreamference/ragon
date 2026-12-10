@@ -536,7 +536,7 @@ pub enum AgentEvent {
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     /// The model called a tool (`automation_update`, the only one a phone thread is offered).
-    ToolCall { id: Value, thread: String, tool: String, arguments: Value },
+    ToolCall { id: Value, thread: String, turn: String, tool: String, arguments: Value },
     Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
     Uploaded { thread: String, uploads: Vec<Uploaded> },
@@ -927,6 +927,11 @@ impl Bridge {
             Phase::Running { thread, stopping: false, .. } => Some(thread),
             _ => None,
         }
+    }
+
+    /// True only while the owner's turn `turn` of `thread` runs (not stopping); an unknown turn id never matches.
+    fn running_turn_is(&self, thread: &str, turn: &str) -> bool {
+        matches!(&self.phase, Phase::Running { thread: t, turn: Some(u), stopping: false, .. } if t == thread && !turn.is_empty() && u == turn)
     }
 
     fn approval_pending(&self) -> bool {
@@ -1532,11 +1537,13 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::ToolCall { id, thread, tool, arguments } => {
+            AgentEvent::ToolCall { id, thread, turn, tool, arguments } => {
                 let refuse = |why: &str| Action::AnswerApproval { id: id.clone(), result: tool_result(false, why) };
                 // Only the owner's running question may ask (fail closed): a call with no thread, a stale
                 // one or another thread's reads no automation data and queues no question for the owner.
-                if self.running_thread() != Some(thread.as_str()) {
+                // The turn counts as much as the thread: consecutive owner turns reuse one thread, so a delayed
+                // call of the preceding turn (or one naming no turn) must not read data or queue a question.
+                if !self.running_turn_is(&thread, &turn) {
                     actions.push(refuse("That tool call does not belong to a question being answered."));
                 } else if tool != AUTOMATION_TOOL {
                     actions.push(refuse("That tool is not available here."));
@@ -2746,7 +2753,7 @@ mod tests {
 
     #[test]
     fn the_automation_tool_is_asked_first_and_the_model_is_answered_after_the_owner() {
-        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), tool: AUTOMATION_TOOL.to_string(), arguments };
+        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), turn: "u1".to_string(), tool: AUTOMATION_TOOL.to_string(), arguments };
         let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
         let mut b = connected();
         b.on_message(msg("set up a morning check", 0), 0);
@@ -2780,14 +2787,15 @@ mod tests {
         let view = b.on_agent(call(11, json!({ "mode": "view", "id": "daily-1" })), 50);
         assert!(view.iter().any(|a| matches!(a, Action::ToolView { call, which: Some(w) } if *call == json!(11) && w == "daily-1")), "{view:?}");
         assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
-        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), tool: "other".to_string(), arguments: json!({}) }, 52);
+        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), turn: "u1".to_string(), tool: "other".to_string(), arguments: json!({}) }, 52);
         assert!(refused(&other, 13));
     }
 
     #[test]
     fn a_tool_call_must_belong_to_the_running_owner_turn() {
         let write = json!({ "mode": "delete", "id": "daily-1" });
-        let on = |thread: &str, id: i64, arguments: &Value| AgentEvent::ToolCall { id: json!(id), thread: thread.to_string(), tool: AUTOMATION_TOOL.to_string(), arguments: arguments.clone() };
+        let on_turn = |thread: &str, turn: &str, id: i64, arguments: &Value| AgentEvent::ToolCall { id: json!(id), thread: thread.to_string(), turn: turn.to_string(), tool: AUTOMATION_TOOL.to_string(), arguments: arguments.clone() };
+        let on = |thread: &str, id: i64, arguments: &Value| on_turn(thread, "u1", id, arguments);
         let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
         let quiet = |actions: &[Action]| !actions.iter().any(|a| matches!(a, Action::ToolView { .. } | Action::AutoWrite { .. })) && notices(actions).is_empty();
         let view = json!({ "mode": "view", "id": "daily-1" });
@@ -2809,12 +2817,48 @@ mod tests {
             }
         }
         assert!(b.approvals.is_empty(), "nothing was queued for the owner");
+        // Before the server names the turn, even the right thread is refused (fail closed).
+        let early = b.on_agent(on("t1", 26, &write), 7);
+        assert!(refused(&early, 26) && quiet(&early), "{early:?}");
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 7);
+        // The right thread with no turn, or another turn's id, is refused.
+        for (n, turn) in [(27, ""), (28, "u0-previous")] {
+            for arguments in [&write, &view] {
+                let got = b.on_agent(on_turn("t1", turn, n, arguments), 7);
+                assert!(refused(&got, n) && quiet(&got), "turn {turn:?}: {got:?}");
+            }
+        }
+        assert!(b.approvals.is_empty(), "nothing was queued for the owner");
         let own = b.on_agent(on("t1", 24, &write), 8);
         assert!(!refused(&own, 24) && notices(&own).join("").contains("YES"), "{own:?}");
         // Once the turn is over a late call is stale.
         b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 9);
         let late = b.on_agent(on("t1", 25, &view), 10);
         assert!(refused(&late, 25), "{late:?}");
+    }
+
+    #[test]
+    fn a_delayed_tool_call_of_the_previous_turn_on_the_same_thread_is_refused() {
+        let view = json!({ "mode": "view", "id": "daily-1" });
+        let write = json!({ "mode": "delete", "id": "daily-1" });
+        let on = |turn: &str, id: i64, arguments: &Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), turn: turn.to_string(), tool: AUTOMATION_TOOL.to_string(), arguments: arguments.clone() };
+        let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
+        let mut b = connected();
+        b.on_message(msg("first", 0), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 1);
+        // The owner's next turn reuses the thread.
+        b.on_message(msg("second", 1), 2);
+        assert_eq!(b.running_thread(), Some("t1"));
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u2".to_string() }, 2);
+        for (n, arguments) in [(31, &view), (32, &write)] {
+            let got = b.on_agent(on("u1", n, arguments), 3);
+            assert!(refused(&got, n), "{got:?}");
+            assert!(!got.iter().any(|a| matches!(a, Action::ToolView { .. })) && notices(&got).is_empty() && b.approvals.is_empty(), "{got:?}");
+        }
+        let own = b.on_agent(on("u2", 33, &write), 4);
+        assert!(!refused(&own, 33) && notices(&own).join("").contains("YES"), "{own:?}");
     }
 
     #[test]

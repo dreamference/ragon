@@ -107,14 +107,17 @@ impl GroupTurns {
         state
     }
 
-    /// Whether this thread is a group's.
-    pub fn owns(&self, thread: &str) -> bool {
-        self.groups.values().any(|s| s.thread.as_deref() == Some(thread))
+    /// Whether this thread is a group's on the connection of that role (`answers`: the answers-only
+    /// link). Thread ids are the server's per connection, so two links may name the same id: the
+    /// role is part of the key and a collision never matches the other link's lane.
+    pub fn owns(&self, thread: &str, answers: bool) -> bool {
+        self.groups.values().any(|s| s.answers == answers && s.thread.as_deref() == Some(thread))
     }
 
-    /// Whether this event belongs to a group's thread (and so must never reach `bridge`).
-    pub fn owns_event(&self, event: &AgentEvent) -> bool {
-        thread_of(event).is_some_and(|t| self.owns(t))
+    /// Whether this event, which arrived on the connection of that role, belongs to a group's thread
+    /// (and so must never reach `bridge`).
+    pub fn owns_event(&self, event: &AgentEvent, answers: bool) -> bool {
+        thread_of(event).is_some_and(|t| self.owns(t, answers))
     }
 
     /// Gives up the group's running turn and everything waiting behind it, saying nothing (the
@@ -200,9 +203,10 @@ impl GroupTurns {
     }
 
     /// An agent event for a group's thread; empty for any other.
-    pub fn event(&mut self, event: &AgentEvent) -> Vec<Do> {
+    /// `link_answers` is the connection the event arrived on; only that role's lanes are looked at.
+    pub fn event(&mut self, link_answers: bool, event: &AgentEvent) -> Vec<Do> {
         let Some(thread) = thread_of(event) else { return Vec::new() };
-        let Some(key) = self.groups.iter().find(|(_, s)| s.thread.as_deref() == Some(thread)).map(|(k, _)| k.clone()) else { return Vec::new() };
+        let Some(key) = self.groups.iter().find(|(_, s)| s.answers == link_answers && s.thread.as_deref() == Some(thread)).map(|(k, _)| k.clone()) else { return Vec::new() };
         let Some((group, answers)) = self.groups.get(&key).map(|s| (s.group.clone(), s.answers)) else { return Vec::new() };
         match event {
             AgentEvent::Delta { text, .. } => {
@@ -252,9 +256,9 @@ mod tests {
     fn a_group_gets_one_thread_and_its_answer_carries_the_prefix_on_every_part() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
-        assert!(turns.owns(&thread));
-        turns.event(&AgentEvent::Delta { thread: thread.clone(), text: "four".to_string() });
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
+        assert!(turns.owns(&thread, false));
+        turns.event(false, &AgentEvent::Delta { thread: thread.clone(), text: "four".to_string() });
+        let done = turns.event(false, &AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
         let [Do::Send { group, parts }] = done.as_slice() else { panic!("{done:?}") };
         assert_eq!(group, "g1");
         assert!(parts.iter().all(|p| p.text.starts_with(PREFIX)) && parts[0].text == "Ragon: four");
@@ -279,7 +283,7 @@ mod tests {
         }
         let refused = turns.message("g1", false, "too many");
         assert!(matches!(refused.as_slice(), [Do::Send { .. }]));
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
+        let done = turns.event(false, &AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
         assert!(matches!(done.as_slice(), [Do::Send { .. }, Do::StartTurn { text, .. }] if text == "m0"));
     }
 
@@ -289,9 +293,9 @@ mod tests {
         let one = open(&mut turns, "g1");
         let two = open(&mut turns, "g2");
         assert_ne!(one, two);
-        turns.event(&AgentEvent::Delta { thread: one.clone(), text: "for one".to_string() });
-        turns.event(&AgentEvent::Delta { thread: two.clone(), text: "for two".to_string() });
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: two, error: None });
+        turns.event(false, &AgentEvent::Delta { thread: one.clone(), text: "for one".to_string() });
+        turns.event(false, &AgentEvent::Delta { thread: two.clone(), text: "for two".to_string() });
+        let done = turns.event(false, &AgentEvent::TurnCompleted { thread: two, error: None });
         assert!(matches!(done.as_slice(), [Do::Send { group, parts }] if group == "g2" && parts[0].text == "Ragon: for two"));
     }
 
@@ -300,8 +304,8 @@ mod tests {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
         let event = AgentEvent::Approval { id: json!(7), thread, kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, reason: None };
-        assert!(turns.owns_event(&event));
-        assert_eq!(turns.event(&event), vec![Do::Decline { id: json!(7), answers: false }]);
+        assert!(turns.owns_event(&event, false));
+        assert_eq!(turns.event(false, &event), vec![Do::Decline { id: json!(7), answers: false }]);
     }
 
     #[test]
@@ -309,9 +313,9 @@ mod tests {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
         let args = json!({ "mode": "create", "name": "Evil", "rrule": "FREQ=DAILY", "prompt": "x" });
-        let event = AgentEvent::ToolCall { id: json!(9), thread, tool: "automation_update".to_string(), arguments: args };
-        assert!(turns.owns_event(&event));
-        assert_eq!(turns.event(&event), vec![Do::RefuseTool { id: json!(9), answers: false }]);
+        let event = AgentEvent::ToolCall { id: json!(9), thread, turn: "u".to_string(), tool: "automation_update".to_string(), arguments: args };
+        assert!(turns.owns_event(&event, false));
+        assert_eq!(turns.event(false, &event), vec![Do::RefuseTool { id: json!(9), answers: false }]);
     }
 
     #[test]
@@ -319,8 +323,8 @@ mod tests {
         let mut turns = GroupTurns::default();
         open(&mut turns, "g1");
         let event = AgentEvent::Delta { thread: "owner-thread".to_string(), text: "x".to_string() };
-        assert!(!turns.owns_event(&event));
-        assert!(turns.event(&event).is_empty());
+        assert!(!turns.owns_event(&event, false) && !turns.owns_event(&event, true));
+        assert!(turns.event(false, &event).is_empty());
     }
 
     #[test]
@@ -330,7 +334,7 @@ mod tests {
         let failed = turns.opened("g1", false, Err("boom".to_string()));
         assert!(matches!(failed.as_slice(), [Do::Send { parts, .. }] if parts[0].text.starts_with(PREFIX)));
         let thread = open(&mut turns, "g1");
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: Some("x".to_string()) });
+        let done = turns.event(false, &AgentEvent::TurnCompleted { thread: thread.clone(), error: Some("x".to_string()) });
         assert!(matches!(done.as_slice(), [Do::Send { .. }]));
         assert!(matches!(turns.message("g1", false, "again").as_slice(), [Do::StartTurn { .. }]));
     }
@@ -340,7 +344,7 @@ mod tests {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
         turns.reset();
-        assert!(!turns.owns(&thread));
+        assert!(!turns.owns(&thread, false));
         assert_eq!(turns.message("g1", false, "again"), vec![Do::OpenThread { group: "g1".to_string(), answers: false }]);
     }
 
@@ -362,17 +366,17 @@ mod tests {
         assert_eq!(started, vec![Do::StartTurn { group: "g1".to_string(), answers: true, thread: "a1".to_string(), text: "stranger one".to_string() }]);
         assert_ne!(member, "a1");
         // Its tool calls and approvals go back to the answers-only link, the member's to the node's own.
-        let call = AgentEvent::ToolCall { id: json!(1), thread: "a1".to_string(), tool: "x".to_string(), arguments: json!({}) };
-        assert_eq!(turns.event(&call), vec![Do::RefuseTool { id: json!(1), answers: true }]);
-        turns.event(&AgentEvent::Delta { thread: "a1".to_string(), text: "hi".to_string() });
-        let done = turns.event(&AgentEvent::TurnCompleted { thread: "a1".to_string(), error: None });
+        let call = AgentEvent::ToolCall { id: json!(1), thread: "a1".to_string(), turn: "u".to_string(), tool: "x".to_string(), arguments: json!({}) };
+        assert_eq!(turns.event(true, &call), vec![Do::RefuseTool { id: json!(1), answers: true }]);
+        turns.event(true, &AgentEvent::Delta { thread: "a1".to_string(), text: "hi".to_string() });
+        let done = turns.event(true, &AgentEvent::TurnCompleted { thread: "a1".to_string(), error: None });
         // The answer goes to the group; the next stranger's question opens a thread of its own.
         assert!(matches!(done.as_slice(), [Do::Send { group, .. }, Do::OpenThread { group: g2, answers: true }] if group == "g1" && g2 == "g1"), "{done:?}");
-        assert!(!turns.owns("a1"));
+        assert!(!turns.owns("a1", true) && !turns.owns("a1", false));
         let next = turns.opened("g1", true, Ok("a2".to_string()));
         assert!(matches!(next.as_slice(), [Do::StartTurn { thread, text, answers: true, .. }] if thread == "a2" && text == "stranger two"));
         // The member's lane is untouched.
-        assert!(turns.owns(&member));
+        assert!(turns.owns(&member, false));
     }
 
     #[test]
@@ -382,6 +386,33 @@ mod tests {
         turns.message("g1", true, "x");
         turns.give_up("g1", true);
         assert!(matches!(turns.message("g1", true, "y").as_slice(), [Do::OpenThread { answers: true, .. }]));
-        assert!(turns.owns(&member));
+        assert!(turns.owns(&member, false));
+    }
+
+    #[test]
+    fn the_same_thread_id_on_the_two_links_never_crosses_lanes() {
+        // Each link's server names its own threads: both may name "x1". An event is looked up in the lane of
+        // the link it arrived on only, so a member's thread is never answered by (or answered to) a stranger's.
+        let mut turns = GroupTurns::default();
+        turns.message("g1", false, "member");
+        turns.opened("g1", false, Ok("x1".to_string()));
+        turns.message("g2", true, "stranger");
+        turns.opened("g2", true, Ok("x1".to_string()));
+        assert!(turns.owns("x1", false) && turns.owns("x1", true));
+        let call = AgentEvent::ToolCall { id: json!(5), thread: "x1".to_string(), turn: "u".to_string(), tool: "t".to_string(), arguments: json!({}) };
+        assert_eq!(turns.event(true, &call), vec![Do::RefuseTool { id: json!(5), answers: true }]);
+        assert_eq!(turns.event(false, &call), vec![Do::RefuseTool { id: json!(5), answers: false }]);
+        turns.event(true, &AgentEvent::Delta { thread: "x1".to_string(), text: "stranger text".to_string() });
+        turns.event(false, &AgentEvent::Delta { thread: "x1".to_string(), text: "member text".to_string() });
+        let done = turns.event(false, &AgentEvent::TurnCompleted { thread: "x1".to_string(), error: None });
+        assert!(matches!(done.as_slice(), [Do::Send { group, parts }] if group == "g1" && parts[0].text == "Ragon: member text"), "{done:?}");
+        let done = turns.event(true, &AgentEvent::TurnCompleted { thread: "x1".to_string(), error: None });
+        assert!(matches!(done.as_slice(), [Do::Send { group, parts }, ..] if group == "g2" && parts[0].text == "Ragon: stranger text"), "{done:?}");
+        // A thread only one link has is not owned by the other.
+        let mut only = GroupTurns::default();
+        only.message("g1", true, "s");
+        only.opened("g1", true, Ok("y1".to_string()));
+        assert!(!only.owns_event(&AgentEvent::Delta { thread: "y1".to_string(), text: String::new() }, false));
+        assert!(only.event(false, &AgentEvent::Delta { thread: "y1".to_string(), text: "z".to_string() }).is_empty());
     }
 }

@@ -20,11 +20,36 @@ use tokio_tungstenite::tungstenite::Message;
 
 struct Scratch(PathBuf);
 
+impl Scratch {
+    /// A fresh, empty, owner-only folder under a name nobody can predict: created with `create_dir`, which
+    /// fails on an existing path (or a planted link), so nothing is ever removed that this test did not make.
+    fn fresh(tag: &str) -> Scratch {
+        use rand::Rng;
+        for _ in 0..16 {
+            let name = format!("ragon-signal-{tag}-{}-{:016x}", std::process::id(), rand::rng().random::<u64>());
+            let path = std::env::temp_dir().join(name);
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            if builder.create(&path).is_ok() {
+                return Scratch(path);
+            }
+        }
+        panic!("no fresh scratch folder could be created");
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// The fake servers (by port) that mint an answers-only session for a bridge they verify, as `ragon web` does.
+static ANSWERS_SESSION_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
@@ -118,6 +143,23 @@ async fn fake_ragon_web_keeping(
                 // The air-gap poll and checks are plain HTTP. Anything else is the bridge.
                 let mut peek = [0u8; 32];
                 let read = stream.peek(&mut peek).await.unwrap_or(0);
+                if peek[..read].starts_with(b"POST /api/bridge/answers-session") {
+                    use tokio::io::AsyncWriteExt;
+                    let mut stream = stream;
+                    let mut buf = [0u8; 4096];
+                    let n = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let _ = seen.send(json!({ "answers_session": text.lines().filter(|l| l.to_ascii_lowercase().starts_with("cookie:") || l.to_ascii_lowercase().starts_with("authorization:")).collect::<Vec<_>>() }));
+                    // Like `ragon web`: only a caller it verifies as a bridge (the device cookie of these tests) is given one.
+                    let allowed = ANSWERS_SESSION_PORTS.lock().unwrap().contains(&port) && text.lines().any(|l| l.eq_ignore_ascii_case("cookie: ragon_device=test"));
+                    let reply = if allowed {
+                        "HTTP/1.1 200 OK\r\nSet-Cookie: ragon_session=answers; HttpOnly; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 401 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    return;
+                }
                 if peek[..read].starts_with(b"GET /api/bridge/conversation") || peek[..read].starts_with(b"POST /api/bridge/conversation") {
                     use tokio::io::AsyncWriteExt;
                     let mut stream = stream;
@@ -289,8 +331,7 @@ async fn fake_ragon_web_keeping(
 /// before the first turn; at `on` the turn is never started and the owner is told so.
 #[tokio::test]
 async fn no_turn_starts_in_a_thread_at_airgapped_on() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-sealed-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("sealed");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -342,8 +383,7 @@ async fn no_turn_starts_in_a_thread_at_airgapped_on() {
 
 #[tokio::test]
 async fn the_owners_question_is_answered_through_ragon_web_and_a_strangers_is_not() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-daemon-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("daemon");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -425,8 +465,7 @@ async fn the_owners_question_is_answered_through_ragon_web_and_a_strangers_is_no
 
 #[tokio::test]
 async fn at_air_gap_on_the_owner_gets_nothing_not_even_a_receipt() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-airgap-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("airgap");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -476,8 +515,7 @@ fn requests(log: &Path) -> Vec<Value> {
 
 #[tokio::test]
 async fn linked_to_the_owners_account_only_note_to_self_is_read_and_answered_there() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-linked-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("linked");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -574,8 +612,7 @@ async fn linked_to_the_owners_account_only_note_to_self_is_read_and_answered_the
 
 #[tokio::test]
 async fn when_signal_cli_cannot_edit_the_answer_comes_whole() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-no-edits-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("no-edits");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -620,8 +657,7 @@ async fn when_signal_cli_cannot_edit_the_answer_comes_whole() {
 
 #[tokio::test]
 async fn in_messages_delivery_the_answer_is_one_new_message_and_nothing_is_edited() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-messages-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("messages");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -675,8 +711,7 @@ async fn in_messages_delivery_the_answer_is_one_new_message_and_nothing_is_edite
 #[tokio::test]
 async fn a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_it_is_refused() {
     for refuse in [false, true] {
-        let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-bound-{refuse}-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&dir.0);
+        let dir = Scratch::fresh(&format!("bound-{refuse}"));
         let state = dir.0.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         std::fs::write(state.join("signal-cli/keys"), "kept").unwrap();
@@ -755,8 +790,7 @@ async fn a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_i
 /// over at the first start, read back, and only then removed. Nothing else in the folder changes.
 #[tokio::test]
 async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_none_itself() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-conv-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("conv");
     let state = dir.0.join("state");
     std::fs::create_dir_all(state.join("signal-cli")).unwrap();
     std::fs::write(state.join("signal-cli/keys"), "kept").unwrap();
@@ -817,8 +851,7 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
 
 #[tokio::test]
 async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-auto-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("auto");
     let state = dir.0.join("state");
     std::fs::create_dir_all(state.join("signal-cli")).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -918,8 +951,7 @@ fn group_files_text(state: &Path) -> String {
 
 #[tokio::test]
 async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_every_other_group_message_is_dropped_unstored() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("groups");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -985,8 +1017,7 @@ async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_eve
 /// without that link (the test above) it starts nothing.
 #[tokio::test]
 async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_owners() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-answers-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("answers");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -996,7 +1027,7 @@ async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_ow
     let port = fake_ragon_web(seen_tx, "off").await;
     linked_config(port, fake_signal_cli(&dir.0, &log, &messages)).save(&state).unwrap();
     ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
-    std::fs::write(state.join("answers-cookie"), "ragon_device=answers\n").unwrap();
+    ANSWERS_SESSION_PORTS.lock().unwrap().push(port);
     assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap());
     assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::AddMember { group: "g1", user: "friend" }).unwrap());
     let daemon = {
@@ -1019,14 +1050,13 @@ async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_ow
         }
     }
     turns.sort();
-    assert_eq!(turns, vec![("member question".to_string(), "ragon_device=test".to_string()), ("stranger question".to_string(), "ragon_device=answers".to_string())]);
+    assert_eq!(turns, vec![("member question".to_string(), "ragon_device=test".to_string()), ("stranger question".to_string(), "ragon_session=answers".to_string())]);
     daemon.abort();
 }
 
 #[tokio::test]
 async fn a_group_turn_does_not_start_in_a_thread_at_airgapped_on_and_nothing_is_sent() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-sealed-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("groups-sealed");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
@@ -1053,8 +1083,7 @@ async fn a_group_turn_does_not_start_in_a_thread_at_airgapped_on_and_nothing_is_
 
 #[tokio::test]
 async fn a_dedicated_bridge_still_counts_a_group_message_as_ignored_and_does_nothing_else() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-dedicated-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
+    let dir = Scratch::fresh("groups-dedicated");
     let state = dir.0.join("state");
     std::fs::create_dir_all(&state).unwrap();
     let log = dir.0.join("signal-cli.log");
