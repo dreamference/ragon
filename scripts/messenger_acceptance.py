@@ -27,6 +27,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -77,12 +78,12 @@ class Step:
     check: Callable[[str], bool] | None = None
 
 
-_APPROVED = re.compile(r"^approved(\.(\s|$)|$)")
+_APPROVED = re.compile(r"approved\.?")
 
 
 def approved_outcome(seen: str) -> bool:
     """True only for the bot's terminal confirmation ("Approved."); "Disapproved." and "Approved?" are not."""
-    return bool(_APPROVED.match(" ".join(seen.lower().split())))
+    return bool(_APPROVED.fullmatch(" ".join(seen.lower().split())))
 
 
 def workspace_problem(workspace: Path) -> str | None:
@@ -92,10 +93,22 @@ def workspace_problem(workspace: Path) -> str | None:
         text = manifest.read_text(encoding="utf-8")
     except OSError:
         return f"{manifest} cannot be read"
-    if not re.search(r"^\s*\[workspace\]", text, re.MULTILINE):
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        return f"{manifest} is not valid TOML ({error})"
+    workspace_table = data.get("workspace")
+    if not isinstance(workspace_table, dict):
         return f"{manifest} defines no [workspace]"
-    if not re.search(r"""["'][^"']*chat["']""", text):
-        return f"{manifest} does not include ragon-chat"
+    members = workspace_table.get("members")
+    excluded = workspace_table.get("exclude")
+    excluded = excluded if isinstance(excluded, list) else []
+
+    def is_chat(entry: object) -> bool:
+        return isinstance(entry, str) and entry.rstrip("/").rsplit("/", 1)[-1] in ("chat", "ragon-chat")
+
+    if not isinstance(members, list) or not any(is_chat(m) and m not in excluded for m in members):
+        return f"{manifest} does not include ragon-chat as a workspace member"
     return None
 
 
