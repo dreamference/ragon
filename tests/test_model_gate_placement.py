@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import os
+import pathlib
 import struct
 import time
 
@@ -30,8 +31,8 @@ from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
-ALICE, BOB = "sk-ragon-alice", "sk-ragon-bob"
-USERS = {ALICE: "alice", BOB: "bob"}
+ACCT_A, ACCT_B = "sk-ragon-acct-a", "sk-ragon-acct-b"
+USERS = {ACCT_A: "acct-a", ACCT_B: "acct-b"}
 KEY = bytes(range(32))
 KEY_HEX = KEY.hex()
 OTHER_KEY = bytes(range(1, 33))
@@ -81,14 +82,14 @@ def test_a_secondary_must_serve_the_model_and_no_node_means_none():
 # -- the ticket ----------------------------------------------------------------------------------
 
 
-def mint(key=KEY, aud="S", sub="alice", now=None, ttl=30.0, **more):
+def mint(key=KEY, aud="S", sub="acct-a", now=None, ttl=30.0, **more):
     return mgp.Ticket.mint(key, {"aud": aud, "sub": sub, **more}, now or time.time(), ttl)[0]
 
 
 def test_a_ticket_is_valid_for_its_audience_and_account_only():
     now = time.time()
     token = mint(now=now)
-    assert mgp.Ticket.check(KEY, token, "S", now)["sub"] == "alice"
+    assert mgp.Ticket.check(KEY, token, "S", now)["sub"] == "acct-a"
     assert mgp.Ticket.check(OTHER_KEY, token, "S", now) is None  # forged: another key
     assert mgp.Ticket.check(KEY, token, "Q", now) is None  # another node
     assert mgp.Ticket.check(KEY, token, "S", now + 31) is None  # expired
@@ -113,7 +114,7 @@ def test_a_ticket_works_once_and_a_forged_one_is_refused(tmp_path):
     placement = mgp.GatePlacement(str(tmp_path))
     config = secondary_config(tmp_path)
     token = mint()
-    assert placement.verify_ticket(config, token) == ("alice", None)
+    assert placement.verify_ticket(config, token) == ("acct-a", None)
     assert placement.verify_ticket(config, token) is None  # replayed
     assert placement.verify_ticket(config, mint(key=OTHER_KEY)) is None
     assert placement.verify_ticket(None, mint()) is None  # no placement: nothing is accepted
@@ -130,7 +131,7 @@ def test_a_ticket_is_not_accepted_when_the_ledger_cannot_be_written(tmp_path, mo
     assert placement.verify_ticket(config, token) is None  # no durable spend, no acceptance
     monkeypatch.setattr(os, "fsync", real)
     # Nothing was left half-spent in memory, and a restart sees no spend either way.
-    assert placement.verify_ticket(config, token) == ("alice", None)
+    assert placement.verify_ticket(config, token) == ("acct-a", None)
     reborn = mgp.GatePlacement(str(tmp_path))
     assert reborn.verify_ticket(config, token) is None
 
@@ -143,7 +144,7 @@ def test_a_corrupt_ledger_refuses_every_ticket_until_it_reads_again(tmp_path):
     (tmp_path / mgp.USED_FILE).write_text("[]")  # wrong shape is as bad
     assert mgp.GatePlacement(str(tmp_path)).verify_ticket(config, mint()) is None
     (tmp_path / mgp.USED_FILE).write_text("{}")
-    assert placement.verify_ticket(config, mint()) == ("alice", None)
+    assert placement.verify_ticket(config, mint()) == ("acct-a", None)
 
 
 def test_the_primary_accepts_only_a_ticket_it_issued_for_that_secondary(tmp_path):
@@ -152,11 +153,11 @@ def test_the_primary_accepts_only_a_ticket_it_issued_for_that_secondary(tmp_path
     config = mgp.Config("P", mgp.PRIMARY, peers={"S": mgp.Peer(target, KEY)})
     forged = mint(aud="P", iss="S", to="P")  # valid MAC, but the primary never issued it
     assert placement.verify_ticket(config, forged) is None
-    issued = placement.issue(KEY, {"aud": "P", "sub": "alice", "iss": "S", "to": "P"})
-    assert placement.verify_ticket(config, issued) == ("alice", None)
+    issued = placement.issue(KEY, {"aud": "P", "sub": "acct-a", "iss": "S", "to": "P"})
+    assert placement.verify_ticket(config, issued) == ("acct-a", None)
     assert placement.verify_ticket(config, issued) is None
-    handed = placement.issue(KEY, {"aud": "P", "sub": "alice", "iss": "S", "to": "S"})
-    assert placement.verify_ticket(config, handed) == ("alice", "S")
+    handed = placement.issue(KEY, {"aud": "P", "sub": "acct-a", "iss": "S", "to": "S"})
+    assert placement.verify_ticket(config, handed) == ("acct-a", "S")
 
 
 def test_the_config_is_unusable_when_anything_is_missing(tmp_path):
@@ -381,7 +382,7 @@ def quiet(monkeypatch):
 def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            reader, writer, head = await attach_at(c.nodes["P"], ALICE)
+            reader, writer, head = await attach_at(c.nodes["P"], ACCT_A)
             echoed = await say(reader, writer, b"hello")
             writer.close()
             return head, echoed, c.frames("P"), c.frames("S")
@@ -394,9 +395,9 @@ def test_an_attach_at_the_primary_is_served_by_the_primary_when_it_has_room(tmp_
 def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)  # takes the primary's one place
+            first = await attach_at(c.nodes["P"], ACCT_A)  # takes the primary's one place
             await say(first[0], first[1], b"first")
-            reader, writer, head = await attach_at(c.nodes["P"], BOB)
+            reader, writer, head = await attach_at(c.nodes["P"], ACCT_B)
             echoed = await say(reader, writer, b"second")
             last = json.loads((c.nodes["P"]["state"] / mgp.LAST_FILE).read_text())
             result = (head, echoed, c.frames("P"), c.frames("S"), c.nodes["S"]["app"].heads, last)
@@ -413,15 +414,15 @@ def test_a_full_primary_forwards_to_the_secondary_which_gets_no_bearer(tmp_path)
         and b"sk-ragon" not in seen
         and b"ragon-node-ticket" not in seen
     )
-    assert last == {"alice": "P", "bob": "S"}
+    assert last == {"acct-a": "P", "acct-b": "S"}
 
 
 def test_a_close_code_from_the_secondary_reaches_the_client_through_the_primary(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
+            first = await attach_at(c.nodes["P"], ACCT_A)
             await say(first[0], first[1], b"hold")
-            reader, writer, _ = await attach_at(c.nodes["P"], BOB)
+            reader, writer, _ = await attach_at(c.nodes["P"], ACCT_B)
             writer.write(frame(TEXT, b"bye", masked=True))
             await writer.drain()
             closed = await asyncio.wait_for(read_frame(reader), 5)
@@ -436,14 +437,14 @@ def test_a_close_code_from_the_secondary_reaches_the_client_through_the_primary(
 def test_the_last_node_is_kept_across_attaches(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
+            first = await attach_at(c.nodes["P"], ACCT_A)
             await say(first[0], first[1], b"hold")
-            one = await attach_at(c.nodes["P"], BOB)  # to S: the primary is full
+            one = await attach_at(c.nodes["P"], ACCT_B)  # to S: the primary is full
             await say(one[0], one[1], b"1")
             one[1].close()
             first[1].close()
             await asyncio.sleep(0.2)
-            two = await attach_at(c.nodes["P"], BOB)  # P has room again; bob's last node is S
+            two = await attach_at(c.nodes["P"], ACCT_B)  # P has room again; acct-b's last node is S
             await say(two[0], two[1], b"2")
             two[1].close()
             return c.frames("P"), c.frames("S")
@@ -457,9 +458,9 @@ def test_a_secondary_that_cannot_be_reached_is_not_chosen(tmp_path):
         async with cluster(tmp_path, capacity=1) as c:
             c.nodes["S"]["gate"].server.close()
             await c.nodes["S"]["gate"].server.wait_closed()
-            first = await attach_at(c.nodes["P"], ALICE)
+            first = await attach_at(c.nodes["P"], ACCT_A)
             await say(first[0], first[1], b"hold")
-            answer = await refused_at(c.nodes["P"], BOB)
+            answer = await refused_at(c.nodes["P"], ACCT_B)
             first[1].close()
             return answer
 
@@ -471,9 +472,9 @@ def test_a_certificate_the_pinned_ca_did_not_sign_is_never_trusted(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
             c.write_config(capacity=1, ca_file=c.cas["P"])  # the wrong CA for S
-            first = await attach_at(c.nodes["P"], ALICE)
+            first = await attach_at(c.nodes["P"], ACCT_A)
             await say(first[0], first[1], b"hold")
-            answer = await refused_at(c.nodes["P"], BOB)
+            answer = await refused_at(c.nodes["P"], ACCT_B)
             first[1].close()
             return answer, c.frames("S")
 
@@ -488,7 +489,7 @@ def test_a_certificate_the_pinned_ca_did_not_sign_is_never_trusted(tmp_path):
 def test_an_attach_at_the_secondary_is_forwarded_to_the_primary_when_it_has_room(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            reader, writer, head = await attach_at(c.nodes["S"], ALICE)
+            reader, writer, head = await attach_at(c.nodes["S"], ACCT_A)
             echoed = await say(reader, writer, b"via S")
             writer.close()
             return head, echoed, c.frames("P"), c.frames("S"), c.nodes["P"]["app"].heads
@@ -502,9 +503,9 @@ def test_an_attach_at_the_secondary_is_forwarded_to_the_primary_when_it_has_room
 def test_an_attach_at_the_secondary_stays_when_the_primary_places_it_there(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
+            first = await attach_at(c.nodes["P"], ACCT_A)
             await say(first[0], first[1], b"hold")  # the primary is full
-            reader, writer, head = await attach_at(c.nodes["S"], BOB)
+            reader, writer, head = await attach_at(c.nodes["S"], ACCT_B)
             echoed = await say(reader, writer, b"stay")
             writer.close()
             first[1].close()
@@ -519,12 +520,12 @@ def test_an_attach_at_the_secondary_whose_last_node_is_the_primary_goes_to_the_p
 
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            first = await attach_at(c.nodes["P"], ALICE)
+            first = await attach_at(c.nodes["P"], ACCT_A)
             await say(first[0], first[1], b"hold")
-            # The asker is S, but bob's last node is P: the primary places him on itself.
-            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"bob": "P"}))
+            # The asker is S, but acct-b's last node is P: the primary places him on itself.
+            (c.nodes["P"]["state"] / mgp.LAST_FILE).write_text(json.dumps({"acct-b": "P"}))
             c.nodes["P"]["gate"].placement.last = None
-            reader, writer, head = await attach_at(c.nodes["S"], BOB)
+            reader, writer, head = await attach_at(c.nodes["S"], ACCT_B)
             echoed = await say(reader, writer, b"relay")
             writer.close()
             first[1].close()
@@ -541,7 +542,7 @@ def test_the_primary_hands_a_ticketed_attach_on_to_the_secondary_the_ticket_name
     async def go():
         async with cluster(tmp_path) as c:
             placement = c.nodes["P"]["gate"].placement
-            token = placement.issue(KEY, {"aud": "P", "sub": "carol", "iss": "S", "to": "S"})
+            token = placement.issue(KEY, {"aud": "P", "sub": "acct-c", "iss": "S", "to": "S"})
             reader, writer, head = await attach_at(c.nodes["P"], None, ticket_header(token))
             echoed = await say(reader, writer, b"handed on")
             writer.close()
@@ -559,7 +560,7 @@ def test_a_ticket_that_names_a_node_the_primary_does_not_know_is_refused(tmp_pat
     async def go():
         async with cluster(tmp_path) as c:
             token = c.nodes["P"]["gate"].placement.issue(
-                KEY, {"aud": "P", "sub": "carol", "iss": "S", "to": "Z"}
+                KEY, {"aud": "P", "sub": "acct-c", "iss": "S", "to": "Z"}
             )
             return await refused_at(c.nodes["P"], None, ticket_header(token)), c.frames("S")
 
@@ -573,13 +574,13 @@ def test_a_ticket_that_names_a_node_the_primary_does_not_know_is_refused(tmp_pat
 def test_the_primary_down_with_a_cached_bearer_the_secondary_serves_the_attach_itself(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            warm = await attach_at(c.nodes["S"], ALICE)  # the live check is cached now
+            warm = await attach_at(c.nodes["S"], ACCT_A)  # the live check is cached now
             await say(warm[0], warm[1], b"warm")
             warm[1].close()
             c.accounts.down = True
             c.nodes["P"]["gate"].server.close()
             await c.nodes["P"]["gate"].server.wait_closed()
-            reader, writer, head = await attach_at(c.nodes["S"], ALICE)
+            reader, writer, head = await attach_at(c.nodes["S"], ACCT_A)
             echoed = await say(reader, writer, b"alone")
             writer.close()
             return head, echoed, c.frames("S")
@@ -595,7 +596,7 @@ def test_the_primary_down_with_nothing_cached_is_401_authentication_server_unrea
             c.accounts.down = True
             c.nodes["P"]["gate"].server.close()
             await c.nodes["P"]["gate"].server.wait_closed()
-            answer = await refused_at(c.nodes["S"], ALICE)
+            answer = await refused_at(c.nodes["S"], ACCT_A)
             return answer, c.frames("S")
 
     answer, secondary = run(go())
@@ -608,7 +609,7 @@ def test_a_primary_that_answers_a_refusal_is_not_a_primary_that_is_down(tmp_path
         async with cluster(tmp_path, capacity=1) as c:
             c.nodes["P"]["gate"].placement.reports["S"] = (time.time() + 1e6, None)  # S looks down
             c.nodes["P"]["gate"].placement.sessions = 5  # and the primary is full
-            answer = await refused_at(c.nodes["S"], ALICE)
+            answer = await refused_at(c.nodes["S"], ACCT_A)
             return answer, c.frames("S")
 
     answer, secondary = run(go())
@@ -656,7 +657,7 @@ def test_a_ticket_that_is_not_valid_is_refused_with_no_fallback_to_the_bearer(tm
 
     async def go():
         async with cluster(tmp_path) as c:
-            bearer = ALICE if case == "valid_bearer_bad_ticket" else None
+            bearer = ACCT_A if case == "valid_bearer_bad_ticket" else None
             answer = await refused_at(c.nodes["S"], bearer, ticket_header(tokens[case]))
             return answer, c.frames("S"), c.frames("P")
 
@@ -697,9 +698,9 @@ def test_without_a_placement_file_every_attach_is_served_here_as_before(tmp_path
         async with cluster(tmp_path) as c:
             (c.nodes["P"]["state"] / mgp.PLACEMENT_FILE).unlink()
             (c.nodes["S"]["state"] / mgp.PLACEMENT_FILE).unlink()
-            one = await attach_at(c.nodes["P"], ALICE)
+            one = await attach_at(c.nodes["P"], ACCT_A)
             await say(one[0], one[1], b"p")
-            two = await attach_at(c.nodes["S"], ALICE)
+            two = await attach_at(c.nodes["S"], ACCT_A)
             await say(two[0], two[1], b"s")
             return c.frames("P"), c.frames("S")
 
@@ -735,14 +736,14 @@ async def node_call(c, to, method, path, doc=None, bearer=None, **how):
 def test_the_place_call_names_a_node_from_the_registry_and_a_ticket_for_the_asker(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            hint = {"hint": {"node": "evil", "host": "10.0.0.9", "port": 1}, "account": "alice"}
-            return await node_call(c, "P", "POST", mgp.PLACE_PATH, hint, ALICE)
+            hint = {"hint": {"node": "evil", "host": "10.0.0.9", "port": 1}, "account": "acct-a"}
+            return await node_call(c, "P", "POST", mgp.PLACE_PATH, hint, ACCT_A)
 
     answer = run(go())
     document = json.loads(body(answer))
     assert status(answer) == 200 and document["node"] == "P"
     claims = mgp.Ticket.claims_of(document["ticket"])
-    assert claims["aud"] == "P" and claims["iss"] == "S" and claims["sub"] == "alice"
+    assert claims["aud"] == "P" and claims["iss"] == "S" and claims["sub"] == "acct-a"
     assert "host" not in document and "evil" not in json.dumps(document)
 
 
@@ -752,7 +753,7 @@ def test_the_place_call_names_a_node_from_the_registry_and_a_ticket_for_the_aske
 def test_the_place_call_is_refused_without_a_node_signature_and_a_valid_bearer(tmp_path, case):
     async def go():
         async with cluster(tmp_path) as c:
-            args = {"doc": {"hint": {}}, "bearer": ALICE}
+            args = {"doc": {"hint": {}}, "bearer": ACCT_A}
             if case == "unsigned":
                 args["sign"] = False
             elif case == "wrong_key":
@@ -775,12 +776,12 @@ def test_the_place_call_is_refused_without_a_node_signature_and_a_valid_bearer(t
 def test_the_place_call_refuses_an_account_that_is_not_the_bearers_and_an_oversized_body(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            other = await node_call(c, "P", "POST", mgp.PLACE_PATH, {"account": "bob"}, ALICE)
+            other = await node_call(c, "P", "POST", mgp.PLACE_PATH, {"account": "acct-b"}, ACCT_A)
             big = await node_call(
-                c, "P", "POST", mgp.PLACE_PATH, {"hint": {"x": "y" * 9000}}, ALICE
+                c, "P", "POST", mgp.PLACE_PATH, {"hint": {"x": "y" * 9000}}, ACCT_A
             )
             nothing = await node_call(
-                c, "P", "POST", mgp.PLACE_PATH, {"hint": {"model": "zzz"}, "x": 1}, ALICE
+                c, "P", "POST", mgp.PLACE_PATH, {"hint": {"model": "zzz"}, "x": 1}, ACCT_A
             )
             return other, big, nothing
 
@@ -791,7 +792,7 @@ def test_the_place_call_refuses_an_account_that_is_not_the_bearers_and_an_oversi
 def test_the_place_call_is_served_on_a_primary_only_and_status_only_to_a_signed_primary(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            on_secondary = await node_call(c, "S", "POST", mgp.PLACE_PATH, {"hint": {}}, ALICE)
+            on_secondary = await node_call(c, "S", "POST", mgp.PLACE_PATH, {"hint": {}}, ACCT_A)
             wrong_method = await node_call(c, "P", "GET", mgp.PLACE_PATH)
             unsigned = await node_call(c, "S", "GET", mgp.STATUS_PATH, sign=False)
             as_stranger = await node_call(c, "S", "GET", mgp.STATUS_PATH, caller="Z")
@@ -828,7 +829,7 @@ def test_a_primary_whose_certificate_does_not_verify_is_a_refusal_not_a_node_tha
             record = json.loads(path.read_text())
             record["primary"]["ca_file"] = c.cas["S"]  # not the CA that signed the primary
             path.write_text(json.dumps(record))
-            answer = await refused_at(c.nodes["S"], ALICE)
+            answer = await refused_at(c.nodes["S"], ACCT_A)
             return answer, c.frames("S"), c.frames("P")
 
     answer, secondary, primary = run(go())
@@ -886,7 +887,9 @@ def forge(key, claims):
     return f"{body}.{mac}"
 
 
-@pytest.mark.parametrize("change", [{"sub": "bob"}, {"to": "C"}, {"to": None}, {"exp_more": 600}])
+@pytest.mark.parametrize(
+    "change", [{"sub": "acct-b"}, {"to": "C"}, {"to": None}, {"exp_more": 600}]
+)
 def test_a_secondary_cannot_rebind_a_nonce_the_primary_issued_to_another_account_or_node(
     tmp_path, change
 ):
@@ -897,7 +900,7 @@ def test_a_secondary_cannot_rebind_a_nonce_the_primary_issued_to_another_account
         "C": mgp.Peer(mgp.Target("C", "h", 2, "ca", "h"), OTHER_KEY),
     }
     config = mgp.Config("P", mgp.PRIMARY, peers=peers)
-    real = placement.issue(KEY, {"aud": "P", "sub": "alice", "iss": "S", "to": "S"})
+    real = placement.issue(KEY, {"aud": "P", "sub": "acct-a", "iss": "S", "to": "S"})
     claims = mgp.Ticket.claims_of(real)
     assert claims is not None
     extra = change.pop("exp_more", 0)
@@ -906,7 +909,7 @@ def test_a_secondary_cannot_rebind_a_nonce_the_primary_issued_to_another_account
     forged = forge(KEY, claims)
     assert placement.verify_ticket(config, forged) is None
     # The nonce is not burned by the forgery: the genuine ticket still works, once.
-    assert placement.verify_ticket(config, real) == ("alice", "S")
+    assert placement.verify_ticket(config, real) == ("acct-a", "S")
 
 
 @pytest.mark.parametrize(
@@ -916,10 +919,103 @@ def test_a_placement_file_that_is_there_but_unusable_refuses_every_attach(tmp_pa
     async def go():
         async with cluster(tmp_path) as c:
             (c.nodes["S"]["state"] / mgp.PLACEMENT_FILE).write_text(content)
-            bearer = await refused_at(c.nodes["S"], ALICE)
+            bearer = await refused_at(c.nodes["S"], ACCT_A)
             ticketed = await refused_at(c.nodes["S"], None, ticket_header(mint(aud="S")))
             return bearer, ticketed, c.frames("S")
 
     bearer, ticketed, secondary = run(go())
     assert status(bearer) == 503 and b"no_placement" in body(bearer)
     assert status(ticketed) == 503 and secondary == []
+
+
+# -- review of #310: the ledger is validated whole, synced, and a ticket is spent only when durable --
+
+
+def primary_config():
+    peer = mgp.Peer(mgp.Target("S", "127.0.0.1", 2, "ca", "localhost"), KEY)
+    return mgp.Config("P", mgp.PRIMARY, key=b"", peers={"S": peer})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"a": "soon", "n": 9999999999}',  # a damaged expiry next to a live one
+        '{"a": NaN, "n": 9999999999}',  # not finite
+        '{"a": Infinity}',
+        '{"a": true, "n": 9999999999}',
+        '{"a": null}',
+        '{"a": 1, "n": [9999999999]}',
+    ],
+)
+def test_a_ledger_with_any_damaged_entry_refuses_every_ticket_across_a_restart(tmp_path, text):
+    (tmp_path / mgp.USED_FILE).write_text(text)
+    reborn = mgp.GatePlacement(str(tmp_path))
+    assert reborn.ledger_bad
+    assert reborn.verify_ticket(secondary_config(tmp_path), mint()) is None
+
+
+def test_a_ledger_with_more_live_entries_than_the_table_holds_is_refused(tmp_path):
+    future = time.time() + 600
+    full = {f"n{i}": future for i in range(mgp.TABLE_LIMIT + 1)}
+    (tmp_path / mgp.USED_FILE).write_text(json.dumps(full))
+    assert mgp.GatePlacement(str(tmp_path)).ledger_bad
+    ok = {f"n{i}": future for i in range(mgp.TABLE_LIMIT)}
+    (tmp_path / mgp.USED_FILE).write_text(json.dumps(ok))
+    assert not mgp.GatePlacement(str(tmp_path)).ledger_bad
+
+
+def test_expired_entries_are_dropped_only_after_the_whole_ledger_validated(tmp_path):
+    now = time.time()
+    (tmp_path / mgp.USED_FILE).write_text(json.dumps({"old": now - 5, "live": now + 60}))
+    assert mgp.GatePlacement(str(tmp_path)).used == {"live": now + 60}
+
+
+def test_the_ledger_folder_is_synced_after_the_rename(tmp_path, monkeypatch):
+    synced = []
+    real_fsync, real_open = os.fsync, os.open
+    opened = {}
+
+    def spy_open(path, flags, *a, **k):
+        fd = real_open(path, flags, *a, **k)
+        opened[fd] = str(path)
+        return fd
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(opened.get(fd)), real_fsync(fd))[1])
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) == ("acct-a", None)
+    assert str(tmp_path) in synced
+
+
+def test_a_failed_folder_sync_refuses_and_keeps_the_ticket_spent(tmp_path, monkeypatch):
+    placement = mgp.GatePlacement(str(tmp_path))
+    config = secondary_config(tmp_path)
+    token = mint()
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        if pathlib.Path(f"/proc/self/fd/{fd}").is_dir():
+            raise OSError("io error")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert placement.verify_ticket(config, token) is None  # not granted
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    # Indeterminate: the ledger may hold the spend, so the ticket stays spent (fail closed).
+    assert placement.verify_ticket(config, token) is None
+
+
+def test_a_transient_write_failure_leaves_the_primary_issued_ticket_for_a_retry(
+    tmp_path, monkeypatch
+):
+    placement = mgp.GatePlacement(str(tmp_path))
+    config = primary_config()
+    token = placement.issue(KEY, {"aud": "P", "sub": "acct-c", "iss": "S", "to": "S"})
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("disk full")))
+    assert placement.verify_ticket(config, token) is None
+    assert len(placement.issued) == 1  # not consumed by the failed write
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert placement.verify_ticket(config, token) == ("acct-c", "S")
+    assert placement.issued == {}
+    assert placement.verify_ticket(config, token) is None  # and only once

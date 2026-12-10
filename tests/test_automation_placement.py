@@ -85,7 +85,7 @@ class Cluster:
                     return 400, None
                 gate = self.gates[PRIMARY]
                 placement = mgp.AutomationPlacement(gate, self.deliver)
-                return await placement.place(self.configs[PRIMARY], "alice", request, caller)
+                return await placement.place(self.configs[PRIMARY], "acct-a", request, caller)
             raise AssertionError(path)
 
         return call
@@ -156,7 +156,7 @@ def test_a_primary_that_cannot_take_the_run_is_a_refusal(tmp_path):
     request = mgp.AutomationPlacement.read_request(
         {"automation": "a", "run": "r", "repos": [REPO], "payload": {"cwds": [REPO]}}
     )
-    status, _ = asyncio.run(placement.place(nobody.configs[PRIMARY], "alice", request, ONE))
+    status, _ = asyncio.run(placement.place(nobody.configs[PRIMARY], "acct-a", request, ONE))
     assert status == 502
 
 
@@ -188,7 +188,7 @@ def accept(cluster, node, **changes):
     placement = mgp.AutomationPlacement(cluster.gates[node])
     key = KEYS[node]
     ticket, _ = mgp.Ticket.mint(
-        key, {"aud": node, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+        key, {"aud": node, "sub": "acct-a", "aut": "daily", "run": "run-1"}, cluster.now
     )
     document = {
         "ticket": ticket,
@@ -207,7 +207,7 @@ def test_a_ticket_works_once_and_only_for_its_run(tmp_path):
         KEYS[ONE],
         {
             "aud": ONE,
-            "sub": "alice",
+            "sub": "acct-a",
             "aut": "daily",
             "run": "run-1",
             "own": PRIMARY,
@@ -239,15 +239,15 @@ def test_a_bad_document_is_refused(tmp_path, mutate):
 def test_an_expired_ticket_and_a_ticket_for_another_node_are_refused(tmp_path):
     cluster = Cluster(tmp_path, {})
     old, _ = mgp.Ticket.mint(
-        KEYS[ONE], {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now - 100
+        KEYS[ONE], {"aud": ONE, "sub": "acct-a", "aut": "daily", "run": "run-1"}, cluster.now - 100
     )
     assert accept(cluster, ONE, ticket=old) is None
     other, _ = mgp.Ticket.mint(
-        KEYS[TWO], {"aud": TWO, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+        KEYS[TWO], {"aud": TWO, "sub": "acct-a", "aut": "daily", "run": "run-1"}, cluster.now
     )
     assert accept(cluster, ONE, ticket=other) is None
     forged, _ = mgp.Ticket.mint(
-        KEYS[TWO], {"aud": ONE, "sub": "alice", "aut": "daily", "run": "run-1"}, cluster.now
+        KEYS[TWO], {"aud": ONE, "sub": "acct-a", "aut": "daily", "run": "run-1"}, cluster.now
     )
     assert accept(cluster, ONE, ticket=forged) is None
 
@@ -257,7 +257,7 @@ def test_the_primary_takes_no_ticketed_run_and_a_missing_config_refuses(tmp_path
     placement = mgp.AutomationPlacement(cluster.gates[PRIMARY])
     assert placement.accept(cluster.configs[PRIMARY], {"ticket": "x", "payload": {}}) is None
     assert placement.accept(None, {}) is None
-    assert asyncio.run(placement.place(cluster.configs[ONE], "alice", {}, None))[0] == 400
+    assert asyncio.run(placement.place(cluster.configs[ONE], "acct-a", {}, None))[0] == 400
 
 
 # -- red-team regressions (F8, F9, F10) ----------------------------------------------------
@@ -294,8 +294,8 @@ def test_a_place_request_whose_repos_differ_from_its_payload_folders_is_refused(
     # The asker's `repos` is its own claim (the scheduler sets it to the automation's folders,
     # payload["cwds"]). A request that claims no repository while its payload names one
     # must not land on a node without it.
-    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
-    status, answer = primary_place(cluster, None, ONE, doc(repos=[], account="alice"))
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["acct-a"]})
+    status, answer = primary_place(cluster, None, ONE, doc(repos=[], account="acct-a"))
     assert (status, answer.get("node")) != (200, PRIMARY), (
         f"placed on a node without the repo: {status} {answer}"
     )
@@ -309,7 +309,7 @@ def test_a_ticket_replayed_after_a_node_restart_is_refused(tmp_path):
         KEYS[ONE],
         {
             "aud": ONE,
-            "sub": "alice",
+            "sub": "acct-a",
             "aut": "daily",
             "run": "run-1",
             "own": PRIMARY,
@@ -327,9 +327,9 @@ def test_a_ticket_replayed_after_a_node_restart_is_refused(tmp_path):
 
 
 def test_the_same_run_placed_twice_is_not_run_twice(tmp_path):
-    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
-    first = primary_place(cluster, None, ONE, doc(account="alice"))
-    second = primary_place(cluster, None, ONE, doc(account="alice"))
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["acct-a"]})
+    first = primary_place(cluster, None, ONE, doc(account="acct-a"))
+    second = primary_place(cluster, None, ONE, doc(account="acct-a"))
     assert first[0] == 200
     assert len(cluster.received.get(TWO, [])) == 1, (
         f"a replayed place request ran the run {len(cluster.received.get(TWO, []))} times"
@@ -338,13 +338,13 @@ def test_the_same_run_placed_twice_is_not_run_twice(tmp_path):
 
 
 def test_an_unhashable_or_mistyped_payload_folder_is_a_refusal_not_an_error(tmp_path):
-    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["acct-a"]})
     for bad in ([{}], [[REPO]], [5], "x", {"a": 1}):
         status, _ = primary_place(
             cluster,
             None,
             ONE,
-            doc(account="alice", payload={"from": ONE, "run_id": "run-1", "cwds": bad}),
+            doc(account="acct-a", payload={"from": ONE, "run_id": "run-1", "cwds": bad}),
         )
         assert status == 400, (bad, status)
     assert cluster.delivered == [] and cluster.received == {}
@@ -353,15 +353,15 @@ def test_an_unhashable_or_mistyped_payload_folder_is_a_refusal_not_an_error(tmp_
 def test_a_replayed_answer_is_not_given_to_another_node(tmp_path):
     # The answer cached for one asking node must never be returned to a different one.
     cluster = placed(
-        tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [REPO]}, {ONE: ["alice"], TWO: ["alice"]}
+        tmp_path, {PRIMARY: [OTHER], ONE: [REPO], TWO: [REPO]}, {ONE: ["acct-a"], TWO: ["acct-a"]}
     )
-    first = primary_place(cluster, None, ONE, doc(account="alice"))
+    first = primary_place(cluster, None, ONE, doc(account="acct-a"))
     assert first[1].get("node") == ONE and first[1].get("local") is True
     other = primary_place(
         cluster,
         None,
         TWO,
-        doc(account="alice", payload={"from": TWO, "run_id": "run-1", "cwds": [REPO]}),
+        doc(account="acct-a", payload={"from": TWO, "run_id": "run-1", "cwds": [REPO]}),
     )
     assert other[1].get("node") != ONE or other[1].get("local") is not True, other
 
@@ -370,7 +370,7 @@ def test_a_replayed_answer_is_not_given_to_another_node(tmp_path):
 
 
 def slow_cluster(tmp_path):
-    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["acct-a"]})
 
     async def deliver(payload):
         cluster.delivered.append(payload)
@@ -387,7 +387,9 @@ def test_concurrent_duplicate_place_requests_dispatch_once_and_share_the_answer(
 
     async def both():
         def ask():
-            return placement.answer_place(cluster.configs[PRIMARY], ONE, None, doc(account="alice"))
+            return placement.answer_place(
+                cluster.configs[PRIMARY], ONE, None, doc(account="acct-a")
+            )
 
         return await asyncio.gather(ask(), ask(), ask())
 
@@ -398,13 +400,15 @@ def test_concurrent_duplicate_place_requests_dispatch_once_and_share_the_answer(
 
 
 def test_a_full_replay_table_refuses_instead_of_dispatching_uncached(tmp_path, monkeypatch):
-    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["alice"]})
+    cluster = placed(tmp_path, {PRIMARY: [OTHER], ONE: [OTHER], TWO: [REPO]}, {ONE: ["acct-a"]})
     monkeypatch.setattr(mgp, "TABLE_LIMIT", 1)
-    assert primary_place(cluster, None, ONE, doc(account="alice"))[0] == 200
+    assert primary_place(cluster, None, ONE, doc(account="acct-a"))[0] == 200
     second = primary_place(
         cluster,
         None,
         ONE,
-        doc(account="alice", run="run-2", payload={"from": ONE, "run_id": "run-2", "cwds": [REPO]}),
+        doc(
+            account="acct-a", run="run-2", payload={"from": ONE, "run_id": "run-2", "cwds": [REPO]}
+        ),
     )
     assert second[0] == 503 and len(cluster.received.get(TWO, [])) == 1, second

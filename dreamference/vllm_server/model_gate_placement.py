@@ -36,6 +36,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import ssl
@@ -311,6 +312,7 @@ class GatePlacement:
         self.issued: dict[str, tuple[float, dict[str, Any]]] = {}
         self.unusable = False
         self.ledger_bad = False
+        self.ledger_unknown = False
         self.used: dict[str, float] = self.load_used()
         self.answered: dict[tuple[str, str, str, str], tuple[float, int, dict[str, Any]]] = {}
         self.inflight: dict[
@@ -334,32 +336,58 @@ class GatePlacement:
             self.ledger_bad = True
             return {}
         now = self.clock()
-        if not isinstance(data, dict):
-            self.ledger_bad = True
-            return {}
-        kept = {
-            k: float(v)
-            for k, v in data.items()
-            if isinstance(k, str)
+        # Validate the whole mapping before anything is pruned: a damaged entry means the ledger
+        # cannot be trusted, and dropping it silently could forget a spend.
+        if not isinstance(data, dict) or not all(
+            isinstance(k, str)
             and isinstance(v, (int, float))
             and not isinstance(v, bool)
-            and v >= now
-        }
-        return dict(list(kept.items())[:TABLE_LIMIT])
+            and math.isfinite(v)
+            for k, v in data.items()
+        ):
+            self.ledger_bad = True
+            return {}
+        kept = {k: float(v) for k, v in data.items() if v >= now}
+        if len(kept) > TABLE_LIMIT:
+            # More live spends than the table holds: truncating would forget some.
+            self.ledger_bad = True
+            return {}
+        return kept
 
     def remember_used(self) -> bool:
-        """Writes the spent nonces atomically and durably; False when the write failed."""
+        """Writes the spent nonces atomically and durably; False when the write failed.
+
+        The staged file is fsynced, renamed, and the folder is fsynced so the rename itself
+        survives a crash. A failure after the rename leaves the outcome unknown: `ledger_unknown`
+        is set and the caller keeps the nonce spent.
+        """
         target = self.state_dir / USED_FILE
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        self.ledger_unknown = False
         try:
             with staging.open("w") as handle:
                 handle.write(json.dumps(self.used))
                 handle.flush()
                 os.fsync(handle.fileno())
+        except OSError:
+            with contextlib.suppress(OSError):
+                staging.unlink()
+            return False
+        try:
             staging.replace(target)
         except OSError:
             with contextlib.suppress(OSError):
                 staging.unlink()
+            return False
+        try:
+            fd = os.open(self.state_dir, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            # The new ledger may or may not survive a crash: stay conservative.
+            self.ledger_unknown = True
             return False
         return True
 
@@ -666,16 +694,21 @@ class GatePlacement:
             )
             if held is None or not same or held[1].get("iss") != issuer:
                 return False
-            self.issued.pop(nonce)
         if self.ledger_bad:
             self.used = self.load_used()
         if self.ledger_bad or not self.room(self.used) or nonce in self.used:
             return False
         self.used[nonce] = float(valid["exp"])
         if not self.remember_used():
-            # Not durable: the spend is not granted (a restart would re-open the ticket).
-            self.used.pop(nonce, None)
+            if not self.ledger_unknown:
+                # Not durable: the spend is not granted (a restart would re-open the ticket) and
+                # the primary's issued nonce stays, so the ticket can be retried.
+                self.used.pop(nonce, None)
+            # An indeterminate write keeps the nonce spent here and the issued ticket consumed.
+            else:
+                self.issued.pop(nonce, None)
             return False
+        self.issued.pop(nonce, None)
         return True
 
     def forward_ticket(self, config: Config, node_id: str, user: str) -> tuple[Target, str] | None:
