@@ -104,6 +104,18 @@ pub struct Config {
     pub accounts_url: Option<String>,
 }
 
+/// The credential that issued an answers-only session. The session lives only while it does: a
+/// revoked or narrowed device, or a binding key the accounts service no longer attests, ends it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnswersParent {
+    /// A paired bridge device, by id.
+    Device(String),
+    /// A binding key (its bearer secret, held in memory only, and its name).
+    Binding { token: String, key_name: String },
+    /// This machine's own one-time login code (`ragon web open`), spent on use: nothing to revoke.
+    LoginCode,
+}
+
 pub struct Server {
     pub config: Config,
     pub policy: Policy,
@@ -114,7 +126,7 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     bridge_sessions: Mutex<HashSet<String>>,
     /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
-    answers_sessions: Mutex<HashSet<String>>,
+    answers_sessions: Mutex<HashMap<String, AnswersParent>>,
     pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -179,7 +191,7 @@ impl Server {
             owner_token,
             sessions: Mutex::new(HashSet::new()),
             bridge_sessions: Mutex::new(HashSet::new()),
-            answers_sessions: Mutex::new(HashSet::new()),
+            answers_sessions: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
@@ -314,7 +326,7 @@ impl Server {
         let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // An answers-only session is no owner session: every check of the owner's refuses it.
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE)
-            .find(|token| sessions.contains(&auth::sha256_hex(token)) && !answers.contains(&auth::sha256_hex(token)))
+            .find(|token| sessions.contains(&auth::sha256_hex(token)) && !answers.contains_key(&auth::sha256_hex(token)))
     }
 
     /// The paired device name when the request is authenticated by a paired device cookie and not
@@ -348,7 +360,28 @@ impl Server {
     /// Whether the request carries a session cookie issued with `profile=answers`.
     pub fn answers_session(&self, headers: &HeaderMap) -> bool {
         let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains(&auth::sha256_hex(token)))
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains_key(&auth::sha256_hex(token)))
+    }
+
+    /// The parent credential of the request's answers-only session, if it carries one.
+    pub fn answers_parent(&self, headers: &HeaderMap) -> Option<AnswersParent> {
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| answers.get(&auth::sha256_hex(token)).cloned())
+    }
+
+    /// Whether the credential that issued an answers-only session is still good: the device is still
+    /// paired, a bridge device and not narrowed to `watch`; the binding key is still attested.
+    pub async fn answers_parent_live(&self, parent: &AnswersParent) -> bool {
+        match parent {
+            AnswersParent::Device(id) => auth::load_devices(&self.config.state_dir)
+                .iter()
+                .any(|d| &d.id == id && d.scope != auth::Scope::Watch && ask::is_bridge_device(&d.name)),
+            AnswersParent::LoginCode => true,
+            AnswersParent::Binding { token, key_name } => self
+                .verify_served(token)
+                .await
+                .is_some_and(|identity| identity.is_binding() && identity.key_name.as_deref() == Some(key_name.as_str())),
+        }
     }
 
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
@@ -406,17 +439,35 @@ impl Server {
     }
 
     fn new_session_with(&self, bridge: bool) -> String {
-        self.new_session_as(bridge, false)
+        self.new_session_as(bridge)
+    }
+
+    /// An answers-only session bound to its parent; the parent's earlier answers-only sessions are
+    /// dropped, so a reconnect replaces the session and one credential holds one.
+    fn new_answers_session(&self, parent: AnswersParent) -> String {
+        let token = auth::random_hex(32);
+        let hash = auth::sha256_hex(&token);
+        let mut answers = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        answers.retain(|old, existing| {
+            let same = *existing == parent
+                || matches!((existing, &parent), (AnswersParent::Binding { key_name: a, .. }, AnswersParent::Binding { key_name: b, .. }) if a == b);
+            if same {
+                sessions.remove(old);
+            }
+            !same
+        });
+        sessions.insert(hash.clone());
+        answers.insert(hash, parent);
+        token
     }
 
     /// A session; an answers-only one is never a bridge session, so the routes a bridge may reach are shut to it.
-    fn new_session_as(&self, bridge: bool, answers: bool) -> String {
+    fn new_session_as(&self, bridge: bool) -> String {
         let token = auth::random_hex(32);
         let hash = auth::sha256_hex(&token);
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash.clone());
-        if answers {
-            self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash);
-        } else if bridge {
+        if bridge {
             self.bridge_sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash);
         }
         token
@@ -1203,8 +1254,13 @@ async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrad
         Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let answers = server.answers_session(&headers);
-    let bridge = server.is_bridge_caller(&headers) || binding || answers;
+    let answers = server.answers_parent(&headers);
+    if let Some(parent) = answers.as_ref()
+        && !server.answers_parent_live(parent).await
+    {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "This answers-only link's credential was revoked." }));
+    }
+    let bridge = server.is_bridge_caller(&headers) || binding || answers.is_some();
     let watch = server.watch_device(&headers);
     upgrade
         .max_message_size(64 << 20)
@@ -1259,17 +1315,26 @@ async fn bridge_conversation_file(server: &Server, headers: &HeaderMap) -> Optio
 /// browser's device, a `watch` device and an unknown credential are refused; the cookie is returned
 /// in `Set-Cookie` as `ragon_session=<token>` and opens only what the answers-only profile does.
 async fn bridge_answers_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding() && identity.key_name.is_some()),
-        None => false,
-    };
-    let device = !server.answers_session(&headers)
-        && !server.watch_device(&headers)
-        && server.paired_device_name(&headers).as_deref().is_some_and(ask::is_bridge_device);
-    if !binding && !device {
-        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "a phone bridge's credential is needed" }));
+    let mut parent = None;
+    if let Some(token) = crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION))
+        && let Some(identity) = server.verify_served(token).await
+        && identity.is_binding()
+        && let Some(key_name) = identity.key_name
+    {
+        parent = Some(AnswersParent::Binding { token: token.to_string(), key_name });
     }
-    let token = server.new_session_as(false, true);
+    if parent.is_none()
+        && !server.answers_session(&headers)
+        && !server.watch_device(&headers)
+        && server.paired_device_name(&headers).as_deref().is_some_and(ask::is_bridge_device)
+        && let Some((_, device)) = auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE))
+    {
+        parent = Some(AnswersParent::Device(device.id));
+    }
+    let Some(parent) = parent else {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "a phone bridge's credential is needed" }));
+    };
+    let token = server.new_answers_session(parent);
     let mut response = json_response(StatusCode::OK, json!({ "ok": true }));
     if let Ok(value) = HeaderValue::from_str(&format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", auth::SESSION_COOKIE)) {
         response.headers_mut().insert(header::SET_COOKIE, value);
@@ -1540,7 +1605,7 @@ async fn login(State(server): State<Arc<Server>>, Query(query): Query<HashMap<St
     }
     let bridge = query.get("bridge").map(String::as_str) == Some("1");
     let answers = query.get("profile").map(String::as_str) == Some("answers");
-    let token = server.new_session_as(bridge, answers);
+    let token = if answers { server.new_answers_session(AnswersParent::LoginCode) } else { server.new_session_as(bridge) };
     redirect_with_cookie(format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", auth::SESSION_COOKIE))
 }
 
@@ -2058,7 +2123,7 @@ mod tests {
 
         // An answers-only session (GR-9) opens the websocket and nothing else: it is no owner
         // session and no bridge session, whatever other cookie rides with it.
-        let answers_token = server.new_session_as(true, true);
+        let answers_token = server.new_answers_session(AnswersParent::LoginCode);
         let answers = with(format!("{session}={answers_token}"));
         assert!(server.answers_session(&answers));
         assert!(server.authenticated("/ws", &answers));

@@ -142,12 +142,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false, false).await;
+    run_tab_with_bridge(socket, server, None, false, None, false).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false, false).await;
+    run_tab_with_bridge(socket, server, None, bridge, None, false).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -158,9 +158,10 @@ pub async fn run_tab_with_bridge(
     server: Arc<Server>,
     device_token: Option<String>,
     bridge: bool,
-    answers: bool,
+    answers_parent: Option<crate::server::AnswersParent>,
     watch: bool,
 ) {
+    let answers = answers_parent.is_some();
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
@@ -206,6 +207,13 @@ pub async fn run_tab_with_bridge(
         };
         let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
         let id = call.get("call").cloned().unwrap_or(Value::Null);
+        // An answers-only tab lives only while the credential that issued its session does.
+        if let Some(parent) = answers_parent.as_ref()
+            && !tab.server.answers_parent_live(parent).await
+        {
+            let _ = out.send(json!({ "answer": id, "error": "This answers-only link's credential was revoked." }));
+            break;
+        }
         if let Some(token) = device_token.as_deref() {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
                 let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
