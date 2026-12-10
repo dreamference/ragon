@@ -15,8 +15,10 @@
 //!   malformed, oversized, mismatched or late reply is an error sentence, never page data;
 //! * page data is wrapped as untrusted and never passes as instructions (BROWSER_USE §8).
 
-use std::collections::HashSet;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -94,11 +96,30 @@ impl<T: Transport> NodeBridge<T> {
     }
 
     /// The client detached or the connection dropped: calls in flight and later ones now fail.
+    /// This clears whatever attachment is live; a report that names the attachment it ends uses
+    /// [`Self::on_detached_at`], so a close from an old connection cannot end a newer one.
     pub fn on_detached(&self) {
         let mut s = self.lock();
         s.attached = false;
         s.session_id.clear();
         s.pending.clear();
+    }
+
+    /// Detaches only the attachment at `epoch`, checked and cleared in one critical section.
+    /// Returns whether it detached anything; a stale epoch leaves a newer attachment alone.
+    pub fn on_detached_at(&self, epoch: u64) -> bool {
+        let mut s = self.lock();
+        Self::detach_if(&mut s, epoch, None)
+    }
+
+    fn detach_if(s: &mut State, epoch: u64, session_id: Option<&str>) -> bool {
+        if !s.attached || s.epoch != epoch || session_id.is_some_and(|id| s.session_id != id) {
+            return false;
+        }
+        s.attached = false;
+        s.session_id.clear();
+        s.pending.clear();
+        true
     }
 
     pub fn is_attached(&self) -> bool {
@@ -136,23 +157,171 @@ impl<T: Transport> NodeBridge<T> {
         };
         let request = json!({"session_id": session_id, "epoch": epoch, "call_id": call_id, "tool": tool, "arguments": arguments});
         let result = self.transport.roundtrip(&request, self.timeout);
-        // Whatever came back, the call only counts if the same attachment is still live.
+        // Whatever came back, the call only counts if the same attachment is still live. When the
+        // connection closed, the check and the detach are one critical section and end only this
+        // call's own attachment: a later one (a reattach at a higher epoch) is never cleared.
         let still_live = {
             let mut s = self.lock();
             let removed = s.pending.remove(&call_id);
-            removed && s.attached && s.epoch == epoch && s.session_id == session_id
+            let live = removed && s.attached && s.epoch == epoch && s.session_id == session_id;
+            if live && matches!(result, Err(TransportError::Closed)) {
+                Self::detach_if(&mut s, epoch, Some(&session_id));
+            }
+            live
         };
         if !still_live {
             return ToolOutput::error(DETACHED_SENTENCE);
         }
         match result {
             Ok(reply) => parse_reply(&reply, &call_id),
-            Err(TransportError::Closed) => {
-                self.on_detached();
-                ToolOutput::error(DETACHED_SENTENCE)
-            }
+            Err(TransportError::Closed) => ToolOutput::error(DETACHED_SENTENCE),
             Err(TransportError::TimedOut) => ToolOutput::error("your own browser did not answer in time"),
         }
+    }
+}
+
+/// The calls waiting for a reply, by call id.
+#[derive(Default)]
+struct Waiters {
+    map: Mutex<HashMap<String, SyncSender<Value>>>,
+}
+
+impl Waiters {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SyncSender<Value>>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wakes every waiter with a closed connection (their senders drop).
+    fn fail_all(&self) {
+        self.lock().clear();
+    }
+}
+
+/// The session connection's writing half: a call goes out as one `{"type":"call"}` line and its
+/// reply comes back through [`NodeSession::on_connection_message`].
+struct ConnectionTransport {
+    writer: Mutex<Box<dyn Write + Send>>,
+    waiters: Arc<Waiters>,
+}
+
+impl Transport for ConnectionTransport {
+    fn roundtrip(&self, request: &Value, timeout: Duration) -> Result<Value, TransportError> {
+        let Some(call_id) = request.get("call_id").and_then(Value::as_str) else {
+            return Err(TransportError::Closed);
+        };
+        let (tx, rx) = sync_channel(1);
+        self.waiters.lock().insert(call_id.to_owned(), tx);
+        let line = json!({"type": "call", "request": request}).to_string();
+        let sent = {
+            let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            writeln!(w, "{line}").and_then(|()| w.flush())
+        };
+        if sent.is_err() {
+            self.waiters.lock().remove(call_id);
+            return Err(TransportError::Closed);
+        }
+        let outcome = rx.recv_timeout(timeout);
+        self.waiters.lock().remove(call_id);
+        match outcome {
+            Ok(reply) => Ok(reply),
+            Err(RecvTimeoutError::Timeout) => Err(TransportError::TimedOut),
+            Err(RecvTimeoutError::Disconnected) => Err(TransportError::Closed),
+        }
+    }
+}
+
+/// The node session's entry point: the session connection's attach, detach and reply messages in,
+/// and the model's MCP calls (`initialize`, `tools/list`, `tools/call`) served from the bridge.
+/// Nothing else constructs a [`NodeBridge`] in production.
+pub struct NodeSession {
+    bridge: NodeBridge<ConnectionTransport>,
+    waiters: Arc<Waiters>,
+}
+
+impl NodeSession {
+    /// `writer` is the session connection towards the client; `unattended` marks exec, Night Shift
+    /// and automation runs, which never attach.
+    pub fn new(writer: impl Write + Send + 'static, unattended: bool) -> Self {
+        let waiters = Arc::new(Waiters::default());
+        let transport = ConnectionTransport { writer: Mutex::new(Box::new(writer)), waiters: waiters.clone() };
+        Self { bridge: NodeBridge::new(transport, unattended), waiters }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.bridge = self.bridge.with_timeout(timeout);
+        self
+    }
+
+    /// One message from the session connection. Strict: an unknown type or key, a missing field or
+    /// a stale epoch changes nothing. Returns whether the message changed the session's state.
+    /// `attached` and `reply` are the only messages that open anything; `detached` and `closed`
+    /// name the epoch they end and end only that attachment.
+    pub fn on_connection_message(&self, message: &Value) -> bool {
+        let Some(object) = message.as_object() else {
+            return false;
+        };
+        let only = |keys: &[&str]| object.len() == keys.len() && keys.iter().all(|k| object.contains_key(*k));
+        let epoch = object.get("epoch").and_then(Value::as_u64);
+        match object.get("type").and_then(Value::as_str) {
+            Some("attached") if only(&["type", "session_id", "epoch"]) => {
+                let (Some(id), Some(epoch)) = (object.get("session_id").and_then(Value::as_str), epoch) else {
+                    return false;
+                };
+                let attached = self.bridge.on_attached(id, epoch);
+                if attached {
+                    self.waiters.fail_all(); // calls of the old attachment end now
+                }
+                attached
+            }
+            Some("detached" | "closed") if only(&["type", "epoch"]) => {
+                let Some(epoch) = epoch else {
+                    return false;
+                };
+                let detached = self.bridge.on_detached_at(epoch);
+                if detached {
+                    self.waiters.fail_all();
+                }
+                detached
+            }
+            Some("reply") if only(&["type", "reply"]) => {
+                let reply = &object["reply"];
+                let Some(call_id) = reply.get("call_id").and_then(Value::as_str) else {
+                    return false;
+                };
+                let sender = self.waiters.lock().remove(call_id);
+                sender.is_some_and(|tx| tx.try_send(reply.clone()).is_ok())
+            }
+            _ => false,
+        }
+    }
+
+    /// The reply to one MCP message from the model, or `None` for a notification. `tools/list`
+    /// offers every browser tool while attached and none otherwise; `tools/call` goes through the
+    /// bridge, so a detached or unattended session answers with the one sentence.
+    pub fn handle_mcp(&self, message: &Value) -> Option<Value> {
+        let id = message.get("id")?.clone();
+        let params = message.get("params").cloned().unwrap_or(Value::Null);
+        let result: Result<Value, Value> = match message.get("method").and_then(Value::as_str).unwrap_or_default() {
+            "initialize" => Ok(json!({
+                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-03-26"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "ragon-browser-node", "version": env!("CARGO_PKG_VERSION")},
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": self.bridge.tool_list()})),
+            "tools/call" => match params.get("name").and_then(Value::as_str) {
+                Some(name) => {
+                    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    Ok(self.bridge.call(name, &arguments).to_json())
+                }
+                None => Err(json!({"code": -32602, "message": "missing tool name"})),
+            },
+            _ => Err(json!({"code": -32601, "message": "method not found"})),
+        };
+        Some(match result {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+        })
     }
 }
 
@@ -472,5 +641,212 @@ mod tests {
         }
         let ids: HashSet<_> = r.wire.sent.lock().unwrap().iter().map(|v| v["call_id"].as_str().unwrap().to_owned()).collect();
         assert_eq!(ids.len(), 5);
+    }
+
+    // ---- the session entry point (NodeSession), with a stand-in client behind the connection ----
+
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    /// The connection's writing half: every line goes to the stand-in client thread.
+    struct Pipe(Sender<String>);
+    impl Write for Pipe {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(String::from_utf8_lossy(buf).into_owned());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Live {
+        session: Arc<NodeSession>,
+        client: Arc<Client>,
+        acted: Arc<AtomicUsize>,
+        asked: Arc<AtomicUsize>,
+        calls: Arc<AtomicUsize>,
+        answer: Arc<AtomicBool>,
+    }
+
+    fn live(outcome: Outcome, unattended: bool) -> Live {
+        let acted = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::new(AtomicBool::new(true));
+        let client = Arc::new(ReverseHost::new(Browser { acted: acted.clone() }, Person { asked: asked.clone(), outcome }));
+        let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+        let session = Arc::new(NodeSession::new(Pipe(tx), unattended).with_timeout(Duration::from_secs(20)));
+        let (s, c, n, a) = (session.clone(), client.clone(), calls.clone(), answer.clone());
+        std::thread::spawn(move || {
+            for line in rx {
+                let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
+                assert_eq!(v["type"], "call");
+                n.fetch_add(1, Ordering::SeqCst);
+                if a.load(Ordering::SeqCst) {
+                    let reply = c.handle(&v["request"]);
+                    s.on_connection_message(&json!({"type": "reply", "reply": reply}));
+                }
+            }
+        });
+        Live { session, client, acted, asked, calls, answer }
+    }
+
+    fn mcp_call(l: &Live, id: u64, tool: &str, args: Value) -> Value {
+        l.session.handle_mcp(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": args}})).unwrap()["result"].clone()
+    }
+
+    fn mcp_text(v: &Value) -> String {
+        v["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str()).collect()
+    }
+
+    fn connect(l: &Live) -> u64 {
+        let e = l.client.attach("s1").unwrap();
+        assert!(l.session.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": e})));
+        e
+    }
+
+    #[test]
+    fn the_session_entry_point_registers_the_tools_and_opens_a_page_in_the_clients_browser() {
+        let l = live(Outcome::Approved(Grant::Once), false);
+        let none = l.session.handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        assert!(none["result"]["tools"].as_array().unwrap().is_empty(), "no tools before the client attaches");
+        connect(&l);
+        let list = l.session.handle_mcp(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+        let out = mcp_call(&l, 3, "browser_open", json!({"url": "https://example.com"}));
+        assert_eq!(out["isError"], false);
+        assert!(mcp_text(&out).starts_with(UNTRUSTED_PREFIX) && mcp_text(&out).contains("opened browser_open"));
+        let clicked = mcp_call(&l, 4, "browser_click", json!({"ref": "e1", "element": "Send"}));
+        assert_eq!(clicked["isError"], false);
+        assert_eq!((l.asked.load(Ordering::SeqCst), l.acted.load(Ordering::SeqCst)), (1, 1), "asked on the client");
+        assert!(l.session.handle_mcp(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+    }
+
+    #[test]
+    fn a_denial_on_the_client_stops_the_action_through_the_session() {
+        let l = live(Outcome::Denied(DenyReason::UserDenied), false);
+        connect(&l);
+        assert_eq!(mcp_call(&l, 1, "browser_click", json!({"ref": "e1", "element": "Send"}))["isError"], true);
+        assert_eq!((l.asked.load(Ordering::SeqCst), l.acted.load(Ordering::SeqCst)), (1, 0));
+    }
+
+    #[test]
+    fn a_detached_message_unregisters_the_tools_and_calls_fail_without_touching_the_connection() {
+        let l = live(Outcome::Approved(Grant::Once), false);
+        let e = connect(&l);
+        assert!(l.session.on_connection_message(&json!({"type": "detached", "epoch": e})));
+        let list = l.session.handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().is_empty());
+        let out = mcp_call(&l, 2, "browser_read", json!({}));
+        assert_eq!((out["isError"].clone(), mcp_text(&out)), (json!(true), DETACHED_SENTENCE.to_owned()));
+        assert_eq!(l.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_close_from_an_old_connection_cannot_clear_a_newer_attachment() {
+        let l = live(Outcome::Approved(Grant::Once), false);
+        let e1 = connect(&l);
+        let e2 = l.client.attach("s1").unwrap();
+        assert!(l.session.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": e2})));
+        for kind in ["closed", "detached"] {
+            assert!(!l.session.on_connection_message(&json!({"type": kind, "epoch": e1})), "{kind} of the old epoch");
+        }
+        assert!(!l.session.on_connection_message(&json!({"type": "closed", "epoch": e2 + 1})));
+        assert!(l.session.bridge.is_attached());
+        assert_eq!(mcp_call(&l, 1, "browser_read", json!({}))["isError"], false);
+        assert!(l.session.on_connection_message(&json!({"type": "closed", "epoch": e2})));
+        assert!(!l.session.bridge.is_attached());
+    }
+
+    #[test]
+    fn a_close_racing_with_a_reattach_never_leaves_the_new_attachment_cleared() {
+        for round in 0..200 {
+            let l = live(Outcome::Approved(Grant::Once), false);
+            let e1 = connect(&l);
+            let e2 = e1 + 1;
+            let (a, b) = (l.session.clone(), l.session.clone());
+            let close = std::thread::spawn(move || a.on_connection_message(&json!({"type": "closed", "epoch": e1})));
+            let attach = std::thread::spawn(move || b.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": e2})));
+            close.join().unwrap();
+            assert!(attach.join().unwrap(), "round {round}: the higher epoch attaches whichever order");
+            assert!(l.session.bridge.is_attached(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_connection_close_reported_during_a_call_ends_it_with_the_sentence_and_detaches_that_attachment() {
+        let l = live(Outcome::Approved(Grant::Once), false);
+        l.answer.store(false, Ordering::SeqCst); // the client never answers
+        let e = connect(&l);
+        let s = l.session.clone();
+        let call = std::thread::spawn(move || s.bridge.call("browser_read", &json!({})));
+        while l.calls.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        assert!(l.session.on_connection_message(&json!({"type": "closed", "epoch": e})));
+        assert_eq!(call.join().unwrap().text, DETACHED_SENTENCE);
+        assert!(!l.session.bridge.is_attached());
+    }
+
+    #[test]
+    fn a_stale_closed_transport_error_does_not_detach_a_newer_attachment() {
+        let r = rig(Outcome::Approved(Grant::Once), false);
+        let e = attach(&r);
+        assert!(!r.node.on_detached_at(e + 5));
+        assert!(r.node.is_attached());
+        assert!(r.node.on_detached_at(e));
+        assert!(!r.node.is_attached());
+        let e2 = r.wire.client.attach("s1").unwrap();
+        assert!(r.node.on_attached("s1", e2));
+        assert!(!r.node.on_detached_at(e), "the old epoch ends nothing now");
+        assert!(r.node.is_attached());
+    }
+
+    #[test]
+    fn malformed_connection_messages_change_nothing() {
+        let l = live(Outcome::Approved(Grant::Once), false);
+        let e = connect(&l);
+        for m in [
+            json!("closed"),
+            json!({"type": "closed"}),
+            json!({"type": "closed", "epoch": e, "extra": 1}),
+            json!({"type": "detached", "epoch": "1"}),
+            json!({"type": "attached", "session_id": "s1", "epoch": e + 1, "policy": "all"}),
+            json!({"type": "reply", "reply": {"call_id": "nobody"}}),
+            json!({"type": "reply"}),
+            json!({"type": "approve"}),
+        ] {
+            assert!(!l.session.on_connection_message(&m), "{m}");
+        }
+        assert!(l.session.bridge.is_attached());
+    }
+
+    #[test]
+    fn an_unattended_session_never_attaches_through_the_connection() {
+        let l = live(Outcome::Approved(Grant::Once), true);
+        let e = l.client.attach("s1").unwrap();
+        assert!(!l.session.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": e})));
+        let out = mcp_call(&l, 1, "browser_open", json!({"url": "https://example.com"}));
+        assert_eq!(out["isError"], true);
+        assert_eq!(l.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_broken_connection_write_detaches_with_the_sentence() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("gone"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let s = NodeSession::new(Broken, false);
+        assert!(s.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": 1})));
+        let out = s.handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_read", "arguments": {}}})).unwrap();
+        assert_eq!(mcp_text(&out["result"]), DETACHED_SENTENCE);
+        assert!(!s.bridge.is_attached());
     }
 }
