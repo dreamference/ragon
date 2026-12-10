@@ -644,3 +644,18 @@ def test_reopen_says_so_when_the_box_cannot_take_the_rule_back_out(world, capsys
     out = capsys.readouterr().out
     assert "did not confirm its rule is gone" in out and "hooks off" in out
     assert "closed again" not in out
+
+
+def test_reopen_names_the_tunnel_when_the_box_confirmed_and_only_the_plain_tunnel_fails(world, capsys):
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.uploads.clear()
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        return False  # neither the second port nor the plain restore works; the box is fine
+
+    world.monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+    assert RemoteHooks.reopen(_record()) is False
+    out = capsys.readouterr().out
+    assert "plain tunnel was not restored" in out and "hooks off" in out
+    assert "did not confirm its rule is gone" not in out and "closed again" not in out
