@@ -519,6 +519,21 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
     }
 }
 
+/// Whether the requirements a `configRequirements/read` result carries leave the in-app automation
+/// tool on. `{"requirements": null}` is no requirement at all; a result without the field is not
+/// understood and so turns the tool off.
+pub fn automation_allowed(result: &Value) -> bool {
+    match result.get("requirements") {
+        None => false,
+        Some(req) => req.pointer("/featureRequirements/in_app_local_automation").and_then(Value::as_bool) != Some(false),
+    }
+}
+
+/// The `thread/start` parameters: the tool is named only when requirements allow it.
+pub fn thread_start_params(prompt: &str, automation: bool) -> Value {
+    if automation { json!({ "prompt": prompt, "windowTools": [AUTOMATION_TOOL] }) } else { json!({ "prompt": prompt }) }
+}
+
 /// The answer to a tool call.
 pub fn tool_result(success: bool, text: &str) -> Value {
     json!({ "success": success, "contentItems": [{ "type": "inputText", "text": text }] })
@@ -790,6 +805,8 @@ pub struct Hub {
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads this connection is subscribed to (started or resumed since it was made).
     subscribed: HashSet<String>,
+    /// What the last requirements read allowed for the in-app automation tool; unknown until one was read.
+    automation: Option<bool>,
     airgap: Box<dyn Fn() -> bool + Send>,
     airgapped: bool,
     airgap_read: Instant,
@@ -876,6 +893,7 @@ impl Hub {
             seen_pairs: HashSet::new(),
             current_repo_cache: HashMap::new(),
             subscribed: HashSet::new(),
+            automation: None,
             airgap,
             airgapped,
             airgap_read: Instant::now(),
@@ -1282,8 +1300,14 @@ impl Hub {
             return Ok(thread);
         }
         // `chat`: Ask with the phone block (RAGON_CHAT §16.3); `ask` from a `ragon web` without it.
-        let started = match self.agent_for(chat).request("thread/start", json!({ "prompt": "chat", "windowTools": [AUTOMATION_TOOL] })).await {
-            Err(err) if err.contains("no prompt named") => self.agent_for(chat).request("thread/start", json!({ "prompt": "ask", "windowTools": [AUTOMATION_TOOL] })).await?,
+        // Requirements that turn in-app automation off keep the tool out of the thread; an unreadable answer does too.
+        let automation = match self.agent_for(chat).request("configRequirements/read", Value::Null).await {
+            Ok(result) => automation_allowed(&result),
+            Err(_) => false,
+        };
+        self.automation = Some(automation);
+        let started = match self.agent_for(chat).request("thread/start", thread_start_params("chat", automation)).await {
+            Err(err) if err.contains("no prompt named") => self.agent_for(chat).request("thread/start", thread_start_params("ask", automation)).await?,
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
@@ -1784,6 +1808,10 @@ impl Hub {
         let agent = self.agent_for(chat).clone();
         if params.get("tool").and_then(Value::as_str) != Some(AUTOMATION_TOOL) {
             agent.respond(id, tool_result(false, "That tool is not available here."));
+            return;
+        }
+        if self.automation == Some(false) {
+            agent.respond(id, tool_result(false, "Scheduled automations are turned off by this machine's requirements."));
             return;
         }
         if self.chat_refused(chat) {

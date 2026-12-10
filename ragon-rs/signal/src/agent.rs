@@ -50,6 +50,8 @@ pub fn device_name(instance: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
     OpenThread,
+    /// `configRequirements/read` before a thread starts with `prompt` (§AUTOMATIONS 1: the tool only when allowed).
+    Requirements { prompt: String },
     StartTurn { thread: String },
     /// The owner's follow-up steered into a turn: refused, it is asked next (§19.4).
     Steer { thread: String, text: String },
@@ -62,12 +64,31 @@ pub enum Translated {
     Event(AgentEvent),
     /// A response to send at once: a server request the bridge never serves.
     Respond(Value),
+    /// The requirements were read: start `prompt`'s thread, offering the automation tool only when `automation`.
+    Requirements { prompt: String, automation: bool },
+}
+
+/// Whether the requirements a `configRequirements/read` result carries leave the in-app automation
+/// tool on. `{"requirements": null}` is no requirement at all; a result without the field is not
+/// understood and so turns the tool off.
+pub fn automation_allowed(result: &Value) -> bool {
+    match result.get("requirements") {
+        None => false,
+        Some(req) => req.pointer("/featureRequirements/in_app_local_automation").and_then(Value::as_bool) != Some(false),
+    }
+}
+
+/// The `thread/start` parameters: the tool is named only when requirements allow it.
+pub fn thread_start_params(prompt: &str, automation: bool) -> Value {
+    if automation { json!({ "prompt": prompt, "windowTools": [crate::bridge::AUTOMATION_TOOL] }) } else { json!({ "prompt": prompt }) }
 }
 
 /// Reads the app-server's messages for the conversation.
 #[derive(Default)]
 pub struct Translator {
     pending: HashMap<String, Pending>,
+    /// What the last requirements read allowed; unknown until one was read (a resumed thread).
+    automation: Option<bool>,
     /// The last error notification per thread, used if its turn ends failed without one.
     errors: HashMap<String, String>,
 }
@@ -95,6 +116,12 @@ impl Translator {
                         Some(thread) => vec![Translated::Event(AgentEvent::ThreadReady { thread: thread.to_string() })],
                         None => vec![Translated::Event(AgentEvent::ThreadFailed { error: "the server named no thread".to_string() })],
                     },
+                    (Pending::Requirements { prompt }, error) => {
+                        // Unreadable requirements fail closed: no tool.
+                        let automation = error.is_none() && automation_allowed(message.get("result").unwrap_or(&Value::Null));
+                        self.automation = Some(automation);
+                        vec![Translated::Requirements { prompt, automation }]
+                    }
                     (Pending::OpenThread, Some(error)) => vec![Translated::Event(AgentEvent::ThreadFailed { error })],
                     (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
@@ -104,8 +131,13 @@ impl Translator {
             // A server request: approvals are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
                 if method == "item/tool/call" {
+                    if self.automation == Some(false) {
+                        return vec![Translated::Respond(json!({ "id": id, "result": crate::bridge::tool_result(false, "Scheduled automations are turned off by this machine's requirements.") }))];
+                    }
                     return vec![Translated::Event(AgentEvent::ToolCall {
                         id: id.clone(),
+                        thread: thread_of(&params).unwrap_or_default(),
+                        turn: params.get("turnId").and_then(Value::as_str).map(str::to_string),
                         tool: params.get("tool").and_then(Value::as_str).unwrap_or_default().to_string(),
                         arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
                     })];
@@ -130,6 +162,9 @@ impl Translator {
                         "error": { "code": -32601, "message": format!("{method} is not answered from Signal") }
                     }))],
                 }
+            }
+            (Some("serverRequest/resolved"), None) => {
+                params.get("requestId").map(|id| vec![Translated::Event(AgentEvent::RequestResolved { id: id.clone() })]).unwrap_or_default()
             }
             (Some(method), None) => {
                 let Some(thread) = thread_of(&params) else { return Vec::new() };
@@ -816,5 +851,43 @@ mod tests {
     #[test]
     fn form_values_are_escaped() {
         assert_eq!(form_escape("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+    }
+
+    #[test]
+    fn requirements_decide_whether_the_thread_is_offered_the_automation_tool() {
+        let off = json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } });
+        assert!(automation_allowed(&json!({ "requirements": null })));
+        assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": true } } })));
+        assert!(!automation_allowed(&off) && !automation_allowed(&json!({})));
+        assert_eq!(thread_start_params("chat", true), json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
+        assert_eq!(thread_start_params("ask", false), json!({ "prompt": "ask" }));
+        // The read's answer starts the thread: off, unreadable and garbled all leave the tool out.
+        for (answer, want) in [
+            (json!({ "id": 7, "result": off }), false),
+            (json!({ "id": 7, "error": { "message": "x" } }), false),
+            (json!({ "id": 7, "result": {} }), false),
+            (json!({ "id": 7, "result": { "requirements": null } }), true),
+        ] {
+            let mut t = Translator::default();
+            t.expect(&json!(7), Pending::Requirements { prompt: "ask".to_string() });
+            assert_eq!(t.read(&answer), vec![Translated::Requirements { prompt: "ask".to_string(), automation: want }], "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_tool_call_keeps_its_thread_and_turn_and_is_refused_while_requirements_forbid_it() {
+        let call = json!({ "id": 5, "method": "item/tool/call", "params": { "threadId": "t1", "turnId": "u1", "tool": "automation_update", "arguments": {} } });
+        let mut t = Translator::default();
+        assert!(matches!(&t.read(&call)[..], [Translated::Event(AgentEvent::ToolCall { thread, turn: Some(turn), .. })] if thread == "t1" && turn == "u1"));
+        t.expect(&json!(7), Pending::Requirements { prompt: "chat".to_string() });
+        t.read(&json!({ "id": 7, "result": { "requirements": { "featureRequirements": { "in_app_local_automation": false } } } }));
+        assert!(matches!(&t.read(&call)[..], [Translated::Respond(r)] if r["id"] == 5 && r["result"]["success"] == false));
+    }
+
+    #[test]
+    fn a_resolved_server_request_is_reported() {
+        let mut t = Translator::default();
+        let got = t.read(&json!({ "method": "serverRequest/resolved", "params": { "requestId": 5 } }));
+        assert_eq!(got, vec![Translated::Event(AgentEvent::RequestResolved { id: json!(5) })]);
     }
 }

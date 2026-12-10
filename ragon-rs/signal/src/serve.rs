@@ -538,6 +538,9 @@ impl Daemon {
                             let actions = self.bridge.on_agent(event, now_ms());
                             self.carry_out(actions).await;
                         }
+                        Translated::Requirements { prompt, automation } => {
+                            self.request("thread/start", agent::thread_start_params(&prompt, automation), Pending::OpenThread).await;
+                        }
                         Translated::Respond(response) => {
                             if let Some(agent) = self.agent.as_mut() {
                                 let _ = agent.connection.send(response).await;
@@ -789,8 +792,8 @@ impl Daemon {
                     let _ = self.signal.call("sendReceipt", rpc::receipt_params(&owner, timestamp)).await;
                 }
             }
-            Action::StartThread => self.request("thread/start", json!({ "prompt": "chat", "windowTools": [crate::bridge::AUTOMATION_TOOL] }), Pending::OpenThread).await,
-            Action::StartAskThread => self.request("thread/start", json!({ "prompt": "ask", "windowTools": [crate::bridge::AUTOMATION_TOOL] }), Pending::OpenThread).await,
+            Action::StartThread => self.request("configRequirements/read", Value::Null, Pending::Requirements { prompt: "chat".to_string() }).await,
+            Action::StartAskThread => self.request("configRequirements/read", Value::Null, Pending::Requirements { prompt: "ask".to_string() }).await,
             Action::NightRepos { task } => {
                 let repos = match agent::web_json(self.config.port, &self.cookie, "/api/night/repos", None).await {
                     Ok(value) => value

@@ -536,7 +536,9 @@ pub enum AgentEvent {
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
     /// The model called a tool (`automation_update`, the only one a phone thread is offered).
-    ToolCall { id: Value, tool: String, arguments: Value },
+    ToolCall { id: Value, thread: String, turn: Option<String>, tool: String, arguments: Value },
+    /// The server resolved one of its requests (an owner answered it elsewhere, or it lapsed).
+    RequestResolved { id: Value },
     Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
     Uploaded { thread: String, uploads: Vec<Uploaded> },
@@ -749,7 +751,8 @@ enum Local {
     /// The task, and the repositories it may go to (path, name); one is chosen by YES or a number.
     Night { task: String, repos: Vec<(String, String)> },
     /// An automation create, edit or delete the owner answers YES to before it is sent.
-    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, call: Value },
+    /// `thread` is the one a model's tool call (`call`) belongs to; empty for `/auto`.
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, call: Value, thread: String },
 }
 
 #[derive(Clone, Debug)]
@@ -962,8 +965,14 @@ impl Bridge {
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
-                        Some(Local::AutoWrite { method, path, body, done, call }) if input == Input::Yes => {
-                            actions.push(Action::AutoWrite { method, path, body, done, call });
+                        Some(Local::AutoWrite { method, path, body, done, call, thread }) if input == Input::Yes => {
+                            // A tool call's write only runs while its own turn is still the running one.
+                            if !call.is_null() && !self.turn_is_live(&thread) {
+                                actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The turn ended; nothing was changed.") });
+                                actions.push(Action::Notice("Not changed.".to_string()));
+                            } else {
+                                actions.push(Action::AutoWrite { method, path, body, done, call });
+                            }
                         }
                         Some(Local::AutoWrite { call, .. }) => {
                             if !call.is_null() {
@@ -1014,7 +1023,7 @@ impl Bridge {
                             _ => String::new(),
                         };
                         let text = format!("{text}\n\nReply YES or NO.");
-                        self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: Value::Null }) });
+                        self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: Value::Null, thread: String::new() }) });
                         self.show_next_approval(&mut actions);
                     }
                     None => actions.push(Action::Auto(op)),
@@ -1248,6 +1257,11 @@ impl Bridge {
         actions
     }
 
+    /// Whether `thread` is the one whose turn is running now.
+    fn turn_is_live(&self, thread: &str) -> bool {
+        matches!(&self.phase, Phase::Running { thread: t, .. } if t == thread)
+    }
+
     fn show_next_approval(&mut self, actions: &mut Vec<Action>) {
         if let Some(next) = self.approvals.front_mut()
             && !next.shown
@@ -1343,11 +1357,41 @@ impl Bridge {
                     answer.push_str(&text);
                 }
             }
+            AgentEvent::RequestResolved { id } => {
+                // Resolved by the server: the question it stood for can no longer be answered.
+                let gone = |a: &Approval| match &a.local {
+                    None => a.id == id,
+                    Some(Local::AutoWrite { call, .. }) => !call.is_null() && *call == id,
+                    Some(_) => false,
+                };
+                let was_front = self.approvals.front().is_some_and(&gone);
+                self.approvals.retain(|a| !gone(a));
+                if was_front {
+                    actions.push(Action::Notice("Answered elsewhere.".to_string()));
+                    self.show_next_approval(&mut actions);
+                }
+            }
             AgentEvent::TurnCompleted { thread, error } => {
                 let running = matches!(&self.phase, Phase::Running { thread: t, .. } if *t == thread);
                 if running && let Phase::Running { answer, stopping, watch, limit_reason, started_ms, asked, .. } = std::mem::replace(&mut self.phase, Phase::Idle) {
                     // The agent's requests end with its turn; the bridge's own offers stay.
-                    self.approvals.retain(|a| a.local.is_some());
+                    // A tool call's question ends with the turn too: its call is refused, a late YES writes nothing.
+                    let (ended, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.approvals).into_iter().partition(|a| match &a.local {
+                        None => true,
+                        Some(Local::AutoWrite { call, thread: t, .. }) => !call.is_null() && *t == thread,
+                        Some(_) => false,
+                    });
+                    let had_front = ended.iter().any(|a| a.shown && a.local.is_some());
+                    self.approvals = kept.into();
+                    for approval in ended {
+                        if let Some(Local::AutoWrite { call, .. }) = approval.local {
+                            actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The turn ended; nothing was changed.") });
+                        }
+                    }
+                    if had_front {
+                        actions.push(Action::Notice("That question ended with the turn; nothing was changed.".to_string()));
+                        self.show_next_approval(&mut actions);
+                    }
                     self.last_activity_ms = Some(now);
                     // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what
                     // was found; the final turn out of time too ends with what it wrote.
@@ -1532,9 +1576,12 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::ToolCall { id, tool, arguments } => {
+            AgentEvent::ToolCall { id, thread, turn: _, tool, arguments } => {
                 let refuse = |why: &str| Action::AnswerApproval { id: id.clone(), result: tool_result(false, why) };
-                if tool != AUTOMATION_TOOL {
+                if !self.turn_is_live(&thread) {
+                    // A call from a thread that is not the running turn (finished, stopped, unknown).
+                    actions.push(refuse("That turn is not running; nothing was changed."));
+                } else if tool != AUTOMATION_TOOL {
                     actions.push(refuse("That tool is not available here."));
                 } else {
                     match parse_tool_call(&arguments) {
@@ -1549,7 +1596,7 @@ impl Bridge {
                                     _ => String::new(),
                                 };
                                 let text = format!("{text}\n\nReply YES or NO.");
-                                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: id }) });
+                                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: id, thread: thread.clone() }) });
                                 self.show_next_approval(&mut actions);
                             }
                             None => actions.push(refuse("Nothing to ask.")),
@@ -2742,9 +2789,11 @@ mod tests {
 
     #[test]
     fn the_automation_tool_is_asked_first_and_the_model_is_answered_after_the_owner() {
-        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), tool: AUTOMATION_TOOL.to_string(), arguments };
+        let call = |id: i64, arguments: Value| AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), turn: Some("u1".to_string()), tool: AUTOMATION_TOOL.to_string(), arguments };
         let refused = |actions: &[Action], id: i64| actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false));
         let mut b = connected();
+        b.on_message(msg("make me a check", 90), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
         let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })), 10);
         assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::AnswerApproval { .. })), "nothing is sent or answered before the owner: {asked:?}");
         let text = notices(&asked).join("\n");
@@ -2769,8 +2818,54 @@ mod tests {
         let view = b.on_agent(call(11, json!({ "mode": "view", "id": "daily-1" })), 50);
         assert!(view.iter().any(|a| matches!(a, Action::ToolView { call, which: Some(w) } if *call == json!(11) && w == "daily-1")), "{view:?}");
         assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
-        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), tool: "other".to_string(), arguments: json!({}) }, 52);
+        let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), turn: None, tool: "other".to_string(), arguments: json!({}) }, 52);
         assert!(refused(&other, 13));
+    }
+
+    fn running_with_a_write_waiting() -> Bridge {
+        let mut b = connected();
+        b.on_message(msg("make me a check", 90), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        let asked = b.on_agent(AgentEvent::ToolCall { id: json!(21), thread: "t1".to_string(), turn: None, tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10);
+        assert!(notices(&asked).join("\n").contains("YES"), "{asked:?}");
+        b
+    }
+
+    fn answered_no_write(actions: &[Action]) -> bool {
+        !actions.iter().any(|a| matches!(a, Action::AutoWrite { .. }))
+    }
+
+    #[test]
+    fn a_yes_after_the_turn_completed_writes_nothing_and_the_call_was_refused() {
+        let mut b = running_with_a_write_waiting();
+        let done = b.on_agent(AgentEvent::TurnCompleted { thread: "t1".to_string(), error: None }, 20);
+        assert!(done.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(21) && result["success"] == false)), "{done:?}");
+        let late = b.on_message(msg("YES", 5), 30);
+        assert!(answered_no_write(&late), "{late:?}");
+    }
+
+    #[test]
+    fn a_yes_after_the_server_resolved_the_request_writes_nothing() {
+        let mut b = running_with_a_write_waiting();
+        b.on_agent(AgentEvent::RequestResolved { id: json!(21) }, 20);
+        let late = b.on_message(msg("YES", 5), 30);
+        assert!(answered_no_write(&late), "{late:?}");
+    }
+
+    #[test]
+    fn a_tool_call_of_another_or_a_finished_thread_is_refused_and_never_asked() {
+        let refuse_of = |thread: &str, running: bool| {
+            let mut b = connected();
+            if running {
+                b.on_message(msg("hi", 90), 0);
+                b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+            }
+            b.on_agent(AgentEvent::ToolCall { id: json!(31), thread: thread.to_string(), turn: None, tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10)
+        };
+        for actions in [refuse_of("t9", true), refuse_of("t1", false)] {
+            assert!(actions.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(31) && result["success"] == false)), "{actions:?}");
+            assert!(notices(&actions).is_empty(), "{actions:?}");
+        }
     }
 
     #[test]

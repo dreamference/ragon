@@ -27,7 +27,7 @@ struct Log {
 
 impl Log {
     fn methods(&self) -> Vec<String> {
-        self.requests.lock().unwrap().iter().filter(|(m, _)| m != "web").map(|(m, _)| m.clone()).collect()
+        self.requests.lock().unwrap().iter().filter(|(m, _)| m != "web" && m != "configRequirements/read").map(|(m, _)| m.clone()).collect()
     }
     fn params(&self, method: &str) -> Vec<Value> {
         self.requests.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
@@ -43,6 +43,7 @@ fn default_script() -> Script {
             Ok(json!({ "thread": { "id": format!("th{n}") } }))
         }
         "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+        "configRequirements/read" => Ok(json!({ "requirements": null })),
         _ => Ok(json!({})),
     })
 }
@@ -706,6 +707,7 @@ async fn an_older_ragon_web_without_the_chat_prompt_gets_ask() {
             Ok(json!({ "thread": { "id": "th1" } }))
         }
         "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+        "configRequirements/read" => Ok(json!({ "requirements": null })),
         _ => Ok(json!({})),
     });
     let rig = rig("oldweb", script, false, |_| {});
@@ -1675,6 +1677,53 @@ async fn a_stop_or_the_end_of_the_turn_refuses_a_waiting_automation_question() {
     rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 0 }).unwrap();
     settle().await;
     assert!(rig.log.params("web_request").is_empty());
+}
+
+fn script_with_requirements(requirements: Result<Value, String>) -> Script {
+    let base = default_script();
+    Arc::new(move |method, params| if method == "configRequirements/read" { requirements.clone() } else { base(method, params) })
+}
+
+#[tokio::test]
+async fn requirements_that_turn_in_app_automation_off_keep_the_tool_out_of_the_thread() {
+    let off = json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } });
+    for (tag, answer) in [("auto-off", Ok(off)), ("auto-unreadable", Err("no".to_string())), ("auto-garbled", Ok(json!({})))] {
+        let mut rig = rig(tag, script_with_requirements(answer), false, |_| {});
+        rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+        settle().await;
+        assert_eq!(rig.log.params("thread/start")[0], json!({ "prompt": "chat" }), "{tag}");
+        // A call from a thread started before (or resumed) is refused, never asked.
+        tool_call(&mut rig, 91, json!({ "mode": "delete", "id": "daily" })).await;
+        settle().await;
+        assert!(rig.log.params("web_request").is_empty());
+        assert_eq!(rig.log.responses.lock().unwrap()[0].1["success"], false, "{tag}");
+        assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
+    }
+}
+
+#[tokio::test]
+async fn the_ask_fallback_obeys_the_same_requirements() {
+    let off = json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } });
+    let mut rig = rig("auto-off-ask", Arc::new(move |method, params| match method {
+        "configRequirements/read" => Ok(off.clone()),
+        "thread/start" if params["prompt"] == "chat" => Err("no prompt named \"chat\" may be chosen here".to_string()),
+        "thread/start" => Ok(json!({ "thread": { "id": "th1" } })),
+        "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+        _ => Ok(json!({})),
+    }), false, |_| {});
+    rig.inbound.send(text(CHAT, "hello")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("thread/start"), vec![json!({ "prompt": "chat" }), json!({ "prompt": "ask" })]);
+}
+
+#[test]
+fn the_requirements_gate_reads_strictly() {
+    use ragon_chat::hub::{automation_allowed, thread_start_params};
+    assert!(automation_allowed(&json!({ "requirements": null })));
+    assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": true } } })));
+    assert!(!automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } })));
+    assert!(!automation_allowed(&json!({})));
+    assert_eq!(thread_start_params("ask", false), json!({ "prompt": "ask" }));
 }
 
 #[test]
