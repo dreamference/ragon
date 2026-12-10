@@ -1,0 +1,7 @@
+after stop: sc1-host processes=0 payload cmd.exe children=1
+after restart: sc1-host processes=4
+svc-virtual heartbeat: 2026-12-10T17:54:32Z uptime_s=30253 payload=alive pid=9952 stopped=False
+svc-user heartbeat: 2026-12-10T17:54:32Z uptime_s=30253 payload=alive pid=7056 stopped=False
+task-user heartbeat: 2026-12-10T17:54:33Z uptime_s=30254 payload=alive pid=6512 stopped=False
+task-virtual heartbeat: 2026-12-10T17:54:33Z uptime_s=30254 payload=alive pid=11352 stopped=False
+rootfs bytes=3715252 s=1 sha256=2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568

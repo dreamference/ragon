@@ -1,0 +1,53 @@
+2026-12-10T17:38:10Z DO create C:\ProgramData\RagonSc1\bin
+2026-12-10T17:38:10Z DO build C:\ProgramData\RagonSc1\bin\sc1-host.exe with the .NET Framework's csc
+    (exit 0)
+2026-12-10T17:38:10Z DO create the local non-administrator user RagonSc1Svc (random password, kept nowhere)
+    member of: Users
+2026-12-10T17:38:11Z DO grant RagonSc1Svc SeServiceLogonRight
+    granted SeServiceLogonRight
+    (exit 0)
+2026-12-10T17:38:11Z DO create the local non-administrator user RagonSc1Task (random password, kept nowhere)
+    member of: Users
+2026-12-10T17:38:11Z DO grant RagonSc1Task SeBatchLogonRight
+    granted SeBatchLogonRight
+    (exit 0)
+2026-12-10T17:38:11Z DO write C:\ProgramData\RagonSc1\svc-virtual\payload.cmd (standin) and stop.cmd
+2026-12-10T17:38:11Z DO create service RagonSc1-svc-virtual as NT SERVICE\RagonSc1-svc-virtual, start on demand
+    [SC] CreateService SUCCESS
+    (exit 0)
+2026-12-10T17:38:11Z DO let NT SERVICE\RagonSc1-svc-virtual modify C:\ProgramData\RagonSc1\svc-virtual
+    processed file: C:\ProgramData\RagonSc1\svc-virtual
+    Successfully processed 1 files; Failed processing 0 files
+    (exit 0)
+2026-12-10T17:38:11Z DO write C:\ProgramData\RagonSc1\svc-user\payload.cmd (standin) and stop.cmd
+2026-12-10T17:38:11Z DO create service RagonSc1-svc-user as .\RagonSc1Svc, start on demand
+    [SC] CreateService SUCCESS
+    (exit 0)
+2026-12-10T17:38:11Z DO let .\RagonSc1Svc modify C:\ProgramData\RagonSc1\svc-user
+    .\RagonSc1Svc: No mapping between account names and security IDs was done.
+    Successfully processed 0 files; Failed processing 1 files
+    (exit 1332)
+2026-12-10T17:38:11Z DO write C:\ProgramData\RagonSc1\task-user\payload.cmd (standin) and stop.cmd
+2026-12-10T17:38:11Z DO register task \RagonSc1\RagonSc1-task-user at startup as RagonSc1Task, logon Password
+    task state=Ready logon=Password user=RagonSc1Task last_run=11/30/1999 00:00:00 last_result=0x41303
+2026-12-10T17:38:12Z DO let RagonSc1Task modify C:\ProgramData\RagonSc1\task-user
+    processed file: C:\ProgramData\RagonSc1\task-user
+    Successfully processed 1 files; Failed processing 0 files
+    (exit 0)
+2026-12-10T17:38:12Z DO write C:\ProgramData\RagonSc1\task-s4u\payload.cmd (standin) and stop.cmd
+2026-12-10T17:38:12Z DO register task \RagonSc1\RagonSc1-task-s4u at startup as RagonSc1Task, logon S4U
+2026-12-10T17:38:12Z   FAILED: Access is denied.
+
+2026-12-10T17:38:12Z DO let RagonSc1Task modify C:\ProgramData\RagonSc1\task-s4u
+    processed file: C:\ProgramData\RagonSc1\task-s4u
+    Successfully processed 1 files; Failed processing 0 files
+    (exit 0)
+2026-12-10T17:38:12Z DO write C:\ProgramData\RagonSc1\task-virtual\payload.cmd (standin) and stop.cmd
+2026-12-10T17:38:12Z DO register task \RagonSc1\RagonSc1-task-virtual at startup as NT SERVICE\RagonSc1-svc-virtual, logon ServiceAccount
+2026-12-10T17:38:12Z   FAILED: No mapping between account names and security IDs was done.
+
+(13,8):UserId:
+2026-12-10T17:38:12Z DO let NT SERVICE\RagonSc1-svc-virtual modify C:\ProgramData\RagonSc1\task-virtual
+    processed file: C:\ProgramData\RagonSc1\task-virtual
+    Successfully processed 1 files; Failed processing 0 files
+    (exit 0)
