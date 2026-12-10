@@ -12,7 +12,7 @@ interface SessionListener {
     fun message(message: Map<String, Any?>)
     /** A line from the child that is not the protocol, or one of the launcher's own stderr lines. */
     fun diagnostic(text: String)
-    /** The child exited (it may be restarted). */
+    /** The bridge exited (it may be restarted). */
     fun exited(code: Int?)
     /** A child answered `initialize` (`answer` is its answer, or a refusal): once for every successful spawn, the first and each restart. */
     fun initialized(answer: Map<String, Any?>) {}
@@ -27,22 +27,22 @@ const val INTERNAL_ID_PREFIX = "ragon-ide-"
 data class ClientInfo(val name: String = "ragon_jetbrains", val title: String = "Ragon for JetBrains", val version: String)
 
 /**
- * One `ragon app-server` child for one project window, with the policy filter between the tool
- * window and the child in both directions. A request the filter refuses is answered at once with the
- * refusal, as the desktop app answers its window; an answer to a request the server is not waiting
- * on never reaches the child.
+ * One `ragon ide-bridge --stdio` child for one project window. The bridge starts the user's
+ * `ragon app-server` and runs `policy.json` (the Rust implementation `ragon web` uses) on every
+ * message in both directions, so nothing here decides what may be sent: a message the policy refuses
+ * is never forwarded and comes back as a refusal line. There is no other way to the app-server: when the
+ * bridge cannot run (an older `ragon` without the command) the child exits and the session reports it,
+ * and nothing is written anywhere else.
  */
 class AppServerSession(
     private val found: Found,
     private val client: ClientInfo,
     private val listener: SessionListener,
-    private val prompts: () -> PromptSource,
     private val cwd: File? = null,
     private val env: Map<String, String>? = null,
     restart: RestartPolicy? = DEFAULT_RESTART,
-    private val command: List<String> = listOf(found.path) + APP_SERVER_ARGS,
+    private val command: List<String> = bridgeCommand(found, cwd),
 ) {
-    private val filter = PolicyFilter()
     private val waiting = ConcurrentHashMap<String, CompletableFuture<Map<String, Any?>>>()
     private val ids = AtomicLong(0)
     @Volatile private var closed = false
@@ -51,11 +51,10 @@ class AppServerSession(
         command,
         object : ChildEvents {
             override fun line(line: String) {
-                when (val result = filter.fromServer(line)) {
-                    null -> Unit
-                    is FromServer.ProtocolError -> listener.diagnostic(result.line)
-                    is FromServer.Deliver -> deliver(result.message)
-                }
+                val message = try { Json.asObject(Json.parse(line)) } catch (_: JsonException) { null }
+                if (message == null) { listener.diagnostic(line); return }
+                (message[DIAGNOSTIC] as? String)?.let { listener.diagnostic(it); return }
+                deliver(message)
             }
 
             override fun stderr(line: String) = listener.diagnostic(line)
@@ -73,8 +72,7 @@ class AppServerSession(
             }
 
             override fun exit(code: Int?) {
-                filter.reset()
-                val failure = IllegalStateException("ragon app-server exited" + (code?.let { " with code $it" } ?: ""))
+                val failure = IllegalStateException("ragon ide-bridge exited" + (code?.let { " with code $it" } ?: ""))
                 waiting.values.forEach { it.completeExceptionally(failure) }
                 waiting.clear()
                 listener.exited(code)
@@ -88,8 +86,8 @@ class AppServerSession(
     private fun deliver(message: Map<String, Any?>) {
         val id = message["id"]
         if (id != null && message["method"] == null) {
-            // The answer to one of this session's own requests completes it; any other answer is the reply to a
-            // request the panel made, and goes back to the panel.
+            // The answer (or the refusal) to one of this session's own requests completes it; any other answer is
+            // the reply to a request the panel made, and goes back to the panel.
             val own = waiting.remove(Json.stringify(id))
             if (own != null) { own.complete(message); return }
         }
@@ -98,42 +96,35 @@ class AppServerSession(
 
     val running: Boolean get() = child.running
 
-    /** The folder the server named for a thread, where its air-gap level is read; null when unknown. */
-    fun placeOf(threadId: String): String? = filter.placeOf(threadId)
-
-    /** One account message from the panel, held to the fields the policy names. */
-    fun account(message: Any?): AccountAnswer = filter.account(message)
-
     /** Starts the child; nothing after `stop`: a stopped session never spawns again (a superseded start must not leave a child). */
     fun start() { if (!closed) child.start() }
 
     fun stop() { closed = true; child.stop() }
 
     /**
-     * Vets and writes one message from the tool window. A refused message returns its refusal and
-     * writes nothing; an accepted one returns null.
+     * Writes one message from the tool window to the bridge, which vets it. Returns a refusal only when
+     * nothing could take the message; the policy's own refusals come back as lines (`isRefusal`), with the
+     * request's id, through the listener.
      */
-    fun send(message: Any?, source: PromptSource = prompts()): Map<String, Any?>? {
+    fun send(message: Any?): Map<String, Any?>? {
         // The ids of this session's own requests are its own: a panel message cannot take one, or its answer would be eaten.
         val id = Json.asObject(message)?.get("id")
         if (id is String && id.startsWith(INTERNAL_ID_PREFIX)) return refusal("the id $id is reserved")
-        return sendVetted(message, source)
+        return write(message)
     }
 
-    private fun sendVetted(message: Any?, source: PromptSource): Map<String, Any?>? =
-        when (val vetted = filter.fromPanel(message, source)) {
-            is FromPanel.Refuse -> vetted.refusal
-            is FromPanel.Send -> {
-                if (!child.write(vetted.message)) refusal("ragon app-server is not running") else null
-            }
-        }
+    /** One account message, held by the bridge to the policy's `desktopAccount`; its answer comes through the listener. */
+    fun account(message: Any?): Map<String, Any?>? = write(linkedMapOf(ACCOUNT to message))
+
+    private fun write(message: Any?): Map<String, Any?>? =
+        if (!child.write(message)) refusal("ragon ide-bridge is not running") else null
 
     /** A request whose answer arrives as the future's value; a refusal completes it with the refusal. */
-    fun request(method: String, params: Map<String, Any?>, source: PromptSource = prompts()): CompletableFuture<Map<String, Any?>> {
+    fun request(method: String, params: Map<String, Any?>): CompletableFuture<Map<String, Any?>> {
         val id = INTERNAL_ID_PREFIX + ids.incrementAndGet()
         val future = CompletableFuture<Map<String, Any?>>()
         waiting[Json.stringify(id)] = future
-        val refused = sendVetted(linkedMapOf("id" to id, "method" to method, "params" to params), source)
+        val refused = write(linkedMapOf("id" to id, "method" to method, "params" to params))
         if (refused != null) {
             waiting.remove(Json.stringify(id))
             future.complete(refused)
@@ -148,8 +139,12 @@ class AppServerSession(
             linkedMapOf("clientInfo" to linkedMapOf("name" to client.name, "title" to client.title, "version" to client.version)),
         ).get(timeoutSeconds, TimeUnit.SECONDS)
         if (!isRefusal(answer) && answer["error"] == null) {
-            sendVetted(linkedMapOf("method" to "initialized"), prompts())
+            write(linkedMapOf("method" to "initialized"))
         }
         return answer
     }
 }
+
+/** The bridge's command line; the project folder is named so the bridge reads its air-gap level there. */
+fun bridgeCommand(found: Found, cwd: File?): List<String> =
+    listOf(found.path) + IDE_BRIDGE_ARGS + (cwd?.let { listOf("--cwd", it.path) } ?: emptyList())

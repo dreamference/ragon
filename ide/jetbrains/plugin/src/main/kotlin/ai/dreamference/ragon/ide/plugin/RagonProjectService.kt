@@ -2,13 +2,9 @@ package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.AppServerSession
 import ai.dreamference.ragon.ide.ClientInfo
-import ai.dreamference.ragon.ide.EditorHost
-import ai.dreamference.ragon.ide.EditorPrompts
-import ai.dreamference.ragon.ide.AskFolders
 import ai.dreamference.ragon.ide.ProjectController
 import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.RagonFinder
-import ai.dreamference.ragon.ide.ragonHome
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -42,9 +38,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         find = { RagonFinder.find(RagonSettings.getInstance().executable) },
         missing = { RagonFinder.notInstalled(RagonSettings.getInstance().executable) },
         newSession = { found, listener ->
-            AppServerSession(found, ClientInfo(version = version()), listener, {
-                EditorPrompts(null, true, AskFolders.askRoot(ragonHome()))
-            }, cwd = projectDir())
+            AppServerSession(found, ClientInfo(version = version()), listener, cwd = projectDir())
         },
         executor = { task -> ApplicationManager.getApplication().executeOnPooledThread(task) },
         onLog = ::log,
@@ -66,11 +60,14 @@ class RagonProjectService(private val project: Project) : Disposable {
     /** Stops the child and starts a fresh one (the window's Restart button). */
     fun restart() = controller.restart()
 
-    /** One protocol message from the panel, through the filter; the refusal comes back, or null. Blocking. */
+    /**
+     * One protocol message from the panel, to `ragon ide-bridge`, which vets it with the shared policy.
+     * Null when it was written; a message the policy refuses comes back as a line to the panel, not here.
+     */
     fun send(message: Any?): Map<String, Any?>? {
         val s = controller.currentSession() ?: return mapOf("__ragonFailed" to "ragon app-server is not running")
-        val found = (controller.state as? RagonState.Ready)?.found ?: return mapOf("__ragonFailed" to "ragon app-server is not ready")
-        return EditorHost(s, found.path, projectDir()).send(message)
+        if (controller.state !is RagonState.Ready) return mapOf("__ragonFailed" to "ragon app-server is not ready")
+        return s.send(message)
     }
 
     override fun dispose() = controller.dispose()
