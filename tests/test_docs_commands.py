@@ -67,7 +67,11 @@ def test_the_wechat_addon_page_opens_with_the_warning_and_is_linked_after_the_of
         "**This uses an unofficial client. It is against WeChat's terms. "
         "Your WeChat account can be restricted or banned.**"
     )
-    assert "wechaty" in page and "wxauto" in page and "/v1/chat/completions" in page
+    assert "wechaty" in page and "wxauto" in page
+    # The client is pointed at the model gate's base URL that the key mint prints, never at the web UI
+    # (whose router has no /v1/chat/completions route and answers not_found).
+    assert "nodes/accounts.md#api-keys" in page and "base URL" in page
+    assert "/v1/chat/completions" not in page and "ragon web start" not in page
     overview = (ROOT / "docs" / "apps" / "messengers" / "overview.md").read_text()
     assert overview.index("| **Discord** |") < overview.index("messengers-wechat-addon.md")
     assert "messengers-wechat-addon.md" in (ROOT / "mkdocs.yml").read_text()
