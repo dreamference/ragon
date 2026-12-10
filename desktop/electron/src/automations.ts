@@ -264,6 +264,12 @@ function rawHttpRequest(options: {
 
 let cachedSessionCookie: { home: string; authority: string; cookie: string } | null = null;
 
+export type AutomationsWebTransport = (
+  codexHome: string,
+  req: AutomationRequest,
+  env: NodeJS.ProcessEnv,
+) => Promise<{ handled: false } | { handled: true; status: number; body: unknown }>;
+
 async function tryWebRequest(
   codexHome: string,
   req: AutomationRequest,
@@ -1393,9 +1399,11 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
     if (!auto) continue;
     if (auto.sidecar.kind === "night") continue;
     if ((auto.sidecar.node && auto.sidecar.node !== machine) || (record.machine && record.machine !== machine)) continue;
-    if (!desktop && auto.sidecar.bridge !== true) continue;
+    // A run the bridge switch filters out still advances the watermark (as in the Rust scheduler), so
+    // switching it on later does not release the results of the period it was off.
+    const bridgeOk = desktop || auto.sidecar.bridge === true;
     const notify = auto.sidecar.notify ?? "findings";
-    const wanted = notify === "never"
+    const wanted = !bridgeOk || notify === "never"
       ? false
       : notify === "always"
         ? record.state !== "skipped" || !record.archived
@@ -1702,6 +1710,8 @@ export async function handleAutomationsRequest(options: {
   airgapped?: boolean;
   request: AutomationRequest;
   env?: NodeJS.ProcessEnv;
+  /** Replaces the HTTP call to `ragon web` (tests inject a stand-in so nothing is contacted). */
+  webTransport?: AutomationsWebTransport;
 }): Promise<unknown> {
   const { codexHome, home, request } = options;
   const env = options.env ?? process.env;
@@ -1723,7 +1733,7 @@ export async function handleAutomationsRequest(options: {
     throw new Error("invalid automations route");
   }
 
-  const web = await tryWebRequest(codexHome, request, env);
+  const web = await (options.webTransport ?? tryWebRequest)(codexHome, request, env);
   if (web.handled) {
     if (web.status >= 200 && web.status < 300) return web.body;
     const msg = web.body && typeof web.body === "object" && typeof (web.body as Record<string, unknown>).error === "string"
@@ -1762,6 +1772,7 @@ export class AutomationReportPoller {
       airgappedOn: () => Promise<boolean>;
       onNotify: (notice: AutomationNotification) => void;
       env?: NodeJS.ProcessEnv;
+      webTransport?: AutomationsWebTransport;
       now?: () => number;
     },
   ) {}
@@ -1787,6 +1798,7 @@ export class AutomationReportPoller {
         airgapped: false,
         request: { method: "GET", path: `${ROUTE}/reports?after=${queryAfter}&desktop=1` },
         env: this.deps.env,
+        webTransport: this.deps.webTransport,
       })) as typeof response;
     } catch {
       if (initial) this.afterMs = now;

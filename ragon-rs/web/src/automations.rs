@@ -89,6 +89,24 @@ impl Caller {
         }
     }
 
+    /// Only the desktop app's own credentials (the owner session or a control device) may ask for
+    /// the full desktop report view; a bridge binding or a watch device gets the redacted one,
+    /// whatever its query says (AU-2).
+    fn may_view_desktop_reports(&self) -> bool {
+        matches!(self.kind, CallerKind::OwnerSession | CallerKind::ControlDevice { .. })
+    }
+
+    /// The query as the scheduler may see it: `desktop` is dropped for a caller that may not use it,
+    /// and for every other route.
+    fn sanitized_query(&self, path: &str, query: &HashMap<String, String>) -> HashMap<String, String> {
+        let mut query = query.clone();
+        let reports = path.trim_end_matches('/').ends_with("/api/automations/reports");
+        if !(reports && self.may_view_desktop_reports()) {
+            query.remove("desktop");
+        }
+        query
+    }
+
     fn check_route_permission(
         &self,
         method: &str,
@@ -375,7 +393,8 @@ impl Routes {
                 if let Err(denied) = caller.check_route_permission(method, path, body) {
                     return (denied.status, denied.body);
                 }
-                handler(method, path, query, body)
+                let query = caller.sanitized_query(path, query);
+                handler(method, path, &query, body)
                     .unwrap_or_else(|| (404, json!({ "error": "no such automations route" })))
             }
             Some(Installed::Scheduler(routes)) => routes
@@ -414,6 +433,7 @@ impl SchedulerRoutes {
         if let Err(denied) = caller.check_route_permission(method, clean_path, body) {
             return Some((denied.status, denied.body));
         }
+        let query = &caller.sanitized_query(clean_path, query);
         let mode = match resolve_node_mode(&self.home, self.api.machine()) {
             Ok(mode) => mode,
             Err(err) => return Some((err.status, err.body)),
