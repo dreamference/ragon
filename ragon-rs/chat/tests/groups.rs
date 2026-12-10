@@ -31,6 +31,29 @@ struct Rig {
     clock: Arc<std::sync::atomic::AtomicU64>,
 }
 
+impl Drop for Rig {
+    /// Removes only the directory this rig created itself (`fresh_dir`).
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A directory made fresh for one rig: `create_dir` fails on an existing path, so nothing that was
+/// there before is reused or deleted. Only AlreadyExists is retried; any other error surfaces.
+fn fresh_dir(tag: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let dir = std::env::temp_dir().join(format!("ragon-chat-groups-{tag}-{}-{n}-{nanos}", std::process::id()));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create the test directory {}: {e}", dir.display()),
+        }
+    }
+}
+
 impl Rig {
     fn params(&self, method: &str) -> Vec<Value> {
         self.requests.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
@@ -75,8 +98,7 @@ fn rig(tag: &str, accounts: bool) -> Rig {
 }
 
 fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-groups-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = fresh_dir(tag);
     let (agent, mut commands) = AgentHandle::channel();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let responses = Arc::new(Mutex::new(Vec::new()));
@@ -434,12 +456,22 @@ async fn a_flood_of_unknown_groups_does_not_grow_the_groups_file_without_bound()
     // Red-team F4: every unknown group the bot is added to used to be remembered forever and the
     // whole file rewritten for each one.
     let mut rig = rig("unknown-flood", false);
+    rig.allow(&["42"]);
+    let policy = std::fs::read(rig.dir.join("groups.json")).unwrap();
     for i in 0..3000 {
         rig.hub.on_inbound(Inbound::Group { chat: format!("telegram:-9{i:06}"), sender: "5".into(), tagged: true, text: "hi".into() }).await;
     }
-    let size = std::fs::metadata(rig.dir.join("groups.json")).unwrap().len();
-    assert!(size < 16 * 1024, "groups.json grew to {size} bytes from 3000 unknown groups");
+    assert_eq!(std::fs::read(rig.dir.join("groups.json")).unwrap(), policy, "notices must not rewrite owner policy");
     let lines = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
-    assert_eq!(lines, ragon_chat::groups::TOLD_MAX, "only the first TOLD_MAX unknown groups are told");
+    assert_eq!(lines, 3000, "every unknown group is told once (GR-1), saturation or not");
+    // A group told long ago writes again after the flood: still silent (GR-1, Q116).
+    rig.hub.on_inbound(Inbound::Group { chat: "telegram:-9000000".into(), sender: "5".into(), tagged: true, text: "hi".into() }).await;
+    assert!(rig.shown().is_empty(), "a told group is never told again");
+    // A brand-new group after saturation is told exactly once.
+    for _ in 0..2 {
+        rig.hub.on_inbound(Inbound::Group { chat: "telegram:-77".into(), sender: "5".into(), tagged: true, text: "hi".into() }).await;
+    }
+    let fresh = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
+    assert_eq!(fresh, 1, "a new group after saturation is told once");
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
 }

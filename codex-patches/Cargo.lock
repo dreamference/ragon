@@ -10251,8 +10251,11 @@ dependencies = [
  "ragon-node-locator",
  "ragon-web-server",
  "reqwest 0.12.28",
+ "rusqlite",
  "rustls",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
 ]

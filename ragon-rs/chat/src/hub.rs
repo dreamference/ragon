@@ -940,10 +940,9 @@ impl Hub {
     /// then ignored unstored; an untagged message is dropped; a tagged one becomes a turn in the
     /// group's one thread, with the role of its own sender read when the turn starts.
     async fn group_message(&mut self, chat: &str, sender: &str, tagged: bool, text: &str) {
-        let mut groups = Groups::load(&self.config.dir);
+        let groups = Groups::load(&self.config.dir);
         let Some(group) = groups.group(chat).cloned() else {
-            if groups.mark_told(chat) {
-                let _ = groups.save(&self.config.dir);
+            if groups.mark_told(&self.config.dir, chat) {
                 self.notice(chat, crate::groups::UNKNOWN_GROUP);
             }
             return;
