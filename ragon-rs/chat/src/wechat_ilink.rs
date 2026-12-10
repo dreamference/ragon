@@ -453,6 +453,10 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
 /// or an unreadable binding file gives nobody.
 fn paired_users(dir: &Path, accounts: bool) -> Vec<String> {
     if accounts {
+        // The binding alone is not enough: a removed config (consent withdrawn) pairs nobody.
+        if WechatConfig::load_unchecked(dir).is_none() {
+            return Vec::new();
+        }
         crate::bindings::Bindings::load(dir).identities("wechat")
     } else {
         WechatConfig::load_unchecked(dir).map(|config| config.users).unwrap_or_default()
@@ -833,6 +837,10 @@ impl Renderer {
             return;
         }
         for part in crate::render::split(text, MESSAGE_LIMIT) {
+            // Pairing and consent are read again before every part: a removal between parts stops the rest.
+            if paused(&self.dir) || !still_paired(&self.dir, self.accounts, user) {
+                return;
+            }
             match self.api.send_text(user, &part, &context).await {
                 Ok(()) => {}
                 Err(err) => {

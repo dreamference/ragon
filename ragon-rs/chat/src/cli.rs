@@ -650,6 +650,12 @@ impl wechat_ilink::SetupIo for TerminalIo {
         read_line(prompt, secret)
     }
     fn show_qr(&mut self, content: &str) {
+        // The private parent exists before the code is shown (first setup has no chat directory yet).
+        if let Some(parent) = self.png.parent() {
+            if let Err(err) = create_private_dir(parent) {
+                eprintln!("(The chat directory could not be prepared: {err}.)");
+            }
+        }
         match ragon_web_server::qr::terminal(content) {
             Some(code) => println!("{code}"),
             None => println!("(The code is too long to draw here.)"),
@@ -662,6 +668,15 @@ impl wechat_ilink::SetupIo for TerminalIo {
         }
         println!("If it does not scan, open this address on the phone: {content}");
     }
+}
+
+/// Creates `dir` (and parents) when absent, the new directories readable by this user only.
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 /// Writes `bytes` to `path`, readable by this user only (the code is a one-time bind).
@@ -763,7 +778,13 @@ fn wechat_remove(dir: &Path, which: &str, accounts: bool) -> i32 {
 fn wechat_off(dir: &Path) -> i32 {
     let mut failed = Vec::new();
     // Bindings of a node with accounts go too, so a later setup starts from nothing.
-    let mut bindings = crate::bindings::Bindings::load(dir);
+    let mut bindings = match crate::bindings::Bindings::load_strict(dir) {
+        Ok(bindings) => bindings,
+        Err(err) => {
+            eprintln!("WeChat is NOT off: the pairings could not be read ({err}). Fix that and run `ragon chat wechat off` again.");
+            return 1;
+        }
+    };
     let bound = bindings.identities("wechat");
     if !bound.is_empty() {
         for identity in bound {
@@ -1591,6 +1612,33 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(wechat_off(&dir), 0);
         assert!(crate::bindings::Bindings::load(&dir).identities("wechat").is_empty());
+    }
+
+    #[test]
+    fn wechat_off_fails_when_the_pairing_file_is_unreadable_or_garbled() {
+        let dir = kakao_dir("wechat-off-garbled");
+        std::fs::write(dir.join("bindings.json"), "{ not json").unwrap();
+        assert_eq!(wechat_off(&dir), 1, "a pairing file that cannot be parsed is not 'off'");
+        assert!(dir.join("bindings.json").exists());
+        std::fs::remove_file(dir.join("bindings.json")).unwrap();
+        // An existing path that cannot be read as a file (a directory).
+        std::fs::create_dir(dir.join("bindings.json")).unwrap();
+        assert_eq!(wechat_off(&dir), 1, "an unreadable pairing file is not 'off'");
+        std::fs::remove_dir(dir.join("bindings.json")).unwrap();
+        assert_eq!(wechat_off(&dir), 0, "no pairing file is off");
+    }
+
+    #[test]
+    fn the_qr_step_creates_a_private_chat_directory_first() {
+        use std::os::unix::fs::PermissionsExt;
+        use wechat_ilink::SetupIo;
+        let base = kakao_dir("wechat-qr-absent");
+        let chat = base.join("not-yet").join("chat");
+        let mut io = TerminalIo { png: chat.join("wechat-qr.png") };
+        io.show_qr("https://example.test/x");
+        assert!(chat.join("wechat-qr.png").exists(), "the image was written although the directory was absent");
+        assert_eq!(std::fs::metadata(&chat).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(chat.join("wechat-qr.png")).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

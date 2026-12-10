@@ -59,6 +59,8 @@ struct Stand {
     send_answer: Arc<Mutex<Option<Value>>>,
     /// Answers `getupdates` with a 302 to this address.
     redirect_to: Arc<Mutex<Option<String>>>,
+    /// Milliseconds `sendmessage` waits before answering (0 = none).
+    send_delay_ms: Arc<Mutex<u64>>,
 }
 
 impl Stand {
@@ -91,7 +93,13 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
             let cursor = call.body["get_updates_buf"].as_str().unwrap_or_default().to_string();
             stand.updates.lock().unwrap().pop_front().unwrap_or_else(|| json!({ "ret": 0, "msgs": [], "get_updates_buf": cursor }))
         }
-        ("POST", "/ilink/bot/sendmessage") => stand.send_answer.lock().unwrap().clone().unwrap_or_else(|| json!({ "ret": 0, "errmsg": "" })),
+        ("POST", "/ilink/bot/sendmessage") => {
+            let delay = *stand.send_delay_ms.lock().unwrap();
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            stand.send_answer.lock().unwrap().clone().unwrap_or_else(|| json!({ "ret": 0, "errmsg": "" }))
+        }
         ("POST", "/ilink/bot/getconfig") => json!({ "ret": 0, "typing_ticket": "TT1" }),
         ("POST", "/ilink/bot/sendtyping") => json!({ "ret": 0 }),
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -486,6 +494,50 @@ async fn a_removal_between_the_message_and_the_reply_sends_nothing_more() {
         assert!(rig.stand.calls_to("/ilink/bot/sendmessage").is_empty(), "no text to a removed user (accounts={accounts})");
         assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), typed, "no typing to a removed user (accounts={accounts})");
     }
+}
+
+#[tokio::test]
+async fn a_removed_config_with_a_surviving_binding_sends_nothing_and_ticks_stop_with_the_turn_open() {
+    let mut rig = rig("removed-config", false, true).await;
+    let mut bindings = ragon_chat::bindings::Bindings::load(&rig.dir);
+    bindings.bind("wechat", USER, ragon_chat::bindings::Binding { username: "acct-1".into(), key: "sk-ragon-1".into(), chat: format!("wechat:{USER}") });
+    bindings.save(&rig.dir).unwrap();
+    rig.poll(batch("c1", vec![msg(1, USER, "What is the weather in Paris today?", "ctx-1")])).await;
+    until("the agent got the task", || !rig.turn_starts().is_empty()).await;
+    rig.events.send(event("item/agentMessage/delta", json!({ "threadId": "th1", "turnId": "tu1", "itemId": "a", "delta": "Looking" }))).unwrap();
+    until("typing started", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
+    // `wechat off` removes the config but the binding file survives; the turn stays open.
+    std::fs::remove_file(WechatConfig::path(&rig.dir)).unwrap();
+    settle().await;
+    let typed = rig.stand.calls_to("/ilink/bot/sendtyping").len();
+    settle().await;
+    settle().await;
+    assert_eq!(rig.stand.calls_to("/ilink/bot/sendtyping").len(), typed, "later ticks stop while the turn is open");
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "**18 °C**, sunny.", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    settle().await;
+    assert!(rig.stand.calls_to("/ilink/bot/sendmessage").is_empty(), "no text without the config");
+}
+
+#[tokio::test]
+async fn a_removal_between_the_parts_of_a_long_answer_stops_the_rest() {
+    let mut rig = rig("removed-mid", false, false).await;
+    *rig.stand.send_delay_ms.lock().unwrap() = 100;
+    rig.poll(batch("c1", vec![msg(1, USER, "tell me a lot", "ctx-1")])).await;
+    until("the agent got the task", || !rig.turn_starts().is_empty()).await;
+    let long = "word ".repeat(6000);
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": long, "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    // Remove the pairing as soon as the first part is out.
+    until("first part sent", || !rig.stand.calls_to("/ilink/bot/sendmessage").is_empty()).await;
+    let mut cfg = WechatConfig::load_unchecked(&rig.dir).unwrap();
+    cfg.users.clear();
+    cfg.save(&rig.dir).unwrap();
+    settle().await;
+    let parts = rig.stand.calls_to("/ilink/bot/sendmessage").len();
+    settle().await;
+    assert_eq!(rig.stand.calls_to("/ilink/bot/sendmessage").len(), parts);
+    assert!(parts < 4, "the later parts were not sent (sent {parts})");
 }
 
 #[tokio::test]
