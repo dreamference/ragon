@@ -180,7 +180,7 @@ fn invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
         | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
         | '\u{e0000}'..='\u{e0fff}')
 }
 
@@ -195,31 +195,38 @@ const NAME_CHARS: usize = 100;
 pub fn clean_name(raw: &str, fallback: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
     let kept: String = last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
-    let kept = kept.trim().trim_start_matches('.').trim_start();
-    let kept = kept.trim_start_matches('.');
-    let (stem, ext) = match kept.rfind('.') {
-        Some(i) if kept[i..].chars().count() < NAME_CHARS && kept[i..].len() < NAME_BYTES => kept.split_at(i),
+    let kept = kept.trim_start_matches(|c: char| c == '.' || c.is_whitespace()).trim_end();
+    if kept.is_empty() {
+        return fallback.to_string();
+    }
+
+    // Reserve room for a visible one-byte stem as well as the entire final suffix.
+    let (stem, suffix) = match kept.rfind('.') {
+        Some(i) if kept[i..].len() < NAME_BYTES && kept[i..].chars().count() < NAME_CHARS => kept.split_at(i),
         _ => (kept, ""),
     };
+    let stem_bytes = NAME_BYTES - suffix.len();
+    let stem_chars = NAME_CHARS - suffix.chars().count();
     let mut name = String::new();
-    let mut chars = 0;
-    let mut cut = false;
-    for c in stem.chars() {
-        if chars + ext.chars().count() >= NAME_CHARS || name.len() + ext.len() + c.len_utf8() > NAME_BYTES {
-            cut = true;
+    for c in stem.chars().take(stem_chars) {
+        if name.len() + c.len_utf8() > stem_bytes {
             break;
         }
         name.push(c);
-        chars += 1;
     }
-    // A cut name whose final suffix is over the limits and was cut away has no known type: an earlier suffix left at the
-    // cut must not pass for one, so its dots become underscores (no extension, neutral type).
-    if cut && ext.is_empty() {
-        name = name.replace('.', "_");
+    if suffix.is_empty() {
+        if name.len() < stem.len() {
+            // Truncating an over-budget suffix can expose an earlier extension.
+            name = name.replace('.', "_");
+        }
+        name.truncate(name.trim_end().len());
+    } else {
+        if name.is_empty() {
+            name.push('_');
+        }
+        name.push_str(suffix);
     }
-    name.push_str(ext);
-    let name = name.trim().trim_start_matches('.').to_string();
-    if name.is_empty() { fallback.to_string() } else { name }
+    name
 }
 
 /// The name and type an inbound item is handed to the hub under. An image is an image only when its
@@ -397,6 +404,51 @@ mod tests {
         let (name, mime) = describe(&item(raw), b"MZ");
         assert!(!name.contains('.') && name.len() <= NAME_BYTES, "{name}");
         assert_eq!(mime, "application/octet-stream");
+    }
+
+    #[test]
+    fn describe_keeps_the_separator_when_the_first_stem_character_cannot_fit() {
+        for spare in 1..=4 {
+            // The dot and 48 four-byte characters use 193 bytes.
+            let suffix = format!(".{}{}", "😀".repeat(48), "a".repeat(7 - spare));
+            let original = format!("😀.pdf{suffix}");
+            let item = MediaRef { kind: Kind::File, param: "p".into(), key: [0; 16], name: original, declared: None };
+            let (name, mime) = describe(&item, b"file");
+            let stem = if spare < 4 { "_" } else { "😀" };
+            assert_eq!(name, format!("{stem}{suffix}"), "{spare} stem bytes available");
+            assert_eq!(mime, "application/octet-stream");
+        }
+    }
+
+    #[test]
+    fn describe_keeps_a_suffix_only_if_it_leaves_room_for_a_stem() {
+        for (suffix, fits) in [
+            (format!(".{}", "x".repeat(98)), true),  // 99 characters
+            (format!(".{}", "x".repeat(99)), false), // 100 characters
+            (format!(".{}xx", "😀".repeat(49)), true), // 199 bytes
+            (format!(".{}xxx", "😀".repeat(49)), false), // 200 bytes
+        ] {
+            let item = MediaRef {
+                kind: Kind::File, param: "p".into(), key: [0; 16],
+                name: format!("{}.pdf{suffix}", "a".repeat(96)), declared: None,
+            };
+            let (name, mime) = describe(&item, b"file");
+            if fits {
+                assert_eq!(name, format!("a{suffix}"));
+            } else {
+                assert!(!name.contains('.'), "{name}");
+            }
+            assert!(name.len() <= NAME_BYTES && name.chars().count() <= NAME_CHARS);
+            assert_eq!(mime, "application/octet-stream");
+        }
+    }
+
+    #[test]
+    fn hidden_prefixes_and_interlinear_controls_cannot_become_a_file_name() {
+        for raw in [". . . . .", "\u{fff9}", "\u{fffa}", "\u{fffb}"] {
+            assert_eq!(clean_name(raw, "file"), "file");
+        }
+        assert_eq!(clean_name(". . . . .x\u{fffa}.txt", "file"), "x.txt");
     }
 
     #[test]
