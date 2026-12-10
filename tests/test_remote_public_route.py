@@ -559,3 +559,22 @@ def test_setup_command_sets_up_with_the_nodes_tunnel_key(monkeypatch):
     assert len(calls) == 2
     monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: None))
     assert RemotePublicRoute.setup_command(BOX, PUBLIC, yes=True) == 1
+
+
+def test_a_retry_after_a_purge_and_a_later_failure_does_not_disable_the_purged_units(tmp_path):
+    manifest = "public_only=yes\nrsyslog=installed\nhaproxy=installed\npublic_firewall=ufw\n"
+    failed, record = _run_remove(tmp_path, failing=("userdel",), manifest=manifest)
+    assert failed.returncode != 0 and PUBLIC_REMOVED_MARK not in failed.stdout
+    kept = record.read_text()
+    assert "public_only=yes" in kept and "installed" not in kept
+    (tmp_path / "calls").unlink()
+    again, record = _run_remove(tmp_path, manifest=kept)
+    assert again.returncode == 0 and PUBLIC_REMOVED_MARK in again.stdout
+    calls = (tmp_path / "calls").read_text()
+    assert "disable" not in calls and "purge" not in calls
+
+
+def test_a_failed_purge_keeps_the_package_record_for_the_retry(tmp_path):
+    manifest = "public_only=yes\nrsyslog=installed\n"
+    failed, record = _run_remove(tmp_path, failing=("apt-get",), manifest=manifest)
+    assert failed.returncode != 0 and "rsyslog=installed" in record.read_text()

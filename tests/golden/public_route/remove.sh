@@ -17,11 +17,13 @@ if has public_only=yes; then
   if has public_firewall=firewalld; then must firewall-cmd --quiet --permanent --remove-port=443/tcp; must firewall-cmd --quiet --reload; fi
   if has rsyslog=installed; then
     must systemctl disable --now rsyslog
-    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rsyslog; else must dnf remove -y -q rsyslog; fi
+    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q rsyslog'; else pk='dnf remove -y -q rsyslog'; fi
+    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^rsyslog=installed$/d' "$manifest" || failed=1; else echo "failed: $pk" >&2; failed=1; fi
   fi
   if has haproxy=installed; then
     must systemctl disable --now haproxy
-    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy; else must dnf remove -y -q haproxy; fi
+    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q haproxy'; else pk='dnf remove -y -q haproxy'; fi
+    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^haproxy=installed$/d' "$manifest" || failed=1; else echo "failed: $pk" >&2; failed=1; fi
   fi
   if [ -f /etc/haproxy/haproxy.cfg.ragon-orig ]; then must mv -f /etc/haproxy/haproxy.cfg.ragon-orig /etc/haproxy/haproxy.cfg; fi
   must rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf

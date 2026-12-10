@@ -455,13 +455,19 @@ class RemotePublicRoute:
                 f"{BOX_PUBLIC_PORT}/tcp; must firewall-cmd --quiet --reload; fi",
                 "  if has rsyslog=installed; then",
                 "    must systemctl disable --now rsyslog",
-                "    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get "
-                "purge -y -q rsyslog; else must dnf remove -y -q rsyslog; fi",
+                # A purged package's record goes at once, so a retry after a later failure does
+                # not disable a unit that is already gone; a failed purge keeps it.
+                "    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q rsyslog'; else pk='dnf remove -y -q rsyslog'; fi",
+                "    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^rsyslog=installed$/d' \"$manifest\" || failed=1; "
+                "else echo \"failed: $pk\" >&2; failed=1; fi",
                 "  fi",
                 "  if has haproxy=installed; then",
                 "    must systemctl disable --now haproxy",
-                "    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get "
-                "purge -y -q haproxy; else must dnf remove -y -q haproxy; fi",
+                # A purged package's record goes at once, so a retry after a later failure does
+                # not disable a unit that is already gone; a failed purge keeps it.
+                "    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q haproxy'; else pk='dnf remove -y -q haproxy'; fi",
+                "    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^haproxy=installed$/d' \"$manifest\" || failed=1; "
+                "else echo \"failed: $pk\" >&2; failed=1; fi",
                 "  fi",
                 f"  if [ -f {cfg}.ragon-orig ]; then must mv -f {cfg}.ragon-orig {cfg}; fi",
                 f"  must rm -f {SSHD_DROP_IN}",
