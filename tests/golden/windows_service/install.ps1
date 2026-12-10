@@ -1,15 +1,20 @@
 # Written by `ragon web public setup` (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-65).
+param([string]$ConfirmRevoked = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run as an administrator' }
 $name = 'ragon-public-web'
 $account = 'NT SERVICE\ragon-public-web'
+$serviceSid = 'S-1-5-80-2574363615-3595169240-614419140-3471976237-1919250439'
+$readMask = 1179817
 $dir = 'C:\ProgramData\Ragon\public-web'
 $ssh = 'C:\Windows\System32\OpenSSH\ssh.exe'
 if (-not (Test-Path -LiteralPath $ssh)) { throw 'the OpenSSH client is not installed' }
-if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'the service exists; uninstall it first' }
 $adminSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+# One install at a time, taken before anything is read or changed.
+$mutex = New-Object System.Threading.Mutex($false, 'Global\ragon-public-web-install')
+if (-not $mutex.WaitOne(0)) { throw 'another install of the service is running' }
 function Lock-Path($path, $isDir) {
   if ($isDir) { $acl = New-Object Security.AccessControl.DirectorySecurity; $inherit = 'ContainerInherit,ObjectInherit' }
   else { $acl = New-Object Security.AccessControl.FileSecurity; $inherit = 'None' }
@@ -31,28 +36,39 @@ function Assert-Regular($path) {
   $item = Get-Item -LiteralPath $path -Force
   if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw ('not a regular file: ' + $path) }
 }
-function Test-KeyTrusted($path) {
-  # Reuse only a key that was never readable by anyone else: a regular file, owned and
-  # protected, whose entries are the administrators and the service account (read) only.
+function Test-Trusted($path) {
+  # Trusted only when protected, owned by the administrators, with explicit Allow entries
+  # for the administrators and, read-only, the exact service SID: nothing else.
   $acl = Get-Acl -LiteralPath $path
   if (-not $acl.AreAccessRulesProtected) { return $false }
   if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $adminSid.Value) { return $false }
   foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
     if ($ace.IsInherited -or $ace.AccessControlType -ne 'Allow') { return $false }
     $sid = $ace.IdentityReference.Value
-    if ($sid -ne $adminSid.Value -and $sid -notlike 'S-1-5-80-*') { return $false }
+    if ($sid -eq $adminSid.Value) { continue }
+    if ($sid -ne $serviceSid) { return $false }
+    if (([int]$ace.FileSystemRights -band (-bnot $readMask)) -ne 0) { return $false }
   }
   return $true
 }
-$mutex = New-Object System.Threading.Mutex($false, 'Global\ragon-public-web-install')
-if (-not $mutex.WaitOne(0)) { throw 'another install of the service is running' }
-# The directory is locked and read back (owner, protection, the one entry) before
-# anything secret is put in it; explicit entries of an earlier directory are replaced.
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'the state directory is a link' }
-Lock-Path $dir $true
-Assert-Exact $dir
+function Test-NoForeignWrite($path) {
+  # A file that is not ours yet (known_hosts): administrator-owned, and no principal but
+  # the administrators and SYSTEM may write, change rights or take ownership.
+  $acl = Get-Acl -LiteralPath $path
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $adminSid.Value) { return $false }
+  foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($ace.AccessControlType -ne 'Allow') { continue }
+    $sid = $ace.IdentityReference.Value
+    if ($sid -eq $adminSid.Value -or $sid -eq 'S-1-5-18') { continue }
+    if (([int]$ace.FileSystemRights -band (-bnot $readMask)) -ne 0) { return $false }
+  }
+  return $true
+}
+function Get-PubBody($text) { return (($text -split '\s+')[0..1] -join ' ') }
 $key = Join-Path $dir 'tunnel_ed25519'
+$pub = $key + '.pub'
+$hosts = Join-Path $dir 'known_hosts'
+$record = Join-Path $dir 'service.json'
 $madeKey = $false
 $created = $false
 $rollback = {
@@ -63,26 +79,60 @@ $rollback = {
     if ($LASTEXITCODE -ne 0) { $left += 'the service' }
   }
   if ($madeKey) {
-    Remove-Item -LiteralPath $key, ($key + '.pub') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $key, $pub -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $key) { $left += 'the key' }
   }
   if ($left.Count) { Write-Warning ('rollback left ' + ($left -join ' and ')) }
 }
 try {
+  # Checked again under the mutex: a conflicting install that finished meanwhile is seen.
+  if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'the service exists; uninstall it first' }
+  # The directory is locked and read back (owner, protection, the one entry) before
+  # anything secret is put in it; explicit entries of an earlier directory are replaced.
+  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'the state directory is a link' }
+  Lock-Path $dir $true
+  Assert-Exact $dir
   Assert-Regular $key
-  Assert-Regular ($key + '.pub')
-  Assert-Regular (Join-Path $dir 'known_hosts')
-  if ((Test-Path -LiteralPath $key) -and -not (Test-KeyTrusted $key)) {
-    # confidentiality is uncertain: the old key is revoked and replaced, never kept
-    Remove-Item -LiteralPath $key, ($key + '.pub') -Force -ErrorAction Stop
+  Assert-Regular $pub
+  Assert-Regular $hosts
+  Assert-Regular $record
+  $keygen = Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe'
+  if ((Test-Path -LiteralPath $key) -and -not (Test-Trusted $key)) {
+    # Confidentiality is uncertain: the old key must be revoked at the relay first. It is
+    # deleted only when the operator confirms that, by its fingerprint; else nothing changes.
+    $old = (& $keygen -l -f $key)
+    if ($LASTEXITCODE -ne 0 -or -not $old) { throw 'cannot read the old key; revoke it, delete it by hand' }
+    $fingerprint = ($old -split '\s+')[1]
+    if ($ConfirmRevoked -ne $fingerprint) {
+      throw ('the existing key is not trusted; revoke ' + $fingerprint + ' at the relay, then run again with -ConfirmRevoked ' + $fingerprint)
+    }
+    Remove-Item -LiteralPath $key, $pub -Force -ErrorAction Stop
   }
   if (-not (Test-Path -LiteralPath $key)) {
     $madeKey = $true
-    & (Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe') -q -t ed25519 -N '' -C ragon-public-web -f $key
+    & $keygen -q -t ed25519 -N '' -C ragon-public-web -f $key
     if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }
   }
   Lock-Path $key $false
   Assert-Exact $key
+  # The public key must be this private key's: it is rewritten from the private key when it
+  # is missing, differs, or is not protected.
+  $derived = (& $keygen -y -f $key)
+  if ($LASTEXITCODE -ne 0 -or -not $derived) { throw 'ssh-keygen -y failed' }
+  $derivedBody = Get-PubBody ($derived -join ' ')
+  if (-not (Test-Path -LiteralPath $pub) -or (Get-PubBody (Get-Content -LiteralPath $pub -Raw)) -ne $derivedBody -or -not (Test-Trusted $pub)) {
+    if (Test-Path -LiteralPath $pub) { Remove-Item -LiteralPath $pub -Force -ErrorAction Stop }
+    Set-Content -LiteralPath $pub -Value ($derivedBody + ' ragon-public-web') -Encoding ascii
+  }
+  Lock-Path $pub $false
+  Assert-Exact $pub
+  # known_hosts pins the relay: refused when anyone but the administrators can write it.
+  if (Test-Path -LiteralPath $hosts) {
+    if (-not (Test-NoForeignWrite $hosts)) { throw 'known_hosts is writable by others or not owned by the administrators' }
+    Lock-Path $hosts $false
+    Assert-Exact $hosts
+  }
   $config = @'
 {
   "service": "ragon-public-web",
@@ -121,10 +171,11 @@ try {
   "restart_seconds": 10
 }
 '@
-  $record = Join-Path $dir 'service.json'
-  Assert-Regular $record
   if (Test-Path -LiteralPath $record) { Remove-Item -LiteralPath $record -Force -ErrorAction Stop }
   Set-Content -LiteralPath $record -Value $config -Encoding ascii
+  Lock-Path $record $false
+  Assert-Exact $record
+  if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'the service appeared during the install' }
   # The service: automatic start (boot), the virtual account, no extra privileges.
   $bin = '"C:\Program Files\Ragon\ragon.exe" web public-service --config "C:\ProgramData\Ragon\public-web\service.json"'
   $empty = New-Object System.Security.SecureString
@@ -142,18 +193,19 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the directory' }
   & icacls.exe $key /grant:r 'NT SERVICE\ragon-public-web:(R)'
   if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the key' }
-  # Fail closed: read the rights back; anyone but the service account and the
-  # administrators, or a wrong owner, removes the service and a key made here.
-  $allowed = @($account, 'BUILTIN\Administrators')
-  foreach ($item in @($dir, $key)) {
-    foreach ($ace in (Get-Acl -LiteralPath $item).Access) {
-      if ($ace.IsInherited -or ($allowed -notcontains $ace.IdentityReference.Value)) {
-        throw ('unexpected access on ' + $item + ': ' + $ace.IdentityReference.Value)
-      }
-    }
-    if ((Get-Acl -LiteralPath $item).Owner -ne 'BUILTIN\Administrators') {
-      throw ('unexpected owner on ' + $item)
-    }
+  & icacls.exe $record /grant:r 'NT SERVICE\ragon-public-web:(R)'
+  if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the record' }
+  if (Test-Path -LiteralPath $hosts) {
+    & icacls.exe $hosts /grant:r 'NT SERVICE\ragon-public-web:(R)'
+    if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting known_hosts' }
+  }
+  # Fail closed: read every protected path back (owner, protection, explicit entries, the
+  # administrators and the exact service SID read-only); a failure removes the service and
+  # a key made here. The service does not start before this passes.
+  $checked = @($dir, $key, $pub, $record)
+  if (Test-Path -LiteralPath $hosts) { $checked += $hosts }
+  foreach ($item in $checked) {
+    if (-not (Test-Trusted $item)) { throw ('unexpected access or owner on ' + $item) }
   }
   Start-Service -Name $name
   if ((Get-Service -Name $name).Status -ne 'Running') { throw 'the service did not start' }
