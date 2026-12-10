@@ -539,6 +539,7 @@ mod tests {
         // if the attach is tried.
         let (chosen, log) = choose(
             Situation {
+                bridge: true,
                 unattended: true,
                 ..client()
             },
