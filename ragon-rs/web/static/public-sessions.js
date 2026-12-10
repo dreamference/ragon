@@ -49,11 +49,22 @@
     }).then(function (j) { if (j) { say(""); render(j.sessions || []); } })
       .catch(function () { say("The list could not be read.", true); });
   }
-  $("sign-out").addEventListener("click", function () {
-    fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-ragon-csrf": csrf } }).then(toSignIn);
-  });
-  fetch("/auth/csrf", { credentials: "same-origin" }).then(function (r) {
-    if (r.status === 401) { toSignIn(); return null; }
-    return r.json();
-  }).then(function (j) { if (j) { csrf = j.csrf || ""; load(); } });
+  // Sign out only on a confirmed answer: the session is still live after a refusal or a failure,
+  // so say so and let the click be repeated. A click before the CSRF token is known fetches it first.
+  function signOut() {
+    var failed = function () { say("Sign out failed; you are still signed in. Try again.", true); };
+    if (!csrf) { loadCsrf(function () { if (csrf) signOut(); else failed(); }); return; }
+    fetch("/auth/logout", { method: "POST", credentials: "same-origin", headers: { "x-ragon-csrf": csrf } }).then(function (r) {
+      if (r.ok || r.status === 401) { toSignIn(); return; }
+      failed();
+    }).catch(failed);
+  }
+  $("sign-out").addEventListener("click", signOut);
+  function loadCsrf(done) {
+    fetch("/auth/csrf", { credentials: "same-origin" }).then(function (r) {
+      if (r.status === 401) { toSignIn(); return null; }
+      return r.ok ? r.json() : null;
+    }).then(function (j) { if (j) csrf = j.csrf || ""; done(); }).catch(done);
+  }
+  loadCsrf(function () { if (csrf) load(); else say("The list could not be read.", true); });
 })();

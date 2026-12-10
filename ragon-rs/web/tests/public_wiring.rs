@@ -468,6 +468,26 @@ async fn deny_ends_every_session_at_once_bars_the_next_sign_in_and_allow_restore
 }
 
 #[tokio::test]
+async fn a_deny_then_an_allow_between_ticks_still_ends_the_sessions_and_revokes_the_tokens() {
+    let w = world("denyallow", "");
+    let (_, why) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let dir = w.dir.join("web-public");
+    assert!(public_control::set_denied(&dir, "ann", true).unwrap());
+    assert!(public_control::set_denied(&dir, "ann", false).unwrap());
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.ended_sessions, 1, "the pending deny event is acted on although the list is back as it was");
+    assert_eq!(w.acc.revoked(), vec!["refresh-0".to_string()]);
+    assert_eq!(w.rt.service.sessions().len(), 0, "the old cookie stays invalid after the allow");
+    let events = public_control::control_dir(&dir).join(public_control::REVOKE_DIR);
+    assert_eq!(std::fs::read_dir(&events).unwrap().count(), 0, "consumed");
+    // Consumed once: a later tick does nothing more.
+    assert_eq!(w.rt.tick(false).await.ended_sessions, 0);
+    let (_, why) = w.rt.service.signin(ip(2), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed, "a new sign-in after the allow works");
+}
+
+#[tokio::test]
 async fn unlock_clears_a_lockout_from_the_next_tick_and_only_for_that_name() {
     let w = world("unlock", "");
     // Ten failures from ten addresses lock the name (the per-address rows do not fire first).

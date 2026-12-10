@@ -9,6 +9,8 @@
 //!   time or length changes, on every standing check, so a `deny` bars the next sign-in and ends the
 //!   next request of every session of the name at once; the timer then ends the sessions that
 //!   nobody uses and revokes their tokens (PW-31);
+//! - `revoke/<random>.req`: one pending deny event per `deny`, holding the name; the node ends the
+//!   sessions of the name and then deletes it, so an `allow` before the next tick does not undo it;
 //! - `unlock/<random>.req`: one request to clear a lockout, holding the name. The node consumes it
 //!   (read, then delete) on its next tick and calls `Service::unlock`.
 //!
@@ -40,6 +42,9 @@ use crate::public_signin::Standing;
 pub const CONTROL_DIR: &str = "control";
 pub const DENIED_FILE: &str = "denied";
 pub const UNLOCK_DIR: &str = "unlock";
+/// Pending deny events: `deny` leaves one per name it bars, the node consumes it after ending the
+/// sessions, so a deny followed by an allow between two ticks still ends them (PW-31).
+pub const REVOKE_DIR: &str = "revoke";
 /// Unlock requests read at one tick; the rest wait for the next.
 const UNLOCKS_PER_TICK: usize = 64;
 const MAX_REQUEST_BYTES: u64 = 512;
@@ -184,6 +189,7 @@ impl Control {
         let dir = control_dir(web_public_dir);
         create_private_dir(&dir)?;
         create_private_dir(&dir.join(UNLOCK_DIR))?;
+        create_private_dir(&dir.join(REVOKE_DIR))?;
         let known = Mutex::new(deny.names());
         Ok(Control { dir, deny, known })
     }
@@ -192,16 +198,36 @@ impl Control {
     pub async fn poll(&self, service: &Service) -> Report {
         let mut report = Report::default();
         let current = self.deny.names();
-        let added: Vec<String> = {
+        let mut added: Vec<String> = {
             let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
             let added = current.difference(&known).cloned().collect();
             *known = current;
             added
         };
+        // Pending deny events outlive an allow that follows the deny. An event is deleted only
+        // after its sessions ended; one that cannot be read or parsed is deleted (nothing to act on).
+        let mut consumed: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.dir.join(REVOKE_DIR)) {
+            for entry in entries.flatten().take(UNLOCKS_PER_TICK) {
+                let path = entry.path();
+                let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_REQUEST_BYTES);
+                let is_event = path.extension().is_some_and(|e| e == "req");
+                let name = if is_event && plain { std::fs::read_to_string(&path).ok().and_then(|t| canonical_arg(t.trim()).ok()) } else { None };
+                if let Some(name) = name {
+                    if !added.contains(&name) {
+                        added.push(name.clone());
+                    }
+                }
+                consumed.push(path);
+            }
+        }
         for name in added {
             report.ended_sessions += service.end_account(&name).await;
             service.log_admin("deny", &name, "sessions ended");
             report.newly_denied.push(name);
+        }
+        for path in consumed {
+            let _ = std::fs::remove_file(&path);
         }
         let Ok(entries) = std::fs::read_dir(self.dir.join(UNLOCK_DIR)) else { return report };
         for entry in entries.flatten().take(UNLOCKS_PER_TICK) {
@@ -244,6 +270,12 @@ pub fn set_denied(web_public_dir: &Path, name: &str, deny: bool) -> Result<bool,
     create_private_dir(&dir).map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
     let path = dir.join(DENIED_FILE);
     with_lock(&dir, || {
+        if deny {
+            // The event first: if the list write then fails the sessions end for nothing, never the reverse.
+            let events = dir.join(REVOKE_DIR);
+            create_private_dir(&events)?;
+            crate::auth::write_private(&events.join(format!("{}.req", crate::auth::random_hex(8))), &key)?;
+        }
         let mut names = read_names(&path)?;
         if deny && names.len() >= MAX_DENIED && !names.contains(&key) {
             return Err(std::io::Error::other("the deny list is full"));
