@@ -481,7 +481,7 @@ mod tests {
         let _b = Broker::bind(home.path()).unwrap();
         std::fs::set_permissions(crate::ext_broker::broker_dir(home.path()), std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, true, BrowserSetting::User);
+        let route = ExtensionRoute::new(home.path().to_path_buf()).with_situation(true, true, BrowserSetting::User).with_airgap(|_| false);
         let gate = TestGate::default();
         let (r, _) = run_call(&env, "thr-1", "browser_snapshot", json!({}), |_| json!({}), |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
         assert!(is_error(&r) && text_of(&r).contains("not used"), "{}", text_of(&r));

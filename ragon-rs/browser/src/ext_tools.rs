@@ -530,6 +530,10 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     let shown = entry.is_none()
                         || validate_navigation_url(url).is_ok_and(|t| url_allowed(t.as_str()) && gate.permits_without_asking(&t, call));
                     if shown {
+                        // what is displayed has been read: its origin joins the carry-over sources (§7.1)
+                        if entry.is_some() {
+                            st.read_origins.insert(origin_for_url(url));
+                        }
                         body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
                     } else {
                         body.push_str(&format!("{mark} {i}: (withheld: this tab is on an address the agent has not been let to see)\n"));

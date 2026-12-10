@@ -741,3 +741,25 @@ fn each_source_and_destination_pair_is_asked_once_and_an_answer_forgets_no_sourc
     let (_, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Go"}), yes);
     assert!(carry_over_questions(&prompts).is_empty(), "{prompts:?}");
 }
+
+#[test]
+fn a_permitted_background_redirect_shown_in_the_tab_list_is_a_carry_over_source() {
+    let fake = two_sites().with_page(page(THIRD, "Third-title", "t", &[]));
+    let rig = Rig::new(fake);
+    let yes = |_: &str| serde_json::from_str::<Value>(ALLOW).unwrap();
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.go("browser_open", json!({"url": BANK, "new_tab": true}));
+    rig.go("browser_tabs", json!({"action": "select", "index": 0}));
+    // the background tab moves to a third origin the gate lets through without a question
+    {
+        let mut st = rig.fake.0.lock().unwrap();
+        let id = *st.urls_mut().iter().find(|(_, u)| u.as_str() == BANK).map(|(i, _)| i).unwrap();
+        st.urls_mut().insert(id, THIRD.into());
+    }
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(l.contains("third.example"), "{l}");
+    rig.go("browser_snapshot", json!({}));
+    let (_, prompts) = rig.call("thr-1", "browser_click", json!({"ref": "e1", "element": "Buy now"}), yes);
+    let q = carry_over_questions(&prompts);
+    assert!(q.iter().any(|p| p.contains("third.example") && p.contains("shop.example")), "{prompts:?}");
+}
