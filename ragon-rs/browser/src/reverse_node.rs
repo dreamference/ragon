@@ -16,10 +16,10 @@
 //! * page data is wrapped as untrusted and never passes as instructions (BROWSER_USE §8).
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
+use std::io::{BufRead, Write};
+use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -180,47 +180,95 @@ impl<T: Transport> NodeBridge<T> {
     }
 }
 
-/// The calls waiting for a reply, by call id.
+/// The calls waiting for a reply, by call id, each tagged with the attachment epoch it was made in.
 #[derive(Default)]
 struct Waiters {
-    map: Mutex<HashMap<String, SyncSender<Value>>>,
+    map: Mutex<HashMap<String, (u64, SyncSender<Value>)>>,
 }
 
 impl Waiters {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, SyncSender<Value>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, SyncSender<Value>)>> {
         self.map.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Wakes every waiter with a closed connection (their senders drop).
+    /// Wakes (as a closed connection) the waiters of every epoch below `epoch`: a newer
+    /// attachment's calls are never touched.
+    fn fail_below(&self, epoch: u64) {
+        self.lock().retain(|_, (e, _)| *e >= epoch);
+    }
+
+    /// Wakes the waiters of exactly `epoch`.
+    fn fail_epoch(&self, epoch: u64) {
+        self.lock().retain(|_, (e, _)| *e != epoch);
+    }
+
+    /// Wakes every waiter (the connection itself is gone).
     fn fail_all(&self) {
         self.lock().clear();
     }
 }
 
-/// The session connection's writing half: a call goes out as one `{"type":"call"}` line and its
+/// The most lines queued for the connection's writer at once.
+const WRITE_QUEUE: usize = 16;
+/// The longest a single connection line may be, in and out.
+pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// The session connection's writing half: a call goes out as one `{"type":"call"}` line, written
+/// by a thread of its own so a stalled connection never holds a caller past its deadline, and its
 /// reply comes back through [`NodeSession::on_connection_message`].
 struct ConnectionTransport {
-    writer: Mutex<Box<dyn Write + Send>>,
+    queue: SyncSender<String>,
     waiters: Arc<Waiters>,
+}
+
+impl ConnectionTransport {
+    fn new(mut writer: Box<dyn Write + Send>, waiters: Arc<Waiters>) -> Self {
+        let (queue, lines) = sync_channel::<String>(WRITE_QUEUE);
+        let w = waiters.clone();
+        std::thread::spawn(move || {
+            for line in lines {
+                if writer.write_all(format!("{line}\n").as_bytes()).and_then(|()| writer.flush()).is_err() {
+                    w.fail_all(); // a broken connection ends every call; later sends see it closed
+                    return;
+                }
+            }
+        });
+        Self { queue, waiters }
+    }
 }
 
 impl Transport for ConnectionTransport {
     fn roundtrip(&self, request: &Value, timeout: Duration) -> Result<Value, TransportError> {
-        let Some(call_id) = request.get("call_id").and_then(Value::as_str) else {
+        // One deadline covers queuing, writing and waiting for the reply.
+        let deadline = Instant::now() + timeout;
+        let (Some(call_id), Some(epoch)) = (request.get("call_id").and_then(Value::as_str), request.get("epoch").and_then(Value::as_u64)) else {
             return Err(TransportError::Closed);
         };
-        let (tx, rx) = sync_channel(1);
-        self.waiters.lock().insert(call_id.to_owned(), tx);
         let line = json!({"type": "call", "request": request}).to_string();
-        let sent = {
-            let mut w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-            writeln!(w, "{line}").and_then(|()| w.flush())
-        };
-        if sent.is_err() {
-            self.waiters.lock().remove(call_id);
+        if line.len() > MAX_LINE_BYTES {
             return Err(TransportError::Closed);
         }
-        let outcome = rx.recv_timeout(timeout);
+        let (tx, rx) = sync_channel(1);
+        self.waiters.lock().insert(call_id.to_owned(), (epoch, tx));
+        let mut pending = line;
+        loop {
+            match self.queue.try_send(pending) {
+                Ok(()) => break,
+                Err(TrySendError::Disconnected(_)) => {
+                    self.waiters.lock().remove(call_id);
+                    return Err(TransportError::Closed);
+                }
+                Err(TrySendError::Full(back)) => {
+                    if Instant::now() >= deadline {
+                        self.waiters.lock().remove(call_id);
+                        return Err(TransportError::TimedOut);
+                    }
+                    pending = back;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+        let outcome = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         self.waiters.lock().remove(call_id);
         match outcome {
             Ok(reply) => Ok(reply),
@@ -243,7 +291,7 @@ impl NodeSession {
     /// and automation runs, which never attach.
     pub fn new(writer: impl Write + Send + 'static, unattended: bool) -> Self {
         let waiters = Arc::new(Waiters::default());
-        let transport = ConnectionTransport { writer: Mutex::new(Box::new(writer)), waiters: waiters.clone() };
+        let transport = ConnectionTransport::new(Box::new(writer), waiters.clone());
         Self { bridge: NodeBridge::new(transport, unattended), waiters }
     }
 
@@ -269,7 +317,7 @@ impl NodeSession {
                 };
                 let attached = self.bridge.on_attached(id, epoch);
                 if attached {
-                    self.waiters.fail_all(); // calls of the old attachment end now
+                    self.waiters.fail_below(epoch); // calls of the older attachments end now
                 }
                 attached
             }
@@ -279,7 +327,7 @@ impl NodeSession {
                 };
                 let detached = self.bridge.on_detached_at(epoch);
                 if detached {
-                    self.waiters.fail_all();
+                    self.waiters.fail_epoch(epoch); // only the calls of the attachment that ended
                 }
                 detached
             }
@@ -289,7 +337,7 @@ impl NodeSession {
                     return false;
                 };
                 let sender = self.waiters.lock().remove(call_id);
-                sender.is_some_and(|tx| tx.try_send(reply.clone()).is_ok())
+                sender.is_some_and(|(_, tx)| tx.try_send(reply.clone()).is_ok())
             }
             _ => false,
         }
@@ -322,6 +370,100 @@ impl NodeSession {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
         })
+    }
+}
+
+impl NodeSession {
+    /// The client's connection is gone: every attachment ends and every waiting call fails.
+    pub fn on_connection_lost(&self) {
+        self.bridge.on_detached();
+        self.waiters.fail_all();
+    }
+}
+
+/// One line, at most [`MAX_LINE_BYTES`]; `None` at end of input. A longer line is an error: the
+/// caller drops the connection rather than buffer outside input without bound.
+fn read_bounded_line(input: &mut impl BufRead) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let n = input.by_ref().take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > MAX_LINE_BYTES {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "a connection line is too long"));
+    }
+    String::from_utf8(buf).map(Some).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "a connection line is not UTF-8"))
+}
+
+/// The production entry of a node session: the model's MCP messages (one JSON line each) on
+/// `mcp_in` / `mcp_out`, the client's remote-session connection on `conn_in` / `conn_out`.
+/// A connection reader thread feeds [`NodeSession::on_connection_message`]; when the connection
+/// ends or sends something malformed or oversized, every attachment ends and calls fail with the
+/// detached sentence. Returns when the MCP input ends.
+pub fn run_node_session(
+    mcp_in: impl BufRead,
+    mut mcp_out: impl Write,
+    mut conn_in: impl BufRead + Send + 'static,
+    conn_out: impl Write + Send + 'static,
+    unattended: bool,
+) -> std::io::Result<()> {
+    let session = Arc::new(NodeSession::new(conn_out, unattended));
+    let reader = session.clone();
+    std::thread::spawn(move || {
+        while let Ok(Some(line)) = read_bounded_line(&mut conn_in) {
+            match serde_json::from_str::<Value>(line.trim()) {
+                Ok(message) => {
+                    reader.on_connection_message(&message);
+                }
+                Err(_) => break, // a line that is not JSON: the connection cannot be trusted
+            }
+        }
+        reader.on_connection_lost();
+    });
+    let mut mcp_in = mcp_in;
+    while let Some(line) = read_bounded_line(&mut mcp_in)? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(line.trim()) {
+            Ok(message) => session.handle_mcp(&message),
+            Err(_) => Some(json!({"jsonrpc": "2.0", "id": Value::Null, "error": {"code": -32700, "message": "parse error"}})),
+        };
+        if let Some(reply) = reply {
+            mcp_out.write_all(format!("{reply}\n").as_bytes())?;
+            mcp_out.flush()?;
+        }
+    }
+    session.on_connection_lost();
+    Ok(())
+}
+
+/// `ragon browser serve-node [--attended]`: the model's MCP on stdin and stdout, the client's
+/// connection on the Unix socket named by `RAGON_NODE_BROWSER_SOCKET`. Unattended unless
+/// `--attended` is passed: an unattended run never reaches a person's browser.
+#[cfg(unix)]
+pub fn serve_node(attended: bool) -> i32 {
+    let Some(path) = std::env::var_os("RAGON_NODE_BROWSER_SOCKET").filter(|p| !p.is_empty()) else {
+        eprintln!("ragon browser serve-node: RAGON_NODE_BROWSER_SOCKET is not set");
+        return 1;
+    };
+    let stream = match std::os::unix::net::UnixStream::connect(path) {
+        Ok(s) => s,
+        Err(error) => {
+            eprintln!("ragon browser serve-node: {error}");
+            return 1;
+        }
+    };
+    let Ok(read_half) = stream.try_clone() else {
+        return 1;
+    };
+    match run_node_session(std::io::BufReader::new(std::io::stdin()), std::io::stdout(), std::io::BufReader::new(read_half), stream, !attended) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("ragon browser serve-node: {error}");
+            1
+        }
     }
 }
 
@@ -848,5 +990,174 @@ mod tests {
         let out = s.handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_read", "arguments": {}}})).unwrap();
         assert_eq!(mcp_text(&out["result"]), DETACHED_SENTENCE);
         assert!(!s.bridge.is_attached());
+    }
+
+    // ---- review round 2: production entry, epoch-scoped waiters, one deadline ----
+
+    fn call_msg(id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "browser_read", "arguments": {}}})
+    }
+
+    #[test]
+    fn waiters_are_cancelled_by_epoch_and_a_newer_one_survives() {
+        let w = Waiters::default();
+        let (t1, r1) = sync_channel::<Value>(1);
+        let (t2, r2) = sync_channel::<Value>(1);
+        w.lock().insert("a".into(), (1, t1));
+        w.lock().insert("b".into(), (2, t2));
+        w.fail_epoch(1);
+        assert!(matches!(r1.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+        assert!(matches!(r2.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "the newer epoch's waiter is untouched");
+        w.fail_below(2);
+        assert!(matches!(r2.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "fail_below spares its own epoch");
+        w.fail_below(3);
+        assert!(matches!(r2.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+    }
+
+    #[test]
+    fn a_call_started_for_a_newer_epoch_survives_the_older_attachments_end() {
+        let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+        let s = Arc::new(NodeSession::new(Pipe(tx), false).with_timeout(Duration::from_secs(20)));
+        assert!(s.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": 1})));
+        let a = { let s = s.clone(); std::thread::spawn(move || s.handle_mcp(&call_msg(1)).unwrap()) };
+        let first: Value = serde_json::from_str(rx.recv().unwrap().trim()).unwrap();
+        assert_eq!(first["request"]["epoch"], 1);
+        assert!(s.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": 2})));
+        assert_eq!(mcp_text(&a.join().unwrap()["result"]), DETACHED_SENTENCE, "the old attachment's call ends");
+        let b = { let s = s.clone(); std::thread::spawn(move || s.handle_mcp(&call_msg(2)).unwrap()) };
+        let second: Value = serde_json::from_str(rx.recv().unwrap().trim()).unwrap();
+        assert_eq!(second["request"]["epoch"], 2);
+        // the old epoch's close arrives while the new call is waiting: it ends nothing
+        assert!(!s.on_connection_message(&json!({"type": "closed", "epoch": 1})));
+        let reply = json!({"call_id": second["request"]["call_id"], "is_error": false, "text": "ok", "untrusted": true});
+        assert!(s.on_connection_message(&json!({"type": "reply", "reply": reply})));
+        let out = b.join().unwrap();
+        assert_eq!(out["result"]["isError"], false, "{out}");
+        assert!(s.bridge.is_attached());
+    }
+
+    #[test]
+    fn a_stalled_connection_writer_cannot_hold_a_call_past_its_deadline() {
+        struct Stalled(Receiver<()>);
+        impl Write for Stalled {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv(); // never answered: the sender is kept alive below
+                Ok(0)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (_keep, rx) = channel::<()>();
+        let s = NodeSession::new(Stalled(rx), false).with_timeout(Duration::from_millis(100));
+        assert!(s.on_connection_message(&json!({"type": "attached", "session_id": "s1", "epoch": 1})));
+        let started = Instant::now();
+        // enough calls to fill the writer queue as well: every one is bounded by its own deadline
+        for i in 0..(WRITE_QUEUE as u64 + 4) {
+            let out = s.handle_mcp(&call_msg(i)).unwrap();
+            assert_eq!(mcp_text(&out["result"]), "your own browser did not answer in time");
+        }
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(s.bridge.is_attached(), "a timeout is not a detach");
+    }
+
+    #[test]
+    fn a_line_longer_than_the_bound_is_refused_not_buffered() {
+        let mut big = std::io::Cursor::new(vec![b'a'; MAX_LINE_BYTES + 2]);
+        assert!(read_bounded_line(&mut big).is_err());
+        let mut ok = std::io::Cursor::new(b"{}\n".to_vec());
+        assert_eq!(read_bounded_line(&mut ok).unwrap().as_deref(), Some("{}\n"));
+        assert!(read_bounded_line(&mut ok).unwrap().is_none());
+        let mut bad = std::io::Cursor::new(vec![0xff, b'\n']);
+        assert!(read_bounded_line(&mut bad).is_err());
+    }
+
+    struct ChanRead(Receiver<Vec<u8>>);
+    impl std::io::Read for ChanRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.recv() {
+                Ok(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+                Err(_) => Ok(0),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_production_entry_serves_mcp_over_the_client_connection_and_fails_closed_when_it_drops() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixStream;
+        let (node_end, client_end) = UnixStream::pair().unwrap();
+        let acted = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let host = ReverseHost::new(Browser { acted }, Person { asked, outcome: Outcome::Approved(Grant::Once) });
+        let (mcp_tx, mcp_rx) = channel::<Vec<u8>>();
+        let (out_tx, out_rx) = channel::<String>();
+        let read_half = node_end.try_clone().unwrap();
+        let node = std::thread::spawn(move || {
+            run_node_session(BufReader::new(ChanRead(mcp_rx)), Pipe(out_tx), BufReader::new(read_half), node_end, false)
+        });
+        // the stand-in client: attaches, then answers every call line
+        let mut write_half = client_end.try_clone().unwrap();
+        let ctl = client_end.try_clone().unwrap();
+        let epoch = host.attach("s1").unwrap();
+        writeln!(write_half, "{}", json!({"type": "attached", "session_id": "s1", "epoch": epoch})).unwrap();
+        let client = std::thread::spawn(move || {
+            let mut lines = BufReader::new(client_end);
+            let mut line = String::new();
+            while let Ok(n) = std::io::BufRead::read_line(&mut lines, &mut line) {
+                if n == 0 {
+                    break;
+                }
+                let v: Value = serde_json::from_str(line.trim()).unwrap();
+                line.clear();
+                let reply = host.handle(&v["request"]);
+                if writeln!(write_half, "{}", json!({"type": "reply", "reply": reply})).is_err() {
+                    break;
+                }
+            }
+        });
+        let ask = |id: u64, req: Value| {
+            let mut m = req.to_string().into_bytes();
+            m.push(b'\n');
+            mcp_tx.send(m).unwrap();
+            let line = out_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let v: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(v["id"], id);
+            v
+        };
+        // wait for the attach message to reach the session: the tool list fills in
+        let mut listed = 0;
+        for i in 0..400 {
+            let v = ask(i, json!({"jsonrpc": "2.0", "id": i, "method": "tools/list"}));
+            listed = v["result"]["tools"].as_array().unwrap().len();
+            if listed > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(listed, 16);
+        let out = ask(1000, json!({"jsonrpc": "2.0", "id": 1000, "method": "tools/call", "params": {"name": "browser_open", "arguments": {"url": "https://example.com"}}}));
+        assert_eq!(out["result"]["isError"], false, "{out}");
+        // the client drops: the next call fails closed with the sentence and the tools vanish
+        ctl.shutdown(std::net::Shutdown::Both).unwrap();
+        client.join().unwrap();
+        let mut gone = false;
+        for i in 2000..2400 {
+            let v = ask(i, json!({"jsonrpc": "2.0", "id": i, "method": "tools/list"}));
+            if v["result"]["tools"].as_array().unwrap().is_empty() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(gone, "tools are withdrawn when the connection ends");
+        let out = ask(3000, json!({"jsonrpc": "2.0", "id": 3000, "method": "tools/call", "params": {"name": "browser_read", "arguments": {}}}));
+        assert_eq!(mcp_text(&out["result"]), DETACHED_SENTENCE);
+        drop(mcp_tx);
+        node.join().unwrap().unwrap();
     }
 }
