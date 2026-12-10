@@ -221,3 +221,19 @@ fn an_oversized_or_linked_or_special_log_is_never_read_whole() {
         assert!(target.exists(), "the link's target is untouched");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_hard_linked_or_pipe_log_is_not_read_and_does_not_block() {
+    use ragon_automations_runner::env::take_browser_denials;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("other.jsonl");
+    std::fs::write(&target, format!("{}\n", json!({"line": "leak"}))).unwrap();
+    let alias = dir.path().join("alias.jsonl");
+    std::fs::hard_link(&target, &alias).unwrap();
+    assert!(take_browser_denials(&alias).is_empty());
+    let fifo = dir.path().join("fifo.jsonl");
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(take_browser_denials(&fifo).is_empty());
+}

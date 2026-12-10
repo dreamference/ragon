@@ -112,28 +112,9 @@ pub const MAX_LOG_BYTES: u64 = 256 * 1024;
 /// device or a directory gives nothing, and the file opened is the one that was checked.
 fn read_bounded_lines(path: &Path) -> Vec<String> {
     use std::io::{BufRead, Read};
-    let Ok(before) = std::fs::symlink_metadata(path) else {
+    let Some(file) = open_regular_for_read(path) else {
         return Vec::new();
     };
-    if !before.file_type().is_file() {
-        return Vec::new();
-    }
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let Ok(after) = file.metadata() else {
-        return Vec::new();
-    };
-    if !after.file_type().is_file() {
-        return Vec::new();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if before.dev() != after.dev() || before.ino() != after.ino() {
-            return Vec::new();
-        }
-    }
     let reader = std::io::BufReader::new(file.take(MAX_LOG_BYTES));
     let mut out = Vec::new();
     for line in reader.split(b'\n').take(MAX_DENIALS) {
@@ -141,6 +122,38 @@ fn read_bounded_lines(path: &Path) -> Vec<String> {
         out.push(String::from_utf8_lossy(&bytes).into_owned());
     }
     out
+}
+
+/// Opens a path for reading without blocking and without following a final link, then checks the
+/// handle (not the path): a regular file with one name. A pipe or device would block an ordinary
+/// open, a link is refused by the open, a hard-linked file is refused, and so is a Windows
+/// reparse point.
+fn open_regular_for_read(path: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return None;
+        }
+    }
+    Some(file)
 }
 
 fn clean_line(text: &str) -> String {

@@ -160,41 +160,51 @@ impl DenialLog {
     }
 }
 
-/// Opens the log for appending as a regular file this process pinned. A new file is made with
-/// `create_new` (which never follows a link). An existing path is accepted only when it is a
-/// regular file and the handle opened is the one that was checked; a link, pipe, device or
-/// directory is refused, so the run cannot aim the append at another file.
+/// Opens the log for appending. The log is always made fresh with `create_new` (exclusive; it
+/// never follows a link and never reuses a file that was there before, so a hard link made
+/// ahead of the run cannot become the log). Anything already at the path is refused.
 fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options.append(true);
+    options.append(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    match options.clone().create_new(true).open(path) {
-        Ok(file) => return Ok(file),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
+    options.open(path)
+}
+
+/// Opens a path for reading without blocking and without following a final link, then checks
+/// the handle itself (not the path): a regular file with one name. A pipe or device would block
+/// an ordinary open, a link is refused by the open, and a file with other names (a hard link to
+/// unrelated data, or one the run linked elsewhere) is refused, as is a reparse point on Windows.
+pub fn open_regular_for_read(path: &Path) -> Option<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    let refused = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "the denial log is not a regular file");
-    let before = std::fs::symlink_metadata(path)?;
-    if !before.file_type().is_file() {
-        return Err(refused());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, so the file type below reports it.
+        options.custom_flags(0x0020_0000);
     }
-    let file = options.open(path)?;
-    let after = file.metadata()?;
-    if !after.file_type().is_file() {
-        return Err(refused());
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() {
+        return None;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if before.dev() != after.dev() || before.ino() != after.ino() {
-            return Err(refused());
+        if meta.nlink() != 1 {
+            return None;
         }
     }
-    Ok(file)
+    Some(file)
 }
 
 /// Bytes read from a denial log at most (the run can write to it).
@@ -204,28 +214,9 @@ pub const MAX_LOG_BYTES: u64 = 256 * 1024;
 /// to, so each line is cleaned again and the count is capped.
 pub fn read_lines(path: &Path) -> Vec<String> {
     use std::io::{BufRead, Read};
-    let Ok(before) = std::fs::symlink_metadata(path) else {
+    let Some(file) = open_regular_for_read(path) else {
         return Vec::new();
     };
-    if !before.file_type().is_file() {
-        return Vec::new();
-    }
-    let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let Ok(after) = file.metadata() else {
-        return Vec::new();
-    };
-    if !after.file_type().is_file() {
-        return Vec::new();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if before.dev() != after.dev() || before.ino() != after.ino() {
-            return Vec::new();
-        }
-    }
     std::io::BufReader::new(file.take(MAX_LOG_BYTES))
         .split(b'\n')
         .take(MAX_ENTRIES + 1)
@@ -349,6 +340,42 @@ mod tests {
         std::fs::create_dir(&sub).unwrap();
         DenialLog::new(sub.clone()).record_tool("browser_click", "click");
         assert!(read_lines(&sub).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_preexisting_or_hard_linked_log_is_never_appended_or_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("unrelated.txt");
+        std::fs::write(&target, "keep\n").unwrap();
+        let linked = dir.path().join("denials.jsonl");
+        std::fs::hard_link(&target, &linked).unwrap();
+        DenialLog::new(linked.clone()).record_tool("browser_click", "click");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+        assert!(read_lines(&linked).is_empty());
+        // A plain file left at the path before the run is refused too, not adopted.
+        let old = dir.path().join("old.jsonl");
+        std::fs::write(&old, "").unwrap();
+        DenialLog::new(old.clone()).record_tool("browser_click", "click");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "");
+        // A log the run hard-links after it was written is not read back.
+        let fresh = dir.path().join("fresh.jsonl");
+        DenialLog::new(fresh.clone()).record_tool("browser_click", "click");
+        assert_eq!(read_lines(&fresh).len(), 1);
+        std::fs::hard_link(&fresh, dir.path().join("alias")).unwrap();
+        assert!(read_lines(&fresh).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_at_the_log_path_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("denials.jsonl");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // Without O_NONBLOCK this read would wait for a writer forever.
+        assert!(read_lines(&fifo).is_empty());
+        DenialLog::new(fifo.clone()).record_tool("browser_click", "click");
     }
 
     #[cfg(unix)]
