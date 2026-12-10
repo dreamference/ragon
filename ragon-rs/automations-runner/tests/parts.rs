@@ -194,3 +194,30 @@ fn a_hostile_log_is_capped_cleaned_and_consumed() {
     std::fs::write(&path, format!("{}\n", json!({"line": "y".repeat(1000)}))).unwrap();
     assert!(take_browser_denials(&path)[0].chars().count() <= 303);
 }
+
+#[test]
+fn an_oversized_or_linked_or_special_log_is_never_read_whole() {
+    use ragon_automations_runner::env::{MAX_LOG_BYTES, take_browser_denials};
+    let dir = tempfile::tempdir().unwrap();
+    // One valid line far over the byte cap: only the cap's worth is read, so the line is cut
+    // and dropped (read whole it would parse and give a capped denial).
+    let path = dir.path().join("big.jsonl");
+    std::fs::write(&path, format!("{}\n", json!({"line": "z".repeat((MAX_LOG_BYTES as usize) * 4)}))).unwrap();
+    assert!(take_browser_denials(&path).is_empty());
+    let path = dir.path().join("ok.jsonl");
+    std::fs::write(&path, format!("{}\n", json!({"line": "first"}))).unwrap();
+    assert_eq!(take_browser_denials(&path), vec!["first".to_owned()]);
+    // A directory and a (unix) link are not regular files.
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    assert!(take_browser_denials(&sub).is_empty());
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("other.jsonl");
+        std::fs::write(&target, format!("{}\n", json!({"line": "leak"}))).unwrap();
+        let link = dir.path().join("link.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(take_browser_denials(&link).is_empty());
+        assert!(target.exists(), "the link's target is untouched");
+    }
+}

@@ -47,6 +47,14 @@ pub fn log_from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<
 /// Why a tool call is refused, as the log's category.
 pub fn check_tool(name: &str, arguments: &Value) -> Result<(), &'static str> {
     match name {
+        // Opening in a new tab is refused (the same rule as `browser_tabs` "new").
+        "browser_open"
+            if arguments
+                .get("new_tab")
+                .is_some_and(|value| value.as_bool() != Some(false)) =>
+        {
+            Err("tab")
+        }
         "browser_open" | "browser_back" | "browser_snapshot" | "browser_find" | "browser_read"
         | "browser_wait_for" | "browser_screenshot" | "browser_console" | "browser_close" => Ok(()),
         // Listing, selecting and closing the agent's own tabs read or tidy; a new tab is refused.
@@ -89,11 +97,13 @@ pub fn clean_line(text: &str) -> String {
 pub struct DenialLog {
     path: PathBuf,
     count: Mutex<usize>,
+    /// The log file, opened once and kept: every append goes to the handle that was checked.
+    file: Mutex<Option<std::fs::File>>,
 }
 
 impl DenialLog {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, count: Mutex::new(0) }
+        Self { path, count: Mutex::new(0), file: Mutex::new(None) }
     }
 
     pub fn path(&self) -> &Path {
@@ -136,29 +146,92 @@ impl DenialLog {
     }
 
     fn append(&self, entry: &Value) -> std::io::Result<()> {
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        let mut slot = match self.file.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if slot.is_none() {
+            *slot = Some(open_log(&self.path)?);
         }
-        let mut file = options.open(&self.path)?;
+        let file = slot.as_mut().expect("opened above");
         let mut line = entry.to_string();
         line.push('\n');
         file.write_all(line.as_bytes())
     }
 }
 
+/// Opens the log for appending as a regular file this process pinned. A new file is made with
+/// `create_new` (which never follows a link). An existing path is accepted only when it is a
+/// regular file and the handle opened is the one that was checked; a link, pipe, device or
+/// directory is refused, so the run cannot aim the append at another file.
+fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.clone().create_new(true).open(path) {
+        Ok(file) => return Ok(file),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let refused = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "the denial log is not a regular file");
+    let before = std::fs::symlink_metadata(path)?;
+    if !before.file_type().is_file() {
+        return Err(refused());
+    }
+    let file = options.open(path)?;
+    let after = file.metadata()?;
+    if !after.file_type().is_file() {
+        return Err(refused());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return Err(refused());
+        }
+    }
+    Ok(file)
+}
+
+/// Bytes read from a denial log at most (the run can write to it).
+pub const MAX_LOG_BYTES: u64 = 256 * 1024;
+
 /// The report lines in a denial log, oldest first. The log is data the model could have written
 /// to, so each line is cleaned again and the count is capped.
 pub fn read_lines(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    use std::io::{BufRead, Read};
+    let Ok(before) = std::fs::symlink_metadata(path) else {
         return Vec::new();
     };
-    text.lines()
+    if !before.file_type().is_file() {
+        return Vec::new();
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(after) = file.metadata() else {
+        return Vec::new();
+    };
+    if !after.file_type().is_file() {
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return Vec::new();
+        }
+    }
+    std::io::BufReader::new(file.take(MAX_LOG_BYTES))
+        .split(b'\n')
         .take(MAX_ENTRIES + 1)
-        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .map_while(Result::ok)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
         .filter_map(|v| v.get("line").and_then(Value::as_str).map(clean_line))
         .filter(|line| !line.trim().is_empty())
         .collect()
@@ -175,6 +248,14 @@ mod tests {
         }
         for denied in ["browser_click", "browser_type", "browser_fill_form", "browser_select", "browser_press", "browser_handoff", "browser_download", "anything_else"] {
             assert!(check_tool(denied, &json!({})).is_err(), "{denied}");
+        }
+        assert_eq!(check_tool("browser_open", &json!({"url": "https://a.example", "new_tab": false})), Ok(()));
+        for new_tab in [json!(true), json!("true"), json!(1), json!(null)] {
+            assert_eq!(
+                check_tool("browser_open", &json!({"url": "https://a.example", "new_tab": new_tab})),
+                Err("tab"),
+                "{new_tab}"
+            );
         }
         assert_eq!(check_tool("browser_tabs", &json!({"action": "list"})), Ok(()));
         assert_eq!(check_tool("browser_tabs", &json!({"action": "close"})), Ok(()));
@@ -238,6 +319,51 @@ mod tests {
         let path = dir.path().join("forged");
         std::fs::write(&path, "not json\n{\"line\":\"a\\nb\\u202e\"}\n{\"x\":1}\n").unwrap();
         assert_eq!(read_lines(&path), vec!["a b ".to_owned()]);
+    }
+
+    #[test]
+    fn an_oversized_log_is_read_only_up_to_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big");
+        // One valid line far over the cap is cut and dropped; read whole it would parse.
+        std::fs::write(&path, format!("{}\n", json!({"line": "z".repeat(MAX_LOG_BYTES as usize * 4)}))).unwrap();
+        assert!(read_lines(&path).is_empty());
+        std::fs::write(&path, format!("{}\n", json!({"line": "first"}))).unwrap();
+        assert_eq!(read_lines(&path), vec!["first".to_owned()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_log_is_refused_for_append_and_readback_and_the_target_is_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("unrelated.txt");
+        std::fs::write(&target, "keep\n").unwrap();
+        let link = dir.path().join("denials.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let log = DenialLog::new(link.clone());
+        log.record_tool("browser_click", "click");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+        assert!(read_lines(&link).is_empty());
+        // A directory is neither appended to nor read.
+        let sub = dir.path().join("d");
+        std::fs::create_dir(&sub).unwrap();
+        DenialLog::new(sub.clone()).record_tool("browser_click", "click");
+        assert!(read_lines(&sub).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_handle_is_pinned_so_a_later_swap_to_a_link_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("unrelated.txt");
+        std::fs::write(&target, "keep\n").unwrap();
+        let path = dir.path().join("denials.jsonl");
+        let log = DenialLog::new(path.clone());
+        log.record_tool("browser_click", "click");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        log.record_tool("browser_type", "type");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
     }
 
     #[cfg(unix)]

@@ -93,16 +93,54 @@ pub fn browser_declaration(program: &Path, log: &Path, codex_home: &Path) -> Vec
 /// Reads the denial log back as report lines and removes it. The log is a file the model could
 /// have reached, so every line is cleaned again, and the count is capped.
 pub fn take_browser_denials(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
+    let lines = read_bounded_lines(path);
     let _ = std::fs::remove_file(path);
-    text.lines()
+    lines
+        .iter()
         .take(MAX_DENIALS)
         .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
         .filter_map(|v| v.get("line").and_then(|l| l.as_str()).map(clean_line))
         .filter(|line| !line.trim().is_empty())
         .collect()
+}
+
+/// Bytes read from the denial log at most: the log is writable by the run, so it is never read
+/// whole. A longer file is cut here (the cut line is dropped by the JSON parse).
+pub const MAX_LOG_BYTES: u64 = 256 * 1024;
+
+/// Up to `MAX_DENIALS` lines and `MAX_LOG_BYTES` bytes of a regular file. A link, a pipe, a
+/// device or a directory gives nothing, and the file opened is the one that was checked.
+fn read_bounded_lines(path: &Path) -> Vec<String> {
+    use std::io::{BufRead, Read};
+    let Ok(before) = std::fs::symlink_metadata(path) else {
+        return Vec::new();
+    };
+    if !before.file_type().is_file() {
+        return Vec::new();
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(after) = file.metadata() else {
+        return Vec::new();
+    };
+    if !after.file_type().is_file() {
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return Vec::new();
+        }
+    }
+    let reader = std::io::BufReader::new(file.take(MAX_LOG_BYTES));
+    let mut out = Vec::new();
+    for line in reader.split(b'\n').take(MAX_DENIALS) {
+        let Ok(bytes) = line else { break };
+        out.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    out
 }
 
 fn clean_line(text: &str) -> String {
