@@ -197,11 +197,21 @@ def write(result: Run, out: Path) -> tuple[Path, Path]:
     return json_path, md_path
 
 
+CASE = "the_acceptance_sequence_ping_pong_approve_then_decline"
+
+
 def stand_in_command(adapter: str) -> list[str] | None:
     test = ADAPTERS[adapter]["test"]
     if not test:
         return None
-    return ["cargo", "test", "--release", "-p", "ragon-chat", "--test", test, "the_acceptance_sequence_ping_pong_approve_then_decline"]
+    return ["cargo", "test", "--release", "-p", "ragon-chat", "--test", test, CASE]
+
+
+def ran_and_passed(output: str, name: str) -> bool:
+    """True only when cargo's report shows exactly the named case ran and passed (fail closed)."""
+    case = re.search(rf"^test (?:\S+::)?{re.escape(name)} \.\.\. ok$", output, re.MULTILINE)
+    summary = re.search(r"^test result: ok\. 1 passed; 0 failed;", output, re.MULTILINE)
+    return bool(case and summary)
 
 
 def main(argv: list[str] | None = None, console: Console | None = None) -> int:
@@ -228,7 +238,16 @@ def main(argv: list[str] | None = None, console: Console | None = None) -> int:
             )
             return 2
         console.say("Step 1 of 1: the stand-in sequence (ping, pong, approve, decline): " + " ".join(command))
-        return subprocess.run(command, cwd=workspace, check=False).returncode
+        done = subprocess.run(command, cwd=workspace, check=False, capture_output=True, text=True)
+        output = (done.stdout or "") + (done.stderr or "")
+        console.say(output)
+        if done.returncode != 0:
+            return done.returncode
+        if not ran_and_passed(output, command[-1]):
+            # A name filter that matches nothing exits 0 ("running 0 tests"): an older export without the case.
+            console.say(f"FAILED: cargo exited 0 but did not report that {command[-1]} ran and passed; the export is older than this script.")
+            return 1
+        return 0
     result = run(args.adapter, console, lambda: bridge_status(args.ragon))
     json_path, md_path = write(result, args.out)
     console.say(f"Transcript: {json_path}\n            {md_path}")
