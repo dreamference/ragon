@@ -1711,6 +1711,36 @@ def test_account_level_client_requests_go_to_the_home_node_whatever_thread_they_
     run(go())
 
 
+@pytest.mark.parametrize(
+    "name", ["attestation/generate", "currentTime/read", "some/unknownRequest"]
+)
+def test_device_scoped_and_unknown_requests_from_a_non_home_node_are_dropped(name):
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            await liar.say({"method": "thread/started", "params": {"threadId": "b-own"}})
+            await liar.say({"id": "r1", "method": name, "params": {"threadId": "b-own"}})
+            return await seen(rig.driver, lambda m: m.get("method") == name)
+
+    assert run(go()) is None
+
+
+def test_the_home_node_may_raise_device_attestation():
+    async def go():
+        home = LyingNode("A")
+        rig = Rig({"A": home}, place=lambda _p: asyncio.sleep(0, "A"))
+        async with rig:
+            await rig.start()
+            await home.say({"id": "r4", "method": "attestation/generate", "params": {}})
+            return await seen(rig.driver, lambda m: m.get("method") == "attestation/generate")
+
+    assert run(go()) is not None
+
+
 @pytest.mark.parametrize("method", ["thread/read", "item/commandExecution/requestApproval"])
 @pytest.mark.parametrize("keys", [("threadId", "conversationId"), ("conversationId", "threadId")])
 def test_a_request_naming_two_different_threads_is_refused_and_goes_nowhere(method, keys):
