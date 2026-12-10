@@ -22,7 +22,7 @@ import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { folderViewMode, probeDeskFolder, withFolderView } from "./desk";
+import { folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -2329,16 +2329,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, workFolder, view, gitTick, selected?.activeTurnId]);
 
   const deskRoot = view === "work" && selected ? workFolder : null;
-  const [deskProbe, setDeskProbe] = useState<{ root: string; isDesk: boolean } | null>(null);
-  useEffect(() => {
-    if (!deskRoot || state.server !== "ready") return;
-    let current = true;
-    void probeDeskFolder(client, deskRoot).then((isDesk) => {
-      if (current) setDeskProbe({ root: deskRoot, isDesk });
-    });
-    return () => { current = false; };
-  }, [deskRoot, state.server, client]);
-  const deskMode = folderViewMode(deskRoot, deskProbe?.root === deskRoot && deskProbe?.isDesk === true, prefs.folderViews);
+  const deskMode = folderViewMode(deskRoot, prefs.folderViews);
   const plainWork = deskMode === "files";
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
   const showWorkspaceTabs = tabsShown && (!plainWork || detailsOpen);

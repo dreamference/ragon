@@ -6,26 +6,28 @@ what a code project is?
 
 ## Finding
 
-The open-source tree at the pinned tag has no plain view and no per-folder view switch. The only
-"work" mode it names is a backend analytics filter, not a window. The one folder test upstream has
-is the project-root marker list, which defaults to `.git` alone. Ragon's rule therefore uses the same
-single marker: a folder is a code project when it is inside a git repository or has `.git` at its
-top; any other folder (including one with `package.json`, `Cargo.toml`, `*.sln` and so on) is not.
-The per-folder header switch stays, as Ragon's own control.
+The open-source tree at the pinned tag has no plain view and no per-folder view switch, and no
+folder-driven view change of any kind. The only "work" mode it names is a backend analytics filter,
+not a window. The one folder test upstream has is the project-root marker list
+(`codex-rs/config/src/config_toml.rs:515`), and it locates configuration, not a view. Upstream gives
+no basis for choosing a view from the folder's contents, so DK-4 is met by view parity: every folder
+(Git, package-only, documents, empty) opens in the normal Work view, and nothing switches
+automatically. The per-folder header switch stays, as Ragon's own control, and a folder the user
+switched to Files opens in Files again after a restart.
 
 ## Evidence
 
 | Behaviour | Upstream (codex submodule) | Ragon | Same? |
 |---|---|---|---|
-| A window view chosen by folder type | none found: `rg` for plain/work view in app-server, app-server-protocol and docs finds nothing; the only `work` is an analytics query `codex-rs/backend-client/src/client/analytics.rs:78-81` | `desktop/ui/src/desk.ts` `folderViewMode` | Ragon adds the view; no upstream conflict |
-| What marks a project root | default `[".git"]`: `codex-rs/config/src/project_root_markers.rs:5`, documented `codex-rs/config/src/config_toml.rs:515` | `PROJECT_FILES` in `desktop/ui/src/desk.ts` (was 38 entries, now `.git` only) | Same after this change (was different) |
-| Git ancestor test | `get_git_repo_root` walks ancestors: `codex-rs/git-utils/src/info.rs:30-37` | `probeDeskFolder` runs `git rev-parse --git-dir` in the folder, so ancestors count | Same |
+| A window view chosen by folder type | none found: `rg` for plain/work view in app-server, app-server-protocol and docs finds nothing; the only `work` is an analytics query `codex-rs/backend-client/src/client/analytics.rs:78-81` | `folderViewMode` in `desktop/ui/src/desk.ts` returns the normal view unless the user saved a choice | Same: no automatic switch |
+| What the project-root markers do | default `[".git"]` in `codex-rs/config/src/project_root_markers.rs:5`, documented `codex-rs/config/src/config_toml.rs:515`; used to find configuration | not used for the view | n/a |
 | Folder trust prompt keys on the git root, else the folder itself | `codex-rs/tui/src/onboarding/directory_trust.rs:72-81` | not part of the view | n/a |
 | Per-folder override | none | header switch, `folderViews` pref (`desktop/ui/src/prefs.ts:25`) | Ragon only, kept (DK-4 says it exists) |
 
 ## Resolved difference
 
-Ragon treated 38 top-level files as project markers; upstream treats only `.git`. Changed
-`PROJECT_FILES` to `[".git"]` and the vitest case in `desktop/ui/src/desk.test.ts` to check that
-`package.json` and `.sln` folders open in the plain view while git roots and nested git folders open
-in the code view. The launcher's `PATH` rule (P1.3) is not built yet; it must mirror `PROJECT_FILES`.
+An earlier version opened non-Git folders in the Files view by guessing at a project marker list.
+Upstream has no such switch, so the guess is removed (`PROJECT_FILES`, `isDeskFolder` and
+`probeDeskFolder` are gone); the vitest case in `desktop/ui/src/desk.test.ts` checks that Git,
+package-only and document folders share the same default and that an explicit Files choice survives
+reopening. The launcher's `PATH` rule (P1.3) does not depend on a view test.
