@@ -1165,9 +1165,14 @@ class DreamferenceCLIController:
         command = getattr(args, "public_command", None)
         if command == _ARG_ENABLE:
             return admin.enable(args.name, staging=args.staging)
+        if command == _ARG_DISABLE:
+            return admin.disable(forget=args.forget)
         actions = {"status": admin.status, "renew": admin.renew}
         if command not in actions:
-            print("usage: ragon-admin web public {enable --name N [--staging],status,renew}")
+            print(
+                "usage: ragon-admin web public "
+                "{enable --name N [--staging],disable [--forget],status,renew}"
+            )
             return 2
         return actions[command]()
 
@@ -3229,6 +3234,15 @@ class DreamferenceCLIController:
             "--staging",
             action="store_true",
             help="Use the authority's staging service (PW-26); its certificate is not trusted",
+        )
+        web_public_disable_parser = web_public_subparsers.add_parser(
+            _ARG_DISABLE,
+            help="Close the page: the listener, the route and every internet session (PW-53)",
+        )
+        web_public_disable_parser.add_argument(
+            "--forget",
+            action="store_true",
+            help="Also delete the certificate and its key",
         )
         web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
         web_public_subparsers.add_parser(

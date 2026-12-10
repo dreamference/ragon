@@ -994,20 +994,34 @@ class EgressAudit:
 
     @staticmethod
     def _public_web_exceptions() -> list[str]:
-        """The public page's ACME exchange (PUBLIC_WEB PW-27): declared while the page is on.
+        """The public page's declared outbound connections (PUBLIC_WEB PW-27, PW-51).
+
+        While the page is on: the ACME exchange and the route's reverse tunnel. A tunnel unit that is
+        there while the page is off (a disable that could not remove it) is declared too, so a route
+        cannot stay open unnamed.
 
         Returns:
-            List[str]: One line when `web-public.toml` says the page is on, none otherwise (also when
-            the file cannot be read: nothing is claimed that cannot be checked).
+            List[str]: The lines; none when the page is off and has no tunnel unit (also when the
+            setting cannot be read and there is no unit: nothing is claimed that cannot be checked).
         """
         from dreamference.remote.remote_public_route_error import PublicRouteError
         from dreamference.remote.remote_public_web_settings import PublicWebSettings
+        from dreamference.remote.remote_public_web_tunnel import (
+            PUBLIC_TUNNEL_UNIT,
+            PublicWebTunnel,
+        )
 
         try:
             current = PublicWebSettings().read()
         except PublicRouteError:
-            return []
+            current = None
         if current is None:
+            if PublicWebTunnel.enabled():
+                return [
+                    f"Public page tunnel ({PUBLIC_TUNNEL_UNIT}) is installed while the page is off: "
+                    "the node keeps an SSH tunnel to the relay box that carries the page's two ports. "
+                    "`ragon-admin web public disable` removes it."
+                ]
             return []
         name, staging = current
         authority = "Let's Encrypt's staging service" if staging else "Let's Encrypt"
@@ -1015,7 +1029,10 @@ class EgressAudit:
             f"Public page enabled ({name}): `ragon-admin web public enable` and the renewal timer "
             f"(ragon-web-public-renew.timer) reach {authority} to obtain and renew its certificate, "
             "one declared outbound connection, outside this trace; refused at `/airgapped on`. "
-            "`ragon-admin web public status` shows it."
+            "`ragon-admin web public status` shows it.",
+            f"Public page enabled ({name}): the unit {PUBLIC_TUNNEL_UNIT} keeps an SSH tunnel to the "
+            "relay box that carries the page's two ports, outside this trace; closed at "
+            "`/airgapped on`. `ragon-admin web public disable` removes it.",
         ]
 
     @classmethod

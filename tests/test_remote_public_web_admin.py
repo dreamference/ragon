@@ -6,6 +6,7 @@ A stand-in authority, a fake `systemctl`, a fake monitor and a fake clock; no so
 import stat
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -13,6 +14,8 @@ from dreamference.audit.egress_audit import EgressAudit
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+from dreamference.remote.remote_public_web_first_notice import PublicWebFirstNotice
+from dreamference.remote.remote_public_web_gates import PublicWebGates
 from dreamference.remote.remote_public_web_notice import PublicWebNotice
 from dreamference.remote.remote_public_web_rules import DAY_S
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
@@ -22,6 +25,7 @@ from dreamference.remote.remote_public_web_timer import (
     TIMER_UNIT,
     PublicWebTimer,
 )
+from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
 from tests.test_remote_public_web_certificate import NAME, Rig
 
 
@@ -50,13 +54,112 @@ class FakeNotice(PublicWebNotice):
         return self.works
 
 
+class FakeTunnel(PublicWebTunnel):
+    """The route's tunnel unit: records what the admin asked of it, touches no systemd."""
+
+    installed: ClassVar[list[str]] = []
+    removed = 0
+    works = True
+    unit = False
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.installed, cls.removed, cls.works, cls.unit = [], 0, True, False
+
+    @classmethod
+    def install(cls, dns_name: str) -> bool:
+        if cls.works:
+            cls.installed.append(dns_name)
+            cls.unit = True
+        return cls.works
+
+    @classmethod
+    def remove(cls) -> bool:
+        cls.removed += 1
+        cls.unit = False
+        return cls.works
+
+    @classmethod
+    def enabled(cls) -> bool:
+        return cls.unit
+
+    @classmethod
+    def state(cls) -> str:
+        return "active" if cls.unit else "absent"
+
+
+class FakeAccounts:
+    """The account probe stand-in: a count, or None for 'cannot ask'."""
+
+    def __init__(self, count: int | None = 1) -> None:
+        self.count = count
+
+    def __call__(self) -> int | None:
+        return self.count
+
+
 class Setup:
     def __init__(self, tmp_path: Path) -> None:
         self.rig = Rig(tmp_path)
         self.settings = PublicWebSettings(tmp_path / "web-public.toml")
         self.notice = FakeNotice()
         FakeTimer.installs, FakeTimer.works = 0, True
-        self.admin = PublicWebAdmin(self.rig.certificate, self.settings, self.notice, FakeTimer)
+        FakeTunnel.reset()
+        self.typed: list[str] = ["I accept this risk"]
+        self.asked = 0
+        self.terminal = True
+        self.accounts = FakeAccounts(1)
+        self.box_ready = True
+        self.restarts = 0
+        self.restart_works = True
+        self.restart_fail_from = 0  # a restart count from which restarts fail (0 = never)
+        self.up: set[int] = {3480, 3443}
+        self.probed: list[int] = []
+        self.first_notice = PublicWebFirstNotice(
+            tmp_path / "accepted", self._ask, lambda: self.terminal
+        )
+        self.admin = PublicWebAdmin(
+            self.rig.certificate,
+            self.settings,
+            self.notice,
+            FakeTimer,
+            FakeTunnel,
+            PublicWebGates(
+                self.first_notice,
+                self.accounts,
+                lambda: self.box_ready,
+                lambda: self.rig.airgap,
+                lambda: "box.example.org",
+                tmp_path / "closed-by-airgap",
+                tmp_path / "control" / "end-all.req",
+            ),
+        )
+        self.admin.restart_web = self._restart
+        self.admin.listening = self._listening
+        self.admin.serves = self._serves
+        self.serves_asked: list[tuple[str, bytes]] = []
+        self.serves_ok = True
+
+    def _restart(self) -> bool:
+        self.restarts += 1
+        if self.restart_fail_from and self.restarts >= self.restart_fail_from:
+            return False
+        return self.restart_works
+
+    def _listening(self, port: int) -> bool:
+        self.probed.append(port)
+        return port in self.up
+
+    def _serves(self, name: str, leaf: bytes) -> bool:
+        self.serves_asked.append((name, leaf))
+        self.probed.append(3443)
+        return self.serves_ok and 3443 in self.up
+
+    def _ask(self, prompt: str) -> str:
+        self.asked += 1
+        if not self.typed:
+            raise EOFError
+        return self.typed.pop(0)
 
 
 @pytest.fixture
@@ -98,7 +201,7 @@ def test_a_refused_or_failed_enable_leaves_the_page_off(setup: Setup, capsys) ->
     setup.rig.airgap = "off"
     setup.rig.authority.knobs.fail_new_order = True
     assert setup.admin.enable(NAME, staging=True) == 1
-    assert not setup.settings.path.exists()
+    assert setup.settings.read() is None, "the setting is off again"
     assert setup.rig.store.serving(NAME, staging=True) is None
 
 
@@ -231,7 +334,7 @@ def test_a_notice_that_could_not_be_stored_is_not_recorded_and_retried(
     assert len(setup.notice.sent) == 1, "sent at the next run, not lost"
 
 
-def test_at_the_air_gap_nothing_reaches_the_authority_but_the_local_notice_still_goes(
+def test_at_the_air_gap_nothing_reaches_the_authority_and_the_page_is_closed(
     setup: Setup,
 ) -> None:
     expired(setup)
@@ -239,7 +342,8 @@ def test_at_the_air_gap_nothing_reaches_the_authority_but_the_local_notice_still
     calls = len(setup.rig.authority.log)
     assert setup.admin.renew() == 0, "a refusal at the air-gap is expected, not a failure"
     assert len(setup.rig.authority.log) == calls
-    assert len(setup.notice.sent) == 1
+    assert setup.settings.read() is None, "PW9: the page is off at /airgapped on (PW-55)"
+    assert setup.notice.sent == [], "a closed page has no certificate to warn about"
 
 
 def test_the_certificate_state_survives_a_notice_record_failure(
@@ -326,7 +430,8 @@ def test_the_acme_exchange_is_declared_only_while_the_page_is_on(
     assert EgressAudit._public_web_exceptions() == []
     settings = PublicWebSettings()
     settings.write(NAME, staging=False)
-    (line,) = EgressAudit._public_web_exceptions()
+    line, tunnel = EgressAudit._public_web_exceptions()
+    assert "ragon-public-tunnel.service" in tunnel
     assert (
         NAME in line
         and "Let's Encrypt" in line
@@ -355,7 +460,7 @@ def test_declared_exceptions_include_the_page(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(EgressAudit, "SYSTEMD_RUNTIME_DIR", "/nonexistent/b")
     assert EgressAudit.declared_exceptions() == []
     PublicWebSettings().write(NAME, staging=False)
-    assert len(EgressAudit.declared_exceptions()) == 1
+    assert len(EgressAudit.declared_exceptions()) == 2
 
 
 # -- the command line -----------------------------------------------------------------------------------

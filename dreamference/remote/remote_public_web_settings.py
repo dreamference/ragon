@@ -67,3 +67,16 @@ class PublicWebSettings:
         except OSError:
             Path(temporary).unlink(missing_ok=True)
             raise
+
+    def turn_off(self) -> None:
+        """Makes the page off whatever the file holds: keeps the name when it can be read, else removes the file.
+
+        A file that cannot be read is removed, never left: "off" must not depend on parsing it.
+        """
+        try:
+            current = self.read()
+        except PublicRouteError:
+            self.path.unlink(missing_ok=True)
+            return
+        if current is not None:
+            self.write(current[0], staging=current[1], enabled=False)

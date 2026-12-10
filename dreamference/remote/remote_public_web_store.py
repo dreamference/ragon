@@ -18,6 +18,7 @@ folder with a wider mode, another owner or a symlink in its place is refused.
 import json
 import os
 import re
+import shutil
 import stat
 from pathlib import Path
 from typing import Any, Final
@@ -210,3 +211,18 @@ class PublicWebStore:
     def drop_challenge(self, token: str) -> None:
         """Removes the answer for `token` (the challenge is over)."""
         (self.challenge_folder() / self._token(token)).unlink(missing_ok=True)
+
+    def forget(self, name: str) -> None:
+        """Deletes the name's folder in both environments (the certificate, its key and the state).
+
+        The folder itself must be a real directory of the store; a link in its place is removed as a
+        link, never followed.
+        """
+        if not valid_name(name):
+            raise PublicRouteError(f"not a usable public name: {name!r}")
+        for staging in (False, True):
+            folder = self.folder(name, staging=staging)
+            if folder.is_symlink():
+                folder.unlink()
+            elif folder.is_dir():
+                shutil.rmtree(folder)
