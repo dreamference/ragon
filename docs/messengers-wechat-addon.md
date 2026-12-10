@@ -8,7 +8,7 @@ This page is for people who want a WeChat route that Ragon does not provide. Rag
 
 - Ragon ships no installer, no setup command and no code for it. Nothing of Ragon's is injected into WeChat, and nothing in Ragon's programs talks to WeChat on this route.
 - You install a third-party tool yourself, for example [wechaty](https://github.com/wechaty/wechaty) (a framework that needs a "puppet" for the way it reaches WeChat) or [wxauto](https://github.com/cluic/wxauto) (it drives the Windows desktop client). Their projects, licences and risks are theirs.
-- The tool receives your WeChat messages and calls Ragon the way any program calls an OpenAI-compatible server. Ragon sees ordinary requests and does not know WeChat is involved.
+- The tool receives your WeChat messages and calls Ragon the way any program calls an OpenAI-compatible server (the model gate's base URL). Ragon sees ordinary requests and does not know WeChat is involved.
 - [`ragon-admin audit egress`](reference/admin.md) does not list it, because nothing of Ragon's makes those calls.
 
 ## What can go wrong
@@ -19,8 +19,9 @@ This page is for people who want a WeChat route that Ragon does not provide. Rag
 
 ## Connecting a tool to Ragon
 
-1. Run `ragon web start` on the node. `ragon web` serves an OpenAI-compatible endpoint (`/v1/chat/completions`).
-2. Mint an API key as described in [Accounts](nodes/accounts.md#api-keys).
-3. In the third-party tool, set the server address to your node's `ragon web` address and the key to the one you minted. How it does that is in its own documentation.
+1. Mint an API key as described in [Accounts](nodes/accounts.md#api-keys). The mint prints the OpenAI-compatible base URL of your node's model gate (it ends in `/v1`) next to the key.
+2. In the third-party tool, set the server address to that printed base URL and the key to the one you minted. How it does that is in its own documentation.
+
+The web interface of `ragon web` is not that endpoint: it does not answer OpenAI-style requests, so do not point the tool at it.
 
 Everything you send through the tool is read by WeChat and by the tool's author or vendor as well as by Ragon. Use it only for questions you would not mind them reading.
