@@ -1,6 +1,6 @@
 //! The decisions behind the Windows file checks (`BX7`), kept free of Win32 calls so they run
 //! and are tested on every platform: which access-control entries count as a write grant for
-//! everyone, and whether an opened file is a direct child of the verified directory.
+//! everyone, whether a SID is whole, and how a path splits into a root and plain names.
 
 /// Why an entry or a path could not be judged. The caller refuses the object: fail closed.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,10 +64,31 @@ pub(crate) fn ace_grants_write_to_everyone(
         return Ok(false);
     }
     match sid_at {
-        Some(at) => Ok(ace.get(at..).filter(|sid| !sid.is_empty()).map_or(Err(Unjudged::Entry), |sid| Ok(is_everyone(sid)))?),
+        Some(at) => {
+            let tail = ace.get(at..).ok_or(Unjudged::Entry)?;
+            Ok(is_everyone(sid_bytes(tail)?))
+        }
         // A compound grant with a write right is not examined further: treated as a grant.
         None => Ok(true),
     }
+}
+
+/// The bytes of the SID that starts `tail`, and no more: the fixed header (revision 1, the
+/// subauthority count, the identifier authority) and as many 4-byte subauthorities as the
+/// count declares, all of which must lie inside `tail`. A SID that is cut short, has another
+/// revision or declares more than 15 subauthorities is `Err`, so nothing malformed reaches a
+/// Win32 call.
+pub(crate) fn sid_bytes(tail: &[u8]) -> Result<&[u8], Unjudged> {
+    const SID_HEADER: usize = 8;
+    const MAX_SUBAUTHORITIES: usize = 15;
+    if tail.len() < SID_HEADER || tail[0] != 1 {
+        return Err(Unjudged::Entry);
+    }
+    let count = usize::from(tail[1]);
+    if count > MAX_SUBAUTHORITIES {
+        return Err(Unjudged::Entry);
+    }
+    tail.get(..SID_HEADER + 4 * count).ok_or(Unjudged::Entry)
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Result<u32, Unjudged> {
@@ -85,19 +106,52 @@ pub(crate) fn plain_name(name: &str) -> bool {
         && !name.contains(['\\', '/', ':', '\0'])
 }
 
-/// Whether `child` (the final path of an opened file) is `name` directly inside `directory`
-/// (the final path of the held directory handle). Windows compares paths without case.
-pub(crate) fn is_direct_child(directory: &str, child: &str, name: &str) -> Result<bool, Unjudged> {
-    if !plain_name(name) {
+/// Splits an absolute Windows path into its root, in verbatim form (`\\?\C:\` or
+/// `\\?\UNC\server\share\`), and the plain names below it. The names are opened one at a
+/// time, each relative to the handle of the one before. A relative path, a `.` or `..`
+/// component, a stream or drive colon, or a device path other than a drive or a UNC share is
+/// `Err`. Empty components (a doubled or trailing separator) are skipped.
+pub(crate) fn root_and_names(path: &str) -> Result<(String, Vec<String>), Unjudged> {
+    let unified = path.replace('/', "\\");
+    let (root, rest) = if let Some(after) = unified.strip_prefix("\\\\?\\UNC\\") {
+        unc_root(after)?
+    } else if let Some(after) = unified.strip_prefix("\\\\?\\") {
+        drive_root(after)?
+    } else if let Some(after) = unified.strip_prefix("\\\\") {
+        if after.starts_with(['?', '.']) {
+            return Err(Unjudged::Name);
+        }
+        unc_root(after)?
+    } else {
+        drive_root(&unified)?
+    };
+    let mut names = Vec::new();
+    for name in rest.split('\\').filter(|name| !name.is_empty()) {
+        if !plain_name(name) {
+            return Err(Unjudged::Name);
+        }
+        names.push(name.to_owned());
+    }
+    Ok((root, names))
+}
+
+fn drive_root(path: &str) -> Result<(String, &str), Unjudged> {
+    let bytes = path.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
         return Err(Unjudged::Name);
     }
-    let directory = directory.trim_end_matches('\\');
-    let Some(rest) = child.get(..directory.len()).filter(|head| head.to_lowercase() == directory.to_lowercase()).map(|_| &child[directory.len()..]) else {
-        return Ok(false);
-    };
-    Ok(rest
-        .strip_prefix('\\')
-        .is_some_and(|tail| tail.to_lowercase() == name.to_lowercase()))
+    Ok((format!("\\\\?\\{}:\\", path[..1].to_ascii_uppercase()), &path[3..]))
+}
+
+fn unc_root(after: &str) -> Result<(String, &str), Unjudged> {
+    let mut parts = after.splitn(3, '\\');
+    let (server, share, rest) = (parts.next(), parts.next(), parts.next().unwrap_or(""));
+    match (server, share) {
+        (Some(server), Some(share)) if plain_name(server) && plain_name(share) => {
+            Ok((format!("\\\\?\\UNC\\{server}\\{share}\\"), rest))
+        }
+        _ => Err(Unjudged::Name),
+    }
 }
 
 #[cfg(test)]
@@ -185,16 +239,51 @@ mod tests {
     }
 
     #[test]
-    fn a_child_must_sit_directly_in_the_held_directory() {
-        let dir = r"\\?\C:\Users\u\Data";
-        assert_eq!(is_direct_child(dir, r"\\?\C:\Users\u\Data\Local State", "Local State"), Ok(true));
-        assert_eq!(is_direct_child(dir, r"\\?\c:\users\u\data\LOCAL STATE", "Local State"), Ok(true));
-        assert_eq!(is_direct_child(r"\\?\C:\Users\u\Data\\", r"\\?\C:\Users\u\Data\Local State", "Local State"), Ok(true));
-        // The file resolved elsewhere (a link in an ancestor, a swapped directory).
-        assert_eq!(is_direct_child(dir, r"\\?\C:\Elsewhere\Local State", "Local State"), Ok(false));
-        assert_eq!(is_direct_child(dir, r"\\?\C:\Users\u\Data\Sub\Local State", "Local State"), Ok(false));
-        assert_eq!(is_direct_child(dir, r"\\?\C:\Users\u\Data2\Local State", "Local State"), Ok(false));
-        assert_eq!(is_direct_child(dir, r"\\?\C:\Users\u\Data\Other", "Local State"), Ok(false));
-        assert_eq!(is_direct_child(dir, r"\\?\C:\Users\u\Data\x", "..\\x"), Err(Unjudged::Name));
+    fn a_truncated_or_malformed_sid_is_refused_before_it_is_inspected() {
+        let never = |_: &[u8]| -> bool { panic!("a malformed SID must not be handed to a Win32 call") };
+        // Declares 5 subauthorities (28 bytes) but carries 12; revision 2; 16 subauthorities;
+        // a header cut short; a lone header byte count.
+        let cut = [1u8, 5, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        let revision = [2u8, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        let mut many = vec![1u8, 16, 0, 0, 0, 0, 0, 1];
+        many.extend(vec![0u8; 64]);
+        for sid in [&cut[..], &revision[..], &many[..], &WORLD[..7], &WORLD[..11], &[1u8][..]] {
+            for ace in [plain(0, 0, 0x2, sid), plain(9, 0, 0x2, sid), object(5, 0x2, 3, sid), object(11, 0x2, 0, sid)] {
+                assert_eq!(ace_grants_write_to_everyone(&ace, never), Err(Unjudged::Entry), "{sid:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sid_handed_on_is_exactly_its_declared_length() {
+        let mut padded = WORLD.to_vec();
+        padded.extend([0xEE; 9]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let ace = plain(0, 0, 0x2, &padded);
+        let result = ace_grants_write_to_everyone(&ace, |sid| {
+            seen.borrow_mut().extend_from_slice(sid);
+            true
+        });
+        assert_eq!(result, Ok(true));
+        assert_eq!(*seen.borrow(), WORLD.to_vec());
+        assert_eq!(sid_bytes(&[1, 0, 0, 0, 0, 0, 0, 5]), Ok(&[1u8, 0, 0, 0, 0, 0, 0, 5][..]));
+        assert_eq!(sid_bytes(&[1, 15, 0, 0, 0, 0, 0, 5]), Err(Unjudged::Entry));
+    }
+
+    #[test]
+    fn a_path_is_split_into_a_root_and_plain_names() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(root_and_names(r"C:\Users\u\Data"), Ok((r"\\?\C:\".into(), names(&["Users", "u", "Data"]))));
+        assert_eq!(root_and_names(r"c:/Users//u/"), Ok((r"\\?\C:\".into(), names(&["Users", "u"]))));
+        assert_eq!(root_and_names(r"\\?\D:\x"), Ok((r"\\?\D:\".into(), names(&["x"]))));
+        assert_eq!(root_and_names(r"C:\"), Ok((r"\\?\C:\".into(), vec![])));
+        assert_eq!(root_and_names(r"\\srv\share\a\b"), Ok((r"\\?\UNC\srv\share\".into(), names(&["a", "b"]))));
+        assert_eq!(root_and_names(r"\\?\UNC\srv\share\a"), Ok((r"\\?\UNC\srv\share\".into(), names(&["a"]))));
+        for bad in [
+            "", "relative\\x", r"C:x", r"\Users", r"C:\a\..\b", r"C:\a\.\b", r"C:\a\b:stream",
+            r"\\.\PhysicalDrive0", r"\\?\GLOBALROOT\x", r"\\srv", r"\\srv\", r"\\?\UNC\srv\share:x\a",
+        ] {
+            assert!(root_and_names(bad).is_err(), "{bad:?}");
+        }
     }
 }
