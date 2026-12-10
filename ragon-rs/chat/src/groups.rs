@@ -46,7 +46,7 @@ pub struct Group {
 }
 
 /// The one line an unknown group gets, once (GR-1).
-/// How many unknown groups are remembered as told (red-team F4); past it the oldest is forgotten.
+/// How many unknown groups are remembered as told (red-team F4); past it no further group is told.
 pub const TOLD_MAX: usize = 256;
 
 pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner allows it on the primary with `ragon chat <messenger> group allow <group>`; until then I stay silent.";
@@ -87,8 +87,7 @@ impl Groups {
                 told.push(chat.to_string());
             }
         }
-        let excess = told.len().saturating_sub(TOLD_MAX);
-        told.drain(..excess);
+        told.truncate(TOLD_MAX);
         Groups { allowed, told }
     }
 
@@ -152,16 +151,16 @@ impl Groups {
     }
 
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
-    /// The list is capped (`TOLD_MAX`): when full, the oldest entry is forgotten so every new
-    /// unknown group still gets its first notice (GR-1) and `groups.json` stays bounded. A group
-    /// forgotten that way may be told once more if it writes again; that is the safer side of the
-    /// trade, since a new group is never left unanswered about why the bot is silent.
+    /// The list is capped (`TOLD_MAX`) and an entry is never forgotten: GR-1 and Q116 promise
+    /// silence after the first notice, so a told group is never told again. When the list is full a
+    /// further unknown group gets no notice at all (silence, fail closed) until the owner rules on
+    /// an overflow rule or a durable notice history (a later row).
     pub fn mark_told(&mut self, chat: &str) -> bool {
         if self.is_allowed(chat) || self.told.iter().any(|seen| seen == chat) {
             return false;
         }
         if self.told.len() >= TOLD_MAX {
-            self.told.remove(0);
+            return false;
         }
         self.told.push(chat.to_string());
         true
@@ -225,13 +224,20 @@ mod tests {
 
     impl Scratch {
         fn new(label: &str) -> Scratch {
+            Scratch::under(&std::env::temp_dir(), label)
+        }
+
+        /// Retries only `AlreadyExists`; any other error is surfaced, never retried forever.
+        fn under(root: &Path, label: &str) -> Scratch {
             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             loop {
                 let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-                let dir = std::env::temp_dir().join(format!("ragon-groups-{label}-{}-{n}-{nanos}", std::process::id()));
-                if std::fs::create_dir(&dir).is_ok() {
-                    return Scratch(dir);
+                let dir = root.join(format!("ragon-groups-{label}-{}-{n}-{nanos}", std::process::id()));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Scratch(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("cannot create the scratch directory {}: {e}", dir.display()),
                 }
             }
         }
@@ -282,9 +288,9 @@ mod tests {
         for i in 0..TOLD_MAX {
             assert!(groups.mark_told(&format!("telegram:-{i}")));
         }
-        assert!(groups.mark_told("telegram:-overflow"), "a full list still tells a new group once (GR-1)");
-        assert!(!groups.mark_told("telegram:-overflow"), "and not twice");
-        assert!(groups.mark_told("telegram:-0"), "the oldest was forgotten to make room");
+        assert!(!groups.mark_told("telegram:-overflow"), "a full list tells no further group (silence)");
+        assert!(!groups.mark_told("telegram:-0"), "a told group is never told again, even after turnover (GR-1)");
+        assert!(!groups.mark_told("telegram:-5"), "nor is any other told group");
         assert_eq!(groups.told.len(), TOLD_MAX);
         let scratch = Scratch::new("cap");
         let dir = scratch.0.clone();
@@ -311,11 +317,20 @@ mod tests {
         let a = Scratch::new("same");
         let b = Scratch::new("same");
         assert_ne!(a.0, b.0);
-        let old = std::env::temp_dir().join(format!("ragon-groups-same-preexisting-{}", std::process::id()));
-        std::fs::create_dir_all(&old).unwrap();
+        // The pre-existing directory lives under a root this test owns, never at a guessable path.
+        let root = Scratch::new("root");
+        let old = root.0.join("preexisting");
+        std::fs::create_dir(&old).unwrap();
         std::fs::write(old.join("keep"), "x").unwrap();
-        drop(Scratch::new("same"));
+        drop(Scratch::under(&root.0, "same"));
         assert!(old.join("keep").exists(), "a directory that was there before is untouched");
-        let _ = std::fs::remove_dir_all(&old);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot create the scratch directory")]
+    fn a_scratch_dir_error_other_than_exists_is_surfaced_not_retried() {
+        let root = Scratch::new("missing-root");
+        let gone = root.0.join("not-there");
+        let _ = Scratch::under(&gone, "x");
     }
 }
