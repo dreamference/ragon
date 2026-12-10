@@ -42,11 +42,20 @@ use tokio::net::TcpStream;
 const NAME: &str = "chat.example.org";
 const GOOD: &str = "correct horse battery";
 
+/// A fresh, empty directory made by this call alone: `create_dir` fails when the path exists, so
+/// nothing already there is ever deleted or reused.
 fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("ragon-public-wiring-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = std::env::temp_dir().join(format!("ragon-public-wiring-{tag}-{}-{nanos}-{n}", std::process::id()));
+        match std::fs::create_dir(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot make a scratch directory: {e}"),
+        }
+    }
 }
 
 // ---- stand-ins ----
@@ -640,4 +649,128 @@ fn a_same_length_rewrite_of_the_deny_list_is_seen_and_an_oversized_list_is_an_er
     std::fs::write(&path, big).unwrap();
     assert!(deny.contains("bob"), "the previous list stays in force");
     assert!(public_control::Deny::open(&dir).is_err());
+}
+
+fn cookie_id(reply: &ragon_web_server::public_signin::Reply) -> String {
+    let c = reply.set_cookie.clone().expect("a cookie");
+    c.split(';').next().unwrap().split_once('=').unwrap().1.to_string()
+}
+
+#[tokio::test]
+async fn the_old_cookie_is_refused_right_after_an_allow_and_a_later_session_survives_the_tick() {
+    let w = world("oldcookie", "");
+    let dir = w.dir.join("web-public");
+    let (old, why) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let old = cookie_id(&old);
+    assert!(w.rt.service.session_for(&[old.clone()]).await.is_some());
+    assert!(public_control::set_denied(&dir, "ann", true).unwrap());
+    assert!(public_control::set_denied(&dir, "ann", false).unwrap());
+    // After the allow and before any tick: the old cookie is already dead, a new sign-in works.
+    assert!(w.rt.service.session_for(&[old]).await.is_none(), "the old cookie is refused before the node ticks");
+    let (new, why) = w.rt.service.signin(ip(2), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let new = cookie_id(&new);
+    assert!(w.rt.service.session_for(&[new.clone()]).await.is_some());
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.ended_sessions, 0, "the old one was already ended; the new one is not touched");
+    assert!(w.rt.service.session_for(&[new.clone()]).await.is_some(), "a session issued after the allow survives the tick");
+    let events = public_control::control_dir(&dir).join(public_control::REVOKE_DIR);
+    assert_eq!(std::fs::read_dir(&events).unwrap().count(), 0, "consumed");
+    assert!(w.rt.service.session_for(&[new]).await.is_some(), "and after the event is gone");
+}
+
+#[tokio::test]
+async fn a_session_issued_after_the_allow_survives_a_tick_that_ends_an_older_one() {
+    let w = world("afterallow", "");
+    let dir = w.dir.join("web-public");
+    let (old, _) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    let old = cookie_id(&old);
+    assert!(public_control::set_denied(&dir, "ann", true).unwrap());
+    assert!(public_control::set_denied(&dir, "ann", false).unwrap());
+    let (new, _) = w.rt.service.signin(ip(2), "ann", GOOD).await;
+    let new = cookie_id(&new);
+    // The tick runs first this time, with the old session still in the store (nobody used it).
+    assert_eq!(w.rt.tick(false).await.ended_sessions, 1, "only the old session is ended");
+    assert!(w.rt.service.session_for(&[old]).await.is_none());
+    assert!(w.rt.service.session_for(&[new]).await.is_some());
+}
+
+#[tokio::test]
+async fn a_deny_the_list_refuses_as_full_publishes_no_event_and_ends_no_session() {
+    let w = world("full", "");
+    let dir = w.dir.join("web-public");
+    let (c, why) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let cookie = cookie_id(&c);
+    let control = public_control::control_dir(&dir);
+    let mut text = String::new();
+    for n in 0..100_000 {
+        text.push_str(&format!("filler{n}\n"));
+    }
+    std::fs::write(control.join(public_control::DENIED_FILE), text).unwrap();
+    assert!(public_control::set_denied(&dir, "ann", true).is_err(), "the full list refuses");
+    let events = control.join(public_control::REVOKE_DIR);
+    assert_eq!(std::fs::read_dir(&events).unwrap().count(), 0, "a refused deny leaves no event");
+    assert_eq!(w.rt.tick(false).await.ended_sessions, 0);
+    assert!(w.rt.service.session_for(&[cookie]).await.is_some(), "the refused deny revoked nothing");
+}
+
+#[tokio::test]
+async fn an_event_is_seen_only_after_the_list_that_bars_the_name_is_committed() {
+    let w = world("order", "");
+    let dir = w.dir.join("web-public");
+    assert!(public_control::set_denied(&dir, "ann", true).unwrap());
+    let control = public_control::control_dir(&dir);
+    let events = control.join(public_control::REVOKE_DIR);
+    assert_eq!(std::fs::read_dir(&events).unwrap().count(), 1);
+    assert!(std::fs::read_to_string(control.join(public_control::DENIED_FILE)).unwrap().contains("ann"));
+    // Denying a name already barred still publishes an event (a retry after a failed event write).
+    assert!(!public_control::set_denied(&dir, "ann", true).unwrap());
+    assert_eq!(std::fs::read_dir(&events).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn a_staging_file_is_left_alone_and_an_unreadable_event_is_kept_for_the_next_tick() {
+    let w = world("staging", "");
+    let dir = w.dir.join("web-public");
+    let (c, _) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    let cookie = cookie_id(&c);
+    let events = public_control::control_dir(&dir).join(public_control::REVOKE_DIR);
+    // A write in progress: staged, not yet renamed to `.req`.
+    let staging = events.join("abcd.tmp-1-ef01");
+    std::fs::write(&staging, "ann").unwrap();
+    // A committed event that cannot be read right now.
+    let event = events.join("beef.req");
+    std::fs::write(&event, "ann").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&event, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_to_string(&event).is_ok() {
+            // Running with rights that read anything (root): the read error cannot be made here.
+            std::fs::set_permissions(&event, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::remove_file(&event).unwrap();
+        } else {
+            let report = w.rt.tick(false).await;
+            assert_eq!(report.ended_sessions, 0, "nothing could be read");
+            assert!(event.exists(), "an unreadable committed event is retained for retry");
+            assert!(w.rt.service.session_for(&[cookie.clone()]).await.is_some(), "the unreadable event ended nothing yet");
+            std::fs::set_permissions(&event, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    assert!(staging.exists(), "a staging file of a write in progress is never consumed");
+    if event.exists() {
+        let report = w.rt.tick(false).await;
+        assert_eq!(report.ended_sessions, 1, "the retried event is acted on once readable");
+        assert!(!event.exists());
+    }
+    assert!(staging.exists());
+    // The writer finishes: the rename publishes it, and the next tick acts on it.
+    let (c2, _) = w.rt.service.signin(ip(2), "ann", GOOD).await;
+    let cookie2 = cookie_id(&c2);
+    std::fs::rename(&staging, events.join("abcd.req")).unwrap();
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.ended_sessions, 1, "the published event ends the session made before it");
+    assert!(w.rt.service.session_for(&[cookie2]).await.is_none());
 }

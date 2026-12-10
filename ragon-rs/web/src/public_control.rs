@@ -20,6 +20,7 @@
 //! is refused by the command instead of being cut to another account's name.
 //! The step-up the admin commands need (PW9) belongs to the `ragon-admin` surface, a later row.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
@@ -104,7 +105,21 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
 /// The node's view of the deny list.
 pub struct Deny {
     path: PathBuf,
+    events: PathBuf,
     state: Mutex<(BTreeSet<String>, Option<Stamp>)>,
+    /// Deny events the node has consumed, per name: with the pending ones, the account's deny
+    /// generation, which changes the epoch of its sessions (see [`DenyAccounts`]).
+    consumed: Mutex<BTreeMap<String, u64>>,
+}
+
+/// A deny event file: a committed `<random>.req`, never a staging file of an unfinished write.
+fn is_event_name(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "req")
+}
+
+/// Whether `path` is a plain file of a sane size (not a link, not oversize).
+fn is_plain(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_REQUEST_BYTES)
 }
 
 impl Deny {
@@ -115,7 +130,8 @@ impl Deny {
         let path = dir.join(DENIED_FILE);
         let names = read_names(&path)?;
         let stamp = stamp_of(&path);
-        Ok(Arc::new(Deny { path, state: Mutex::new((names, stamp)) }))
+        let events = dir.join(REVOKE_DIR);
+        Ok(Arc::new(Deny { path, events, state: Mutex::new((names, stamp)), consumed: Mutex::new(BTreeMap::new()) }))
     }
 
     /// Runs `f` on the list, read again first if the file changed. A failed read keeps what was
@@ -138,6 +154,38 @@ impl Deny {
     pub fn names(&self) -> BTreeSet<String> {
         self.with_list(BTreeSet::clone)
     }
+
+    /// How many deny events of `key` were ever made: those the node consumed plus those still
+    /// pending. It grows with a `deny` at once and stays the same when the node consumes the
+    /// event, so a session made after an `allow` keeps it and one made before does not, even
+    /// before the next tick. A pending event that cannot be read is not counted here; the tick
+    /// retries it.
+    pub fn generation(&self, key: &str) -> u64 {
+        let consumed = self.consumed.lock().unwrap_or_else(|p| p.into_inner());
+        let mut n = consumed.get(key).copied().unwrap_or(0);
+        if let Ok(entries) = std::fs::read_dir(&self.events) {
+            for entry in entries.flatten().take(MAX_PENDING_SCAN) {
+                let path = entry.path();
+                if is_event_name(&path) && is_plain(&path) && event_name(&path).as_deref() == Some(key) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Counts the event in the account's generation and deletes it, in one step with respect to
+    /// [`Deny::generation`].
+    fn consume(&self, path: &Path, key: &str) {
+        let mut consumed = self.consumed.lock().unwrap_or_else(|p| p.into_inner());
+        *consumed.entry(key.to_string()).or_insert(0) += 1;
+        if std::fs::remove_file(path).is_err() && path.exists() {
+            // Could not delete it: it stays pending (counted there), so do not count it twice.
+            if let Some(n) = consumed.get_mut(key) {
+                *n -= 1;
+            }
+        }
+    }
 }
 
 /// The account store with the node's deny list applied: a denied name is barred whatever the
@@ -150,9 +198,12 @@ pub struct DenyAccounts {
 impl Accounts for DenyAccounts {
     fn standing(&self, account: &str) -> Option<Standing> {
         let mut s = self.inner.standing(account)?;
-        if self.deny.contains(&name_key(account)) {
+        let key = name_key(account);
+        if self.deny.contains(&key) {
             s.barred = true;
         }
+        // A deny ends the sessions made before it, an allow that follows does not bring them back.
+        s.epoch = s.epoch.wrapping_add(self.deny.generation(&key).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         Some(s)
     }
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
@@ -168,6 +219,14 @@ impl Accounts for DenyAccounts {
         self.inner.revoke(tokens)
     }
 }
+
+/// The canonical name a deny event holds, if it can be read and parsed.
+fn event_name(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok().and_then(|t| canonical_arg(t.trim()).ok())
+}
+
+/// Deny events looked at in one pass.
+const MAX_PENDING_SCAN: usize = 1024;
 
 /// What one tick did, for the tests and the node's stderr.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -198,36 +257,56 @@ impl Control {
     pub async fn poll(&self, service: &Service) -> Report {
         let mut report = Report::default();
         let current = self.deny.names();
-        let mut added: Vec<String> = {
+        let added: Vec<String> = {
             let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
             let added = current.difference(&known).cloned().collect();
             *known = current;
             added
         };
         // Pending deny events outlive an allow that follows the deny. An event is deleted only
-        // after its sessions ended; one that cannot be read or parsed is deleted (nothing to act on).
-        let mut consumed: Vec<PathBuf> = Vec::new();
+        // after its sessions ended. Only committed `.req` files are looked at (a staging file of a
+        // write in progress is left alone); one that cannot be read now stays for the next tick,
+        // one that is junk (not a plain file, too long, not a name) is deleted.
+        let mut consumed: Vec<(PathBuf, Option<String>)> = Vec::new();
+        let mut stale: Vec<String> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(self.dir.join(REVOKE_DIR)) {
-            for entry in entries.flatten().take(UNLOCKS_PER_TICK) {
+            for entry in entries.flatten().filter(|e| is_event_name(&e.path())).take(UNLOCKS_PER_TICK) {
                 let path = entry.path();
-                let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_REQUEST_BYTES);
-                let is_event = path.extension().is_some_and(|e| e == "req");
-                let name = if is_event && plain { std::fs::read_to_string(&path).ok().and_then(|t| canonical_arg(t.trim()).ok()) } else { None };
-                if let Some(name) = name {
-                    if !added.contains(&name) {
-                        added.push(name.clone());
-                    }
+                if !is_plain(&path) {
+                    consumed.push((path, None));
+                    continue;
                 }
-                consumed.push(path);
+                match std::fs::read_to_string(&path) {
+                    Err(_) => {}
+                    Ok(t) => match canonical_arg(t.trim()) {
+                        Ok(name) => {
+                            if !added.contains(&name) && !stale.contains(&name) {
+                                stale.push(name.clone());
+                            }
+                            consumed.push((path, Some(name)));
+                        }
+                        Err(_) => consumed.push((path, None)),
+                    },
+                }
             }
+        }
+        for name in &stale {
+            report.ended_sessions += service.end_account_stale(name).await;
+            service.log_admin("deny", name, "sessions ended");
+            report.newly_denied.push(name.clone());
         }
         for name in added {
             report.ended_sessions += service.end_account(&name).await;
             service.log_admin("deny", &name, "sessions ended");
             report.newly_denied.push(name);
         }
-        for path in consumed {
-            let _ = std::fs::remove_file(&path);
+        for (path, name) in consumed {
+            match name {
+                Some(name) => self.deny.consume(&path, &name),
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
         }
         let Ok(entries) = std::fs::read_dir(self.dir.join(UNLOCK_DIR)) else { return report };
         for entry in entries.flatten().take(UNLOCKS_PER_TICK) {
@@ -270,19 +349,24 @@ pub fn set_denied(web_public_dir: &Path, name: &str, deny: bool) -> Result<bool,
     create_private_dir(&dir).map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
     let path = dir.join(DENIED_FILE);
     with_lock(&dir, || {
-        if deny {
-            // The event first: if the list write then fails the sessions end for nothing, never the reverse.
-            let events = dir.join(REVOKE_DIR);
-            create_private_dir(&events)?;
-            crate::auth::write_private(&events.join(format!("{}.req", crate::auth::random_hex(8))), &key)?;
-        }
         let mut names = read_names(&path)?;
+        // Refused before anything is published: a refused deny leaves no event behind.
         if deny && names.len() >= MAX_DENIED && !names.contains(&key) {
             return Err(std::io::Error::other("the deny list is full"));
         }
         let changed = if deny { names.insert(key.clone()) } else { names.remove(&key) };
         if changed {
             write_names(&path, &names)?;
+        }
+        if deny {
+            // The list first, then the event (also when the name was already barred, so a retry
+            // after a failed event write publishes it): an event the node sees implies the list
+            // that bars the name is committed, so no session can be made in between and survive.
+            // If the event write fails the name stays barred and the node ends its sessions at
+            // the next tick from the list change; the command reports the error.
+            let events = dir.join(REVOKE_DIR);
+            create_private_dir(&events)?;
+            crate::auth::write_private(&events.join(format!("{}.req", crate::auth::random_hex(8))), &key)?;
         }
         Ok(changed)
     })
@@ -441,7 +525,9 @@ mod tests {
         let a = DenyAccounts { inner: Arc::new(Inner), deny };
         assert_eq!(a.standing("amy"), Some(Standing { barred: false, epoch: 3 }));
         run(&["deny", "AMY"], &d);
-        assert_eq!(a.standing("Amy"), Some(Standing { barred: true, epoch: 3 }));
+        let barred = a.standing("Amy").unwrap();
+        assert!(barred.barred);
+        assert_ne!(barred.epoch, 3, "a deny changes the epoch, so sessions made before it end");
         run(&["deny", "ghost"], &d);
         assert_eq!(a.standing("ghost"), None);
         let _ = std::fs::remove_dir_all(&d);

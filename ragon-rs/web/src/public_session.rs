@@ -278,6 +278,15 @@ impl Store {
         keys.len()
     }
 
+    /// Ends the account's sessions made under another epoch than `epoch`; returns how many.
+    pub fn end_account_stale(&mut self, account: &str, epoch: u64) -> usize {
+        let keys: Vec<String> = self.sessions.iter().filter(|(_, e)| e.view.account == account && e.view.epoch != epoch).map(|(k, _)| k.clone()).collect();
+        for k in &keys {
+            self.drop_key(k);
+        }
+        keys.len()
+    }
+
     /// The account's live sessions, oldest first, as the Settings page lists them.
     pub fn list(&self, account: &str, now: u64) -> Vec<View> {
         let mut out: Vec<View> = self.sessions.values().filter(|e| e.view.account == account && !self.over(&e.view, now.max(self.high))).map(|e| e.view.clone()).collect();

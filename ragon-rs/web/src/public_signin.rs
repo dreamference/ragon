@@ -437,6 +437,19 @@ impl Service {
         n
     }
 
+    /// Ends the sessions a consumed deny event covers: all of them while the account is barred,
+    /// unknown or cannot be read; otherwise only those made under another epoch, so a session
+    /// issued after an `allow` stays.
+    pub async fn end_account_stale(&self, account: &str) -> usize {
+        let key = name_key(account);
+        let n = match self.accounts.standing(&key) {
+            Some(s) if !s.barred => lock(&self.store).end_account_stale(&key, s.epoch),
+            _ => lock(&self.store).end_account(&key),
+        };
+        self.flush_revocations().await;
+        n
+    }
+
     /// `ragon-admin web public unlock <user>`.
     pub fn unlock(&self, account: &str) -> bool {
         lock(&self.limiter).unlock(account)
