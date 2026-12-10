@@ -19,6 +19,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Final
 
@@ -31,7 +32,6 @@ LABEL: Final[str] = "ai.dreamference.ragon-remote-tunnel"
 LISTENER_LABEL: Final[str] = "ai.dreamference.ragon-web-public"
 LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "serve")
 LAUNCHCTL_NOT_FOUND: Final[int] = 113
-LAUNCHCTL_NOT_FOUND_TEXT: Final[str] = "could not find service"
 READY_TIMEOUT_SECONDS: Final[float] = 2.0
 KEY_MODE: Final[int] = 0o600
 FOLDER_MODE: Final[int] = 0o700
@@ -48,7 +48,7 @@ _STATE_LINE: Final[re.Pattern[str]] = re.compile(
 )
 _POWER_EVENT: Final[re.Pattern[str]] = re.compile(r"\s(Sleep|Wake|DarkWake)\b")
 _SLEEP: Final[str] = "Sleep"
-_LISTEN: Final[str] = "LISTEN"
+_LSOF_HEADER: Final[str] = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"
 _LOOPBACK: Final[frozenset[str]] = frozenset({"127.0.0.1", "[::1]", "localhost"})
 
 
@@ -275,23 +275,41 @@ class RemoteLaunchd:
 
     # -- install, remove, state -------------------------------------------------------------------
 
+    @staticmethod
+    def _write_plist(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            try:
+                handle.write(data)
+                handle.flush()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+
     @classmethod
     def _install_one(cls, label: str, data: bytes) -> bool:
         path = cls.plist_path(label)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise LaunchdError("the agent's plist path is not a plain file")
-        temporary = path.with_suffix(".plist.new")
-        descriptor = os.open(
-            temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644
-        )
-        with os.fdopen(descriptor, "wb") as handle:
-            handle.write(data)
-        temporary.replace(path)
-        cls._run(["launchctl", "bootout", f"{cls.domain()}/{label}"])
+        cls._write_plist(path, data)
         loaded = cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
+        if loaded.returncode != 0:
+            return False
         started = cls._run(["launchctl", "kickstart", "-k", f"{cls.domain()}/{label}"])
-        return loaded.returncode == 0 and started.returncode == 0
+        return started.returncode == 0
+
+    @classmethod
+    def _snapshot(cls) -> dict[str, tuple[str, bytes | None, bool]]:
+        previous = {}
+        for label in (LISTENER_LABEL, LABEL):
+            path = cls.plist_path(label)
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise LaunchdError("the agent's plist path is not a plain file")
+            data = path.read_bytes() if path.is_file() else None
+            loaded = cls._is_loaded(label)
+            if loaded and data is None:
+                raise LaunchdError(f"the loaded job {label} has no plist to restore")
+            previous[label] = (label, data, loaded)
+        return previous
 
     @classmethod
     def install(cls, dns_name: str, public_name: str) -> bool:
@@ -321,21 +339,14 @@ class RemoteLaunchd:
         problem = cls.key_problem()
         if problem:
             raise LaunchdError(problem)
-        for label in (LABEL, LISTENER_LABEL):
-            path = cls.plist_path(label)
-            if path.is_symlink() or (path.exists() and not path.is_file()):
-                raise LaunchdError("the agent's plist path is not a plain file")
-        # What each job was before this attempt: whether launchd had it loaded, which a failed attempt
-        # must restore. An unreadable answer stops the install before anything is written.
-        was_loaded = {label: cls._is_loaded(label) for label in (LISTENER_LABEL, LABEL)}
+        previous = cls._snapshot()
         touched: list[tuple[str, bytes | None, bool]] = []
         failed = False
         try:
             for label, data in ((LISTENER_LABEL, listener), (LABEL, tunnel)):
-                path = cls.plist_path(label)
-                touched.append(
-                    (label, path.read_bytes() if path.is_file() else None, was_loaded[label])
-                )
+                if previous[label][2]:
+                    cls._unload(label)
+                touched.append(previous[label])
                 if not cls._install_one(label, data):
                     failed = True
                     break
@@ -347,6 +358,16 @@ class RemoteLaunchd:
             cls._undo(touched)
             return False
         return True
+
+    @classmethod
+    def _restore(cls, path: Path, previous: bytes | None, loaded_before: bool) -> bool:
+        if previous is None:
+            path.unlink(missing_ok=True)
+            return True
+        cls._write_plist(path, previous)
+        if not loaded_before:
+            return True
+        return cls._run(["launchctl", "bootstrap", cls.domain(), str(path)]).returncode == 0
 
     @classmethod
     def _undo(cls, touched: list[tuple[str, bytes | None, bool]]) -> None:
@@ -362,6 +383,7 @@ class RemoteLaunchd:
         """
         stuck = []
         lost = []
+        damaged = []
         for label, previous, loaded_before in reversed(touched):
             path = cls.plist_path(label)
             try:
@@ -369,22 +391,29 @@ class RemoteLaunchd:
             except LaunchdError:
                 stuck.append(label)
                 continue
-            path.with_suffix(".plist.new").unlink(missing_ok=True)
-            if previous is None:
-                path.unlink(missing_ok=True)
-                continue
-            path.write_bytes(previous)
-            if loaded_before:
-                restored = cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
-                if restored.returncode != 0:
+            try:
+                if not cls._restore(path, previous, loaded_before):
                     lost.append(label)
+            except OSError:
+                damaged.append(label)
         problems = []
         if stuck:
             problems.append(f"could not unload {', '.join(stuck)}; its plist was kept")
+        if damaged:
+            problems.append(f"could not restore the plist for {', '.join(damaged)}")
         if lost:
             problems.append(f"could not load {', '.join(lost)} again")
         if problems:
             raise LaunchdError(f"the failed install {'; and '.join(problems)}")
+
+    @staticmethod
+    def _not_found(result: subprocess.CompletedProcess, label: str) -> bool:
+        diagnostic = f'Could not find service "{label}" in domain for user gui: {os.getuid()}'
+        return (
+            result.returncode == LAUNCHCTL_NOT_FOUND
+            and not (result.stdout or "").strip()
+            and (result.stderr or "").strip() in (diagnostic, f"Bad request.\n{diagnostic}")
+        )
 
     @classmethod
     def _is_loaded(cls, label: str) -> bool:
@@ -397,8 +426,7 @@ class RemoteLaunchd:
         found = cls._run(["launchctl", "print", f"{cls.domain()}/{label}"])
         if found.returncode == 0:
             return True
-        text = f"{found.stdout or ''}{found.stderr or ''}".lower()
-        if found.returncode == LAUNCHCTL_NOT_FOUND and LAUNCHCTL_NOT_FOUND_TEXT in text:
+        if cls._not_found(found, label):
             return False
         raise LaunchdError(f"launchd could not tell whether {label} is loaded")
 
@@ -417,8 +445,7 @@ class RemoteLaunchd:
         found = cls._run(["launchctl", "print", target])
         if found.returncode == 0:
             raise LaunchdError(f"launchd did not unload {label}; its plist was kept")
-        text = f"{found.stdout or ''}{found.stderr or ''}".lower()
-        if found.returncode == LAUNCHCTL_NOT_FOUND and LAUNCHCTL_NOT_FOUND_TEXT in text:
+        if cls._not_found(found, label):
             return
         raise LaunchdError(f"launchd could not tell whether {label} is loaded; its plist was kept")
 
@@ -442,14 +469,14 @@ class RemoteLaunchd:
             label: The agent's label; the tunnel's by default.
 
         Returns:
-            str: `absent` without a plist; otherwise launchd's state word (`running`, `waiting`, …);
-            `not loaded` when launchd does not know the label; `unknown` when it said nothing.
+            str: The loaded job state, or `unknown` when it cannot be read. An explicitly missing
+            job is `not loaded` with an installed plist and `absent` otherwise.
         """
-        if not cls.plist_path(label).is_file():
-            return STATE_ABSENT
         result = cls._run(["launchctl", "print", f"{cls.domain()}/{label}"])
+        if cls._not_found(result, label):
+            return "not loaded" if cls.plist_path(label).is_file() else STATE_ABSENT
         if result.returncode != 0:
-            return "not loaded"
+            return "unknown"
         found = _STATE_LINE.search(result.stdout)
         return found.group("state") if found else "unknown"
 
@@ -530,7 +557,7 @@ class RemoteLaunchd:
         """
         found: set[tuple[str, int]] = set()
         for line in text.splitlines():
-            if _LISTEN not in line or line.startswith("COMMAND"):
+            if not line.strip() or line.split() == _LSOF_HEADER.split():
                 continue
             match = _LISTEN_LINE.match(line)
             if match is None:
