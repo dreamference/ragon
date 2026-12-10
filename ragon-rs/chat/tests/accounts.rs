@@ -297,7 +297,7 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
 async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_either_account() {
     let base = ok_script();
     let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
-    let mut rig = rig("repair-tool", Some("ada"), &[("telegram:7", "ada", "key-ada", "telegram:7")], script, |_| {});
+    let mut rig = rig("repair-tool", Some("acct-a"), &[("telegram:7", "acct-a", "key-a", "telegram:7")], script, |_| {});
     rig.inbound.send(text("telegram:7", "make me a check")).unwrap();
     pause(300).await;
     let call = json!({ "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
@@ -312,18 +312,18 @@ async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_eit
         .expect("the delete is asked first");
     // The chat is paired again, to the same account name with a new binding key.
     let mut bindings = Bindings::load(&rig.dir);
-    bindings.bind("telegram", "7", Binding { username: "ada".into(), key: "key-ada-2".into(), chat: "telegram:7".into() });
+    bindings.bind("telegram", "7", Binding { username: "acct-a".into(), key: "key-a-2".into(), chat: "telegram:7".into() });
     bindings.save(&rig.dir).unwrap();
     rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
     pause(400).await;
     for (key, link) in rig.links.lock().unwrap().iter() {
         assert!(!link.requests.lock().unwrap().iter().any(|r| r == "web_request"), "link {key} got a write");
     }
-    let asked = rig.link("key-ada").expect("the asking link");
+    let asked = rig.link("key-a").expect("the asking link");
     let answers = asked.responses.lock().unwrap().clone();
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!((answers[0].0.clone(), answers[0].1["success"].clone()), (json!(41), json!(false)));
-    if let Some(new) = rig.link("key-ada-2") {
+    if let Some(new) = rig.link("key-a-2") {
         assert!(new.responses.lock().unwrap().is_empty(), "the replacement link never answers the old call");
     }
 }

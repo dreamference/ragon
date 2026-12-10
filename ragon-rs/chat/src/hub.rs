@@ -769,6 +769,17 @@ struct Pending {
     local: Option<Local>,
 }
 
+/// The link a question was asked on, kept with it so the confirmed write and the model's answer
+/// use that very link and never one resolved again at the YES.
+#[derive(Clone)]
+struct Link(AgentHandle);
+
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Link")
+    }
+}
+
 /// What the bridge itself asks the user to confirm.
 #[derive(Clone, Debug)]
 enum Local {
@@ -778,7 +789,7 @@ enum Local {
     NightAdd { task: String },
     /// An automation create, edit or delete the owner must answer YES to before it is sent
     /// (AUTOMATIONS §3.3, §5).
-    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String, key: String },
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String, key: String, link: Link },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
@@ -1802,7 +1813,7 @@ impl Hub {
         self.approvals.insert(
             id.clone(),
             Pending {
-                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string(), key: self.binding_key(chat) }),
+                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string(), key: self.binding_key(chat), link: Link(self.agent_for(chat)) }),
                 chat: chat.to_string(),
                 thread,
                 request: call,
@@ -1857,13 +1868,7 @@ impl Hub {
             return;
         }
         let agent = match &pending.local {
-            Some(Local::AutoWrite { key, .. }) if self.factory.is_some() => {
-                let agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                match agents.get(key) {
-                    Some(agent) => agent.clone(),
-                    None => return,
-                }
-            }
+            Some(Local::AutoWrite { link, .. }) => link.0.clone(),
             _ => self.agent_for(&pending.chat),
         };
         agent.respond(pending.request.clone(), tool_result(success, text));
@@ -1912,9 +1917,9 @@ impl Hub {
         }
     }
 
-    fn auto_write(&self, chat: &str, method: &'static str, path: &str, body: Option<Value>, done: &str, call: Value) {
+    fn auto_write(&self, agent: AgentHandle, chat: &str, method: &'static str, path: &str, body: Option<Value>, done: &str, call: Value) {
         let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
-        let (agent, chat, path, done) = (self.agent_for(chat).clone(), chat.to_string(), path.to_string(), done.to_string());
+        let (chat, path, done) = (chat.to_string(), path.to_string(), done.to_string());
         tokio::spawn(async move {
             let (ok, text) = match agent.web_request_confirmed(method, &path, body, true).await {
                 Ok(_) => (true, done),
@@ -2684,7 +2689,7 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
-                (Local::AutoWrite { method, path, body, done, turn, key }, Reply::Approve) => {
+                (Local::AutoWrite { method, path, body, done, turn, key, link }, Reply::Approve) => {
                     if *key != self.binding_key(&pending.chat) {
                         self.tool_answer(&pending, false, "The chat was paired again since the question was asked; nothing was changed.");
                         self.close(pending.chat, approval.to_string(), "Not changed: the pairing changed.");
@@ -2695,7 +2700,7 @@ impl Hub {
                         self.close(pending.chat, approval.to_string(), "Not changed.");
                         return;
                     }
-                    self.auto_write(&pending.chat, method, path, body.clone(), done, pending.request.clone());
+                    self.auto_write(link.0.clone(), &pending.chat, method, path, body.clone(), done, pending.request.clone());
                     "Sending it."
                 }
                 (Local::AutoWrite { .. }, _) => {
@@ -2866,6 +2871,34 @@ mod tests {
             seq: 0,
             local: None,
         }
+    }
+
+    /// The confirmed write rides on the link the question was asked on, even when the chat's
+    /// link is resolved to another handle by the time of the YES (#398 review).
+    #[tokio::test]
+    async fn a_confirmed_automation_write_uses_the_link_that_asked() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-hub-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bindings = crate::bindings::Bindings::default();
+        bindings.bind("telegram", "7", crate::bindings::Binding { username: "acct-a".into(), key: "key-a".into(), chat: "telegram:7".into() });
+        bindings.save(&dir).unwrap();
+        let (asked, mut asked_rx) = AgentHandle::channel();
+        let (other, mut other_rx) = AgentHandle::channel();
+        let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false)).with_user_links(Box::new(|_| AgentHandle::channel().0));
+        let (tx, _out) = mpsc::unbounded_channel();
+        hub.add_adapter("telegram", tx);
+        // The chat's link now resolves to another handle under the same binding key.
+        hub.agents.lock().unwrap().insert("key-a".to_string(), other);
+        let mut ask = pending("local/autoWrite", Value::Null);
+        ask.chat = "telegram:7".to_string();
+        ask.replies = vec![Reply::Approve, Reply::Decline];
+        ask.local = Some(Local::AutoWrite { method: "DELETE", path: "/api/automations/x".into(), body: None, done: "Deleted x.".into(), turn: "tu".into(), key: "key-a".into(), link: Link(asked) });
+        hub.approvals.insert("q1".to_string(), ask);
+        hub.resolve("q1", Reply::Approve);
+        let got = tokio::time::timeout(Duration::from_millis(500), asked_rx.recv()).await.expect("the asking link got the write").unwrap();
+        assert!(matches!(got, crate::agent::AgentCommand::WebRequest { .. }));
+        assert!(other_rx.try_recv().is_err(), "the re-resolved link got nothing");
     }
 
     #[test]
