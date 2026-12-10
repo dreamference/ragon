@@ -25,6 +25,7 @@ last is wired the listener answers 401 to every path (`ragon-rs/web/src/public_w
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import time
 from collections.abc import Callable
@@ -104,6 +105,50 @@ def loopback_listening(port: int) -> bool:
     return False
 
 
+def leaf_der(serving_pem: bytes) -> bytes | None:
+    """The first certificate of a serving.pem (the key comes first), DER; None when there is none."""
+    text = serving_pem.decode("ascii", errors="replace")
+    begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    start = text.find(begin)
+    stop = text.find(end, start)
+    if start < 0 or stop < 0:
+        return None
+    try:
+        return ssl.PEM_cert_to_DER_cert(text[start : stop + len(end)] + "\n")
+    except ValueError:
+        return None
+
+
+def loopback_serves(name: str, leaf: bytes, port: int = TLS_PORT) -> bool:
+    """True when the loopback TLS listener presents exactly `leaf` for the SNI `name`.
+
+    An accepting socket is not enough: another process may hold the port. The handshake is made with
+    the configured name and the certificate just issued must come back byte for byte. The chain is not
+    validated here (a staging certificate is not trusted); only identity with the installed one counts.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    for _ in range(READY_TRIES):
+        presented = _presented(context, name, port)
+        if presented is not None:
+            return presented == leaf
+        time.sleep(READY_PAUSE_S)
+    return False
+
+
+def _presented(context: ssl.SSLContext, name: str, port: int) -> bytes | None:
+    """The DER certificate the loopback listener presents for `name`; None when no handshake is made."""
+    try:
+        with (
+            socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw,
+            context.wrap_socket(raw, server_hostname=name) as tls,
+        ):
+            return tls.getpeercert(binary_form=True)
+    except (OSError, ValueError):
+        return None
+
+
 class PublicWebAdmin:
     """The commands, on injected collaborators (the tests replace all of them)."""
 
@@ -124,6 +169,7 @@ class PublicWebAdmin:
         self.tunnel = tunnel
         self.restart_web: Callable[[], bool] = restart_web_server
         self.listening: Callable[[int], bool] = loopback_listening
+        self.serves: Callable[[str, bytes], bool] = loopback_serves
         gates = gates or PublicWebGates()
         self.first_notice = gates.first_notice
         self.accounts = gates.accounts
@@ -250,9 +296,21 @@ class PublicWebAdmin:
             return str(error)
         if not self._restart_web():
             return "the node's web server could not be restarted to serve the certificate."
-        if not self._listening(TLS_PORT):
-            return "the public TLS listener did not start on the node (see the web server's log)."
+        if not self._serving(name, staging=staging):
+            return (
+                "the public TLS listener did not serve the new certificate for the name "
+                "(see the web server's log; another program may hold the port)."
+            )
         return None
+
+    def _serving(self, name: str, *, staging: bool) -> bool:
+        """True when the restarted web process serves the issued certificate for `name`; else False."""
+        try:
+            pem = self.certificate.store.serving(name, staging=staging)
+            leaf = leaf_der(pem) if pem else None
+            return leaf is not None and bool(self.serves(name, leaf))
+        except (OSError, ValueError, PublicRouteError):
+            return False
 
     def _listening(self, port: int) -> bool:
         """True when the readiness probe says the loopback port is up; a probe that raises is a no."""

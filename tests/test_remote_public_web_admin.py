@@ -136,6 +136,9 @@ class Setup:
         )
         self.admin.restart_web = self._restart
         self.admin.listening = self._listening
+        self.admin.serves = self._serves
+        self.serves_asked: list[tuple[str, bytes]] = []
+        self.serves_ok = True
 
     def _restart(self) -> bool:
         self.restarts += 1
@@ -146,6 +149,11 @@ class Setup:
     def _listening(self, port: int) -> bool:
         self.probed.append(port)
         return port in self.up
+
+    def _serves(self, name: str, leaf: bytes) -> bool:
+        self.serves_asked.append((name, leaf))
+        self.probed.append(3443)
+        return self.serves_ok and 3443 in self.up
 
     def _ask(self, prompt: str) -> str:
         self.asked += 1

@@ -7,14 +7,24 @@ Stand-ins only: a fake authority, a fake tunnel unit, a fake account probe, scri
 no systemd, no account.
 """
 
+import datetime
+import socket
+import ssl
 import stat
+import threading
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from dreamference.audit.egress_audit import EgressAudit
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.remote import remote_public_web_admin as admin_module
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_public_web_admin import leaf_der, loopback_serves
 from dreamference.remote.remote_public_web_first_notice import (
     RISK_PARAGRAPH,
     PublicWebFirstNotice,
@@ -429,9 +439,103 @@ def test_a_failed_second_restart_rolls_back_and_fails(setup: Setup, capsys) -> N
 def test_a_public_bind_failure_rolls_back_and_fails(setup: Setup, capsys) -> None:
     setup.up = {3480}  # the TLS listener never came up
     assert setup.admin.enable(NAME, staging=True) == 1
-    assert "TLS listener did not start" in capsys.readouterr().out
+    assert "did not serve the new certificate" in capsys.readouterr().out
     _rolled_back(setup)
     assert setup.probed == [3480, 3443]
+
+
+def test_a_foreign_listener_on_the_public_port_is_not_readiness(setup: Setup, capsys) -> None:
+    setup.serves_ok = (
+        False  # something accepts on the port but does not present the issued certificate
+    )
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "did not serve the new certificate" in capsys.readouterr().out
+    _rolled_back(setup)
+    ((asked_name, asked_leaf),) = setup.serves_asked
+    assert asked_name == NAME
+    pem = setup.rig.store.serving(NAME, staging=True)
+    assert pem is not None and asked_leaf == leaf_der(pem), (
+        "the issued certificate is the one asked for"
+    )
+
+
+def _tls_server(tmp_path: Path, name: str, port_holder: list[int], stop: threading.Event) -> bytes:
+    """A real loopback TLS listener with a fresh self-signed certificate; returns that certificate's DER."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.datetime.now(datetime.UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = tmp_path / "t.pem"
+    pem.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        + cert.public_bytes(serialization.Encoding.PEM)
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(pem)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    listener.settimeout(0.2)
+    port_holder.append(listener.getsockname()[1])
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                continue
+            try:
+                with context.wrap_socket(connection, server_side=True):
+                    pass
+            except OSError:
+                pass
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return cert.public_bytes(serialization.Encoding.DER)
+
+
+def test_the_real_probe_wants_the_issued_certificate_not_just_an_open_port(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    stop, port = threading.Event(), []
+    try:
+        der = _tls_server(tmp_path, NAME, port, stop)
+        assert loopback_serves(NAME, der, port[0]) is True
+        assert loopback_serves(NAME, b"another certificate", port[0]) is False
+    finally:
+        stop.set()
+    # a plain TCP listener (a program holding the port, no TLS) is not readiness either
+    plain = socket.socket()
+    plain.bind(("127.0.0.1", 0))
+    plain.listen(4)
+    try:
+        assert loopback_serves(NAME, der, plain.getsockname()[1]) is False
+    finally:
+        plain.close()
+
+
+def test_leaf_der_takes_the_first_certificate_after_the_key(setup: Setup) -> None:
+    assert setup.admin.enable(NAME, staging=True) == 0
+    pem = setup.rig.store.serving(NAME, staging=True)
+    assert pem is not None
+    leaf = leaf_der(pem)
+    assert leaf is not None and x509.load_der_x509_certificate(leaf)
+    assert leaf_der(b"no certificate here") is None
 
 
 def test_the_challenge_responder_must_be_up_before_the_authority_is_asked(
