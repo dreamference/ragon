@@ -537,7 +537,7 @@ pub enum AgentEvent {
     TurnCompleted { thread: String, error: Option<String> },
     /// The model called a tool (`automation_update`, the only one a phone thread is offered).
     ToolCall { id: Value, thread: String, turn: String, tool: String, arguments: Value },
-    Approval { id: Value, thread: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
+    Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, reason: Option<String> },
     /// The owner's attachments for this thread's next turn, after [`Action::Upload`].
     Uploaded { thread: String, uploads: Vec<Uploaded> },
     /// Where a `/night add` task may go: (path, name).
@@ -1568,7 +1568,11 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::Approval { id, thread: _, kind, command, cwd, reason } => {
+            AgentEvent::Approval { id, thread, turn, kind, command, cwd, reason } => {
+                if !self.running_turn_is(&thread, &turn) {
+                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    return actions;
+                }
                 if kind == ApprovalKind::Permissions || self.airgapped() {
                     actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
                     if !self.airgapped() {
@@ -1898,16 +1902,16 @@ mod tests {
         let image = Attachment { id: "x.jpg".to_string(), content_type: "image/jpeg".to_string(), filename: None, size: None };
         let queued = b.on_message(OwnerMessage { text: "this one".to_string(), attachments: vec![image], timestamp: 2 }, 0);
         assert_eq!(notices(&queued), vec!["Queued; I'll take it next. /stop to interrupt."]);
-        let approval = AgentEvent::Approval { id: json!(1), thread: "t1".to_string(), kind: ApprovalKind::Command, command: Some("ls".to_string()), cwd: None, reason: None };
+        let approval = AgentEvent::Approval { id: json!(1), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: Some("ls".to_string()), cwd: None, reason: None };
         b.on_agent(approval, 0);
         assert_eq!(notices(&b.on_message(msg("second", 3), 0)), vec!["Queued; I'll take it next. /stop to interrupt."]);
         b.on_message(msg("yes", 4), 0);
         for i in 0..QUEUE_LIMIT - 2 {
-            b.on_agent(AgentEvent::Approval { id: json!(10 + i), thread: "t1".to_string(), kind: ApprovalKind::Command, command: None, cwd: None, reason: None }, 0);
+            b.on_agent(AgentEvent::Approval { id: json!(10 + i), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, reason: None }, 0);
             b.on_message(msg("more", 10 + i as u64), 0);
             b.on_message(msg("no", 20 + i as u64), 0);
         }
-        b.on_agent(AgentEvent::Approval { id: json!(99), thread: "t1".to_string(), kind: ApprovalKind::Command, command: None, cwd: None, reason: None }, 0);
+        b.on_agent(AgentEvent::Approval { id: json!(99), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, reason: None }, 0);
         let full = b.on_message(msg("too many", 99), 0);
         assert!(notices(&full)[0].contains("already waiting"), "{full:?}");
         // The answer ends: everything that waited is one question.
@@ -2105,9 +2109,11 @@ mod tests {
         let mut b = connected();
         b.on_message(msg("install it", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
         let ask = |id: i64| AgentEvent::Approval {
             id: json!(id),
             thread: "t1".to_string(),
+            turn: "u1".into(),
             kind: ApprovalKind::Command,
             command: Some(format!("pip install x{id}")),
             cwd: Some("/home/u/.ragon/ask/q-1".to_string()),
@@ -2125,13 +2131,32 @@ mod tests {
         assert!(late.contains(&Action::AnswerApproval { id: json!(6), result: json!({"decision": "decline"}) }));
         assert!(notices(&late).iter().any(|n| n.contains("declined")));
         // With nothing pending, "yes" is a question again (added to the running answer, §19.4).
-        assert_eq!(b.on_message(msg("yes", 3), 2), vec![Action::Receipt(3)]);
+        assert_eq!(b.on_message(msg("yes", 3), 2), vec![Action::Receipt(3), Action::AddToTurn { thread: "t1".into(), turn: "u1".into(), text: "yes".into() }]);
+    }
+
+    #[test]
+    fn unrelated_approvals_do_not_prompt_the_owner_or_queue_a_decision() {
+        let mut b = connected();
+        b.on_message(msg("question", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "current".into() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "current".into(), turn: "new".into() }, 0);
+        for (thread, turn) in [("", "new"), ("group", "new"), ("current", "old"), ("current", "")] {
+            let event = AgentEvent::Approval {
+                id: json!(3), thread: thread.into(), turn: turn.into(),
+                kind: ApprovalKind::FileChange, command: None, cwd: None, reason: None,
+            };
+            assert_eq!(b.on_agent(event, 1), vec![Action::AnswerApproval { id: json!(3), result: json!({"decision":"decline"}) }]);
+            assert!(!b.approval_pending());
+        }
     }
 
     #[test]
     fn wider_permissions_are_never_granted_from_the_phone() {
         let mut b = connected();
-        let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), kind: ApprovalKind::Permissions, command: None, cwd: None, reason: None };
+        b.on_message(msg("question", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, reason: None };
         let actions = b.on_agent(event, 0);
         assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({"decision": "decline"}) }));
     }
