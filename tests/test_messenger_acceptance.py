@@ -44,20 +44,29 @@ def test_a_good_run_passes_every_step_and_prints_each_step_before_asking(adapter
     assert result.passed and [r["step"] for r in result.results] == ["ping", "approve", "decline"]
     asks = [i for i, line in enumerate(tester.log) if line.startswith("ASK > ")]
     steps = [i for i, line in enumerate(tester.log) if line.startswith("\nStep ")]
-    assert len(asks) == len(steps) == 3 and all(s < a for s, a in zip(steps, asks))
+    assert len(asks) == len(steps) == 3 and all(s < a for s, a in zip(steps, asks, strict=True))
     assert acc.ADAPTERS[adapter]["name"] in tester.log[0]
 
 
 def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) -> None:
     tester = Tester(["", "Approved.", "y", "Declined.", "y"])
-    assert acc.main(["--wechat", "--out", str(tmp_path), "--ragon", "/nonexistent/ragon"], console=tester) == 1
+    assert (
+        acc.main(
+            ["--wechat", "--out", str(tmp_path), "--ragon", "/nonexistent/ragon"], console=tester
+        )
+        == 1
+    )
     report = json.loads(next(tmp_path.glob("*.json")).read_text())
     assert report["passed"] is False and report["steps"][0]["passed"] is False
 
 
 def test_the_transcript_and_status_are_written_with_tokens_masked(tmp_path: Path) -> None:
     secret = "A" * 40
-    result = acc.run("kakao", Tester(["pong " + secret, "ok", "y", "declined", "y"]), lambda: f"skill https://x.test/kakao/{secret}")
+    result = acc.run(
+        "kakao",
+        Tester(["pong " + secret, "ok", "y", "declined", "y"]),
+        lambda: f"skill https://x.test/kakao/{secret}",
+    )
     json_path, md_path = acc.write(result, tmp_path)
     for path in (json_path, md_path):
         assert secret not in path.read_text() and "[masked]" in path.read_text()
@@ -66,14 +75,20 @@ def test_the_transcript_and_status_are_written_with_tokens_masked(tmp_path: Path
 
 
 def test_a_refused_approval_fails_even_with_text_and_a_good_ping_and_decline() -> None:
-    result = acc.run("kakao", Tester(["pong", "Approval timed out.", "n", "Declined.", "y"]), lambda: "")
+    result = acc.run(
+        "kakao", Tester(["pong", "Approval timed out.", "n", "Declined.", "y"]), lambda: ""
+    )
     assert [r["passed"] for r in result.results] == [True, False, True] and not result.passed
 
 
 def test_unclear_confirmation_fails_closed() -> None:
     for answer in ("", "maybe", "n"):
-        assert not acc.run("wechat", Tester(["pong", "listing", answer, "Declined.", "y"]), lambda: "").passed
-        assert not acc.run("wechat", Tester(["pong", "listing", "y", "Declined.", answer]), lambda: "").passed
+        assert not acc.run(
+            "wechat", Tester(["pong", "listing", answer, "Declined.", "y"]), lambda: ""
+        ).passed
+        assert not acc.run(
+            "wechat", Tester(["pong", "listing", "y", "Declined.", answer]), lambda: ""
+        ).passed
 
 
 @pytest.mark.parametrize("text", ["거부되었습니다.", "已拒绝。", "Declined."])
@@ -109,8 +124,14 @@ def test_the_stand_in_mode_runs_the_adapters_conformance_test_in_the_export(
 
     class Done:
         returncode = 0
+        stdout = f"running 1 test\ntest {acc.CASE} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"
+        stderr = ""
 
-    monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: calls.append(command) or cwds.append(kw.get("cwd")) or Done())
+    monkeypatch.setattr(
+        acc.subprocess,
+        "run",
+        lambda command, **kw: calls.append(command) or cwds.append(kw.get("cwd")) or Done(),
+    )
     workspace = _export(tmp_path)
     # The documented entry point: run from the repository root, which has no Cargo.toml.
     monkeypatch.chdir(ROOT)
@@ -122,6 +143,59 @@ def test_the_stand_in_mode_runs_the_adapters_conformance_test_in_the_export(
     assert cwds == [workspace, workspace]
     assert [c[c.index("--test") + 1] for c in calls] == ["kakao", "wechat_ilink"]
     assert all(c[-1] == "the_acceptance_sequence_ping_pong_approve_then_decline" for c in calls)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out\n",
+        "",
+        f"test {acc.CASE} ... ignored\n\ntest result: ok. 0 passed; 0 failed; 1 ignored\n",
+        f"test other_{acc.CASE} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n",
+    ],
+)
+def test_a_zero_exit_without_the_case_reported_as_passed_fails_through_the_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdout: str
+) -> None:
+    class Done:
+        returncode = 0
+        stderr = ""
+
+    Done.stdout = stdout
+    monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: Done())
+    monkeypatch.setenv(acc.EXPORT_ENV, str(_export(tmp_path)))
+    tester = Tester([])
+    assert acc.main(["--kakao", "--stand-in"], console=tester) == 1
+    assert "did not report" in " ".join(tester.log)
+
+
+def test_a_real_zero_match_subprocess_exits_zero_but_the_cli_refuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "cargo"
+    fake.write_text(
+        "#!/bin/sh\necho 'running 0 tests'\n"
+        "echo 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out'\nexit 0\n"
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    monkeypatch.setenv(acc.EXPORT_ENV, str(_export(tmp_path)))
+    assert acc.main(["--wechat", "--stand-in"], console=Tester([])) == 1
+
+
+def test_a_failing_cargo_keeps_its_own_exit_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class Done:
+        returncode = 101
+        stdout = ""
+        stderr = "error"
+
+    monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: Done())
+    monkeypatch.setenv(acc.EXPORT_ENV, str(_export(tmp_path)))
+    assert acc.main(["--kakao", "--stand-in"], console=Tester([])) == 101
 
 
 def test_the_stand_in_mode_refuses_without_the_export_instead_of_running_cargo_anywhere(
@@ -137,7 +211,10 @@ def test_the_stand_in_mode_refuses_without_the_export_instead_of_running_cargo_a
     bare = tmp_path / "bare"
     bare.mkdir()
     (bare / "Cargo.toml").write_text("[workspace]\n")  # a workspace without the chat crate
-    assert acc.main(["--kakao", "--stand-in", "--workspace", str(bare)], console=Tester([])) == 2 and not ran
+    assert (
+        acc.main(["--kakao", "--stand-in", "--workspace", str(bare)], console=Tester([])) == 2
+        and not ran
+    )
     assert acc.resolve_workspace(str(_export(tmp_path / "ok"))) is not None
 
 
