@@ -589,6 +589,15 @@ pub enum Incoming {
 impl Connection {
     /// Opens `/ws` with the device cookie; the reader's frames arrive on the returned channel.
     pub async fn open(port: u16, cookie: &str) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
+        Self::open_link(port, cookie, false).await
+    }
+
+    /// The restricted socket's reader must end when its group permission is withdrawn, even if idle.
+    pub(crate) async fn open_answers(port: u16, cookie: &str) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
+        Self::open_link(port, cookie, true).await
+    }
+
+    async fn open_link(port: u16, cookie: &str, restricted: bool) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
         let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
         let headers = request.headers_mut();
@@ -601,7 +610,13 @@ impl Connection {
         let (sink, mut stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Some(Ok(frame)) = stream.next().await {
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    _ = tx.closed(), if restricted => break,
+                    frame = stream.next() => frame,
+                };
+                let Some(Ok(frame)) = frame else { break };
                 let Message::Text(text) = frame else {
                     if matches!(frame, Message::Close(_)) {
                         break;

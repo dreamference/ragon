@@ -333,8 +333,16 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 if daemon.agent.is_none() && now >= daemon.next_attempt_ms {
                     daemon.connect().await;
                 }
-                if daemon.agent.is_some() && daemon.answers.is_none() && now >= daemon.next_answers_ms {
-                    daemon.connect_answers().await;
+                if daemon.agent.is_some() && (daemon.answers.is_some() || now >= daemon.next_answers_ms) {
+                    let allowed = daemon.linked() && groups::Groups::load(&daemon.state_dir).list().next().is_some();
+                    if allowed && daemon.answers.is_none() {
+                        daemon.connect_answers().await;
+                    } else if !allowed {
+                        daemon.answers_unavailable = false;
+                        if daemon.answers.is_some() {
+                            daemon.drop_answers();
+                        }
+                    }
                 }
                 let actions = daemon.bridge.on_tick(now);
                 daemon.carry_out(actions).await;
@@ -535,7 +543,7 @@ impl Daemon {
         // The session is minted by `ragon web` for this bridge's verified credential, never read from a file.
         let opening = async {
             let cookie = agent::answers_session(self.config.port, &self.cookie).await?;
-            let (mut connection, incoming) = Connection::open(self.config.port, &cookie).await?;
+            let (mut connection, incoming) = Connection::open_answers(self.config.port, &cookie).await?;
             let starting = connection.call(json!({ "type": "work/start" })).await?;
             Ok::<_, String>(Agent { connection, incoming, starting: Some(starting) })
         }.await;

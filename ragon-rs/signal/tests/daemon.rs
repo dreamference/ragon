@@ -321,6 +321,9 @@ async fn fake_ragon_web_keeping(
                         _ => {}
                     }
                 }
+                if via.lock().unwrap().as_str() == "ragon_session=answers" {
+                    let _ = seen.send(json!({"answers_closed": true}));
+                }
             });
         }
     });
@@ -594,6 +597,7 @@ async fn linked_to_the_owners_account_only_note_to_self_is_read_and_answered_the
     while let Ok(message) = seen.try_recv() {
         asked.push(message);
     }
+    assert!(!asked.iter().any(|m| m.get("answers_session").is_some()), "no group was allowed");
     let turns: Vec<&Value> = asked.iter().filter(|m| m["message"]["method"] == "turn/start").collect();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["message"]["params"]["input"][0]["text"], "what is 2+2?");
@@ -1051,6 +1055,13 @@ async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_ow
     }
     turns.sort();
     assert_eq!(turns, vec![("member question".to_string(), "ragon_device=test".to_string()), ("stranger question".to_string(), "ragon_session=answers".to_string())]);
+    ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Disallow { group: "g1" }).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(message) = seen.recv().await {
+            if message["answers_closed"] == true { return }
+        }
+        panic!("the stand-in stopped before the restricted socket closed");
+    }).await.expect("the idle answers link survived removal of the last group");
     daemon.abort();
 }
 
@@ -1107,6 +1118,7 @@ async fn a_dedicated_bridge_still_counts_a_group_message_as_ignored_and_does_not
     while let Ok(message) = seen.try_recv() {
         asked.push(message);
     }
+    assert!(!asked.iter().any(|m| m.get("answers_session").is_some()), "a dedicated bridge never opens the group link");
     assert!(!asked.iter().any(|m| m["message"]["method"] == "turn/start"), "{asked:?}");
     assert!(!requests(&log).iter().any(|r| r["method"] == "send"), "{:?}", requests(&log));
     let conversation: Value = serde_json::from_str(&std::fs::read_to_string(state.join("conversation.json")).unwrap()).unwrap();

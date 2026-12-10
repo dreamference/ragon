@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 use serde_json::Value;
@@ -32,7 +33,6 @@ use serde_json::json;
 
 use crate::envelope::GroupMessage;
 use crate::gate::STALE_MS;
-use crate::state::write_private;
 
 /// The fixed start of every answer the bridge writes into a group.
 pub const PREFIX: &str = "Ragon: ";
@@ -48,6 +48,8 @@ pub const CONFIRM_QUESTION: &str = "Type yes to allow this Signal group: ";
 const SENT_KEEP: usize = 200;
 /// How many handled message timestamps are remembered, to drop a message Signal delivers twice.
 const SEEN_KEEP: usize = 1000;
+/// The bridge reads this list on its group-link timer and on group messages.
+const MAX_GROUPS_BYTES: usize = 1024 * 1024;
 
 /// One allowed group.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -80,11 +82,48 @@ pub fn valid_id(id: &str) -> bool {
 impl Groups {
     /// Reads `groups.json`. A missing or unreadable file allows nothing.
     pub fn load(dir: &Path) -> Groups {
-        let value: Value = std::fs::read_to_string(dir.join("groups.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        Self::read(dir).unwrap_or_default()
+    }
+
+    fn read(dir: &Path) -> io::Result<Groups> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let file = match options.open(dir.join("groups.json")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Groups::default()),
+            Err(e) => return Err(e),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_GROUPS_BYTES as u64 {
+            return Err(io::Error::other("invalid group list"));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
+                return Err(io::Error::other("invalid group list"));
+            }
+        }
+        let mut raw = Vec::new();
+        file.take(MAX_GROUPS_BYTES as u64 + 1).read_to_end(&mut raw)?;
+        if raw.len() > MAX_GROUPS_BYTES {
+            return Err(io::Error::other("group list too large"));
+        }
+        let value: Value = serde_json::from_slice(&raw)?;
         let mut allowed = BTreeMap::new();
         if let Some(items) = value.get("allowed").and_then(Value::as_object) {
             for (id, item) in items {
-                if !valid_id(id) {
+                if !valid_id(id) || !item.is_object() {
                     continue;
                 }
                 let name = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -92,12 +131,21 @@ impl Groups {
                 allowed.insert(id.clone(), Group { name, members });
             }
         }
-        Groups { allowed }
+        Ok(Groups { allowed })
     }
 
     fn save(&self, dir: &Path) -> std::io::Result<()> {
         let allowed: serde_json::Map<String, Value> = self.allowed.iter().map(|(id, g)| (id.clone(), json!({ "name": g.name, "members": g.members }))).collect();
-        write_private(&dir.join("groups.json"), serde_json::to_string_pretty(&json!({ "allowed": allowed }))?.as_bytes())
+        let bytes = serde_json::to_vec_pretty(&json!({ "allowed": allowed }))?;
+        if bytes.len() > MAX_GROUPS_BYTES {
+            return Err(io::Error::other("group list too large"));
+        }
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(dir.join("groups.json"))?;
+        Ok(())
     }
 
     pub fn is_allowed(&self, group: &str) -> bool {
@@ -118,7 +166,7 @@ impl Groups {
     /// # Errors
     /// The groups cannot be saved.
     pub fn apply(dir: &Path, change: &Change<'_>) -> std::io::Result<bool> {
-        let mut groups = Groups::load(dir);
+        let mut groups = Groups::read(dir)?;
         let (done, label, group, user) = match *change {
             Change::Allow { group, name } => {
                 let fresh = valid_id(group) && !groups.allowed.contains_key(group);
@@ -402,6 +450,32 @@ mod tests {
         std::fs::write(dir.join("groups.json"), "{ not json").unwrap();
         assert!(!Groups::load(&dir).is_allowed("g1"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_and_indirect_group_lists_never_enable_the_answers_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups.json");
+        let grant = br#"{"allowed":{"g1":{"name":"group","members":[]}}}"#;
+        std::fs::write(&path, br#"{"allowed":{"g1":null}}"#).unwrap();
+        assert!(!Groups::load(dir.path()).is_allowed("g1"));
+        let mut oversized = grant.to_vec();
+        oversized.resize(MAX_GROUPS_BYTES + 1, b' ');
+        std::fs::write(&path, &oversized).unwrap();
+        let allow = Change::Allow { group: "other", name: "" };
+        assert!(!Groups::load(dir.path()).is_allowed("g1"));
+        assert!(Groups::apply(dir.path(), &allow).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), oversized);
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("target");
+            std::fs::write(&target, grant).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            assert!(!Groups::load(dir.path()).is_allowed("g1"));
+            assert!(Groups::apply(dir.path(), &allow).is_err());
+            assert_eq!(std::fs::read(target).unwrap(), grant);
+        }
     }
 
     #[test]
