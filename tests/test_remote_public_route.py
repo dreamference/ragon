@@ -662,7 +662,11 @@ def test_the_node_reads_the_secret_from_the_path_the_writer_uses(monkeypatch, tm
 
 def test_the_cli_default_public_port_is_the_tunnels_node_port():
     source = (
-        Path(__file__).resolve().parents[1].joinpath("ragon-rs", "web", "src", "public.rs").read_text()
+        Path(__file__)
+        .resolve()
+        .parents[1]
+        .joinpath("ragon-rs", "web", "src", "public.rs")
+        .read_text()
     )
     default = re.search(r"pub const DEFAULT_PUBLIC_PORT: u16 = (\d+);", source)
     assert default
