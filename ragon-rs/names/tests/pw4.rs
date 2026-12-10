@@ -500,3 +500,74 @@ fn a_plain_http_address_off_this_machine_is_refused_not_used() {
     let t = HttpTransport { base: "http://names.example".into() };
     assert!(t.post("/v1/claim", "{}").unwrap_err().contains("https://"));
 }
+
+// ---- cross-family review round: dangling flags, notice order ----
+
+fn argv(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn a_dangling_flag_is_an_error_never_an_absent_flag() {
+    use ragon_names::args::parse;
+    let base = ["--zone", "z.test", "--data", "/d"];
+    for flag in ["--tls-cert", "--tls-key", "--listen", "--zone", "--data"] {
+        let mut a = argv(&base);
+        a.push(flag.into());
+        let (msg, code) = parse(a).unwrap_err();
+        assert_eq!(code, 2);
+        assert!(msg.contains(flag) && msg.contains("needs a value"), "{msg}");
+    }
+    // Cert present, key dangling (and the reverse): still refused, not plaintext.
+    for pair in [["--tls-cert", "c.pem", "--tls-key"], ["--tls-key", "k.pem", "--tls-cert"]] {
+        let mut a = argv(&base);
+        a.extend(argv(&pair));
+        assert!(parse(a).is_err());
+    }
+    // One TLS flag with its value still needs the other.
+    let mut a = argv(&base);
+    a.extend(argv(&["--tls-cert", "c.pem"]));
+    assert!(parse(a).unwrap_err().0.contains("go together"));
+    // The well-formed lines parse.
+    let mut a = argv(&base);
+    a.extend(argv(&["--tls-cert", "c.pem", "--tls-key", "k.pem"]));
+    assert_eq!(parse(a).unwrap().tls, Some(("c.pem".into(), "k.pem".into())));
+    assert!(parse(argv(&base)).unwrap().tls.is_none());
+}
+
+#[test]
+fn the_public_notice_comes_before_the_claim_reaches_the_service() {
+    use std::cell::RefCell;
+    struct Log(RefCell<Vec<String>>, u16);
+    impl Transport for &Log {
+        fn post(&self, path: &str, _: &str) -> Result<(u16, String), String> {
+            self.0.borrow_mut().push(format!("post {path}"));
+            Ok((self.1, r#"{"ok":true,"fqdn":"x.names.test"}"#.into()))
+        }
+    }
+    for status in [200u16, 500] {
+        let log = Log(RefCell::new(Vec::new()), status);
+        let t = &log;
+        let dir = tmp("order");
+        let node = NodeNames { dir, transport: &t, airgapped_on: false };
+        let events = RefCell::new(Vec::new());
+        let r = client::run_with(&argv(&["claim", "alpha", "--address", A1]), &node, NOW, &mut |n| {
+            events.borrow_mut().push(format!("notice {}", n == PUBLIC_NOTICE));
+            // At the moment of the notice the service has seen nothing.
+            assert!(log.0.borrow().is_empty());
+        });
+        assert_eq!(events.into_inner(), vec!["notice true".to_string()]);
+        assert_eq!(log.0.borrow().as_slice(), ["post /v1/claim"]);
+        assert_eq!(r.is_ok(), status == 200);
+        if let Ok(text) = r {
+            assert!(!text.contains(PUBLIC_NOTICE));
+        }
+    }
+    // A refusal before any claim (air-gap on) shows no notice and sends nothing.
+    let log = Log(RefCell::new(Vec::new()), 200);
+    let t = &log;
+    let node = NodeNames { dir: tmp("order2"), transport: &t, airgapped_on: true };
+    let mut shown = false;
+    assert!(client::run_with(&argv(&["claim", "alpha", "--address", A1]), &node, NOW, &mut |_| shown = true).is_err());
+    assert!(!shown && log.0.borrow().is_empty());
+}

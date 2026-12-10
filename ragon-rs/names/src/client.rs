@@ -103,8 +103,19 @@ impl NodeNames<'_> {
         if self.airgapped_on { Err(AIRGAPPED_REFUSAL.into()) } else { Ok(()) }
     }
 
-    /// Claims `name` for the box at `address`. Returns the text to show the user.
+    /// Claims `name` for the box at `address`. Returns the text to show the user, the public
+    /// notice first (for a caller that prints it only at the end; the binary uses
+    /// [`NodeNames::claim_with`] so the notice precedes the request).
     pub fn claim(&self, name: &str, address: &str, now: u64) -> Result<String, String> {
+        let mut notice = String::new();
+        let done = self.claim_with(name, address, now, &mut |n| notice = n.to_string())?;
+        Ok(format!("{notice}\n{done}"))
+    }
+
+    /// [`NodeNames::claim`] that hands the PW-19 notice to `notice` after the checks and BEFORE
+    /// the claim is submitted, so it is shown even when the service answers or fails; the result
+    /// is the outcome line alone.
+    pub fn claim_with(&self, name: &str, address: &str, now: u64, notice: &mut dyn FnMut(&str)) -> Result<String, String> {
         self.guard()?;
         let name = name.to_ascii_lowercase();
         rules::check_name(&name).map_err(|e| e.message().to_string())?;
@@ -120,9 +131,10 @@ impl NodeNames<'_> {
             ts: now,
             signature: wire::sign(&key, "claim", &name, address, now),
         };
+        notice(PUBLIC_NOTICE);
         let v = self.call("/v1/claim", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
         write_private(&self.held_path(), serde_json::to_string(&Held { name: name.clone(), address: address.to_string() }).unwrap().as_bytes())?;
-        Ok(format!("{PUBLIC_NOTICE}\nClaimed {}.", v["fqdn"].as_str().unwrap_or(&name)))
+        Ok(format!("Claimed {}.", v["fqdn"].as_str().unwrap_or(&name)))
     }
 
     pub fn update(&self, address: &str, now: u64) -> Result<String, String> {
@@ -159,6 +171,17 @@ impl NodeNames<'_> {
 /// Runs `claim <name> --address A`, `update --address A` or `release`. The output lines go to
 /// stdout on success, the error text to stderr.
 pub fn run(args: &[String], n: &NodeNames, now: u64) -> Result<String, String> {
+    let mut notice = None;
+    let out = run_with(args, n, now, &mut |t| notice = Some(t.to_string()))?;
+    Ok(match notice {
+        Some(t) => format!("{t}\n{out}"),
+        None => out,
+    })
+}
+
+/// [`run`] with the PW-19 notice handed to `notice` before a claim is submitted; the result
+/// carries no notice.
+pub fn run_with(args: &[String], n: &NodeNames, now: u64, notice: &mut dyn FnMut(&str)) -> Result<String, String> {
     let address = || -> Result<&str, String> {
         let i = args.iter().position(|a| a == "--address").ok_or("--address <ip> is required")?;
         args.get(i + 1).map(String::as_str).ok_or_else(|| "--address needs a value".to_string())
@@ -166,7 +189,7 @@ pub fn run(args: &[String], n: &NodeNames, now: u64) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("claim") => {
             let name = args.get(1).filter(|a| !a.starts_with("--")).ok_or("usage: name claim <name> --address <ip>")?;
-            n.claim(name, address()?, now)
+            n.claim_with(name, address()?, now, notice)
         }
         Some("update") => n.update(address()?, now),
         Some("release") => n.release(now),

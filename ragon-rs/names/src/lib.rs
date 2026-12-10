@@ -7,8 +7,10 @@
 //! * [`service`]: the API as a pure request handler (no socket, injected clock).
 //! * [`http`]: a small HTTP/1.1 server and client over `std::net` (plain HTTP on loopback, HTTPS through rustls).
 //! * [`tls`]: the server and client TLS configurations.
+//! * [`args`]: the service command line (every flag needs its operand).
 //! * [`client`]: the node's `name claim|update|release`.
 
+pub mod args;
 pub mod client;
 pub mod dns;
 pub mod http;

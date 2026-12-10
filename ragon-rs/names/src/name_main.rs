@@ -44,7 +44,7 @@ fn main() {
     if !node.airgapped_on && base.is_empty() {
         fail("no name service address: pass --service https://<host> or set RAGON_NAME_SERVICE", 1);
     }
-    match client::run(&rest, &node, http::now_secs()) {
+    match client::run_with(&rest, &node, http::now_secs(), &mut |t| println!("{t}")) {
         Ok(text) => println!("{text}"),
         Err(e) => fail(&e, 1),
     }
