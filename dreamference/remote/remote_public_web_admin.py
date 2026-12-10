@@ -27,11 +27,13 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.remote.remote_launchd import MACOS
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
@@ -152,6 +154,22 @@ def _presented(context: ssl.SSLContext, name: str, port: int) -> bytes | None:
 class PublicWebAdmin:
     """The commands, on injected collaborators (the tests replace all of them)."""
 
+    @classmethod
+    def for_platform(cls) -> "PublicWebAdmin":
+        """Selects the node's service manager at the command entry point."""
+        if sys.platform != MACOS:
+            return cls()
+        from dreamference.remote.mac_public_web_timer import MacPublicWebTimer
+        from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+        from dreamference.remote.remote_launchd import RemoteLaunchd
+
+        admin = cls(timer=MacPublicWebTimer, tunnel=MacPublicWebTunnel)
+        admin.restart_web = MacPublicWebTunnel.restart_listener
+        admin.listening = RemoteLaunchd.wait_for_listener
+        admin.serves = MacPublicWebTunnel.serves
+        admin.open_tls_route = MacPublicWebTunnel.open_tls_route
+        return admin
+
     def __init__(
         self,
         certificate: PublicWebCertificate | None = None,
@@ -169,6 +187,7 @@ class PublicWebAdmin:
         self.tunnel = tunnel
         self.restart_web: Callable[[], bool] = restart_web_server
         self.listening: Callable[[int], bool] = loopback_listening
+        self.open_tls_route: Callable[[str], bool] | None = None
         self.serves: Callable[[str, bytes], bool] = loopback_serves
         gates = gates or PublicWebGates()
         self.first_notice = gates.first_notice
@@ -196,6 +215,11 @@ class PublicWebAdmin:
 
     def _refusal(self) -> str | None:
         """Why `enable` may not go on: the air-gap level, the box half, no account that can sign in."""
+        if sys.platform == MACOS:
+            from dreamference.node.node_settings import ROLE_PRIMARY, NodeSettings
+
+            if NodeSettings.role() != ROLE_PRIMARY:
+                return "only a primary node can serve the public page."
         if not self._level_is_off():
             return AIRGAP_SENTENCE
         if not self.setup():
@@ -218,9 +242,7 @@ class PublicWebAdmin:
                 "characters, not a common one): set one, because a page nobody can sign in to is a "
                 "configuration error."
             )
-        if not self.dns_name():
-            return "remote access to the relay box is not set up."
-        return None
+        return None if self.dns_name() else "remote access to the relay box is not set up."
 
     def enable(self, name: str, *, staging: bool) -> int:
         """Checks the gates, shows the notice, then gets the certificate, records the setting, starts the route.
@@ -251,9 +273,13 @@ class PublicWebAdmin:
             return EXIT_FAILED
         try:
             installed = self.timer.install()
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, PublicRouteError, subprocess.SubprocessError) as error:
             print(f"The renewal timer could not be written: {error}")
             installed = False
+        if not installed and sys.platform == MACOS:
+            self._close()
+            print("The public page was disabled because its renewal agent could not start.")
+            return EXIT_FAILED
         timer = "installed" if installed else "NOT installed (systemctl --user failed)"
         kind = "a staging certificate (browsers do not trust it)" if staging else "a certificate"
         print(f"Obtained {kind} for {name}. Renewal timer: {timer}.")
@@ -265,9 +291,16 @@ class PublicWebAdmin:
         self, name: str, dns_name: str, *, staging: bool
     ) -> str | None:
         """Setting, route, responder, then the certificate; the sentence of the first failure, or None."""
-        return self._start_route(name, dns_name, staging=staging) or self._issue(
+        failure = self._start_route(name, dns_name, staging=staging) or self._issue(
             name, staging=staging
         )
+        if failure is None and self.open_tls_route:
+            try:
+                if not self.open_tls_route(dns_name):
+                    return "the verified TLS listener could not be connected to the public route."
+            except (OSError, PublicRouteError) as error:
+                return str(error)
+        return failure
 
     def _start_route(self, name: str, dns_name: str, *, staging: bool) -> str | None:
         """Setting, route, restart, then the challenge responder's readiness; the first failure's sentence."""
@@ -339,7 +372,7 @@ class PublicWebAdmin:
             closed = False
         try:
             removed = self.tunnel.remove()
-        except OSError as error:
+        except (OSError, PublicRouteError) as error:
             print(f"The route's tunnel files could not be removed: {error}")
             removed = False
         if not removed:

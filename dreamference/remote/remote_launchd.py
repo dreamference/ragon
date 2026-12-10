@@ -15,22 +15,30 @@ the seam the tests replace; the Apple-silicon run is a later box row.
 import os
 import plistlib
 import re
-import shutil
 import socket
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Final
 
+from dreamference.node.node_settings import ROLE_PRIMARY, NodeSettings
 from dreamference.remote.remote_launchd_error import LaunchdError
-from dreamference.remote.remote_public_route import NODE_PUBLIC_PORT, RemotePublicRoute
+from dreamference.remote.remote_public_route import (
+    NODE_HTTP_PORT,
+    NODE_PUBLIC_PORT,
+    RemotePublicRoute,
+)
 from dreamference.remote.remote_settings import BOX_TUNNEL_USER
 from dreamference.remote.remote_tunnel import RemoteTunnel
 
+MACOS: Final[str] = "darwin"
+CLOSE_TUNNEL: Final[str] = "close-tunnel"
 LABEL: Final[str] = "ai.dreamference.ragon-remote-tunnel"
 LISTENER_LABEL: Final[str] = "ai.dreamference.ragon-web-public"
-LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "serve")
+RENEW_LABEL: Final[str] = "ai.dreamference.ragon-web-public-renew"
+LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "public", "serve")
 LAUNCHCTL_NOT_FOUND: Final[int] = 113
 READY_TIMEOUT_SECONDS: Final[float] = 2.0
 KEY_MODE: Final[int] = 0o600
@@ -59,7 +67,7 @@ class RemoteLaunchd:
     def _run(cls, argv: list[str]) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
-        except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+        except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(argv, 127, "", str(error))
 
     @classmethod
@@ -78,7 +86,43 @@ class RemoteLaunchd:
         Returns:
             bool: True only when the public listener's loopback port answers now.
         """
-        return cls._connect(NODE_PUBLIC_PORT)
+        return cls.owns_listener(NODE_PUBLIC_PORT) and cls._connect(NODE_PUBLIC_PORT)
+
+    @classmethod
+    def listener_pid(cls) -> str | None:
+        """The PID reported by launchd for its running public listener."""
+        job = cls._run(["launchctl", "print", f"{cls.domain()}/{LISTENER_LABEL}"])
+        state = _STATE_LINE.search(job.stdout or "")
+        pid = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", job.stdout or "", re.MULTILINE)
+        return (
+            pid[1]
+            if not job.returncode and state and state["state"] == STATE_RUNNING and pid
+            else None
+        )
+
+    @classmethod
+    def owns_listener(cls, port: int) -> bool:
+        """Checks that the running launchd job owns exactly the expected loopback socket."""
+        pid = cls.listener_pid()
+        if pid is None:
+            return False
+        scan = cls._run(["lsof", "-nP", "-a", "-p", pid, f"-iTCP:{port}", "-sTCP:LISTEN"])
+        if scan.returncode or scan.stderr:
+            return False
+        try:
+            return cls.listeners(scan.stdout) == {("127.0.0.1", port)}
+        except LaunchdError:
+            return False
+
+    @classmethod
+    def wait_for_listener(cls, port: int) -> bool:
+        """Wait briefly for launchd to start the process and for that process to bind."""
+        deadline = time.monotonic() + 10
+        while not cls.owns_listener(port):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+        return True
 
     @staticmethod
     def plist_path(label: str = LABEL) -> Path:
@@ -147,11 +191,12 @@ class RemoteLaunchd:
     # -- the plist --------------------------------------------------------------------------------
 
     @classmethod
-    def arguments(cls, dns_name: str) -> list[str]:
+    def arguments(cls, dns_name: str, *, challenge_only: bool = False) -> list[str]:
         """The `ssh` command line the agent keeps running.
 
         Args:
             dns_name: The box's public DNS name.
+            challenge_only: Forward only the HTTP challenge until the issued certificate is ready.
 
         Returns:
             list[str]: The argument vector: the public page's two loopback forwards (TLS and the
@@ -164,7 +209,7 @@ class RemoteLaunchd:
             name = RemotePublicRoute.server_name(dns_name)
         except Exception as error:
             raise LaunchdError(str(error)) from error
-        ssh = shutil.which("ssh") or "/usr/bin/ssh"
+        ssh = "/usr/bin/ssh"
         words = [
             ssh,
             "-N",
@@ -187,17 +232,19 @@ class RemoteLaunchd:
             "-o",
             f"UserKnownHostsFile={RemoteTunnel.known_hosts()}",
         ]
-        for forward in RemotePublicRoute.forwards():
+        tls, challenge = RemotePublicRoute.forwards()
+        for forward in (challenge,) if challenge_only else (tls, challenge):
             words += ["-R", forward]
         words.append(f"{BOX_TUNNEL_USER}@{name}")
         return words
 
     @classmethod
-    def render_plist(cls, dns_name: str) -> bytes:
+    def render_plist(cls, dns_name: str, *, challenge_only: bool = False) -> bytes:
         """The agent's property list.
 
         Args:
             dns_name: The box's public DNS name.
+            challenge_only: Forward only the HTTP challenge until the issued certificate is ready.
 
         Returns:
             bytes: The XML property list. `RunAtLoad` starts it at sign-in, `KeepAlive` restarts it
@@ -207,10 +254,20 @@ class RemoteLaunchd:
         Raises:
             LaunchdError: The name is not a plain lower-case DNS name.
         """
+        name = RemotePublicRoute.server_name(dns_name)
+        activation = [
+            str(Path.home() / ".local/bin/ragon-admin"),
+            "web",
+            "public",
+            "activate-tunnel",
+            name,
+        ]
+        if challenge_only:
+            activation.append("--challenge-only")
         log = str(cls.log_path())
         record = {
             "Label": LABEL,
-            "ProgramArguments": cls.arguments(dns_name),
+            "ProgramArguments": activation,
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": THROTTLE_SECONDS,
@@ -229,7 +286,7 @@ class RemoteLaunchd:
             public_name: The public page's configured name.
 
         Returns:
-            list[str]: `ragon web serve --public <name> --public-port <NODE_PUBLIC_PORT>`, the program
+            list[str]: `ragon web public serve <name>`, the program
             resolved to its full path. The port is the one the tunnel forwards to and `ready` checks.
 
         Raises:
@@ -241,11 +298,9 @@ class RemoteLaunchd:
             raise LaunchdError(str(error)) from error
         program, *rest = LISTENER_COMMAND
         return [
-            shutil.which(program) or f"/usr/local/bin/{program}",
+            str(Path.home() / ".local/bin" / program),
             *rest,
-            "--public",
             name,
-            "--public-port",
             str(NODE_PUBLIC_PORT),
         ]
 
@@ -294,13 +349,15 @@ class RemoteLaunchd:
         loaded = cls._run(["launchctl", "bootstrap", cls.domain(), str(path)])
         if loaded.returncode != 0:
             return False
+        if label == RENEW_LABEL:
+            return True
         started = cls._run(["launchctl", "kickstart", "-k", f"{cls.domain()}/{label}"])
         return started.returncode == 0
 
     @classmethod
-    def _snapshot(cls) -> dict[str, tuple[str, bytes | None, bool]]:
+    def _snapshot(cls, labels: tuple[str, ...]) -> dict[str, tuple[str, bytes | None, bool]]:
         previous = {}
-        for label in (LISTENER_LABEL, LABEL):
+        for label in labels:
             path = cls.plist_path(label)
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise LaunchdError("the agent's plist path is not a plain file")
@@ -312,7 +369,7 @@ class RemoteLaunchd:
         return previous
 
     @classmethod
-    def install(cls, dns_name: str, public_name: str) -> bool:
+    def install(cls, dns_name: str, public_name: str, *, challenge_only: bool = False) -> bool:
         """Writes both plists (the listener's and the tunnel's) and loads and starts both agents.
 
         The listener goes first and the tunnel is not started when it failed. When either fails, or
@@ -321,6 +378,7 @@ class RemoteLaunchd:
 
         Args:
             dns_name: The box's public DNS name.
+            challenge_only: Forward only the HTTP challenge until the issued certificate is ready.
             public_name: The public page's configured name; it must differ from the box's.
 
         Returns:
@@ -334,20 +392,28 @@ class RemoteLaunchd:
             RemotePublicRoute.names(dns_name, public_name)
         except Exception as error:
             raise LaunchdError(str(error)) from error
-        tunnel = cls.render_plist(dns_name)
+        if NodeSettings.role() != ROLE_PRIMARY:
+            raise LaunchdError("only a primary node can serve the public page")
+        tunnel = cls.render_plist(dns_name, challenge_only=challenge_only)
         listener = cls.render_listener_plist(public_name)
         problem = cls.key_problem()
         if problem:
             raise LaunchdError(problem)
-        previous = cls._snapshot()
+        return cls._install_jobs(((LISTENER_LABEL, listener), (LABEL, tunnel)))
+
+    @classmethod
+    def _install_jobs(cls, jobs: tuple[tuple[str, bytes], ...]) -> bool:
+        previous = cls._snapshot(tuple(label for label, _ in jobs))
         touched: list[tuple[str, bytes | None, bool]] = []
         failed = False
         try:
-            for label, data in ((LISTENER_LABEL, listener), (LABEL, tunnel)):
+            for label, data in jobs:
                 if previous[label][2]:
                     cls._unload(label)
                 touched.append(previous[label])
-                if not cls._install_one(label, data):
+                if not cls._install_one(label, data) or (
+                    label == LISTENER_LABEL and not cls.wait_for_listener(NODE_HTTP_PORT)
+                ):
                     failed = True
                     break
         except BaseException:
@@ -448,6 +514,12 @@ class RemoteLaunchd:
         if cls._not_found(found, label):
             return
         raise LaunchdError(f"launchd could not tell whether {label} is loaded; its plist was kept")
+
+    @classmethod
+    def remove_tunnel(cls) -> None:
+        """Stops the route when the public listener closes under the air-gap policy."""
+        cls._unload(LABEL)
+        cls.plist_path(LABEL).unlink(missing_ok=True)
 
     @classmethod
     def remove(cls) -> None:

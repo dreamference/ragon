@@ -1,8 +1,10 @@
 """The agent cannot be written or loaded safely."""
 
+from dreamference.remote.remote_public_route_error import PublicRouteError
 
-class LaunchdError(Exception):
-    """The agent cannot be written or loaded safely; nothing was changed."""
+
+class LaunchdError(PublicRouteError):
+    """The agent cannot be written or loaded safely."""
 
 
 __all__ = ["LaunchdError"]
