@@ -18,6 +18,48 @@ use tokio_rustls::TlsConnector;
 const DOMAIN: &str = "relay.test";
 const MARKER: &str = "zebra-quartz-7731-message-body";
 
+/// Owns a spawned child process: whatever way the test ends (a failed assertion included), the
+/// child is killed and reaped, so no service outlives its fixture directory.
+struct ChildGuard(std::process::Child);
+
+impl std::ops::Deref for ChildGuard {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ChildGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_panic_after_the_spawn_still_kills_and_reaps_the_child() {
+    let pid = std::sync::Arc::new(AtomicUsize::new(0));
+    let seen = pid.clone();
+    let outcome = std::panic::catch_unwind(move || {
+        let child = ChildGuard(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+        seen.store(child.id() as usize, Ordering::SeqCst);
+        panic!("an assertion failed after the spawn");
+    });
+    assert!(outcome.is_err());
+    let pid = pid.load(Ordering::SeqCst);
+    assert_ne!(pid, 0);
+    // Reaped: the pid is gone, so signal 0 finds no process.
+    let alive = std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success();
+    assert!(!alive, "the child outlived the failed test");
+}
+
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -522,7 +564,7 @@ async fn the_service_stops_cleanly_on_sigterm() {
     );
     let conf_path = server.join("relay.conf");
     std::fs::write(&conf_path, conf).unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap();
+    let mut child = ChildGuard(std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap());
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(child.try_wait().unwrap().is_none(), "the service did not start");
     assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
@@ -637,7 +679,7 @@ async fn the_service_exits_non_zero_when_its_final_write_fails() {
     );
     let conf_path = server.join("relay.conf");
     std::fs::write(&conf_path, conf).unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap();
+    let mut child = ChildGuard(std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap());
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(child.try_wait().unwrap().is_none(), "the service did not start");
     block_writes(&server.join("names.json"));
@@ -704,7 +746,7 @@ async fn the_service_persists_a_counted_request_and_exits_zero_on_sigterm() {
     );
     let conf_path = server.join("relay.conf");
     std::fs::write(&conf_path, conf).unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap();
+    let mut child = ChildGuard(std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(CertificateDer::from(made.cert.der().to_vec())).unwrap();
