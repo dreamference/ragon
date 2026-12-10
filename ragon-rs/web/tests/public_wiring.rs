@@ -202,3 +202,77 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
     running.stop().await;
 }
 
+
+fn settings_text(home: &Home) -> String {
+    std::fs::read_to_string(home.0.join(public_wiring::SETTINGS)).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_air_gap_at_start_records_the_page_as_off_so_a_later_restart_does_not_reopen_it() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    assert!(start(&home, Arc::new(AtomicBool::new(true))).await.unwrap_err().contains("airgapped"));
+    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = true\n"));
+    assert_eq!(std::fs::metadata(home.0.join(public_wiring::SETTINGS)).unwrap().permissions().mode() & 0o777, 0o600);
+    // The level is off again; without an explicit enable the page stays closed.
+    assert!(start(&home, Arc::default()).await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_air_gap_that_closes_a_running_page_records_it_as_off_across_a_restart() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let level = Arc::new(AtomicBool::new(false));
+    let running = start(&home, level.clone()).await.unwrap().expect("started");
+    level.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
+    running.stop().await;
+    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
+    level.store(false, Ordering::SeqCst);
+    assert!(start(&home, level.clone()).await.unwrap().is_none(), "the restart after the level returned to off stays closed");
+    home.settings(&enabled(false)); // an explicit `enable` writes the setting again
+    let again = start(&home, level).await.unwrap().expect("explicit enable reopens");
+    again.stop().await;
+}
+
+#[test]
+fn an_unreadable_air_gap_file_counts_as_on_for_the_public_gate() {
+    use ragon_web_server::server::airgap_on_strict;
+    let dir = std::env::temp_dir().join(format!("ragon-pw3gate-{}-{}", std::process::id(), rand::random::<u64>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("none.toml");
+    let off = dir.join("off.toml");
+    std::fs::write(&off, "ragon_airgapped = \"off\"\n").unwrap();
+    let unreadable = dir.join("is-a-directory.toml");
+    std::fs::create_dir(&unreadable).unwrap();
+    assert!(!airgap_on_strict(None, &[missing.clone()]), "a missing file is not an error");
+    assert!(!airgap_on_strict(None, &[off.clone(), missing]));
+    assert!(airgap_on_strict(None, &[unreadable.clone()]), "exists and cannot be read: on");
+    assert!(airgap_on_strict(None, &[off.clone(), unreadable]), "unreadable after a readable off: still on");
+    assert!(airgap_on_strict(Some("on"), &[off]));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_file_that_becomes_unreadable_closes_a_running_page_and_blocks_start() {
+    use ragon_web_server::server::airgap_on_strict;
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let config = home.0.join("config.toml");
+    std::fs::write(&config, "ragon_airgapped = \"off\"\n").unwrap();
+    let gate = {
+        let config = config.clone();
+        Arc::new(move || airgap_on_strict(None, std::slice::from_ref(&config)))
+    };
+    let running = public_wiring::start_on(&home.0, loopback(), loopback(), gate.clone(), Duration::from_millis(50)).await.unwrap().expect("started");
+    // The file turns unreadable while the page runs (here: replaced by a directory).
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("an unreadable level closes the running page");
+    running.stop().await;
+    home.settings(&enabled(false));
+    assert!(public_wiring::start_on(&home.0, loopback(), loopback(), gate, Duration::from_millis(50)).await.is_err(), "and does not start");
+}

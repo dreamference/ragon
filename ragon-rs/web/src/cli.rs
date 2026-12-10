@@ -730,7 +730,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // that cannot start is said once and the LAN server serves on without it.
     let public = match crate::public_wiring::start(
         &environment.home,
-        std::sync::Arc::new(|| server::user_airgap_level().level == ragon_airgapped::Level::On),
+        std::sync::Arc::new(server::public_airgap_on),
     )
     .await
     {

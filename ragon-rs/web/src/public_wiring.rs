@@ -85,6 +85,31 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     Ok(Some(Settings { name: raw.name, staging: raw.staging }))
 }
 
+/// Rewrites the setting as `enabled = false` (name and authority kept), by one rename, mode 0600: after
+/// the air gap closed the page, a restart must not reopen it (PW-55); only `enable` turns it on again.
+pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> {
+    use std::io::Write;
+    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n", settings.name, settings.staging);
+    let folder = path.parent().ok_or("no folder")?;
+    let temporary = folder.join(format!(".web-public-{}-{}", std::process::id(), rand::random::<u64>()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()))
+        .and_then(|()| std::fs::rename(&temporary, path));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("{}: {error}", path.display()));
+    }
+    Ok(())
+}
+
 /// The folder of one name under one authority (`PublicWebStore.folder`).
 pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
@@ -142,7 +167,11 @@ pub async fn start_on(
 ) -> Result<Option<Running>, String> {
     let Some(settings) = read_settings(&home.join(SETTINGS))? else { return Ok(None) };
     if airgap_on() {
-        return Err("/airgapped is on: the public page is not served".to_string());
+        // PW-55: the air gap turns the page off until an explicit `enable`, not just for this run.
+        return Err(match persist_disabled(&home.join(SETTINGS), &settings) {
+            Ok(()) => "/airgapped is on: the public page is not served and is recorded as off; `ragon-admin web public enable` turns it on again".to_string(),
+            Err(error) => format!("/airgapped is on: the public page is not served ({error})"),
+        });
     }
     let folder = name_folder(home, &settings.name, settings.staging);
     let store = CertStore::open(folder.join(public_cert::SERVING))
@@ -195,6 +224,7 @@ pub async fn start_on(
     // PW-55: `/airgapped on` closes the page at once.
     {
         let (stop, mut stopped) = (stop.clone(), stopped.clone());
+        let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
         tasks.push(tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -202,6 +232,9 @@ pub async fn start_on(
                     () = tokio::time::sleep(airgap_check) => {
                         if airgap_on() {
                             eprintln!("/airgapped is on: the public page is closed");
+                            if let Err(error) = persist_disabled(&path, &recorded) {
+                                eprintln!("the public page could not be recorded as off: {error}");
+                            }
                             let _ = stop.send(true);
                             return;
                         }

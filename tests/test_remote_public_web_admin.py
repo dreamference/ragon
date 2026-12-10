@@ -3,8 +3,11 @@
 A stand-in authority, a fake `systemctl`, a fake monitor and a fake clock; no socket.
 """
 
+import socket
 import stat
 import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -50,6 +53,12 @@ class FakeNotice(PublicWebNotice):
         return self.works
 
 
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
 class Setup:
     def __init__(self, tmp_path: Path) -> None:
         self.rig = Rig(tmp_path)
@@ -57,6 +66,24 @@ class Setup:
         self.notice = FakeNotice()
         FakeTimer.installs, FakeTimer.works = 0, True
         self.admin = PublicWebAdmin(self.rig.certificate, self.settings, self.notice, FakeTimer)
+        self.admin.responder_port = free_port()
+        self.over_loopback = False
+        self.fetched: list[str] = []
+        plain_fetch = self.rig.fetch
+
+        def fetch(name: str, token: str) -> str | None:
+            if not self.over_loopback:
+                return plain_fetch(name, token)
+            url = f"http://127.0.0.1:{self.admin.responder_port}/.well-known/acme-challenge/{token}"
+            try:
+                with urllib.request.urlopen(url, timeout=5) as reply:
+                    text = reply.read().decode()
+            except (urllib.error.URLError, OSError):
+                return None
+            self.fetched.append(text)
+            return text
+
+        self.rig.authority.fetch = fetch
 
 
 @pytest.fixture
@@ -82,6 +109,61 @@ def test_enable_staging_gets_the_staging_certificate_then_records_the_setting(
     assert stat.S_IMODE(setup.settings.path.stat().st_mode) == 0o600
     out = capsys.readouterr().out
     assert "staging certificate" in out and "401" in out
+
+
+def test_first_enable_answers_the_challenge_over_loopback_and_closes_the_responder(
+    setup: Setup,
+) -> None:
+    # Clean node: no setting, no certificate. The authority stand-in fetches the answer over a real
+    # loopback socket, so only a responder started by `enable` itself can satisfy it.
+    setup.over_loopback = True
+    assert not setup.settings.path.exists()
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert len(setup.fetched) == 1 and setup.fetched[0]
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", setup.admin.responder_port), timeout=1)
+
+
+def test_a_failed_issuance_closes_the_responder_and_leaves_the_page_off(setup: Setup) -> None:
+    setup.over_loopback = True
+    setup.rig.authority.knobs.fail_new_order = True
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert not setup.settings.path.exists()
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", setup.admin.responder_port), timeout=1)
+
+
+def test_the_responder_answers_only_the_challenge_and_only_on_loopback(setup: Setup) -> None:
+    from dreamference.remote.remote_public_web_responder import ChallengeResponder
+
+    folder = setup.rig.store.challenge_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "tok_1").write_text("answer")
+    with ChallengeResponder(folder, 0) as responder:
+        base = f"http://127.0.0.1:{responder.port}"
+        with urllib.request.urlopen(f"{base}/.well-known/acme-challenge/tok_1") as reply:
+            assert reply.read() == b"answer"
+        for path in ("/", "/.well-known/acme-challenge/nope", "/.well-known/acme-challenge/../x"):
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(base + path)
+            assert caught.value.code == 404, path
+        post = urllib.request.Request(base + "/", data=b"x", method="POST")
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(post)
+        assert caught.value.code == 405
+        assert responder._server.server_address[0] == "127.0.0.1"  # type: ignore[union-attr]
+
+
+def test_a_taken_port_refuses_the_enable_instead_of_skipping_the_responder(
+    setup: Setup, capsys
+) -> None:
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        setup.admin.responder_port = held.getsockname()[1]
+        assert setup.admin.enable(NAME, staging=True) == 1
+    assert not setup.settings.path.exists() and setup.rig.authority.log == []
+    assert "cannot listen" in capsys.readouterr().out
 
 
 def test_enable_production_uses_the_production_folder(setup: Setup) -> None:

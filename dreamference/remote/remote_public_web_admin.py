@@ -17,9 +17,11 @@ path (`ragon-rs/web/src/public_wiring.rs`).
 from typing import Final
 
 from dreamference.remote.remote_public_acme_error import AcmeError
+from dreamference.remote.remote_public_route import NODE_HTTP_PORT
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_notice import PublicWebNotice
+from dreamference.remote.remote_public_web_responder import ChallengeResponder
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_store import PublicWebStore, valid_name
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
@@ -48,6 +50,7 @@ class PublicWebAdmin:
         self.settings = settings or PublicWebSettings()
         self.notice = notice or PublicWebNotice()
         self.timer = timer
+        self.responder_port = NODE_HTTP_PORT
 
     def _current(self) -> tuple[str, bool] | None:
         """The recorded name and authority; None (and a sentence) when off or the file is unusable."""
@@ -63,7 +66,10 @@ class PublicWebAdmin:
             print(f"Not a usable public name: {name!r} (lowercase letters, digits, hyphens, dots).")
             return EXIT_USAGE
         try:
-            self.certificate.obtain(name, staging=staging)
+            # No settings and no certificate yet, so `ragon web` has no port-80 responder: this one
+            # answers the authority's HTTP-01 fetch and is closed whatever the outcome.
+            with ChallengeResponder(self.certificate.store.challenge_folder(), self.responder_port):
+                self.certificate.obtain(name, staging=staging)
             self.settings.write(name, staging=staging)
         except (AcmeError, PublicRouteError, OSError, ValueError) as error:
             print(f"The public page is not enabled: {error}")
