@@ -964,3 +964,31 @@ def test_calibration_15_stratified_tasks_against_stored_owner_grades(
     assert report["overall"]["passed"] == 60
     assert report["gate_passed"] is False
     assert report["release_status"] == "preview"
+
+
+@pytest.mark.parametrize(("os_name", "expected"), [("nt", "job"), ("posix", "rlimit")])
+def test_the_internal_worker_caps_memory_the_platforms_way(
+    tmp_path, monkeypatch, os_name, expected
+):
+    # Windows has no resource module: the eval's worker enters the shim's job object there,
+    # as desk_tool.py does, and keeps the address-space limit everywhere else.
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setitem(sys.modules, "desk_windows", ModuleType("desk_windows"))
+    monkeypatch.setattr(
+        sys.modules["desk_windows"],
+        "enter_job",
+        lambda cap: calls.append(("job", cap)),
+        raising=False,
+    )
+    monkeypatch.syspath_prepend(str(desk_eval.DESK_ENV_BIN))
+    desk_limits = importlib.import_module("desk_limits")
+    monkeypatch.setattr(
+        desk_limits, "apply_address_limit", lambda cap: calls.append(("rlimit", cap))
+    )
+    monkeypatch.setattr(desk_eval.os, "name", os_name)
+    monkeypatch.setattr(
+        desk_eval.subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0)
+    )
+    argv = [str(tmp_path), "off", desk_eval.WORKER_EXEC, "4096", "true"]
+    assert desk_eval._internal_desk_worker(argv) == 0
+    assert calls == [(expected, 4096)]

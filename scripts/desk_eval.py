@@ -82,6 +82,7 @@ USAGE_ERROR_EXIT: Final[int] = 2
 MIN_CSV_COLUMNS: Final[int] = 1
 INTERNAL_WORKER_MIN_ARGS: Final[int] = 4
 EXEC_WORKER_MIN_ARGS: Final[int] = 2
+WINDOWS_OS_NAME: Final[str] = "nt"
 
 WEIGHT_INPUT: Final[float] = 0.25
 WEIGHT_CACHED: Final[float] = 0.025
@@ -1132,10 +1133,12 @@ def _internal_desk_worker(argv: Sequence[str]) -> int:
     if action == WORKER_CHECK_OFFICE:
         return _worker_check_office(lock_root, office_mode, rest)
     desk_formats_mod = importlib.import_module("desk_check_formats")
-    desk_limits_mod = importlib.import_module("desk_limits")
     cap = int(rest[0])
-    if cap:
-        desk_limits_mod.apply_address_limit(cap)
+    if cap and os.name == WINDOWS_OS_NAME:
+        # Windows has no RLIMIT_AS: the shim's job object caps the worker, as in desk_tool.py.
+        importlib.import_module("desk_windows").enter_job(cap)
+    elif cap:
+        importlib.import_module("desk_limits").apply_address_limit(cap)
     if action == WORKER_EXEC:
         return (
             OPEN_FAILURE_EXIT
