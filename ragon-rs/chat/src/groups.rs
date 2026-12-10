@@ -46,7 +46,8 @@ pub struct Group {
 }
 
 /// The one line an unknown group gets, once (GR-1).
-/// How many unknown groups are remembered as told (red-team F4); past it no further group is told.
+/// How many told groups `groups.json` keeps in memory (red-team F4). The full history is the
+/// append-only `groups-told.log`, so turnover here never tells a group twice (GR-1, Q116).
 pub const TOLD_MAX: usize = 256;
 
 pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner allows it on the primary with `ragon chat <messenger> group allow <group>`; until then I stay silent.";
@@ -55,7 +56,7 @@ pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner a
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Groups {
     allowed: BTreeMap<String, Group>,
-    /// In the order told, oldest first.
+    /// The most recently told groups, oldest first, at most `TOLD_MAX`: a cache of the durable log.
     told: Vec<String>,
 }
 
@@ -87,7 +88,9 @@ impl Groups {
                 told.push(chat.to_string());
             }
         }
-        told.truncate(TOLD_MAX);
+        if told.len() > TOLD_MAX {
+            told.drain(..told.len() - TOLD_MAX);
+        }
         Groups { allowed, told }
     }
 
@@ -151,20 +154,50 @@ impl Groups {
     }
 
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
-    /// The list is capped (`TOLD_MAX`) and an entry is never forgotten: GR-1 and Q116 promise
-    /// silence after the first notice, so a told group is never told again. When the list is full a
-    /// further unknown group gets no notice at all (silence, fail closed) until the owner rules on
-    /// an overflow rule or a durable notice history (a later row).
-    pub fn mark_told(&mut self, chat: &str) -> bool {
-        if self.is_allowed(chat) || self.told.iter().any(|seen| seen == chat) {
+    /// Memory is bounded (`TOLD_MAX`, oldest dropped) but the history is durable: every notice is
+    /// one line of `groups-told.log` (append-only, JSON string per line), checked before a notice
+    /// is allowed, so a group told once is never told again after turnover or a reload (Q116).
+    /// Fail closed: if the log cannot be read or the new line cannot be written, no notice.
+    pub fn mark_told(&mut self, dir: &Path, chat: &str) -> bool {
+        if self.is_allowed(chat) || self.told.iter().any(|seen| seen == chat) || chat.len() > 512 {
+            return false;
+        }
+        let Ok(line) = serde_json::to_string(chat) else { return false };
+        match std::fs::read_to_string(told_log(dir)) {
+            Ok(text) => {
+                if text.lines().any(|seen| seen == line) {
+                    return false;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+        if append_private(&told_log(dir), &line).is_err() {
             return false;
         }
         if self.told.len() >= TOLD_MAX {
-            return false;
+            self.told.remove(0);
         }
         self.told.push(chat.to_string());
         true
     }
+}
+
+fn told_log(dir: &Path) -> PathBuf {
+    dir.join("groups-told.log")
+}
+
+fn append_private(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(format!("{line}\n").as_bytes())
 }
 
 /// A change the owner makes to the groups (`group allow`, `group members add`, the Admin UI).
@@ -283,19 +316,33 @@ mod tests {
     }
 
     #[test]
-    fn the_told_list_is_capped_so_a_flood_of_unknown_groups_cannot_grow_the_file() {
-        let mut groups = Groups::default();
-        for i in 0..TOLD_MAX {
-            assert!(groups.mark_told(&format!("telegram:-{i}")));
-        }
-        assert!(!groups.mark_told("telegram:-overflow"), "a full list tells no further group (silence)");
-        assert!(!groups.mark_told("telegram:-0"), "a told group is never told again, even after turnover (GR-1)");
-        assert!(!groups.mark_told("telegram:-5"), "nor is any other told group");
-        assert_eq!(groups.told.len(), TOLD_MAX);
+    fn the_told_cache_is_capped_but_the_history_is_durable() {
         let scratch = Scratch::new("cap");
         let dir = scratch.0.clone();
+        let mut groups = Groups::default();
+        for i in 0..TOLD_MAX + 10 {
+            assert!(groups.mark_told(&dir, &format!("telegram:-{i}")));
+        }
+        assert_eq!(groups.told.len(), TOLD_MAX, "memory stays bounded");
+        assert!(groups.mark_told(&dir, "telegram:-new"), "a NEW group after saturation is still told once (GR-1)");
+        assert!(!groups.mark_told(&dir, "telegram:-new"));
+        assert!(!groups.mark_told(&dir, "telegram:-0"), "a group told before turnover is not told again");
         groups.save(&dir).unwrap();
         assert!(std::fs::metadata(dir.join("groups.json")).unwrap().len() < 16 * 1024);
+        let mut again = Groups::load(&dir);
+        assert!(!again.mark_told(&dir, "telegram:-0"), "nor after a reload");
+        assert!(!again.mark_told(&dir, "telegram:-new"));
+        assert!(again.mark_told(&dir, "telegram:-other"), "a new group after the reload is told");
+    }
+
+    #[test]
+    fn an_unwritable_history_tells_no_group() {
+        let scratch = Scratch::new("failclosed");
+        let dir = scratch.0.clone();
+        std::fs::create_dir(dir.join("groups-told.log")).unwrap();
+        let mut groups = Groups::default();
+        assert!(!groups.mark_told(&dir, "telegram:-1"), "fail closed: no durable record, no notice");
+        assert!(groups.told.is_empty());
     }
 
     #[test]
@@ -303,13 +350,13 @@ mod tests {
         let scratch = Scratch::new("told");
         let dir = scratch.0.clone();
         let mut groups = Groups::load(&dir);
-        assert!(groups.mark_told("matrix:!a"));
-        assert!(!groups.mark_told("matrix:!a"));
+        assert!(groups.mark_told(&dir, "matrix:!a"));
+        assert!(!groups.mark_told(&dir, "matrix:!a"));
         groups.save(&dir).unwrap();
         let mut again = Groups::load(&dir);
-        assert!(!again.mark_told("matrix:!a"));
+        assert!(!again.mark_told(&dir, "matrix:!a"));
         again.allow("matrix:!a", "Room");
-        assert!(!again.mark_told("matrix:!a"));
+        assert!(!again.mark_told(&dir, "matrix:!a"));
     }
 
     #[test]

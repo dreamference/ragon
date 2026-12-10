@@ -462,11 +462,17 @@ async fn a_flood_of_unknown_groups_does_not_grow_the_groups_file_without_bound()
     let size = std::fs::metadata(rig.dir.join("groups.json")).unwrap().len();
     assert!(size < 16 * 1024, "groups.json grew to {size} bytes from 3000 unknown groups");
     let lines = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
-    assert_eq!(lines, ragon_chat::groups::TOLD_MAX, "past TOLD_MAX no further group is told (silence)");
+    assert_eq!(lines, 3000, "every unknown group is told once (GR-1), saturation or not");
     let told = std::fs::read_to_string(rig.dir.join("groups.json")).unwrap();
-    assert!(told.contains("telegram:-9000000") && !told.contains("telegram:-9002999"), "the first told are kept, never forgotten");
+    assert!(told.contains("telegram:-9002999") && !told.contains("telegram:-9000000"), "memory keeps the newest only");
     // A group told long ago writes again after the flood: still silent (GR-1, Q116).
     rig.hub.on_inbound(Inbound::Group { chat: "telegram:-9000000".into(), sender: "5".into(), tagged: true, text: "hi".into() }).await;
     assert!(rig.shown().is_empty(), "a told group is never told again");
+    // A brand-new group after saturation is told exactly once.
+    for _ in 0..2 {
+        rig.hub.on_inbound(Inbound::Group { chat: "telegram:-77".into(), sender: "5".into(), tagged: true, text: "hi".into() }).await;
+    }
+    let fresh = rig.shown().into_iter().filter(|o| matches!(o, Outbound::Notice { .. })).count();
+    assert_eq!(fresh, 1, "a new group after saturation is told once");
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
 }

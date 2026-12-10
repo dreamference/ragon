@@ -942,7 +942,7 @@ impl Hub {
     async fn group_message(&mut self, chat: &str, sender: &str, tagged: bool, text: &str) {
         let mut groups = Groups::load(&self.config.dir);
         let Some(group) = groups.group(chat).cloned() else {
-            if groups.mark_told(chat) {
+            if groups.mark_told(&self.config.dir, chat) {
                 let _ = groups.save(&self.config.dir);
                 self.notice(chat, crate::groups::UNKNOWN_GROUP);
             }
