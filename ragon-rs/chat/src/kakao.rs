@@ -635,7 +635,8 @@ impl Shared {
         if config.save(&self.dir).is_err() {
             return say(Line::Failed);
         }
-        say(Line::Paired)
+        // KW-1: the image-only limit is said before the user sends a file.
+        Some(reply(&[lines::render(&Line::Paired, lang), lines::render(&Line::ImagesOnly, lang)], &[]))
     }
 
     /// A request from a paired key.
@@ -643,7 +644,7 @@ impl Shared {
         let request = Request::parse(body)?;
         let callback = request.callback.as_deref().and_then(|text| self.accept_callback(text));
         let dedup_key = format!("{}\u{1}{}\u{1}{}\u{1}{}", request.user, request.callback.as_deref().unwrap_or(""), request.block, request.utterance);
-        let dedup_key = format!("{dedup_key}\u{1}{}", request.media.as_ref().map_or("", |(_, url)| url.as_str()));
+        let dedup_key = format!("{dedup_key}\u{1}{}", match &request.media { Attached::Some(_, url) => url.as_str(), Attached::Malformed => "\u{2}", Attached::None => "" });
         let mut state = self.lock();
         let now = Instant::now();
         let has_callback = request.callback.is_some();
@@ -680,21 +681,24 @@ impl Shared {
         if chat.callback.as_ref().is_some_and(|c| c.at.elapsed() >= window) {
             chat.callback = None;
         }
-        if let Some((kind, url)) = &request.media {
+        if request.media != Attached::None {
             // Something is stored that its user has not read: this message fetches it and is not taken.
             if !chat.outbox.is_empty() {
                 return fetch(chat, lang, &mut minter);
             }
             let say = |line: Line<'_>| reply(&[lines::render(&line, lang)], &[]);
+            // A media object that is incomplete or wrongly typed is refused, never read as text.
+            let Attached::Some(kind, url) = &request.media else { return say(Line::ImageFailed) };
             if kind != "image" {
                 return say(Line::ImagesOnly);
             }
-            let Some(url) = self.accept_media(url) else { return say(Line::ImageFailed) };
+            let Some(parsed) = self.accept_media(url) else { return say(Line::ImageFailed) };
             if chat.fetching >= MAX_FETCHES {
                 return say(Line::ImageFailed);
             }
             chat.fetching += 1;
-            self.spawn_fetch(user, url, lang);
+            let caption = caption_of(&request.utterance, url);
+            self.spawn_fetch(user, parsed, caption, lang);
             return self.started(chat, callback, lang);
         }
         let text = request.utterance.trim();
@@ -751,7 +755,7 @@ impl Shared {
 
     /// Fetches an image off the handler's path, then hands it to the hub as an attachment; a failure
     /// is one fixed line through the callback or the Answer reply, and nothing reaches the hub.
-    fn spawn_fetch(self: &Arc<Self>, user: String, url: reqwest::Url, lang: Lang) {
+    fn spawn_fetch(self: &Arc<Self>, user: String, url: reqwest::Url, caption: String, lang: Lang) {
         let shared = self.clone();
         tokio::spawn(async move {
             let result = shared.download(url).await;
@@ -762,7 +766,7 @@ impl Shared {
                 chat.fetching = chat.fetching.saturating_sub(1);
                 match result {
                     Ok(media) => {
-                        if shared.hub.send(Inbound::Media { chat: chat_key(&user), text: String::new(), attachments: vec![media], dropped: Vec::new() }).is_err() {
+                        if shared.hub.send(Inbound::Media { chat: chat_key(&user), text: caption, attachments: vec![media], dropped: Vec::new() }).is_err() {
                             failed = Some(Line::Failed);
                         }
                     }
@@ -1000,7 +1004,28 @@ struct Request {
     callback: Option<String>,
     block: String,
     /// What the user attached: its kind and URL (`userRequest.params.media`).
-    media: Option<(String, String)>,
+    media: Attached,
+}
+
+/// What the request carries under `params.media`.
+#[derive(Debug, PartialEq, Eq)]
+enum Attached {
+    /// No media object at all.
+    None,
+    /// A media object with a string type and a string url.
+    Some(String, String),
+    /// A media object that is not that: refused, never taken for plain text.
+    Malformed,
+}
+
+/// The caption that goes with an image: the user's own words, bounded; none when the utterance only
+/// repeats the media URL.
+fn caption_of(utterance: &str, url: &str) -> String {
+    let text = utterance.trim();
+    if text.is_empty() || text == url.trim() {
+        return String::new();
+    }
+    text.chars().take(MAX_UTTERANCE).collect()
 }
 
 impl Request {
@@ -1013,7 +1038,13 @@ impl Request {
             utterance: text("/userRequest/utterance").unwrap_or_default(),
             callback: text("/userRequest/callbackUrl").filter(|url| !url.is_empty()),
             block: text("/userRequest/block/id").unwrap_or_default(),
-            media: text("/userRequest/params/media/type").zip(text("/userRequest/params/media/url")),
+            media: match value.pointer("/userRequest/params/media") {
+                None | Some(Value::Null) => Attached::None,
+                Some(_) => match (text("/userRequest/params/media/type"), text("/userRequest/params/media/url")) {
+                    (Some(kind), Some(url)) if !url.is_empty() => Attached::Some(kind, url),
+                    _ => Attached::Malformed,
+                },
+            },
         })
     }
 }

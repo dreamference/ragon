@@ -742,7 +742,7 @@ async fn pairing_takes_a_code_once_and_gives_up_after_a_few_wrong_ones() {
     assert_eq!(w.say("carol", "hello", None).await.status, 200, "still a stranger: the fixed line");
     assert_eq!(w.forwarded(), None);
     let done = w.say("carol", &format!("/pair {code}"), None).await;
-    assert_eq!(done.texts(), ["Paired. Send a message to start."]);
+    assert_eq!(done.texts(), ["Paired. Send a message to start.", "KakaoTalk takes and sends images only; I can't handle this file."], "the image-only limit is said at pairing");
     assert!(KakaoConfig::load(&w.dir).unwrap().users.contains("carol"));
     let reuse = w.say("dave", &format!("/pair {code}"), None).await;
     assert_eq!(reuse.texts(), ["That pairing code is not valid."], "a code is used once");
@@ -1279,4 +1279,55 @@ fn only_four_kinds_of_bytes_are_images() {
     assert_eq!(kakao::sniff_image(b"RIFF\0\0\0\0WAVEfmt "), None);
     assert_eq!(kakao::sniff_image(b"<svg/>"), None);
     assert_eq!(kakao::sniff_image(b""), None);
+}
+
+#[tokio::test]
+async fn a_distinct_caption_travels_with_the_image() {
+    let mut w = world().await;
+    let (cb, _) = w.callback_url();
+    let mut request = skill_media("alice", "image", &w.cdn_url("png"), Some(&cb));
+    request["userRequest"]["utterance"] = json!("  what is in this picture?  ");
+    w.send(&request).await;
+    let (text, attachments, _) = forwarded_media(&mut w).await;
+    assert_eq!(text, "what is in this picture?");
+    assert_eq!(attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn a_long_caption_is_bounded() {
+    let mut w = world().await;
+    let (cb, _) = w.callback_url();
+    let mut long = skill_media("alice", "image", &w.cdn_url("png"), Some(&cb));
+    long["userRequest"]["utterance"] = json!("x".repeat(10_000));
+    w.send(&long).await;
+    let (text, _, _) = forwarded_media(&mut w).await;
+    assert!(!text.is_empty() && text.chars().count() <= 4_000, "bounded: {}", text.len());
+}
+
+#[tokio::test]
+async fn an_utterance_that_only_repeats_the_media_url_is_no_caption() {
+    let mut w = world().await;
+    let (cb, _) = w.callback_url();
+    let repeat = skill_media("alice", "image", &w.cdn_url("png"), Some(&cb));
+    w.send(&repeat).await;
+    let (text, _, _) = forwarded_media(&mut w).await;
+    assert_eq!(text, "");
+}
+
+#[tokio::test]
+async fn a_malformed_media_object_is_refused_and_never_read_as_text_or_a_command() {
+    let mut w = world().await;
+    for (n, media) in [json!({ "type": "image" }), json!({ "url": w.cdn_url("png") }), json!({ "type": 5, "url": w.cdn_url("png") }), json!({ "type": "image", "url": 7 }), json!({ "type": "image", "url": "" }), json!("image"), json!([])].into_iter().enumerate() {
+        let mut request = skill(BOT, "alice", &format!("/stop {n}"), None);
+        request["userRequest"]["params"] = json!({ "media": media.clone() });
+        let answer = w.send(&request).await;
+        assert_eq!(answer.texts(), ["I couldn't receive that image; send it again."], "{media}");
+    }
+    w.settle().await;
+    assert!(w.forwarded().is_none() && w.fetched().is_empty(), "no hub event");
+    // A request with no media object at all is still text.
+    let mut plain = skill(BOT, "alice", "hello", None);
+    plain["userRequest"]["params"] = json!({ "surface": "x" });
+    w.send(&plain).await;
+    assert!(matches!(w.forwarded(), Some(Inbound::Text { .. })));
 }
