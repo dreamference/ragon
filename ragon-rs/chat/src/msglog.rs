@@ -19,6 +19,10 @@ use serde_json::{Value, json};
 
 /// How long a record is kept (spec KW-6).
 pub const KEEP_SECS: u64 = 30 * 24 * 3600;
+/// What a purge may copy while it holds the append lock: only the last few lines.
+const LOCKED_TAIL_MAX: u64 = 64 * 1024;
+/// How many unlocked tail rounds a purge makes before it takes the lock anyway.
+const TAIL_ROUNDS: usize = 16;
 /// How often the purge runs.
 pub const PURGE_EVERY_SECS: u64 = 24 * 3600;
 /// A logged text is cut here (characters), so one huge message cannot fill the disk.
@@ -75,6 +79,8 @@ pub struct Log {
     lock: Mutex<()>,
     failures: std::sync::atomic::AtomicU64,
     purging: std::sync::atomic::AtomicBool,
+    /// Bytes the last purge copied while holding the append lock (a test reads it).
+    locked_tail: std::sync::atomic::AtomicU64,
 }
 
 impl Log {
@@ -83,7 +89,7 @@ impl Log {
     }
 
     pub fn open(dir: &Path) -> Log {
-        Log { path: Self::path(dir), lock: Mutex::new(()), failures: std::sync::atomic::AtomicU64::new(0), purging: Default::default() }
+        Log { path: Self::path(dir), lock: Mutex::new(()), failures: std::sync::atomic::AtomicU64::new(0), purging: Default::default(), locked_tail: Default::default() }
     }
 
     /// How many appends failed since this log was opened.
@@ -146,7 +152,7 @@ impl Log {
 
     /// [`Log::purge`] with `between` called after the copy and before the lock is taken (a test
     /// appends there).
-    fn purge_with(&self, now: u64, between: impl FnOnce()) -> std::io::Result<usize> {
+    fn purge_with(&self, now: u64, mut between: impl FnMut()) -> std::io::Result<usize> {
         let file = match std::fs::File::open(&self.path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -163,7 +169,7 @@ impl Log {
         result
     }
 
-    fn rewrite(&self, file: std::fs::File, copied_to: u64, temp: &Path, now: u64, between: impl FnOnce()) -> std::io::Result<usize> {
+    fn rewrite(&self, file: std::fs::File, copied_to: u64, temp: &Path, now: u64, mut between: impl FnMut()) -> std::io::Result<usize> {
         let mut out = {
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
@@ -195,21 +201,37 @@ impl Log {
             }
         }
         out.flush()?;
-        between();
-        let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // The tail: what was appended since the copy began (appends hold the same lock).
-        let mut source = std::fs::File::open(&self.path)?;
-        source.seek(SeekFrom::Start(position))?;
-        std::io::copy(&mut source, &mut out)?;
-        out.flush()?;
-        let file = out.into_inner().map_err(|err| err.into_error())?;
         if dropped == 0 {
             // Nothing to remove: the log stays as it is.
-            drop(file);
+            drop(out);
             std::fs::remove_file(temp)?;
             return Ok(0);
         }
-        file.sync_all()?;
+        between();
+        // The tail (what was appended since the copy began) is copied in rounds WITHOUT the append
+        // lock, whole lines only, until what is left is small; the flush to disk happens here too.
+        let mut source = std::fs::File::open(&self.path)?;
+        for _ in 0..TAIL_ROUNDS {
+            let end = source.metadata()?.len();
+            if end.saturating_sub(position) <= LOCKED_TAIL_MAX {
+                break;
+            }
+            position += copy_whole_lines(&mut source, position, end, &mut out)?;
+        }
+        out.flush()?;
+        out.get_ref().sync_all()?;
+        between();
+        // Only the last few lines are copied under the lock, then the rename: appends wait for that
+        // bounded step alone, never for the bulk copy or the flush.
+        let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        source.seek(SeekFrom::Start(position))?;
+        let locked = std::io::copy(&mut source, &mut out)?;
+        self.locked_tail.store(locked, std::sync::atomic::Ordering::Relaxed);
+        out.flush()?;
+        let file = out.into_inner().map_err(|err| err.into_error())?;
+        if locked > 0 {
+            file.sync_data()?;
+        }
         std::fs::rename(temp, &self.path)?;
         Ok(dropped)
     }
@@ -235,6 +257,22 @@ impl Log {
                 None
             }
         }
+    }
+}
+
+/// Copies the whole lines of `source` between `from` and `upto` to `out` and returns the bytes
+/// copied; a line still being written (no newline yet) is left for the next round.
+fn copy_whole_lines(source: &mut std::fs::File, from: u64, upto: u64, out: &mut impl Write) -> std::io::Result<u64> {
+    source.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::new(Read::by_ref(source).take(upto.saturating_sub(from)));
+    let (mut copied, mut line) = (0u64, Vec::new());
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
+            return Ok(copied);
+        }
+        out.write_all(&line)?;
+        copied += line.len() as u64;
     }
 }
 
@@ -328,7 +366,7 @@ mod tests {
         assert_eq!(records[0].text.chars().count(), TEXT_MAX);
         let blocker = d.join("blocker");
         std::fs::write(&blocker, "x").unwrap();
-        let broken = Log { path: blocker.join("log"), lock: Mutex::new(()), failures: Default::default(), purging: Default::default() };
+        let broken = Log { path: blocker.join("log"), lock: Mutex::new(()), failures: Default::default(), purging: Default::default(), locked_tail: Default::default() };
         assert!(!broken.record(1, Direction::In, "wechat:a", "a", "x"));
         assert_eq!(broken.failures(), 1);
     }
@@ -346,16 +384,69 @@ mod tests {
         // The hook runs after the copy, before the lock is taken: the append lock is free, so a
         // message does not wait for the purge (the old purge held it throughout and this call
         // would have blocked behind it).
+        let appended = std::cell::Cell::new(false);
         let dropped = log
             .purge_with(now, || {
                 assert!(log.lock.try_lock().is_ok(), "the append lock is not held during the copy");
-                assert!(log.record(now, Direction::Out, "wechat:u", "ragon", "during"));
+                if !appended.replace(true) {
+                    assert!(log.record(now, Direction::Out, "wechat:u", "ragon", "during"));
+                }
             })
             .unwrap();
         assert_eq!(dropped, 2000);
         let texts: Vec<String> = log.read(&Reader::admin(Some("admin")).unwrap(), now).into_iter().map(|r| r.text).collect();
         assert_eq!(texts, vec!["keep".to_string(), "during".to_string()]);
         // No temporary file is left.
+        assert!(!d.join("message-log.jsonl.purge").exists());
+    }
+
+    #[test]
+    fn kw6_a_large_tail_and_the_flush_are_copied_outside_the_append_lock() {
+        let d = dir("bulk-tail");
+        let log = Log::open(&d);
+        let t0 = 1_000_000_000;
+        for n in 0..50 {
+            log.record(t0, Direction::In, "wechat:u", "u", &format!("old{n}"));
+        }
+        let now = t0 + 31 * DAY;
+        let (calls, bulk) = (std::cell::Cell::new(0), 600usize);
+        let dropped = log
+            .purge_with(now, || {
+                // Every call: the append lock is free (a message is written at once).
+                assert!(log.lock.try_lock().is_ok(), "the append lock is not held in a purge's unlocked phases");
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    // About 150 KB arrives while the first copy is done: far above the locked limit.
+                    for n in 0..bulk {
+                        assert!(log.record(now, Direction::In, "wechat:u", "u", &format!("{n:04}{}", "x".repeat(240))));
+                    }
+                } else {
+                    // And one more during the finalization, after the bulk was copied.
+                    assert!(log.record(now, Direction::Out, "wechat:u", "ragon", "last"));
+                }
+            })
+            .unwrap();
+        assert_eq!(dropped, 50);
+        assert_eq!(calls.get(), 2);
+        // What was copied under the lock is the last few lines, not the 150 KB tail.
+        let locked = log.locked_tail.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(locked > 0 && locked < 4096, "locked tail was {locked} bytes");
+        let kept = log.read(&Reader::admin(Some("admin")).unwrap(), now);
+        assert_eq!(kept.len(), bulk + 1);
+        assert_eq!(kept.last().unwrap().text, "last");
+        assert!(kept[..bulk].iter().enumerate().all(|(n, r)| r.text.starts_with(&format!("{n:04}"))));
+        assert!(!d.join("message-log.jsonl.purge").exists());
+    }
+
+    #[test]
+    fn kw6_a_purge_with_nothing_expired_leaves_the_log_and_takes_no_lock() {
+        let d = dir("nothing");
+        let log = Log::open(&d);
+        log.record(100, Direction::In, "wechat:u", "u", "fresh");
+        let before = std::fs::read(Log::path(&d)).unwrap();
+        assert_eq!(log.purge_with(200, || assert!(log.lock.try_lock().is_ok())).unwrap(), 0);
+        assert_eq!(std::fs::read(Log::path(&d)).unwrap(), before);
+        assert_eq!(log.locked_tail.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert!(!d.join("message-log.jsonl.purge").exists());
     }
 

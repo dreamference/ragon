@@ -13,6 +13,9 @@ import { EnergyPage } from "./pages/energy/EnergyPage";
 import { ForgePage } from "./pages/forge/ForgePage";
 import { HostPage } from "./pages/host/HostPage";
 import { saveBundleFile } from "./pages/host/host";
+import { MessageLogPage } from "./pages/messageLog/MessageLogPage";
+import { parseMessageLogPage } from "./pages/messageLog/messageLog";
+import { messageLogText } from "./pages/messageLog/messageLogText";
 import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
@@ -67,6 +70,9 @@ export function AdminPage({
       ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : <p>{en.unavailable}</p>)
     : node.state === "offline" ? <p>{en.away}</p>
     : area === "audit" ? <AuditPage key={node.id} source={transportAudit(transport, node.id)} save={save} />
+    : area === "messageLog" ? (transport.messageLog && node.id === transport.primary
+      ? <MessageLogPage key={node.id} source={{ page: async (after, limit) => parseMessageLogPage(await transport.messageLog!(after, limit), limit) }} />
+      : <p>{transport.messageLog ? messageLogText.primaryOnly : en.unavailable}</p>)
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")
       ? <BackupsPage key={node.id} {...{ node, session, transport }} /> : <p>{en.unavailable}</p>

@@ -103,6 +103,8 @@ export interface AdminTransport {
   cancel(id: string): void;
   /** Reads the selected node's structured catalogue fields. */
   read(node: string, action: string, args: Record<string, string | number | boolean>): Promise<unknown>;
+  /** One page of the primary's 30-day message log (admins only; the host and the primary check). */
+  messageLog?(after: number, limit: number): Promise<unknown>;
   sourceCapability?(node: string): SourceCapability | null;
   watchSourceCapability?(listener: () => void): () => void;
   probeSourceCapability?(node: string): Promise<SourceCapability | null>;

@@ -2127,6 +2127,6 @@ async fn kw6_the_message_log_route_answers_an_admin_only_and_pages_the_log() {
         assert_eq!(send(&env, &Spec::get(query)).await.0, StatusCode::BAD_REQUEST, "{query}");
     }
     // A demoted admin loses it on the next request.
-    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "ana", "user"));
+    env.users.lock().unwrap().insert(ANA.into(), profile("u1", "former-admin", "user"));
     assert_eq!(send(&env, &Spec::get("messageLog")).await.0, StatusCode::NOT_FOUND);
 }

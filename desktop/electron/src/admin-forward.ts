@@ -56,6 +56,7 @@ const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>>
   "admin/logTicket": { method: "POST", path: "logTicket" },
   "admin/audit": { method: "GET", path: "audit" },
   "admin/pick": { method: "GET", path: "pick" },
+  "admin/messageLog": { method: "GET", path: "messageLog" },
 };
 
 export const ADMIN_ORIGIN = "app://-";

@@ -28,6 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
+import { messageLogRequest } from "./pages/messageLog/messageLog";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
@@ -46,11 +47,21 @@ function object(value: unknown): ObjectValue {
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs|messageLog)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (match[1] === "messageLog") {
+    // A read: the primary answers GET (its page is the same for the web and the desktop host).
+    const query = new URLSearchParams({ after: String(fields.after), limit: String(fields.limit) });
+    const read = await fetch(`/api/admin/messageLog?${query}`, {
+      method: "GET", headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+    });
+    const readBody: unknown = read.headers.get("content-type")?.includes("application/json") ? await read.json() : null;
+    return { status: read.status, body: readBody };
+  }
   const reply = await fetch(`/api/admin/${match[1]}`, {
     method: "POST", headers, body: JSON.stringify(fields), credentials: "same-origin", cache: "no-store", redirect: "error",
   });
@@ -422,6 +433,9 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       };
     },
     read,
+    async messageLog(after: number, limit: number) {
+      return successful(await send(messageLogRequest(after, limit)));
+    },
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);

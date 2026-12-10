@@ -256,6 +256,62 @@
       "accept": false
     },
     {
+      "name": "the message log first page",
+      "message": {
+        "type": "admin/messageLog"
+      },
+      "accept": true
+    },
+    {
+      "name": "the message log with a cursor and a limit",
+      "message": {
+        "type": "admin/messageLog",
+        "after": 4096,
+        "limit": 200
+      },
+      "accept": true
+    },
+    {
+      "name": "the message log with a page of 201",
+      "message": {
+        "type": "admin/messageLog",
+        "limit": 201
+      },
+      "accept": false
+    },
+    {
+      "name": "the message log with a page of none",
+      "message": {
+        "type": "admin/messageLog",
+        "limit": 0
+      },
+      "accept": false
+    },
+    {
+      "name": "the message log with a negative cursor",
+      "message": {
+        "type": "admin/messageLog",
+        "after": -1
+      },
+      "accept": false
+    },
+    {
+      "name": "the message log with a fractional cursor",
+      "message": {
+        "type": "admin/messageLog",
+        "after": 1.5
+      },
+      "accept": false
+    },
+    {
+      "name": "the message log with a field it does not name",
+      "message": {
+        "type": "admin/messageLog",
+        "chat": "wechat:u"
+      },
+      "accept": false
+    },
+    {
       "name": "a picker list",
       "message": {
         "type": "admin/pick",
