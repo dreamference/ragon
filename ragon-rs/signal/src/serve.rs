@@ -58,6 +58,17 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// What a failed write of a refusal or decline ends: the link it was meant for, and no other.
+#[derive(Debug, PartialEq, Eq)]
+enum OnFailedReply {
+    DropAnswers,
+    Disconnect,
+}
+
+fn on_failed_reply(answers: bool) -> OnFailedReply {
+    if answers { OnFailedReply::DropAnswers } else { OnFailedReply::Disconnect }
+}
+
 struct Agent {
     connection: Connection,
     incoming: UnboundedReceiver<Incoming>,
@@ -733,19 +744,23 @@ impl Daemon {
                 }
                 Do::RefuseTool { id, answers } => {
                     let result = crate::bridge::tool_result(false, "That tool is not available in a group.");
-                    if let Some(agent) = if answers { self.answers.as_mut() } else { self.agent.as_mut() }
-                        && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
-                    {
-                        self.disconnect().await;
-                    }
+                    self.reply_group(answers, json!({ "id": id, "result": result })).await;
                 }
                 Do::Decline { id, answers } => {
-                    if let Some(agent) = if answers { self.answers.as_mut() } else { self.agent.as_mut() }
-                        && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
-                    {
-                        self.disconnect().await;
-                    }
+                    self.reply_group(answers, json!({ "id": id, "result": { "decision": "decline" } })).await;
                 }
+            }
+        }
+    }
+
+    /// Answers a tool call or approval on the link it came from. A failed write on the answers-only
+    /// link drops that link alone; the owner's link and the members' turns are not torn down for it.
+    async fn reply_group(&mut self, answers: bool, message: Value) {
+        let Some(agent) = (if answers { self.answers.as_mut() } else { self.agent.as_mut() }) else { return };
+        if agent.connection.send(message).await.is_err() {
+            match on_failed_reply(answers) {
+                OnFailedReply::DropAnswers => self.drop_answers(),
+                OnFailedReply::Disconnect => self.disconnect().await,
             }
         }
     }
@@ -1347,6 +1362,12 @@ fn swept(age: Duration, held: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_reply_on_the_answers_only_link_ends_that_link_and_not_the_owners() {
+        assert_eq!(on_failed_reply(true), OnFailedReply::DropAnswers);
+        assert_eq!(on_failed_reply(false), OnFailedReply::Disconnect);
+    }
 
     #[test]
     fn an_attachment_goes_after_two_minutes_or_an_hour_if_held() {

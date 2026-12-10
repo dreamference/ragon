@@ -119,11 +119,23 @@ async fn server_for(tag: &str) -> (Arc<Server>, Scratch) {
     (server, dir)
 }
 
+/// A new, empty, owner-only folder under a name nobody can predict, made with `create_dir` (which
+/// fails on an existing path or a planted link): nothing is ever removed that this test did not make.
+fn fresh_root(tag: &str) -> PathBuf {
+    use rand::Rng;
+    use std::os::unix::fs::DirBuilderExt;
+    for _ in 0..16 {
+        let path = std::env::temp_dir().join(format!("al-{tag}-{}-{:016x}", std::process::id(), rand::rng().random::<u64>()));
+        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+            return path;
+        }
+    }
+    panic!("no fresh scratch folder could be created");
+}
+
 /// A `ragon web` whose home names no account yet.
 async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
-    let dir = PathBuf::from("/tmp").join(format!("al-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_root(tag);
     let config = Config { accounts_addr: accounts().await, ..Config::for_test(&dir, dir.join("home"), 3100) };
     (Server::new(config).unwrap(), Scratch(dir))
 }
@@ -681,4 +693,63 @@ async fn a_paired_signal_bridge_device_gets_an_answers_only_session_and_a_browse
     let (status, cookie) = answers_session_for(&server, header::COOKIE, Some(phone)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "an ordinary paired device is no bridge");
     assert!(cookie.is_none());
+}
+
+#[test]
+fn a_fresh_root_is_never_a_path_that_already_exists() {
+    let first = fresh_root("fresh");
+    let second = fresh_root("fresh");
+    assert_ne!(first, second);
+    std::fs::write(first.join("keep"), "x").unwrap();
+    assert!(first.join("keep").exists(), "a second root did not clear the first");
+    let _ = std::fs::remove_dir_all(&first);
+    let _ = std::fs::remove_dir_all(&second);
+}
+
+/// The answers-only session is bound to the credential that issued it (GR-9): revoking or narrowing
+/// that device ends the live link and refuses reuse, and a reconnect replaces the session.
+#[tokio::test]
+async fn an_answers_only_session_ends_with_the_device_that_issued_it() {
+    let (server, _dir) = server_without_account("answersparent").await;
+    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let response = server::router(server.clone()).oneshot(pair_form(&code, "signal-bridge")).await.unwrap();
+    let device = response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string()).find(|c| c.starts_with("ragon_device=")).expect("a device cookie");
+    let (status, first) = answers_session_for(&server, header::COOKIE, Some(device.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    let first = first.unwrap();
+    let with = |cookie: &str| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers
+    };
+    let parent = server.answers_parent(&with(&first)).expect("the session names its parent");
+    assert!(server.answers_parent_live(&parent).await);
+    // A reconnect replaces the session: the earlier cookie is no longer a session at all.
+    let (_, second) = answers_session_for(&server, header::COOKIE, Some(device.clone())).await;
+    let second = second.unwrap();
+    assert_ne!(first, second);
+    assert!(!server.answers_session(&with(&first)), "the replaced session must not be reusable");
+    assert!(server.answers_session(&with(&second)));
+    // Revoking the parent ends the session's standing, and its websocket is refused.
+    let devices = ragon_web_server::auth::load_devices(&server.config.state_dir);
+    assert_eq!(devices.len(), 1);
+    ragon_web_server::auth::revoke_device_by_id(&server.config.state_dir, &devices[0].id).unwrap();
+    let parent = server.answers_parent(&with(&second)).unwrap();
+    assert!(!server.answers_parent_live(&parent).await, "a revoked parent ends the session");
+}
+
+#[tokio::test]
+async fn narrowing_the_issuing_device_to_watch_ends_its_answers_only_session() {
+    let (server, _dir) = server_without_account("answersnarrow").await;
+    let code = ragon_web_server::auth::issue_pairing_code(&server.config.state_dir).unwrap();
+    let response = server::router(server.clone()).oneshot(pair_form(&code, "signal-bridge")).await.unwrap();
+    let device = response.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok()).map(|v| v.split(';').next().unwrap_or_default().to_string()).find(|c| c.starts_with("ragon_device=")).expect("a device cookie");
+    let (_, cookie) = answers_session_for(&server, header::COOKIE, Some(device)).await;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::COOKIE, cookie.unwrap().parse().unwrap());
+    let parent = server.answers_parent(&headers).unwrap();
+    assert!(server.answers_parent_live(&parent).await);
+    let id = ragon_web_server::auth::load_devices(&server.config.state_dir)[0].id.clone();
+    ragon_web_server::auth::set_scope(&server.config.state_dir, &id, ragon_web_server::auth::Scope::Watch).unwrap();
+    assert!(!server.answers_parent_live(&parent).await);
 }
