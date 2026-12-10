@@ -8,9 +8,16 @@ const range: ProtocolRange = { own: "0.9.11", oldest: "0.9.10", firstBreaking: n
 
 describe("parseVersion", () => {
   it("reads the first x.y.z of the usual texts", () => {
-    expect(parseVersion("ragon 0.9.11")).toEqual({ major: 0, minor: 9, patch: 11 });
-    expect(parseVersion("ragon/0.9.11-rc1 (linux)")).toEqual({ major: 0, minor: 9, patch: 11 });
-    expect(parseVersion("v1.2.3")).toEqual({ major: 1, minor: 2, patch: 3 });
+    expect(parseVersion("ragon 0.9.11")).toEqual({ major: 0, minor: 9, patch: 11, revision: 0, pre: null });
+    expect(parseVersion("ragon/0.9.11-rc1 (linux)")).toEqual({ major: 0, minor: 9, patch: 11, revision: 0, pre: "rc1" });
+    expect(parseVersion("v1.2.3")).toEqual({ major: 1, minor: 2, patch: 3, revision: 0, pre: null });
+  });
+  it("keeps the hotfix revision in both spellings", () => {
+    expect(parseVersion("ragon 0.9.10.1")).toEqual({ major: 0, minor: 9, patch: 10, revision: 1, pre: null });
+    expect(parseVersion("ragon 0.9.10+1")).toEqual(parseVersion("ragon 0.9.10.1"));
+    expect(parseVersion("ragon 0.9.10+1 extra")!.revision).toBe(1);
+    expect(parseVersion("10.9.8+1")!.major).toBe(10);
+    expect(parseVersion("x1.2.3.4.5")).not.toBeNull();
   });
   it("returns null for nothing readable", () => {
     expect(parseVersion("")).toBeNull();
@@ -19,6 +26,36 @@ describe("parseVersion", () => {
   });
   it("orders numerically, not as text", () => {
     expect(compareVersions(parseVersion("0.9.10")!, parseVersion("0.9.9")!)).toBeGreaterThan(0);
+  });
+});
+
+describe("hotfixes and prereleases differ from the base release", () => {
+  const own = { own: "0.9.10", oldest: "0.9.10", firstBreaking: null } as ProtocolRange;
+  it.each(["ragon 0.9.10.1", "ragon 0.9.10+1", "ragon 0.9.10.2", "ragon 0.9.10+2", "ragon 0.9.11-rc1"])("warns on %s", (text) => {
+    const result = checkCompat(text, own);
+    expect(result.level).toBe("warn");
+    expect(result.message).toContain(text.replace("ragon ", "").replace("+", "."));
+  });
+  it("treats both hotfix spellings alike and distinct from the base and from each other's number", () => {
+    const a = parseVersion("0.9.10.1")!;
+    expect(compareVersions(a, parseVersion("0.9.10+1")!)).toBe(0);
+    expect(compareVersions(a, parseVersion("0.9.10")!)).toBeGreaterThan(0);
+    expect(compareVersions(a, parseVersion("0.9.10+2")!)).toBeLessThan(0);
+  });
+  it("orders a prerelease before its release", () => {
+    expect(compareVersions(parseVersion("0.9.10-rc1")!, parseVersion("0.9.10")!)).toBeLessThan(0);
+    expect(compareVersions(parseVersion("0.9.10-rc1")!, parseVersion("0.9.10-rc2")!)).toBeLessThan(0);
+  });
+  it("refuses a prerelease or older of the oldest supported release", () => {
+    expect(checkCompat("ragon 0.9.10-rc1", own).level).toBe("refuse");
+    expect(checkCompat("ragon 0.9.9.5", own).level).toBe("refuse");
+  });
+  it("a hotfix at a listed break is refused", () => {
+    expect(checkCompat("ragon 0.10.0+1", { ...own, firstBreaking: "0.10.0" }).level).toBe("refuse");
+    expect(checkCompat("ragon 0.10.0-rc1", { ...own, firstBreaking: "0.10.0" }).level).toBe("refuse");
+  });
+  it("is silent only on the exact release", () => {
+    expect(checkCompat("ragon 0.9.10", own).level).toBe("ok");
   });
 });
 

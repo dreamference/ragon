@@ -8,7 +8,11 @@
  * reply's user agent and shows the message.
  */
 
-export type Version = { major: number; minor: number; patch: number };
+/**
+ * `revision` is the hotfix number: `0.9.10.1` and `0.9.10+1` are the same release (revision 1), and
+ * `0.9.10` is revision 0. `pre` is the prerelease tag (`rc1` of `0.9.11-rc1`), null for a release.
+ */
+export type Version = { major: number; minor: number; patch: number; revision: number; pre: string | null };
 
 /** What this extension build knows about the protocol; bumped with the extension's own release. */
 export interface ProtocolRange {
@@ -27,20 +31,33 @@ export type Compat =
   | { level: "warn"; message: string }
   | { level: "refuse"; message: string };
 
-const VERSION = /(\d+)\.(\d+)\.(\d+)/;
+const VERSION = /(?<![\d.])(\d+)\.(\d+)\.(\d+)(?:\.(\d+)|\+(\d+))?(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?/;
 
-/** Reads the first `x.y.z` in a string such as `ragon 0.9.11`, `ragon/0.9.11 (linux)` or `v0.9.11-rc1`. */
+/** Reads the first version in a string such as `ragon 0.9.11`, `ragon/0.9.11 (linux)`, `0.9.11.1`, `0.9.11+1` or `v0.9.11-rc1`. */
 export function parseVersion(text: string | null | undefined): Version | null {
   const match = VERSION.exec(text ?? "");
   if (!match) return null;
-  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) };
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    revision: Number(match[4] ?? match[5] ?? 0),
+    pre: match[6] ?? null,
+  };
 }
 
+/** Orders by release, then hotfix revision; a prerelease sorts before its release and prereleases by their tag. */
 export function compareVersions(a: Version, b: Version): number {
-  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+  const release = a.major - b.major || a.minor - b.minor || a.patch - b.patch || a.revision - b.revision;
+  if (release) return release;
+  if (a.pre === b.pre) return 0;
+  if (a.pre === null) return 1;
+  if (b.pre === null) return -1;
+  return a.pre < b.pre ? -1 : 1;
 }
 
-const show = (v: Version): string => `${v.major}.${v.minor}.${v.patch}`;
+const show = (v: Version): string =>
+  `${v.major}.${v.minor}.${v.patch}${v.revision ? `.${v.revision}` : ""}${v.pre === null ? "" : `-${v.pre}`}`;
 
 export const MESSAGES = {
   unreadable: (text: string) =>
@@ -62,8 +79,9 @@ export function checkCompat(ragonVersion: string | null | undefined, range: Prot
   if (!found) return { level: "refuse", message: MESSAGES.unreadable(ragonVersion ?? "") };
   if (compareVersions(found, oldest) < 0) return { level: "refuse", message: MESSAGES.tooOld(show(found), show(oldest)) };
   const breaking = parseVersion(range.firstBreaking);
+  // A prerelease of a breaking release is judged as the release itself (safer).
   // A new major version breaks the protocol even when no breaking version is listed (safer default).
-  if ((breaking && compareVersions(found, breaking) >= 0) || found.major > own.major) {
+  if ((breaking && compareVersions({ ...found, pre: null }, { ...breaking, pre: null }) >= 0) || found.major > own.major) {
     return { level: "refuse", message: MESSAGES.tooNew(show(found), show(own)) };
   }
   if (compareVersions(found, own) === 0) return { level: "ok", message: null };

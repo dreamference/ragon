@@ -27,7 +27,15 @@ export class Uri {
 
 export const ViewColumn = { Beside: -2 } as const;
 
+export const shown = { warnings: [] as string[], errors: [] as string[] };
+
 export const window = {
+  showWarningMessage(message: string) {
+    shown.warnings.push(message);
+  },
+  showErrorMessage(message: string) {
+    shown.errors.push(message);
+  },
   registerWebviewViewProvider(id: string, provider: unknown, options: unknown) {
     registered.views.push({ id, provider, options });
     return { dispose() {} };
@@ -50,4 +58,6 @@ export function reset(): void {
   registered.views.length = 0;
   registered.commands.clear();
   registered.panels.length = 0;
+  shown.warnings.length = 0;
+  shown.errors.length = 0;
 }
