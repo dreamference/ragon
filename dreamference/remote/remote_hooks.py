@@ -330,11 +330,20 @@ class RemoteHooks:
         if not cls.update_box(record, name) or (
             tunnel and not RemoteTunnel.install(record["dns_name"], hooks=True)
         ):
-            _say(
-                f"⚠️  The box or the tunnel did not take the hooks name {name} again after the setup: "
-                "it stays closed. `ragon-admin remote hooks status` says what is missing; "
-                "`ragon-admin remote hooks on` opens it again."
-            )
+            # Either step may have left its half open (the box's rule and extra permission after the
+            # box took the name and the tunnel did not): close both, and say so only if they are shut.
+            closed = cls.close_exposure(record) if tunnel else cls.update_box(record, None)
+            if closed:
+                _say(
+                    f"⚠️  The box or the tunnel did not take the hooks name {name} again after the setup: "
+                    "it is closed again. `ragon-admin remote hooks status` says what is missing; "
+                    "`ragon-admin remote hooks on` opens it again."
+                )
+            else:
+                _say(
+                    f"❌ The box or the tunnel did not take the hooks name {name} again after the setup, "
+                    "and the box did not confirm its rule is gone: run `ragon-admin remote hooks off`."
+                )
             return False
         _say(f"✅ The hooks name {name} is open again on the redeployed box.")
         return True

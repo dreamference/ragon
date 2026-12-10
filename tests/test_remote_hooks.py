@@ -600,8 +600,10 @@ def test_reopen_with_no_name_on_changes_nothing_and_a_refusing_box_leaves_it_clo
     world.events.clear()
     world.fail.add("box")
     assert RemoteHooks.reopen(_record()) is False
-    assert "tunnel:hooks" not in world.events, "the tunnel's second port is not opened without the box's rule"
-    assert "stays closed" in capsys.readouterr().out
+    assert "tunnel:hooks" not in world.events, (
+        "the tunnel's second port is not opened without the box's rule"
+    )
+    assert "hooks off" in capsys.readouterr().out
 
 
 def test_the_setup_stage_reopens_only_for_a_recorded_name(world):
@@ -610,3 +612,35 @@ def test_the_setup_stage_reopens_only_for_a_recorded_name(world):
     world.events.clear()
     assert RemoteAccess._stage_hooks({}) is True
     assert world.events == ["box:upload", "box:script", "tunnel:hooks"]
+
+
+def test_reopen_closes_the_box_again_when_only_the_tunnel_step_fails(world, capsys):
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.uploads.clear()
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        world.events.append(f"tunnel:{'hooks' if hooks else 'plain'}")
+        world.unit_hooks.append(hooks)
+        return not hooks  # only the second port's start fails; putting the plain tunnel back works
+
+    world.monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+    assert RemoteHooks.reopen(_record()) is False
+    # the box took the rule, the tunnel did not: the rule and the permission are taken back out
+    assert world.events.count("box:script") == 2 and world.unit_hooks[-1] is False
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert world.uploads[-1]["authorized_keys"].decode().count("permitlisten") == 1
+    out = capsys.readouterr().out
+    assert "closed again" in out and "stays closed" not in out
+
+
+def test_reopen_says_so_when_the_box_cannot_take_the_rule_back_out(world, capsys):
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.uploads.clear()
+    world.fail.add("tunnel")
+    world.box_fail_from = 1  # the first upload (the rule) works, the rollback's does not
+    assert RemoteHooks.reopen(_record()) is False
+    out = capsys.readouterr().out
+    assert "did not confirm its rule is gone" in out and "hooks off" in out
+    assert "closed again" not in out
