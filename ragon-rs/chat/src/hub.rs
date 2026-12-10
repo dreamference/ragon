@@ -429,7 +429,7 @@ fn plain_line(text: &str, limit: usize) -> bool {
 }
 
 /// One absolute project folder: from the root (or a drive), no `..` step, no `~`, not the root
-/// itself or a dot-only alias of it (`/.`, `/./`), and a plain line.
+/// itself or a dot-only alias of it (`/.`, `/./`), not a UNC path, and a plain line.
 fn plain_folder(dir: &str) -> bool {
     let dir = dir.trim();
     let rest = if let Some(rest) = dir.strip_prefix('/') {
@@ -441,6 +441,11 @@ fn plain_folder(dir: &str) -> bool {
             _ => return false,
         }
     };
+    // A second separator right after the root is a UNC path (`//host/share`, `/\host\share`): on Windows the
+    // server and share form the root, so it is refused rather than parsed as a Unix path.
+    if rest.starts_with(['/', '\\']) {
+        return false;
+    }
     plain_line(dir, 500) && rest.split(['/', '\\']).any(|part| !part.trim().is_empty() && part.trim() != ".") && !rest.split(['/', '\\']).any(|part| part == ".." || part.starts_with('~'))
 }
 

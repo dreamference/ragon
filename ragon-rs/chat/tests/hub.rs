@@ -1810,7 +1810,7 @@ fn the_tool_folder_and_schedule_are_bounded() {
         }
         ragon_chat::hub::parse_tool_call(&a)
     };
-    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/a\u{e0041}b", "/.", "/./", "/./.", "/.//", "C:/.", "C:\\.\\", "/ . ", "/", "//", "/a\\..\\b", "C:\\", "C:", ""] {
+    for bad in ["../../etc", "relative", "/a/../../etc", "~", "~/x", "/a/~b", "/a\u{202e}b", "/a\u{e0041}b", "/.", "/./", "/./.", "/.//", "C:/.", "C:\\.\\", "/ . ", "/", "//", "/a\\..\\b", "C:\\", "C:", "", "//server/share", "//server/share/", "//server/.", "//server/share/proj", "//", "/\\server\\share", "\\\\server\\share", "C://x"] {
         assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
     }
     for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
