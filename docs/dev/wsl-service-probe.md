@@ -7,6 +7,10 @@ If neither works, the WSL sidecar item is BLOCKED.
 
 ## The answer so far: not determined
 
+**W4 is undetermined and row SC1 stays open.** It closes only when the corrected harness below
+has produced actual unattended-boot evidence on a box with WSL (stage 4's `VERDICT` lines) and,
+if the service variants fail, the result of the same-account startup-task fallback.
+
 On 2026-12-10 the question could not be put to WSL. None of the four Windows fill boxes has
 WSL installed: `VirtualMachinePlatform` and `Microsoft-Windows-Subsystem-Linux` are Disabled on
 each one. Enabling them takes a restart, and no box is restarted while the owner is away
@@ -92,13 +96,38 @@ The scripts are on branch `rows/w2-sc1-wsl2-probe` (PR #341) until it lands. Run
 | 4 | `.\sc1-owner.ps1 -Stage 4`: wait until 5 minutes of uptime, record who is signed in, the boot evidence, a summary, cleanup | `Restart-Computer -Force`, which frees the profiles the boot variants held |
 | 5 | `.\sc1-owner.ps1 -Stage 5`: remove leftover probe profiles, snapshot diff against stage 1. Add `-DisableWsl` if the box should not keep WSL. | copy the evidence back and scrub it; after `-DisableWsl`, `Restart-Computer -Force` |
 
-How to read the result (from `4-summary.txt` and `4-afterboot.txt`):
+How the harness keeps to what it made, and what it records:
+
+- **Ownership.** `setup` writes a ledger (`C:\ProgramData\RagonSc1-ledger.txt`, outside the
+  base folder) with every user (and its SID), service, task, distribution and folder it created.
+  It refuses to start when a user, service, task, distribution or the base folder of the same
+  name exists and the ledger does not list it, and it never resets an unlisted account's
+  password. `cleanup` removes only ledger items, after checking the user's SID, the host binary
+  of a service or task, and a profile's SID and folder name; a mismatch stops it. With no
+  ledger it removes nothing. Profiles are matched by the SID of a user the run deleted, never by
+  a path substring.
+- **Previews.** `-DryRun` writes its evidence to `RagonSc1-evidence\dryrun-<UTC time>`, never to
+  the live file names; a real run that finds an earlier file of its name moves it aside to
+  `<name>.<UTC time>.prev.txt`.
+- **Failures stop the run.** A failed step or a native command with a non-zero exit stops the
+  phase with exit 1, and `sc1-owner.ps1` stops the stage when a child exits non-zero. The
+  variants `task-s4u` and `task-virtual` may be refused by Windows; that is recorded as an
+  `OUTCOME <variant> refused ...` line (and `start-skipped`), not hidden. Every other
+  `failed`, `refused` or `start-skipped` outcome stops the phase at its end.
+- **Boot evidence is fresh evidence.** `afterboot` prints one `VERDICT <variant> PASS|FAIL` line
+  per variant. PASS needs an identity file (user and session) and a heartbeat written after this
+  boot, a heartbeat at most 60 s old, and at least two `distro-alive` lines stamped after the
+  boot with a rising distro uptime. The boot set is `svc-virtual`, `svc-user`, `task-user` and
+  `task-virtual`, the startup-task fallback under the service's own virtual account.
+
+How to read the result (from `4-summary.txt` and `4-afterboot.txt`; a variant counts only with
+`VERDICT ... PASS`):
 
 | After the boot with nobody signed in | W4 |
 | --- | --- |
-| `svc-virtual` shows `distro-alive` lines with growing `uptime_s` | **Yes.** The node's own virtual-account service can hold the distribution, provided it imports the distribution and keeps it alive itself. |
-| `svc-virtual` has none, `svc-user` has them | Yes, but only under a local user service account; SC4 needs that account. |
-| Only `task-user` has them | No for the service; the **fallback** (a startup task, Password logon) works. |
+| `svc-virtual` has `VERDICT ... PASS` | **Yes.** The node's own virtual-account service can hold the distribution, provided it imports the distribution and keeps it alive itself. |
+| `svc-virtual` has no PASS, `svc-user` has | Yes, but only under a local user service account; SC4 needs that account. |
+| Only `task-user` (or `task-virtual`) has PASS | No for the service; the **fallback** (a startup task, Password logon) works. |
 | None of them | **BLOCKED**, with the variants' `payload.log` as evidence. |
 
 ## Later rows

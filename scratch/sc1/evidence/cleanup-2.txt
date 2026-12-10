@@ -1,8 +1,8 @@
 2026-12-10T18:04:24Z DO remove the profile C:\windows\ServiceProfiles\RagonSc1-svc-virtual
     still loaded (held by the User Profile Service); removed by a cleanup after the next boot
-2026-12-10T18:04:24Z DO remove the profile C:\Users\RagonSc1Task
+2026-12-10T18:04:24Z DO remove the profile C:\Users\<task-account>
     still loaded (held by the User Profile Service); removed by a cleanup after the next boot
-2026-12-10T18:04:24Z DO remove the profile C:\Users\RagonSc1Svc
+2026-12-10T18:04:24Z DO remove the profile C:\Users\<svc-account>
     still loaded (held by the User Profile Service); removed by a cleanup after the next boot
 2026-12-10T18:04:24Z DO remove C:\ProgramData\RagonSc1
 -- handle finder (scratch tool, NtQuerySystemInformation), 18:03Z: every open key handle on the three hives

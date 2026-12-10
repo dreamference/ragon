@@ -18,6 +18,13 @@
 # account, starts it with the supervisor's one-shot arguments (ragon-rs/supervisor distribution.rs:
 # -d <name> --exec true), lists what is still running at +0/+20/+60/+180 s, then holds it with a
 # keep-alive loop. -DryRun prints every change and makes none.
+#
+# Ownership: setup records every resource it creates (users with their SIDs, services, tasks,
+# distributions, directories) in a ledger outside the base folder. It refuses to start when a
+# user, service, task or the base folder of the same name exists and the ledger does not list
+# it, and cleanup removes only what the ledger lists and verifies (SID, host path) first.
+# Failures: a failed step or native command stops the phase (exit 1). The only refusals that do
+# not are the variants' marked MayRefuse, which are recorded as OUTCOME lines.
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("snapshot", "enable", "setup", "start", "check", "cycle", "arm-boot", "afterboot", "cleanup", "disable")]
@@ -40,6 +47,7 @@ $RootfsUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/$Rootf
 $RootfsSha = "2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568"
 $Rootfs = Join-Path $Base $RootfsName
 $AdminDistro = "SC1-admin"
+$Ledger = "C:\ProgramData\RagonSc1-ledger.txt"
 $Csc = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
 # kind: service or task; account: the identity; logon: for tasks, Password, S4U or ServiceAccount.
@@ -47,8 +55,8 @@ $AllVariants = [ordered]@{
     "svc-virtual"  = @{ Kind = "service"; Account = "NT SERVICE\RagonSc1-svc-virtual"; Logon = "" }
     "svc-user"     = @{ Kind = "service"; Account = ".\$SvcUser"; Logon = "" }
     "task-user"    = @{ Kind = "task"; Account = $TaskUser; Logon = "Password" }
-    "task-s4u"     = @{ Kind = "task"; Account = $TaskUser; Logon = "S4U" }
-    "task-virtual" = @{ Kind = "task"; Account = "NT SERVICE\RagonSc1-svc-virtual"; Logon = "ServiceAccount" }
+    "task-s4u"     = @{ Kind = "task"; Account = $TaskUser; Logon = "S4U"; MayRefuse = $true }
+    "task-virtual" = @{ Kind = "task"; Account = "NT SERVICE\RagonSc1-svc-virtual"; Logon = "ServiceAccount"; MayRefuse = $true }
 }
 # powershell -File passes "a,b" as one string: split it here.
 $Variants = @($Variants | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -57,21 +65,50 @@ foreach ($V in $Variants) { if (-not $AllVariants.Contains($V)) { throw "unknown
 
 function Say([string]$Text) { Write-Output ("{0} {1}" -f (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"), $Text) }
 
-# Every change goes through here, so -DryRun prints the same steps and changes nothing.
+# Every change goes through here, so -DryRun prints the same steps and changes nothing. A failed
+# action is reported and then re-thrown: the phase stops, so no later step runs on a failed one.
 function Step([string]$Text, [scriptblock]$Action) {
     if ($DryRun) { Say "WOULD $Text"; return }
     Say "DO $Text"
     try { $Out = & $Action; if ($null -ne $Out) { $Out | ForEach-Object { "    $_" } } }
-    catch { Say "  FAILED: $($_.Exception.Message)" }
+    catch { Say "  FAILED: $($_.Exception.Message)"; throw }
 }
 
-function Native([string]$File, [string[]]$Arguments) {
+# Runs a native command. A non-zero exit throws unless the caller passes $AllowFail (a probe whose
+# exit code is itself the answer); the output always ends with the "(exit N)" line.
+function Native([string]$File, [string[]]$Arguments, [bool]$AllowFail = $false) {
     $Prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     $env:WSL_UTF8 = "1"
     $Out = & $File @Arguments 2>&1 | ForEach-Object { "$_" -replace "`0", "" } | Where-Object { $_.Trim() -ne "" }
     $Code = $LASTEXITCODE
     $ErrorActionPreference = $Prev
+    if ($Code -ne 0 -and -not $AllowFail) {
+        $Tail = (@($Out) | Where-Object { $_ -notmatch "password" } | Select-Object -Last 3) -join " | "
+        throw "$(Split-Path $File -Leaf) exited $Code : $Tail"
+    }
     @($Out) + @("(exit $Code)")
+}
+
+# The ledger: one "kind|id|extra" line per resource this tool created. Cleanup touches nothing else.
+function Own([string]$Kind, [string]$Id, [string]$Extra = "") {
+    if (-not (Owned $Kind $Id)) { Add-Content -Encoding Ascii $Ledger "$Kind|$Id|$Extra" }
+}
+function Ledger-Lines { if (Test-Path $Ledger) { @(Get-Content $Ledger | Where-Object { $_ }) } else { @() } }
+function Owned([string]$Kind, [string]$Id) { [bool](@(Ledger-Lines | Where-Object { $_ -like "$Kind|$Id|*" }).Count) }
+function Owned-Extra([string]$Kind, [string]$Id) {
+    $L = @(Ledger-Lines | Where-Object { $_ -like "$Kind|$Id|*" } | Select-Object -First 1)
+    if ($L.Count) { ($L[0] -split "\|", 3)[2] } else { "" }
+}
+function Disown([string]$Kind, [string]$Id) {
+    $Keep = @(Ledger-Lines | Where-Object { $_ -notlike "$Kind|$Id|*" })
+    if ($Keep.Count) { Set-Content -Encoding Ascii $Ledger $Keep } else { Remove-Item $Ledger -ErrorAction SilentlyContinue }
+}
+
+$script:Unexpected = @()
+function Outcome([string]$V, [string]$What, [string]$Detail) {
+    Say "OUTCOME $V $What $Detail"
+    if (-not $DryRun -and (Test-Path $Base)) { Add-Content -Encoding Ascii (Join-Path $Base "outcomes.txt") "$V $What $Detail" }
+    if ($What -match "refused|failed|skipped" -and -not $AllVariants[$V].MayRefuse) { $script:Unexpected += "$V $What" }
 }
 
 function Require-Admin {
@@ -83,7 +120,7 @@ function Require-Admin {
 
 function Wsl-Ready {
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $false }
-    $Out = Native "wsl.exe" @("--status")
+    $Out = Native "wsl.exe" @("--status") $true
     return ($Out[-1] -eq "(exit 0)")
 }
 
@@ -147,19 +184,44 @@ function Variant-State([string]$V) {
     "task state=$($T.State) logon=$($T.Principal.LogonType) user=$($T.Principal.UserId) last_run=$($I.LastRunTime) last_result=0x{0:X}" -f $I.LastTaskResult
 }
 
+function Variant-Name([string]$V) { "RagonSc1-$V" }
+function Variant-Owned([string]$V) { (Owned "service" (Variant-Name $V)) -or (Owned "task" (Variant-Name $V)) }
+function Variant-Present([string]$V) {
+    if ($AllVariants[$V].Kind -eq "service") { [bool](Get-Service (Variant-Name $V) -ErrorAction SilentlyContinue) }
+    else { [bool](Get-ScheduledTask -TaskPath $TaskPath -TaskName (Variant-Name $V) -ErrorAction SilentlyContinue) }
+}
+
+# Starts one variant and checks the host really came up (a fresh identity.txt): the outcome is
+# recorded either way. A failure of a MayRefuse variant is an answer; any other one stops the phase
+# (Assert-Expected, at the end of the phase).
 function Start-Variant([string]$V) {
-    if ($AllVariants[$V].Kind -eq "service") { Step "start service RagonSc1-$V" { Start-Service "RagonSc1-$V"; Variant-State $V } }
-    else { Step "start task RagonSc1-$V" { Start-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V"; Start-Sleep 3; Variant-State $V } }
+    if (-not $DryRun -and -not (Variant-Present $V)) { Outcome $V "start-skipped" "not registered"; return }
+    $Since = (Get-Date).AddSeconds(-1)
+    try {
+        if ($AllVariants[$V].Kind -eq "service") { Step "start service RagonSc1-$V" { Start-Service "RagonSc1-$V"; Variant-State $V } }
+        else { Step "start task RagonSc1-$V" { Start-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" -ErrorAction Stop; Start-Sleep 3; Variant-State $V } }
+        if ($DryRun) { return }
+        $Id = Join-Path (Join-Path $Base $V) "identity.txt"
+        $Until = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $Until -and -not ((Test-Path $Id) -and (Get-Item $Id).LastWriteTime -ge $Since)) { Start-Sleep 2 }
+        if ((Test-Path $Id) -and (Get-Item $Id).LastWriteTime -ge $Since) { Outcome $V "started" (Variant-State $V) }
+        else { Outcome $V "failed" "no fresh identity.txt within 30 s: $(Variant-State $V)" }
+    } catch { Outcome $V "failed" $_.Exception.Message }
+}
+
+function Assert-Expected {
+    if ($script:Unexpected.Count -gt 0) { throw "unexpected outcomes (not a recorded refusal of a MayRefuse variant): $($script:Unexpected -join '; ')" }
 }
 
 function Stop-Variant([string]$V) {
+    if (-not (Variant-Owned $V)) { return }
     if ($AllVariants[$V].Kind -eq "service") {
         Step "stop service RagonSc1-$V" { if (Get-Service "RagonSc1-$V" -ErrorAction SilentlyContinue) { Stop-Service "RagonSc1-$V" -Force -ErrorAction SilentlyContinue } }
     } else {
         Step "stop task RagonSc1-$V" {
             if (Get-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" }
             # A stopped task's program is killed without running stop.cmd: run it here as well.
-            Get-CimInstance Win32_Process -Filter "Name='sc1-host.exe'" | Where-Object { $_.CommandLine -like "* run $V" } |
+            Get-CimInstance Win32_Process -Filter "Name='sc1-host.exe'" | Where-Object { $_.ExecutablePath -eq $Host_ -and $_.CommandLine -like "* run $V" } |
                 ForEach-Object { & taskkill.exe /T /F /PID $_.ProcessId 2>&1 | Out-Null }
         }
     }
@@ -214,18 +276,47 @@ function Phase-Disable {
     Say "the features go at the next restart"
 }
 
+function Need-Users {
+    @($Variants | ForEach-Object { $AllVariants[$_].Account } | Where-Object { $_ -notlike "NT SERVICE\*" } | ForEach-Object { $_ -replace '^\.\\', '' } | Sort-Object -Unique)
+}
+
+# Setup refuses to touch anything it did not create: a user, service, task or folder of these names
+# that the ledger does not list (or lists with another SID) is somebody else's. Nothing is changed.
+function Assert-NoCollisions {
+    $P = @()
+    if ((Test-Path $Base) -and -not (Owned "dir" $Base)) { $P += "folder $Base exists and the ledger does not list it" }
+    foreach ($U in (Need-Users)) {
+        $E = Get-LocalUser $U -ErrorAction SilentlyContinue
+        if ($E -and -not (Owned "user" $U)) { $P += "local user $U exists and the ledger does not list it" }
+        elseif ($E -and (Owned-Extra "user" $U) -ne (Sid-Of $U)) { $P += "local user $U has another SID than the ledger's" }
+    }
+    $Names = @(); foreach ($V in $Variants) { $Names += @{ Kind = $AllVariants[$V].Kind; Name = "RagonSc1-$V" } }
+    $Names += @{ Kind = "task"; Name = "RagonSc1-register" }
+    foreach ($N in $Names) {
+        if ($N.Kind -eq "service") { $Found = [bool](Get-Service $N.Name -ErrorAction SilentlyContinue) }
+        else { $Found = [bool](Get-ScheduledTask -TaskPath $TaskPath -TaskName $N.Name -ErrorAction SilentlyContinue) }
+        if ($Found -and -not (Owned $N.Kind $N.Name)) { $P += "$($N.Kind) $($N.Name) exists and the ledger does not list it" }
+    }
+    if ($Payload -eq "wsl" -and (Wsl-Ready) -and -not (Owned "distro" $AdminDistro) -and
+        (@(Native "wsl.exe" @("--list", "--quiet") $true) -contains $AdminDistro)) { $P += "distribution $AdminDistro exists and the ledger does not list it" }
+    if ($P.Count -gt 0) { throw "refusing to set up over resources this tool did not create: $($P -join '; ')" }
+}
+
 function Phase-Setup {
     if ($Payload -eq "wsl") {
         $Features = Get-WindowsOptionalFeature -Online | Where-Object { $_.FeatureName -match "^(VirtualMachinePlatform|Microsoft-Windows-Subsystem-Linux)$" }
         if (@($Features | Where-Object { $_.State -ne "Enabled" }).Count -gt 0) { throw "WSL's Windows features are not enabled: run -Phase enable and restart first" }
         if (-not (Wsl-Ready)) { Step "install the WSL package (wsl --update)" { Native "wsl.exe" @("--update") } }
+        if (-not $DryRun -and -not (Wsl-Ready)) { throw "wsl.exe still reports a failed status after the package install: stopping before anything is created" }
         Step "record the WSL version" { Native "wsl.exe" @("--version") }
     }
-    Step "create $Bin" { New-Item -ItemType Directory -Force $Bin | Out-Null }
+    Assert-NoCollisions
+    Step "record the base folder in the ledger and create $Bin" { Own "dir" $Base; New-Item -ItemType Directory -Force $Bin | Out-Null }
     Step "build $Host_ with the .NET Framework's csc" {
         if (Get-Process sc1-host -ErrorAction SilentlyContinue) { return "a variant runs: keeping the built host" }
         Copy-Item (Join-Path $PSScriptRoot "sc1-host.cs") (Join-Path $Bin "sc1-host.cs") -Force
         Native $Csc @("/nologo", "/target:exe", "/optimize", "/out:$Host_", "/r:System.ServiceProcess.dll", (Join-Path $Bin "sc1-host.cs"))
+        if (-not (Test-Path $Host_)) { throw "csc reported success but $Host_ is missing" }
     }
     if ($Payload -eq "wsl") {
         Step "download $RootfsName and check its sha256" {
@@ -239,10 +330,12 @@ function Phase-Setup {
         }
         Step "import $AdminDistro as the administrator (the installer's route, SC3)" {
             $D = Join-Path $Base "admin-distro"
+            Own "distro" $AdminDistro
             if (-not (Test-Path "$D\ext4.vhdx")) { Native "wsl.exe" @("--import", $AdminDistro, $D, $Rootfs, "--version", "2") } else { "already imported" }
+            if (-not (Test-Path "$D\ext4.vhdx")) { throw "the import of $AdminDistro left no ext4.vhdx" }
         }
     }
-    $Need = @($Variants | ForEach-Object { $AllVariants[$_].Account } | Where-Object { $_ -notlike "NT SERVICE\*" } | ForEach-Object { $_ -replace '^\.\\', '' } | Sort-Object -Unique)
+    $Need = Need-Users
     $Passwords = @{}
     foreach ($U in $Need) {
         # A new password for an existing user breaks the Password tasks registered with the old one.
@@ -255,8 +348,14 @@ function Phase-Setup {
         Step "create the local non-administrator user $U (random password, kept nowhere)" {
             if (-not (Get-LocalUser $U -ErrorAction SilentlyContinue)) {
                 New-LocalUser -Name $U -Password (ConvertTo-SecureString $Passwords[$U] -AsPlainText -Force) -PasswordNeverExpires `
-                    -UserMayNotChangePassword -AccountNeverExpires -Description "Ragon SC1 probe (temporary)" | Out-Null
-            } else { Set-LocalUser $U -Password (ConvertTo-SecureString $Passwords[$U] -AsPlainText -Force) }
+                    -UserMayNotChangePassword -AccountNeverExpires -Description "Ragon SC1 probe (temporary)" -ErrorAction Stop | Out-Null
+                $Sid = Sid-Of $U
+                if (-not $Sid) { throw "created $U but cannot resolve its SID" }
+                Own "user" $U $Sid
+            } else {
+                # Assert-NoCollisions let it through only because the ledger lists it with this SID.
+                Set-LocalUser $U -Password (ConvertTo-SecureString $Passwords[$U] -AsPlainText -Force) -ErrorAction Stop
+            }
             Add-LocalGroupMember -SID "S-1-5-32-545" -Member $U -ErrorAction SilentlyContinue
             "member of: $((Get-LocalGroup | Where-Object { (Get-LocalGroupMember $_ -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*\$U" }) } | ForEach-Object Name) -join ', ')"
         }
@@ -269,37 +368,45 @@ function Phase-Setup {
         Step "write $Dir\payload.cmd ($Payload) and stop.cmd" {
             New-Item -ItemType Directory -Force $Dir | Out-Null
             Set-Content -Encoding Ascii (Join-Path $Dir "payload.cmd") (Payload-Text $V)
-            if ($Payload -eq "wsl") { Set-Content -Encoding Ascii (Join-Path $Dir "stop.cmd") "@echo off`r`nwsl.exe --terminate SC1-$V" }
+            if ($Payload -eq "wsl") { Set-Content -Encoding Ascii (Join-Path $Dir "stop.cmd") "@echo off`r`nwsl.exe --terminate SC1-$V"; Own "distro" "SC1-$V" $V }
             foreach ($F in @("identity.txt", "heartbeat.txt", "payload.log")) { Remove-Item (Join-Path $Dir $F) -ErrorAction SilentlyContinue }
         }
         $Exe = "`"$Host_`""
         if ($Spec.Kind -eq "service") {
             Step "create service RagonSc1-$V as $($Spec.Account), start on demand" {
-                if (Get-Service "RagonSc1-$V" -ErrorAction SilentlyContinue) { return "already there" }
+                if (Get-Service "RagonSc1-$V" -ErrorAction SilentlyContinue) { return "already there (listed in the ledger)" }
+                Own "service" "RagonSc1-$V"
                 $A = @("create", "RagonSc1-$V", "binPath=", "$Exe service $V", "start=", "demand", "obj=", $Spec.Account)
                 if ($Spec.Account -notlike "NT SERVICE\*") { $A += @("password=", $Passwords[($Spec.Account -replace '^\.\\', '')]) }
                 $R = Native "sc.exe" $A
+                if (-not (Get-Service "RagonSc1-$V" -ErrorAction SilentlyContinue)) { throw "sc create reported success but RagonSc1-$V does not exist" }
+                Outcome $V "registered" "service"
                 $R | Where-Object { $_ -notmatch "password" }
             }
         } else {
             Step "register task $TaskPath`RagonSc1-$V at startup as $($Spec.Account), logon $($Spec.Logon)" {
+                Own "task" "RagonSc1-$V"
                 $Action = New-ScheduledTaskAction -Execute $Host_ -Argument "run $V"
                 $Trigger = New-ScheduledTaskTrigger -AtStartup
                 $Settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
                     -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+                $Why = ""
                 if ($Spec.Logon -eq "Password") {
                     Register-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" -Action $Action -Trigger $Trigger -Settings $Settings `
-                        -User $Spec.Account -Password $Passwords[$Spec.Account] -RunLevel Limited -Force | Out-Null
+                    -User $Spec.Account -Password $Passwords[$Spec.Account] -RunLevel Limited -Force -ErrorAction Stop | Out-Null
                 } else {
                     $P = New-ScheduledTaskPrincipal -UserId $Spec.Account -LogonType $Spec.Logon -RunLevel Limited
                     try {
                         Register-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" -Action $Action -Trigger $Trigger -Settings $Settings `
-                            -Principal $P -Force -ErrorAction Stop | Out-Null
+                    -Principal $P -Force -ErrorAction Stop | Out-Null
                     } catch {
-                        "refused for this session: $($_.Exception.Message.Trim())"
-                        Register-AsSystem $V $Spec
+                        $Why = "refused for this session: $($_.Exception.Message.Trim())"
+                        $Why
+                        $Why += " | " + (Register-AsSystem $V $Spec)
                     }
                 }
+                if (Get-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" -ErrorAction SilentlyContinue) { Outcome $V "registered" "task" }
+                else { Outcome $V "refused" ($Why -replace "\s+", " ") }
                 Variant-State $V
             }
         }
@@ -307,6 +414,7 @@ function Phase-Setup {
         Step "let $Who modify $Dir" { Native "icacls.exe" @($Dir, "/grant", "${Who}:(OI)(CI)M") }
     }
     $Passwords.Clear()
+    Assert-Expected
 }
 
 # Over ssh the administrator's token cannot register an S4U or a virtual-account task (rehearsal
@@ -328,27 +436,31 @@ function Register-AsSystem([string]$V, $Spec) {
     Set-Content -Encoding Ascii $Script ($Body + " | Set-Content -Encoding Ascii '$Script.out'")
     $HA = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$Script`""
     $HP = New-ScheduledTaskPrincipal -UserId "S-1-5-18" -LogonType ServiceAccount -RunLevel Highest
-    Register-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register" -Action $HA -Principal $HP -Force | Out-Null
-    Start-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register"
-    $Until = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $Until -and -not (Test-Path "$Script.out")) { Start-Sleep 2 }
-    Start-Sleep 1
-    Unregister-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register" -Confirm:$false
-    Get-Content "$Script.out" -ErrorAction SilentlyContinue
-    Remove-Item $Script, "$Script.out" -ErrorAction SilentlyContinue
+    try {
+        Register-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register" -Action $HA -Principal $HP -Force -ErrorAction Stop | Out-Null
+        Start-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register" -ErrorAction Stop
+        $Until = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $Until -and -not (Test-Path "$Script.out")) { Start-Sleep 2 }
+        Start-Sleep 1
+        if (Test-Path "$Script.out") { (Get-Content "$Script.out") -join " " } else { "refused as SYSTEM: no result within 60 s" }
+    } finally {
+        Unregister-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register" -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-Item $Script, "$Script.out" -ErrorAction SilentlyContinue
+    }
 }
 
 function Phase-Start {
     Say "signed in: $(Signed-In)"
     if ($Payload -eq "wsl") { Step "one-shot start of $AdminDistro from this (administrator) session" { Native "wsl.exe" @("-d", $AdminDistro, "--exec", "/bin/true") } }
     foreach ($V in $Variants) { Start-Variant $V }
+    Assert-Expected
 }
 
 function Phase-Check {
     $Os = Get-CimInstance Win32_OperatingSystem
     Say "boot=$($Os.LastBootUpTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) signed in: $(Signed-In)"
     Say "this session: user=$([Security.Principal.WindowsIdentity]::GetCurrent().Name) session=$((Get-Process -Id $PID).SessionId)"
-    if ($Payload -eq "wsl" -and (Wsl-Ready)) { Say "administrator's view:"; Native "wsl.exe" @("--list", "--verbose") | ForEach-Object { "    $_" } }
+    if ($Payload -eq "wsl" -and (Wsl-Ready)) { Say "administrator's view:"; Native "wsl.exe" @("--list", "--verbose") $true | ForEach-Object { "    $_" } }
     foreach ($V in $Variants) { Show-Variant $V }
 }
 
@@ -360,6 +472,7 @@ function Phase-Cycle {
     foreach ($V in $Variants) { Stop-Variant $V }
     Start-Sleep 5
     foreach ($V in $Variants) { Start-Variant $V }
+    Assert-Expected
     Say "restarted; run -Phase check after 4 minutes (the payload's +180 s listing)"
 }
 
@@ -374,13 +487,15 @@ function Phase-ArmBoot {
     Say "stop the running variants and restart the machine with nobody signed in; then -Phase afterboot"
 }
 
+# Cleanup removes only what the ledger lists, and verifies each item first (SID of a user, the host
+# binary of a service or task, a profile's SID and folder name). A mismatch stops it (exit 1).
 function Phase-Cleanup {
-    $Sids = @{}
-    foreach ($V in $Variants) { $A = $AllVariants[$V].Account; $S = Sid-Of $A; if ($S) { $Sids[$S] = $A } }
+    if ((Ledger-Lines).Count -eq 0) { Say "ledger $Ledger is absent or empty: this tool owns nothing here, nothing removed"; return }
     if ($Payload -eq "wsl") {
         foreach ($V in $Variants) {
             $Dir = Join-Path $Base $V
-            if (-not (Test-Path (Join-Path $Dir "distro\ext4.vhdx"))) { continue }
+            if (-not (Owned "distro" "SC1-$V") -or -not (Variant-Owned $V)) { continue }
+            if (-not (Test-Path (Join-Path $Dir "distro\ext4.vhdx"))) { Disown "distro" "SC1-$V"; continue }
             Stop-Variant $V
             Step "unregister SC1-$V as its own account" {
                 Set-Content -Encoding Ascii (Join-Path $Dir "payload.cmd") (Unregister-Text $V)
@@ -389,59 +504,135 @@ function Phase-Cleanup {
                 Start-Variant $V
                 $Until = (Get-Date).AddSeconds(120)
                 while ((Get-Date) -lt $Until -and -not ((Get-Content (Join-Path $Dir "heartbeat.txt") -ErrorAction SilentlyContinue) -match "payload=exited")) { Start-Sleep 3 }
-                Get-Content (Join-Path $Dir "payload.log") -ErrorAction SilentlyContinue
+                $Log = @(Get-Content (Join-Path $Dir "payload.log") -ErrorAction SilentlyContinue)
+                $Log
+                if (-not ($Log -match "unregister exit 0")) { throw "SC1-$V was not unregistered (no 'unregister exit 0' in its log)" }
+                Disown "distro" "SC1-$V"
             }
         }
-        Step "unregister $AdminDistro" { if (Wsl-Ready) { Native "wsl.exe" @("--unregister", $AdminDistro) } }
+        if (Owned "distro" $AdminDistro) {
+            Step "unregister $AdminDistro" {
+                if (Wsl-Ready) { Native "wsl.exe" @("--unregister", $AdminDistro) }
+                if (@(Native "wsl.exe" @("--list", "--quiet") $true) -contains $AdminDistro) { throw "$AdminDistro is still registered" }
+                Disown "distro" $AdminDistro
+            }
+        }
     }
     foreach ($V in $Variants) {
+        $N = "RagonSc1-$V"
         Stop-Variant $V
-        if ($AllVariants[$V].Kind -eq "service") { Step "delete service RagonSc1-$V" { if (Get-Service "RagonSc1-$V" -ErrorAction SilentlyContinue) { Native "sc.exe" @("delete", "RagonSc1-$V") } } }
-        else { Step "unregister task RagonSc1-$V" { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-$V" -Confirm:$false -ErrorAction SilentlyContinue } }
+        if (Owned "service" $N) {
+            Step "delete service $N" {
+                $S = Get-CimInstance Win32_Service -Filter "Name='$N'"
+                if ($S -and $S.PathName -notlike "*$Host_*") { throw "service $N does not run $Host_ ($($S.PathName)): not ours, left alone" }
+                if ($S) { Native "sc.exe" @("delete", $N) | Out-Null }
+                if (Get-Service $N -ErrorAction SilentlyContinue) { Say "service $N is marked for deletion (removed when its handles close)" }
+                Disown "service" $N
+            }
+        }
+        if (Owned "task" $N) {
+            Step "unregister task $N" {
+                $T = Get-ScheduledTask -TaskPath $TaskPath -TaskName $N -ErrorAction SilentlyContinue
+                if ($T -and @($T.Actions)[0].Execute -ne $Host_) { throw "task $N does not run $Host_: not ours, left alone" }
+                if ($T) { Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $N -Confirm:$false -ErrorAction Stop }
+                Disown "task" $N
+            }
+        }
+    }
+    if (Owned "task" "RagonSc1-register") {
+        Step "unregister task RagonSc1-register" {
+            Unregister-ScheduledTask -TaskPath $TaskPath -TaskName "RagonSc1-register" -Confirm:$false -ErrorAction SilentlyContinue
+            Disown "task" "RagonSc1-register"
+        }
     }
     Step "remove the task folder $TaskPath when empty" {
         $Svc = New-Object -ComObject Schedule.Service; $Svc.Connect()
-        try { $F = $Svc.GetFolder($TaskPath.TrimEnd('\')); if ($F.GetTasks(1).Count -eq 0) { $Svc.GetFolder("\").DeleteFolder("RagonSc1", 0); "removed" } } catch { "absent" }
+        try { $F = $Svc.GetFolder($TaskPath.TrimEnd('\')); if ($F.GetTasks(1).Count -eq 0) { $Svc.GetFolder("\").DeleteFolder("RagonSc1", 0); "removed" } else { "not empty: left" } } catch { "absent" }
     }
     foreach ($U in @($SvcUser, $TaskUser)) {
-        if (-not (Get-LocalUser $U -ErrorAction SilentlyContinue)) { continue }
-        $S = Sid-Of $U; if ($S) { $Sids[$S] = $U }
+        if (-not (Owned "user" $U)) { continue }
+        $Want = Owned-Extra "user" $U
+        if (-not (Get-LocalUser $U -ErrorAction SilentlyContinue)) { Disown "user" $U; continue }
+        if ((Sid-Of $U) -ne $Want) { throw "local user $U has SID $(Sid-Of $U), the ledger has $Want: not ours, left alone" }
         foreach ($Right in @("SeServiceLogonRight", "SeBatchLogonRight")) { Step "remove $Right from $U" { Native $Host_ @("rights", "remove", $U, $Right) } }
-        Step "delete the local user $U" { Remove-LocalUser $U }
+        Step "delete the local user $U" { Remove-LocalUser $U -ErrorAction Stop; Own "profile" $Want $U; Disown "user" $U }
     }
-    # By SID for the users just deleted, and by path for any profile an earlier run left
-    # behind: the User Profile Service can keep a hive loaded after its last process
-    # exits ("in use" until the next boot), so a later cleanup removes it then.
-    $Profiles = @(Get-CimInstance Win32_UserProfile | Where-Object { $Sids.ContainsKey($_.SID) -or $_.LocalPath -match '\\RagonSc1' })
-    foreach ($P in $Profiles) {
+    # Profiles by the SID of a user this tool deleted (the ledger's profile lines). The User Profile
+    # Service can keep a hive loaded after its last process exits ("in use" until the next boot);
+    # the line stays and a cleanup after the next boot removes it.
+    foreach ($L in @(Ledger-Lines | Where-Object { $_ -like "profile|*" })) {
+        $Parts = $L -split "\|", 3; $Sid = $Parts[1]; $Name = $Parts[2]
+        $P = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $Sid }
+        if (-not $P) { Disown "profile" $Sid; continue }
+        if ((Split-Path $P.LocalPath -Leaf) -notlike "$Name*") { throw "profile $($P.LocalPath) has the SID of $Name but another folder name: left alone" }
         Step "remove the profile $($P.LocalPath)" {
             if ($P.Loaded) { "still loaded (held by the User Profile Service); removed by a cleanup after the next boot" }
-            else { $P | Remove-CimInstance; "removed $($P.LocalPath)" }
+            else { $P | Remove-CimInstance -ErrorAction Stop; Disown "profile" $Sid; "removed $($P.LocalPath)" }
         }
     }
-    Step "remove $Base" { if (Test-Path $Base) { Remove-Item -Recurse -Force $Base } }
+    if ((Owned "dir" $Base) -and (@(Ledger-Lines | Where-Object { $_ -like "distro|*" }).Count -gt 0)) {
+        Say "$Base kept: a distribution is still listed in the ledger (run cleanup with -Payload wsl)"
+    } elseif (Owned "dir" $Base) {
+        Step "remove $Base" { if (Test-Path $Base) { Remove-Item -Recurse -Force $Base -ErrorAction Stop }; Disown "dir" $Base }
+    }
 }
 
+function Parse-Utc([string]$T) {
+    try { [DateTime]::ParseExact($T, "yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal) } catch { $null }
+}
+
+# The verdict per variant is computed here from the evidence written AFTER this boot: a fresh
+# identity (with its session), a fresh heartbeat, and at least two distro-alive lines whose
+# timestamps follow the boot and whose distro uptime increases. Anything else is FAIL, with the reason.
 function Phase-AfterBoot {
     Phase-Check
     $Boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+    $Now = (Get-Date).ToUniversalTime()
     foreach ($V in $Variants) {
-        $Log = Join-Path (Join-Path $Base $V) "payload.log"
-        $First = if (Test-Path $Log) { (Get-Content $Log -TotalCount 1) } else { "none" }
-        Say "$V first payload line after boot $($Boot.ToString('HH:mm:ssZ')): $First"
+        $Dir = Join-Path $Base $V
+        $Why = @(); $Who = "none"; $Sess = "none"; $Up = @()
+        $IdFile = Join-Path $Dir "identity.txt"
+        if (Test-Path $IdFile) {
+            $Id = @{}; foreach ($L in (Get-Content $IdFile)) { if ($L -match "^(\w+)=(.*)$") { $Id[$Matches[1]] = $Matches[2] } }
+            $T = Parse-Utc $Id["time"]
+            if (-not $T -or $T -le $Boot) { $Why += "identity.txt not written after this boot" } else { $Who = $Id["user"]; $Sess = $Id["session"] }
+        } else { $Why += "no identity.txt" }
+        $HbFile = Join-Path $Dir "heartbeat.txt"
+        $Hb = if (Test-Path $HbFile) { Parse-Utc (((Get-Content $HbFile -TotalCount 1) -split " ")[0]) } else { $null }
+        if (-not $Hb -or $Hb -le $Boot) { $Why += "no heartbeat after this boot" }
+        elseif (($Now - $Hb).TotalSeconds -gt 60) { $Why += "heartbeat older than 60 s (the host stopped)" }
+        $LogFile = Join-Path $Dir "payload.log"
+        if (Test-Path $LogFile) {
+            foreach ($L in (Get-Content $LogFile)) {
+                if ($L -match '^(\S+) \[[^\]]+\] distro-alive uptime_s=([\d.]+)') {
+                    $Lt = Parse-Utc $Matches[1]
+                    if ($Lt -and $Lt -gt $Boot) { $Up += [double]$Matches[2] }
+                }
+            }
+        }
+        $Grows = $Up.Count -ge 2
+        for ($i = 1; $i -lt $Up.Count; $i++) { if ($Up[$i] -le $Up[$i - 1]) { $Grows = $false } }
+        if (-not $Grows) { $Why += "fewer than 2 distro-alive lines after this boot, or the distro uptime does not increase (lines after boot: $($Up.Count))" }
+        if ($Why.Count -eq 0) { Say "VERDICT $V PASS user=$Who session=$Sess boot=$($Boot.ToString('HH:mm:ssZ')) distro-alive-after-boot=$($Up.Count) distro_uptime_s=$($Up[0])..$($Up[-1])" }
+        else { Say "VERDICT $V FAIL $($Why -join '; ')" }
     }
 }
 
 if ($Phase -ne "snapshot") { Require-Admin }
-switch ($Phase) {
-    "snapshot" { Phase-Snapshot }
-    "enable" { Phase-Enable }
-    "setup" { Phase-Setup }
-    "start" { Phase-Start }
-    "check" { Phase-Check }
-    "cycle" { Phase-Cycle }
-    "arm-boot" { Phase-ArmBoot }
-    "afterboot" { Phase-AfterBoot }
-    "cleanup" { Phase-Cleanup }
-    "disable" { Phase-Disable }
+try {
+    switch ($Phase) {
+        "snapshot" { Phase-Snapshot }
+        "enable" { Phase-Enable }
+        "setup" { Phase-Setup }
+        "start" { Phase-Start }
+        "check" { Phase-Check }
+        "cycle" { Phase-Cycle }
+        "arm-boot" { Phase-ArmBoot }
+        "afterboot" { Phase-AfterBoot }
+        "cleanup" { Phase-Cleanup }
+        "disable" { Phase-Disable }
+    }
+} catch {
+    Say "FAILED phase $Phase : $($_.Exception.Message)"
+    exit 1
 }

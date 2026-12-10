@@ -49,8 +49,8 @@
     identity interactive=False
     identity admin=False
     identity uptime_s=30018
-    identity USERPROFILE=C:\Users\RagonSc1Svc
-    identity LOCALAPPDATA=C:\Users\RagonSc1Svc\AppData\Local
+    identity USERPROFILE=C:\Users\<svc-account>
+    identity LOCALAPPDATA=C:\Users\<svc-account>\AppData\Local
     identity hkcu=writable
     heartbeat age_s=5 2026-12-10T17:53:57Z uptime_s=30218 payload=alive pid=9948 stopped=False
     payload.log lines=24, first 40 and last 8:
@@ -88,8 +88,8 @@
     identity interactive=False
     identity admin=False
     identity uptime_s=30020
-    identity USERPROFILE=C:\Users\RagonSc1Task
-    identity LOCALAPPDATA=C:\Users\RagonSc1Task\AppData\Local
+    identity USERPROFILE=C:\Users\<task-account>
+    identity LOCALAPPDATA=C:\Users\<task-account>\AppData\Local
     identity hkcu=writable
     heartbeat age_s=4 2026-12-10T17:53:59Z uptime_s=30220 payload=alive pid=9380 stopped=False
     payload.log lines=24, first 40 and last 8:

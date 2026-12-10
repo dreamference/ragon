@@ -11,7 +11,7 @@
 ---
 > service wmiApSrv Running Manual localSystem
 521a522,523
-> profile C:\Users\RagonSc1Svc
-> profile C:\Users\RagonSc1Task
+> profile C:\Users\<svc-account>
+> profile C:\Users\<task-account>
 523a526
 > profile C:\windows\ServiceProfiles\RagonSc1-svc-virtual
