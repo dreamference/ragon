@@ -1161,8 +1161,12 @@ class DreamferenceCLIController:
         """
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
 
-        admin = PublicWebAdmin()
         command = getattr(args, "public_command", None)
+        if command in ("setup", "close-tunnel", "activate-tunnel"):
+            from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+
+            return MacPublicWebTunnel.command(args)
+        admin = PublicWebAdmin.for_platform()
         if command == _ARG_ENABLE:
             return admin.enable(args.name, staging=args.staging)
         if command == _ARG_DISABLE:
@@ -3226,6 +3230,24 @@ class DreamferenceCLIController:
             help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
         )
         web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
+        from dreamference.remote.remote_launchd import MACOS
+
+        if sys.platform == MACOS:
+            setup = web_public_subparsers.add_parser(
+                "setup", help="Configure the relay for this primary"
+            )
+            setup.add_argument("public_name")
+            setup.add_argument("--box", dest="box_name")
+            setup.add_argument("--ssh", dest="ssh_to")
+            setup.add_argument("--yes", action="store_true")
+            setup.add_argument("--no-box-log", action="store_true")
+            web_public_subparsers.add_parser("close-tunnel", help="Unload the public tunnel")
+            activation = web_public_subparsers.add_parser(
+                "activate-tunnel", help="Check and start the configured tunnel"
+            )
+            activation.add_argument("box")
+            activation.add_argument("--challenge-only", action="store_true")
+
         web_public_enable_parser = web_public_subparsers.add_parser(
             "enable", help="Get the certificate and record the page as on"
         )
