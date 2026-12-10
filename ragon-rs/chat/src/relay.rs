@@ -129,6 +129,8 @@ pub struct Registry {
     path: Option<PathBuf>,
     entries: HashMap<String, Entry>,
     dirty: bool,
+    /// Set by the final write: nothing is issued or counted after it.
+    closed: bool,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -189,6 +191,9 @@ impl Registry {
 
     /// SR-6: a new random name and its token. None when the table is full.
     pub fn register(&mut self, now: u64) -> Option<(String, String)> {
+        if self.closed {
+            return None;
+        }
         if self.entries.len() >= MAX_NAMES {
             return None;
         }
@@ -227,6 +232,9 @@ impl Registry {
 
     /// Counts one request: its size and whether it was refused. Never takes the content.
     pub fn record(&mut self, name: &str, bytes: usize, refused: bool, now: u64) {
+        if self.closed {
+            return;
+        }
         let Some(entry) = self.entries.get_mut(name) else { return };
         entry.last_seen = now;
         let day = entry.days.entry(now / 86_400).or_default();
@@ -259,10 +267,21 @@ impl Registry {
 
     /// Writes the table (0600, atomically) when it changed.
     pub fn flush(&mut self) -> io::Result<()> {
-        let Some(path) = self.path.clone() else { return Ok(()) };
         if !self.dirty {
             return Ok(());
         }
+        self.write()
+    }
+
+    /// The final write of a stop: closes the table to further changes, then writes it whether or not
+    /// it looks changed, and reports a failure.
+    pub fn finish(&mut self) -> io::Result<()> {
+        self.closed = true;
+        self.write()
+    }
+
+    fn write(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
         let mut names = serde_json::Map::new();
         for (name, e) in &self.entries {
             let days: serde_json::Map<String, Value> = e
@@ -447,6 +466,16 @@ impl Relay {
     /// Writes the table now.
     pub fn flush(&self) -> io::Result<()> {
         self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.flush()
+    }
+
+    /// A stop: ends the background tasks, closes the table to further changes and writes it for the
+    /// last time. A failed write is returned, never dropped (the service then exits non-zero).
+    pub async fn shutdown(mut self) -> io::Result<()> {
+        for task in std::mem::take(&mut self.tasks) {
+            task.abort();
+            let _ = task.await;
+        }
+        self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.finish()
     }
 
     /// Releases the names silent for 30 days; `now` is a parameter for tests.

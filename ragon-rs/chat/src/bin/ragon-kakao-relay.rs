@@ -23,7 +23,11 @@ async fn main() {
     };
     stopped().await;
     // A stop (systemd sends SIGTERM) writes the name table before the process ends.
-    let _ = relay.flush();
+    // A failed write is not hidden: the process ends non-zero so the service manager records it.
+    if let Err(err) = relay.shutdown().await {
+        eprintln!("ragon-kakao-relay: the name table was not written at stop: {err}");
+        std::process::exit(1);
+    }
 }
 
 /// Resolves on Ctrl-C or, on Unix, SIGTERM.

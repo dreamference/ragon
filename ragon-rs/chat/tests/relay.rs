@@ -558,18 +558,82 @@ async fn a_full_tunnel_side_does_not_stop_kakao_requests_and_a_full_public_side_
     drop(idle);
 }
 
-#[cfg(unix)]
+/// A table that cannot be written whoever runs the test (root included): a directory sits where the
+/// temporary file of the atomic write goes, so opening it for writing fails.
+fn block_writes(state: &Path) {
+    std::fs::create_dir_all(state.with_extension("tmp")).unwrap();
+}
+
 #[tokio::test]
 async fn no_name_is_issued_when_the_table_cannot_be_written() {
-    use std::os::unix::fs::PermissionsExt;
     let root = scratch("flush-fails");
-    let state_dir = root.0.join("server").join("state");
-    std::fs::create_dir_all(&state_dir).unwrap();
-    let w = world(&root.0, Some(&state_dir.join("names.json"))).await;
-    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let state = root.0.join("server").join("names.json");
+    let w = world(&root.0, Some(&state)).await;
+    block_writes(&state);
     let result = relay_client::setup(&w.dir, Some(&w.endpoint), false, &w.client_tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
-    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(result, Err(SetupError::Refused(_))), "{result:?}");
     assert!(ClientConfig::load(&w.dir).is_none());
     assert_eq!(w.relay.names(), 0, "the unsaved name is not kept");
+}
+
+#[tokio::test]
+async fn a_counter_changed_after_the_last_periodic_flush_survives_the_stop() {
+    let root = scratch("final-write");
+    let state = root.0.join("server").join("names.json");
+    let w = world(&root.0, Some(&state)).await;
+    let config = opt_in(&w).await;
+    let (handler, _, _) = counting(b"{}");
+    let _t = relay_client::run(config.clone(), handler, w.client_tls.clone());
+    wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
+    let (sni, target) = (format!("{}.{DOMAIN}", config.name), format!("/kakao/{}", config.secret));
+    assert!(status_line(&kakao(&w, &sni, &post(&target, b"{}")).await).contains("200"));
+    let before = w.relay.totals(&config.name);
+    assert_eq!(before.requests, 1);
+    // The 30 s tick has not run: the file on disk still has no request.
+    assert_eq!(relay::Registry::open(&state).unwrap().totals(&config.name).requests, 0);
+    w.relay.shutdown().await.unwrap();
+    assert_eq!(relay::Registry::open(&state).unwrap().totals(&config.name).requests, 1, "the stop lost the counter");
+}
+
+#[tokio::test]
+async fn a_failed_final_write_is_reported_by_the_stop() {
+    let root = scratch("final-fails");
+    let state = root.0.join("server").join("names.json");
+    let w = world(&root.0, Some(&state)).await;
+    let _ = opt_in(&w).await;
+    block_writes(&state);
+    assert!(w.relay.shutdown().await.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_service_exits_non_zero_when_its_final_write_fails() {
+    let root = scratch("sigterm-fails");
+    let server = root.0.join("server");
+    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    std::fs::write(server.join("cert.pem"), made.cert.pem()).unwrap();
+    std::fs::write(server.join("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    let conf = format!(
+        "domain = \"relay.test\"\npublic_listen = \"127.0.0.1:0\"\ntunnel_listen = \"127.0.0.1:0\"\ncert = \"{0}/cert.pem\"\nkey = \"{0}/key.pem\"\nstate = \"{0}/names.json\"\n",
+        server.display()
+    );
+    let conf_path = server.join("relay.conf");
+    std::fs::write(&conf_path, conf).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(child.try_wait().unwrap().is_none(), "the service did not start");
+    block_writes(&server.join("names.json"));
+    assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(8);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > until {
+            let _ = child.kill();
+            panic!("it did not stop on SIGTERM");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(status.code(), Some(1), "a failed final write must end the process non-zero");
 }
