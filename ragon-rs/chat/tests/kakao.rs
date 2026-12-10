@@ -1017,6 +1017,42 @@ async fn parallel_wrong_account_codes_cannot_outrun_the_attempt_limit() {
     assert!(reached <= 3, "pairing_attempts is 3 but {reached} wrong codes reached the primary in one burst");
 }
 
+// #250 finding 1: an outage of the primary is not a wrong code. Three tries while it is down must
+// not lock out the right code once it is back (pairing_attempts is 3 in the rig).
+#[tokio::test]
+async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    for n in 0..4 {
+        let down = w.say(&format!("k{n}"), "/pair ABC234", None).await;
+        assert_eq!(down.texts(), ["Something went wrong; please try again."]);
+    }
+    stand_in_primary(&w, Duration::ZERO).await;
+    let back = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the outage");
+}
+
+// #250 finding 1: a redeem that succeeds after the caller's wait is settled by its own task: the
+// binding is saved and no wrong code is charged for it.
+#[tokio::test]
+async fn a_slow_successful_redeem_is_settled_in_its_task_and_charges_no_wrong_code() {
+    let w = world_with(|options, _| {
+        options.accounts = true;
+        options.pair_wait = Duration::from_millis(100);
+    })
+    .await;
+    let seen = stand_in_primary(&w, Duration::from_millis(500)).await;
+    let slow = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(slow.texts(), ["Something went wrong; please try again."]);
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(!ragon_chat::bindings::Bindings::load(&w.dir).is_empty(), "the redeem finished and bound the chat");
+    // Nothing was charged: all three allowed wrong codes still reach the primary.
+    for n in 0..3 {
+        w.say(&format!("m{n}"), "/pair ZZZ992", None).await;
+    }
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(seen.lock().unwrap().len(), 4, "one success plus three wrong codes were all asked");
+}
+
 // Red-team D7: a tap is exactly `/approve n`; trailing words are not a tap.
 #[tokio::test]
 async fn an_approval_tap_with_trailing_words_is_not_a_tap() {

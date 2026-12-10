@@ -268,6 +268,10 @@ struct State {
     wrong_codes: u32,
     /// When the last wrong code was tried; the count lapses a pairing window after it.
     wrong_at: Option<Instant>,
+    /// Account redeems that have been asked of the primary and not yet answered. Each holds one
+    /// try against the limit (so a burst cannot outrun it) but is not a wrong code until the
+    /// primary says so.
+    in_flight: u32,
 }
 
 impl State {
@@ -280,7 +284,7 @@ impl State {
             self.wrong_codes = 0;
             self.wrong_at = None;
         }
-        self.wrong_codes >= max
+        self.wrong_codes.saturating_add(self.in_flight) >= max
     }
 
     fn wrong_code(&mut self) {
@@ -288,9 +292,52 @@ impl State {
         self.wrong_at = Some(Instant::now());
     }
 
+    fn reserve(&mut self) {
+        self.in_flight += 1;
+    }
+
+    /// Settles one reservation: a confirmed wrong code, a right one, or neither (the primary could
+    /// not be asked, which says nothing about the code).
+    fn settle(&mut self, outcome: Settled) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        match outcome {
+            Settled::Wrong => self.wrong_code(),
+            Settled::Right => self.right_code(),
+            Settled::Unknown => {}
+        }
+    }
+
     fn right_code(&mut self) {
         self.wrong_codes = 0;
         self.wrong_at = None;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Settled {
+    Wrong,
+    Right,
+    Unknown,
+}
+
+/// Settles a reserved try when dropped, so a redeem task that panics or is cancelled frees its
+/// reservation (as "unknown") instead of holding the limit forever.
+struct Reservation {
+    shared: Arc<Shared>,
+    settled: bool,
+}
+
+impl Reservation {
+    fn settle(&mut self, outcome: Settled) {
+        if !std::mem::replace(&mut self.settled, true) {
+            self.shared.lock().settle(outcome);
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.settle(Settled::Unknown);
     }
 }
 
@@ -489,7 +536,7 @@ impl Shared {
 
     /// The listener's entry. Nothing here waits on the hub; the one await is the account pairing's
     /// redeem, bounded well inside the listener's deadline.
-    async fn handle(&self, body: &[u8]) -> Option<Vec<u8>> {
+    async fn handle(self: &Arc<Self>, body: &[u8]) -> Option<Vec<u8>> {
         // KW-5: channel chatbots are one-to-one only. A group-shaped request is never passed on; to the
         // configured bot it gets one fixed line, to anyone else nothing.
         if crate::groups::body_is_group_shaped(body) {
@@ -568,8 +615,8 @@ impl Shared {
     /// `/pair <code>` on a node with accounts: the code is redeemed at the primary, which binds this
     /// `botUserKey` to the code's user; the binding (and its key) is saved in `bindings.json`. The
     /// redeem runs as its own task, so a slow primary costs this reply (a "try again" line) but never
-    /// strands a code that was redeemed. Wrong codes count like the local ones.
-    async fn pair_account(&self, body: &[u8]) -> Option<Value> {
+    /// strands a code that was redeemed. Wrong codes count like the local ones; a primary that cannot be asked does not count.
+    async fn pair_account(self: &Arc<Self>, body: &[u8]) -> Option<Value> {
         let request = Request::parse(body)?;
         let lang = lines::pick(&request.utterance, None);
         let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
@@ -586,21 +633,28 @@ impl Shared {
             if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
                 return None;
             }
-            state.wrong_code();
+            state.reserve();
         }
         if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) || KakaoConfig::load(&self.dir).is_none_or(|config| config.bot_id != self.bot_id) {
+            self.lock().settle(Settled::Wrong);
             return say(Line::WrongCode);
         }
         let (dir, user) = (self.dir.clone(), request.user.clone());
+        // The task settles its own reservation, whenever the primary answers: a caller that has
+        // already timed out must not leave a binding behind with a wrong code charged for it.
+        let mut reservation = Reservation { shared: self.clone(), settled: false };
         let task = tokio::spawn(async move {
             let home = crate::bindings::home_of(&dir);
-            crate::bindings::pair(&dir, &home, ADAPTER, &code, &user, &chat_key(&user)).await
+            let result = crate::bindings::pair(&dir, &home, ADAPTER, &code, &user, &chat_key(&user)).await;
+            reservation.settle(match &result {
+                Ok(_) => Settled::Right,
+                Err(crate::bindings::Refused::Invalid) => Settled::Wrong,
+                Err(_) => Settled::Unknown,
+            });
+            result
         });
         match tokio::time::timeout(self.options.pair_wait, task).await {
-            Ok(Ok(Ok(_))) => {
-                self.lock().right_code();
-                say(Line::Paired)
-            }
+            Ok(Ok(Ok(_))) => say(Line::Paired),
             Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
             _ => say(Line::Failed),
         }
