@@ -1037,7 +1037,7 @@ async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
 async fn a_service_credential_error_does_not_count_as_wrong_codes() {
     let w = world_with(|options, _| options.accounts = true).await;
     let app = Router::new().route("/ragon/v1/bindings/redeem", post(|| async { (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" }))) }));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let home = w.dir.parent().unwrap().parent().unwrap();
@@ -1049,7 +1049,7 @@ async fn a_service_credential_error_does_not_count_as_wrong_codes() {
         assert_eq!(said.texts(), ["Something went wrong; please try again."], "a 401 is a failure, not a wrong code");
     }
     stand_in_primary(&w, Duration::ZERO).await;
-    let back = w.say("carol", "/pair ABC234", None).await;
+    let back = w.say("sender-1", "/pair ABC234", None).await;
     assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the credential error");
 }
 
