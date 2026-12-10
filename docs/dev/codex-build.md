@@ -186,9 +186,14 @@ Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory g
 ## The plugin mirror (release build)
 
 `scripts/plugin_mirror.py build` runs in the release build's Package step when the repository
-variable `PLUGIN_CATALOGUE_URL` is set. It fetches the vendor's plugin catalogue and the sources it
-lists at the pinned date (the build day), drops plugins whose licence does not allow redistribution
-(each drop is logged), and writes `plugins-mirror.tar.zst` with `manifest.json` (pinned date,
-catalogue digest, a SHA-256 per file) beside the release binaries. The destination goes to
-`plugins-mirror-egress.txt` in the release's egress notes and nowhere else. `plugin_mirror.py verify
+variable `PLUGIN_CATALOGUE_URL` is set; it then also needs `PLUGIN_CATALOGUE_SHA256` (the digest of
+the catalogue snapshot), `PLUGIN_CATALOGUE_DATE` (the snapshot's own date) and `PLUGIN_ALLOWED_HOSTS`
+(comma-separated host names; only https addresses on them are fetched, redirects included), or the
+step fails. A catalogue that does not hash to the pin stops the build; a plugin without a checked
+source digest, with a source that does not match it, a forbidden licence or an oversized source is
+dropped and logged. Every body, the member count and the totals are bounded while streaming. The
+archive `plugins-mirror.tar.zst` holds `manifest.json` (pinned date, catalogue digest, a SHA-256 per
+file), a `catalogue.json` listing only the kept plugins by mirror-local path, and the sources. The
+destination and the drop log go to `plugins-mirror-egress.txt`, written outside `dist/` and
+uploaded as the separate `plugins-mirror-egress` artifact, never as a release asset. `plugin_mirror.py verify
 ARCHIVE` checks the archive with no network access. Nodes never fetch a catalogue.
