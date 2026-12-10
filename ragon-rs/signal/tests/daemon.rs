@@ -230,9 +230,12 @@ async fn fake_ragon_web_keeping(
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return;
                 }
-                let check = |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                let via = Arc::new(Mutex::new(String::new()));
+                let via_in = via.clone();
+                let check = move |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
                     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
                     let credential = header("authorization").or_else(|| header("cookie")).unwrap_or_default();
+                    *via_in.lock().unwrap() = credential.clone();
                     if let Some(tx) = &credentials {
                         let _ = tx.send(credential.clone());
                     }
@@ -248,20 +251,27 @@ async fn fake_ragon_web_keeping(
                     let frame: Value = serde_json::from_str(text.as_str()).unwrap();
                     let call = frame["call"].clone();
                     let message = frame["message"].clone();
-                    let _ = seen.send(message.clone());
+                    let mut tagged = message.clone();
+                    // Only a turn names the session it came on (the other tests compare whole messages).
+                    if message["message"]["method"] == "turn/start" {
+                        tagged["via"] = json!(via.lock().unwrap().clone());
+                    }
+                    let _ = seen.send(tagged);
                     socket.send(Message::Text(json!({ "answer": call, "result": {} }).to_string().into())).await.unwrap();
                     let inner = &message["message"];
                     let id = inner["id"].clone();
+                    // The answers-only session's threads are its own.
+                    let th = if via.lock().unwrap().contains("answers") { "th-a" } else { "th-1" };
                     match inner["method"].as_str() {
                         Some("initialize") => socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap(),
-                        Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))).await.unwrap(),
+                        Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": th } } }))).await.unwrap(),
                         Some("turn/start") => {
                             for payload in [
                                 json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
-                                json!({ "method": "turn/started", "params": { "threadId": "th-1", "turn": { "id": "tu-1" } } }),
-                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th-1", "delta": "The answer is " } }),
-                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": "th-1", "delta": "**4**." } }),
-                                json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "status": "completed" } } }),
+                                json!({ "method": "turn/started", "params": { "threadId": th, "turn": { "id": "tu-1" } } }),
+                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": th, "delta": "The answer is " } }),
+                                json!({ "method": "item/agentMessage/delta", "params": { "threadId": th, "delta": "**4**." } }),
+                                json!({ "method": "turn/completed", "params": { "threadId": th, "turn": { "status": "completed" } } }),
                             ] {
                                 socket.send(event(payload)).await.unwrap();
                             }
@@ -968,6 +978,48 @@ async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_eve
     for private in ["secret-one", "secret-two", "secret-three", "secret-four", "what is 2+2"] {
         assert!(!stored.contains(private), "{private} was stored");
     }
+    daemon.abort();
+}
+
+/// GR-9: a stranger's tag runs on the answers-only link's own session and never on the owner's;
+/// without that link (the test above) it starts nothing.
+#[tokio::test]
+async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_owners() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-answers-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let now = now_ms();
+    let messages = vec![group_message("stranger", "g1", "stranger question", true, now), group_message("friend", "g1", "member question", true, now + 1)];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    linked_config(port, fake_signal_cli(&dir.0, &log, &messages)).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    std::fs::write(state.join("answers-cookie"), "ragon_device=answers\n").unwrap();
+    assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap());
+    assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::AddMember { group: "g1", user: "friend" }).unwrap());
+    let daemon = {
+        let (state, runtime) = (state.clone(), dir.0.join("run"));
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let sends = requests(&log).iter().filter(|r| r["method"] == "send" && r["params"]["groupId"] == "g1").count();
+        if sends >= 2 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no two answers; signal-cli saw: {:?}", requests(&log));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut turns = Vec::new();
+    while let Ok(message) = seen.try_recv() {
+        if message["message"]["method"] == "turn/start" {
+            turns.push((message["message"]["params"]["input"][0]["text"].as_str().unwrap_or_default().to_string(), message["via"].as_str().unwrap_or_default().to_string()));
+        }
+    }
+    turns.sort();
+    assert_eq!(turns, vec![("member question".to_string(), "ragon_device=test".to_string()), ("stranger question".to_string(), "ragon_device=answers".to_string())]);
     daemon.abort();
 }
 

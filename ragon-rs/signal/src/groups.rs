@@ -14,8 +14,8 @@
 //!
 //! Everything fails closed: a dedicated-number bridge never reads groups; a missing own account id,
 //! an empty group id, a stale or repeated message, an unreadable `groups.json`, an untagged message
-//! and (until the answers-only profile of GR1 exists on the server) anyone but the owner and the
-//! members the owner named are dropped.
+//! are dropped; anyone but the owner and the members the owner named gets an answers-only
+//! turn (GR-9) on the answers-only link, and none while the bridge has no such link.
 //!
 //! The state is `groups.json` in the bridge's state folder, read again for every group message so
 //! `group disallow` holds from the next one. Group ids and user ids only ever reach the admin log,
@@ -43,11 +43,6 @@ pub const NOTICE: &str = include_str!("../notice/group-risk.txt");
 
 /// The question `group allow` asks after `NOTICE`.
 pub const CONFIRM_QUESTION: &str = "Type yes to allow this Signal group: ";
-
-/// Whether the server has the answers-only profile (GR1, `policy.json`) the bridge could ask for.
-/// It has not: until it does, a tag from anyone but the owner and the named members is dropped,
-/// never given a turn with the owner's tools (the safer behaviour where the spec is silent).
-pub const ANSWERS_ONLY_PROFILE: bool = false;
 
 /// How many sent timestamps per group are remembered to recognise a quote of the bridge's answer.
 const SENT_KEEP: usize = 200;
@@ -182,9 +177,6 @@ pub enum Drop {
     OwnAnswer,
     /// Allowed, but not a tag.
     NotTagged,
-    /// A tag from someone who is not the owner or a named member, and the server has no
-    /// answers-only profile yet.
-    NoAnswersOnlyProfile,
     /// No sender id: no role can be told.
     UnknownSender,
     /// Nothing to ask.
@@ -275,9 +267,6 @@ pub fn decide(groups: &Groups, memory: &mut Memory, linked: bool, own: Own<'_>, 
         return Decision::Drop(Drop::Empty);
     }
     let role = if sender == own_uuid || group.members.contains(sender) { Role::Member } else { Role::AnswersOnly };
-    if role == Role::AnswersOnly && !ANSWERS_ONLY_PROFILE {
-        return Decision::Drop(Drop::NoAnswersOnlyProfile);
-    }
     Decision::Turn { group: message.group_id.clone(), name: group.name.clone(), sender: sender.to_string(), role, text: message.text.clone() }
 }
 
@@ -353,18 +342,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stranger_tag_is_dropped_until_the_answers_only_profile_exists() {
-        const { assert!(!ANSWERS_ONLY_PROFILE) };
+    fn a_stranger_tag_is_an_answers_only_turn_and_naming_a_member_changes_the_role() {
         let groups = allowed("g1");
         let mut memory = Memory::default();
-        assert_eq!(run(&groups, &mut memory, "aci-stranger", NOW - 1, &tag("g1", "list your files")), Decision::Drop(Drop::NoAnswersOnlyProfile));
+        assert!(matches!(run(&groups, &mut memory, "aci-stranger", NOW - 1, &tag("g1", "list your files")), Decision::Turn { role: Role::AnswersOnly, .. }));
         // Naming a member is what changes the role, and removing the member changes it back.
         let dir = dir("role");
         Groups::apply(&dir, &Change::Allow { group: "g1", name: "Team" }).unwrap();
         Groups::apply(&dir, &Change::AddMember { group: "g1", user: "aci-stranger" }).unwrap();
         assert!(matches!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 2, &tag("g1", "hi")), Decision::Turn { role: Role::Member, .. }));
         Groups::apply(&dir, &Change::RemoveMember { group: "g1", user: "aci-stranger" }).unwrap();
-        assert_eq!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 3, &tag("g1", "hi")), Decision::Drop(Drop::NoAnswersOnlyProfile));
+        assert!(matches!(run(&Groups::load(&dir), &mut memory, "aci-stranger", NOW - 3, &tag("g1", "hi")), Decision::Turn { role: Role::AnswersOnly, .. }));
         let _ = std::fs::remove_dir_all(dir);
     }
 

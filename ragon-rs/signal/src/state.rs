@@ -294,6 +294,12 @@ pub fn load_cookie(state: &Path) -> Option<String> {
     std::fs::read_to_string(state.join("device-cookie")).ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
 }
 
+/// The session of the answers-only link (`answers-cookie`, GR-9), when one was given to this bridge.
+/// Nothing writes it yet: without it a stranger's tag in a group starts nothing.
+pub fn load_answers_cookie(state: &Path) -> Option<String> {
+    std::fs::read_to_string(state.join("answers-cookie")).ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
+}
+
 pub fn save_cookie(state: &Path, cookie: &str) -> std::io::Result<()> {
     write_private(&state.join("device-cookie"), cookie.as_bytes())
 }

@@ -95,6 +95,12 @@ struct Daemon {
     bridge: Bridge,
     translator: Translator,
     agent: Option<Agent>,
+    /// The answers-only link (GR-9), when this bridge holds a session for it: a stranger's tag runs
+    /// on it and nowhere else. `None` means a stranger's tag starts nothing (fail closed).
+    answers: Option<Agent>,
+    answers_translator: Translator,
+    answers_cookie: Option<String>,
+    next_answers_ms: u64,
     attempts: usize,
     next_attempt_ms: u64,
     last_owner_message_ms: Option<u64>,
@@ -253,6 +259,10 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         bridge,
         translator: Translator::default(),
         agent: None,
+        answers: None,
+        answers_translator: Translator::default(),
+        answers_cookie: state::load_answers_cookie(state_dir),
+        next_answers_ms: 0,
         attempts: 0,
         next_attempt_ms: 0,
         last_owner_message_ms: None,
@@ -306,6 +316,14 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
             } => {
                 daemon.on_incoming(incoming.unwrap_or(Incoming::Closed)).await;
             }
+            incoming = async {
+                match daemon.answers.as_mut() {
+                    Some(agent) => agent.incoming.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                daemon.on_answers_incoming(incoming.unwrap_or(Incoming::Closed)).await;
+            }
             _ = tick.tick() => {
                 if daemon.unlinked() {
                     daemon.signal.kill().await;
@@ -314,6 +332,9 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 let now = now_ms();
                 if daemon.agent.is_none() && now >= daemon.next_attempt_ms {
                     daemon.connect().await;
+                }
+                if daemon.agent.is_some() && daemon.answers.is_none() && daemon.answers_cookie.is_some() && now >= daemon.next_answers_ms {
+                    daemon.connect_answers().await;
                 }
                 let actions = daemon.bridge.on_tick(now);
                 daemon.carry_out(actions).await;
@@ -507,8 +528,73 @@ impl Daemon {
         self.last_error = Some(error);
     }
 
+    /// Opens the answers-only link with its own session. Failing leaves it closed, and a stranger's tag
+    /// is dropped until it opens.
+    async fn connect_answers(&mut self) {
+        self.next_answers_ms = now_ms() + 10_000;
+        let Some(cookie) = self.answers_cookie.clone() else { return };
+        match Connection::open(self.config.port, &cookie).await {
+            Ok((mut connection, incoming)) => {
+                let starting = connection.call(json!({ "type": "work/start" })).await.ok();
+                self.answers_translator = Translator::default();
+                self.answers = Some(Agent { connection, incoming, starting });
+            }
+            Err(err) => self.note_error(format!("the answers-only link is not open: {err}")),
+        }
+    }
+
+    /// The answers-only link ended: its threads are forgotten, the owner's and the members' are not.
+    fn drop_answers(&mut self) {
+        self.answers = None;
+        self.group_turns.reset_answers();
+    }
+
+    async fn on_answers_incoming(&mut self, incoming: Incoming) {
+        match incoming {
+            Incoming::Closed => self.drop_answers(),
+            Incoming::Answer { call, error } => {
+                let Some(agent) = self.answers.as_mut() else { return };
+                if agent.starting != Some(call) {
+                    return;
+                }
+                agent.starting = None;
+                let mut sent = error.is_none();
+                if sent {
+                    for message in agent::handshake().into_iter().skip(1) {
+                        sent &= agent.connection.call(message).await.is_ok();
+                    }
+                }
+                if !sent {
+                    self.drop_answers();
+                }
+            }
+            Incoming::Message(message) => {
+                for translated in self.answers_translator.read(&message) {
+                    match translated {
+                        Translated::GroupThread { group, result } => {
+                            let todo = self.group_turns.opened(&group, true, result);
+                            self.carry_out_groups(todo).await;
+                        }
+                        // Only a stranger's lane hears this link; any other event is dropped, never the owner's bridge's.
+                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
+                            let todo = self.group_turns.event(&event);
+                            self.carry_out_groups(todo).await;
+                        }
+                        Translated::Event(_) => {}
+                        Translated::Respond(response) => {
+                            if let Some(agent) = self.answers.as_mut() {
+                                let _ = agent.connection.send(response).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     async fn disconnect(&mut self) {
         self.group_turns.reset();
+        self.answers = None;
         if self.agent.take().is_some() {
             self.next_attempt_ms = now_ms() + 1000;
             let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -548,7 +634,7 @@ impl Daemon {
                 for translated in self.translator.read(&message) {
                     match translated {
                         Translated::GroupThread { group, result } => {
-                            let todo = self.group_turns.opened(&group, result);
+                            let todo = self.group_turns.opened(&group, false, result);
                             self.carry_out_groups(todo).await;
                         }
                         // A group thread's event is the group's, never the owner conversation's.
@@ -604,8 +690,13 @@ impl Daemon {
         let allowed = groups::Groups::load(&self.state_dir);
         let linked = self.linked();
         let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
-        if let groups::Decision::Turn { group, text, .. } = decision {
-            let todo = self.group_turns.message(&group, &text);
+        if let groups::Decision::Turn { group, text, role, .. } = decision {
+            // A stranger's tag runs on the answers-only link or not at all (GR-9, fail closed).
+            let answers = role == groups::Role::AnswersOnly;
+            if answers && !self.answers.as_ref().is_some_and(|a| a.starting.is_none()) {
+                return;
+            }
+            let todo = self.group_turns.message(&group, answers, &text);
             self.carry_out_groups(todo).await;
         }
     }
@@ -614,15 +705,15 @@ impl Daemon {
     async fn carry_out_groups(&mut self, todo: Vec<Do>) {
         for item in todo {
             match item {
-                Do::OpenThread { group } => self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group }).await,
-                Do::StartTurn { group, thread, text } => {
+                Do::OpenThread { group, answers } => self.group_request(answers, &group, "thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group: group.clone() }).await,
+                Do::StartTurn { group, answers, thread, text } => {
                     // A thread at `/airgapped on`, or whose level cannot be read, gets nothing.
                     if self.bridge.airgapped() || agent::thread_airgap(self.config.port, &self.cookie, &thread).await != Ok(false) {
-                        self.group_turns.give_up(&group);
+                        self.group_turns.give_up(&group, answers);
                         continue;
                     }
                     let input = agent::turn_input(&text, &[]);
-                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                    self.group_request(answers, &group, "turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
                 }
                 Do::Send { group, parts } => {
                     if self.bridge.airgapped() {
@@ -638,16 +729,16 @@ impl Daemon {
                         }
                     }
                 }
-                Do::RefuseTool { id } => {
+                Do::RefuseTool { id, answers } => {
                     let result = crate::bridge::tool_result(false, "That tool is not available in a group.");
-                    if let Some(agent) = self.agent.as_mut()
+                    if let Some(agent) = if answers { self.answers.as_mut() } else { self.agent.as_mut() }
                         && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
                     {
                         self.disconnect().await;
                     }
                 }
-                Do::Decline { id } => {
-                    if let Some(agent) = self.agent.as_mut()
+                Do::Decline { id, answers } => {
+                    if let Some(agent) = if answers { self.answers.as_mut() } else { self.agent.as_mut() }
                         && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
                     {
                         self.disconnect().await;
@@ -1076,6 +1167,25 @@ impl Daemon {
         }
     }
 
+    /// A request of a group's lane: a stranger's goes to the answers-only link, and with no such link the
+    /// lane is given up and nothing is sent anywhere.
+    async fn group_request(&mut self, answers: bool, group: &str, method: &str, params: Value, pending: Pending) {
+        if !answers {
+            self.request(method, params, pending).await;
+            return;
+        }
+        let Some(agent) = self.answers.as_mut() else {
+            self.group_turns.give_up(group, true);
+            return;
+        };
+        match agent.connection.request(method, params).await {
+            Ok(id) => self.answers_translator.expect(&id, pending),
+            Err(_) => {
+                self.drop_answers();
+            }
+        }
+    }
+
     async fn disconnect_now(&mut self) {
         self.group_turns.reset();
         let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -1331,6 +1441,10 @@ mod tests {
             bridge,
             translator: Translator::default(),
             agent: None,
+            answers: None,
+            answers_translator: Translator::default(),
+            answers_cookie: None,
+            next_answers_ms: 0,
             attempts: 0,
             next_attempt_ms: 0,
             last_owner_message_ms: None,
