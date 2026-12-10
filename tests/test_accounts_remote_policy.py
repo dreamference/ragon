@@ -140,3 +140,120 @@ def test_rs10_a_second_site_joins_as_secondaries_over_the_overlay(tmp_path):
     with pytest.raises(AccountsError):
         sites.set_primary("acct", "node-c")  # a secondary never becomes a second primary
     assert sites.primary_of("acct") == "node-a"
+
+
+def _slow_write(monkeypatch, module):
+    """Widens the read-check-write window so unlocked writers would overlap."""
+    import time as _time
+
+    real = module.write_json
+
+    def slow(path, document):
+        _time.sleep(0.05)
+        real(path, document)
+
+    monkeypatch.setattr(module, "write_json", slow)
+
+
+def _run_threads(jobs):
+    import threading
+
+    results = [None] * len(jobs)
+    barrier = threading.Barrier(len(jobs))
+
+    def run(index, job):
+        barrier.wait()
+        try:
+            results[index] = job()
+        except AccountsError as error:
+            results[index] = error
+
+    threads = [threading.Thread(target=run, args=(i, j)) for i, j in enumerate(jobs)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
+def test_rs10_simultaneous_primaries_exactly_one_wins(tmp_path, monkeypatch):
+    from dreamference.accounts import accounts_site_registry as registry_module
+
+    _slow_write(monkeypatch, registry_module)
+    results = _run_threads(
+        [lambda n=n: SiteRegistry(tmp_path).set_primary("acct", n) for n in ("a", "b", "c", "d")]
+    )
+    assert sum(r is None for r in results) == 1
+    assert sum(isinstance(r, AccountsError) for r in results) == 3
+    assert SiteRegistry(tmp_path).primary_of("acct") in {"a", "b", "c", "d"}
+
+
+def test_rs10_simultaneous_joins_are_all_kept(tmp_path, monkeypatch):
+    from dreamference.accounts import accounts_site_registry as registry_module
+
+    SiteRegistry(tmp_path).set_primary("acct", "p")
+    _slow_write(monkeypatch, registry_module)
+    _run_threads(
+        [lambda n=n: SiteRegistry(tmp_path).join("acct", n, "site", True) for n in ("a", "b", "c")]
+    )
+    assert set(SiteRegistry(tmp_path).secondaries_of("acct")) == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", "null", ""])
+def test_rs10_damaged_registry_refuses_every_write_and_keeps_the_file(tmp_path, content):
+    path = tmp_path / "sites.json"
+    path.write_text(content)
+    sites = SiteRegistry(tmp_path)
+    with pytest.raises(AccountsError):
+        sites.set_primary("acct", "intruder")
+    with pytest.raises(AccountsError):
+        sites.join("acct", "n", "s", True)
+    with pytest.raises(AccountsError):
+        sites.primary_of("acct")
+    assert path.read_text() == content
+
+
+def test_rs10_unreadable_registry_is_not_first_use(tmp_path):
+    (tmp_path / "sites.json").mkdir()
+    with pytest.raises(AccountsError):
+        SiteRegistry(tmp_path).set_primary("acct", "intruder")
+
+
+def test_rs10_first_use_is_an_empty_registry(tmp_path):
+    assert SiteRegistry(tmp_path).primary_of("acct") is None
+    SiteRegistry(tmp_path).set_primary("acct", "a")
+
+
+def test_rs4_simultaneous_submissions_are_all_kept(tmp_path, monkeypatch):
+    _slow_write(monkeypatch, feedback_module)
+    ids = _run_threads(
+        [lambda n=n: FeedbackStore(tmp_path).submit("u", "bob", f"text {n}") for n in range(5)]
+    )
+    stored = {e["id"] for e in FeedbackStore(tmp_path).list({"role": "admin"})}
+    assert stored == set(ids)
+
+
+def test_rs4_a_purge_does_not_drop_a_concurrent_upload(tmp_path, monkeypatch):
+    now = [1000.0]
+    store = FeedbackStore(tmp_path, lambda: now[0])
+    store.submit("u", "bob", "old")
+    now[0] += 31 * 86400
+    _slow_write(monkeypatch, feedback_module)
+    results = _run_threads([store.purge, lambda: store.submit("u", "bob", "new")])
+    texts = [e["text"] for e in store.list({"role": "admin"})]
+    assert texts == ["new"]
+    assert results[0] in (0, 1)
+
+
+@pytest.mark.parametrize("content", ["{broken", '{"a": 1}'])
+def test_rs4_damaged_feedback_is_never_overwritten(tmp_path, content):
+    path = tmp_path / "feedback.json"
+    path.write_text(content)
+    store = FeedbackStore(tmp_path)
+    with pytest.raises(AccountsError):
+        store.submit("u", "bob", "hello")
+    with pytest.raises(AccountsError):
+        store.purge()
+    with pytest.raises(AccountsError):
+        store.list({"role": "admin"})
+    assert path.read_text() == content
