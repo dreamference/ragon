@@ -69,3 +69,31 @@ def test_no_address_or_host_in_the_docs() -> None:
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
         assert "/home/" not in text
+
+
+def test_the_page_uses_a_quoted_variable_and_names_the_prerequisites() -> None:
+    raw = PAGE.read_text(encoding="utf-8")
+    assert "<the name>" not in raw
+    assert 'ragon-admin web public enable --name "$name"' in raw
+    text = _flat(PAGE)
+    for part in (
+        "relay box's half of the page is set up",
+        "relay box",
+        "at least 12 characters",
+        "`/airgapped` is off",
+    ):
+        assert part in text
+
+
+def test_the_page_tells_first_enable_from_re_enable_and_forget_correctly() -> None:
+    text = _flat(PAGE)
+    assert "does not ask again" in text
+    assert "does not remove the acceptance" in text
+    assert "~/.config/dreamference/web-public-accepted" in text
+    assert "also forgets the acceptance" not in text
+
+
+def test_the_dev_note_states_the_digest_rule() -> None:
+    text = _flat(DEV)
+    assert "one hash over both texts" in text
+    assert "either one" in text

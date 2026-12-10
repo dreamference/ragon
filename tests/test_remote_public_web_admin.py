@@ -456,3 +456,44 @@ def test_the_commands_parse_and_the_old_web_command_is_unchanged() -> None:
     assert plain.port == 9000 and plain.web_command is None
     with pytest.raises(SystemExit):
         parse(["web", "public", "enable"])
+
+
+# -- the acceptance across forget and a changed notice (the review of PW14) ------------------------
+
+
+def test_forget_deletes_the_certificate_but_the_acceptance_stays_so_enable_does_not_ask(
+    setup: Setup,
+) -> None:
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert setup.asked == 1
+    assert setup.admin.disable(forget=True) == 0
+    assert setup.rig.store.serving(NAME, staging=True) is None
+    assert setup.first_notice.path.is_file(), "disable --forget leaves the acceptance in place"
+    assert setup.first_notice.accepted()
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert setup.asked == 1, "a saved acceptance skips the confirmation on re-enable"
+
+
+def test_deleting_the_acceptance_file_makes_enable_ask_again(setup: Setup) -> None:
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert setup.admin.disable(forget=True) == 0
+    setup.first_notice.path.unlink()
+    setup.typed = ["I accept this risk"]
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert setup.asked == 2
+
+
+@pytest.mark.parametrize("which", ["RISK_PARAGRAPH", "CERTIFICATE_RISK"])
+def test_a_changed_warning_voids_an_existing_acceptance(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch, which: str
+) -> None:
+    from dreamference.remote import remote_public_web_first_notice as module
+
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert setup.first_notice.accepted()
+    monkeypatch.setattr(module, which, getattr(module, which) + " Changed.")
+    assert not setup.first_notice.accepted()
+    assert setup.admin.disable() == 0
+    setup.typed = ["I accept this risk"]
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert setup.asked == 2, "the changed text asked the admin again"

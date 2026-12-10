@@ -14,7 +14,8 @@ Design: `specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md`. Nothing here changes 0.9.10.
 
 `RISK_PARAGRAPH` and `CERTIFICATE_RISK` appear character for character in the spec (the first), the
 notice and `docs/nodes/public-page.md`. `tests/test_public_web_docs.py` compares them; change all places
-together, and the acceptance file then asks the admin again.
+together. The acceptance file holds one hash over both texts (`PublicWebFirstNotice.digest`), so a change
+of either one makes the next `enable` ask the admin again; `disable --forget` does not touch it.
 
 ## The owner's steps
 
