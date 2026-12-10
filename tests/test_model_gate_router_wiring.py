@@ -344,6 +344,21 @@ def test_the_upstream_check_refuses_a_wrong_accept_an_extension_a_subprotocol_an
     assert not mgr.Handshake.verify(head_of(KEY, **{"Sec-WebSocket-Protocol": "x"}), KEY)
     assert not mgr.Handshake.verify(head_of(KEY).replace(b" 101 ", b" 200 "), KEY)
     assert not mgr.Handshake.verify(head_of(KEY).replace(b"Upgrade: websocket", b"X: y"), KEY)
+    good = head_of(KEY)
+    assert b"Connection: Upgrade" in good
+    assert mgr.Handshake.verify(
+        good.replace(b"Connection: Upgrade", b"connection: keep-alive, UPGRADE"), KEY
+    )
+    for wrong in (
+        b"X: y",
+        b"Connection: close",
+        b"Connection: keep-alive",
+        b"Connection: upgraded",
+    ):
+        assert not mgr.Handshake.verify(good.replace(b"Connection: Upgrade", wrong), KEY), wrong
+    assert not mgr.Handshake.verify(good.replace(b"Connection: Upgrade\r\n", b""), KEY)
+    assert not mgr.Handshake.verify(good.replace(b"HTTP/1.1 101", b"HTTP/1.0 101"), KEY)
+    assert not mgr.Handshake.verify(good.replace(b"HTTP/1.1 101", b"XTTP/1.1 101"), KEY)
     request = mgr.Handshake.request(b"node", KEY, b"tkt")
     assert b"ragon-node-ticket: tkt" in request and b"authorization" not in request.lower()
 
@@ -396,6 +411,8 @@ def test_the_dialer_opens_a_node_over_tls_with_the_ticket_and_nothing_else(tmp_p
         lambda key: head_of(key, **{"Sec-WebSocket-Extensions": "permessage-deflate"}),
         lambda key: b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
         lambda key: b"garbage",
+        lambda key: head_of(key).replace(b"Connection: Upgrade\r\n", b""),
+        lambda key: head_of(key).replace(b"Connection: Upgrade", b"Connection: close"),
     ],
 )
 def test_the_dialer_refuses_a_node_whose_answer_is_not_a_clean_101(tmp_path, script):

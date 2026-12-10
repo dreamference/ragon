@@ -226,6 +226,7 @@ class Order:
         "created_at": "createdAt",
         "updated_at": "updatedAt",
         "recency_at": "recencyAt",
+        "section_position": "createdAt",
     }
 
     @staticmethod
@@ -261,7 +262,11 @@ class Order:
         if method == "thread/loaded/list":
             return None
         key = params.get("sortKey")
-        if key is not None and (not isinstance(key, str) or key not in cls.KEYS):
+        if key is not None and (
+            not isinstance(key, str)
+            or key not in cls.KEYS
+            or (key == "section_position" and method != "thread/list")
+        ):
             return "Invalid sortKey"
         direction = params.get("sortDirection")
         if direction is not None and (
@@ -269,6 +274,72 @@ class Order:
         ):
             return "Invalid sortDirection"
         return None
+
+    @staticmethod
+    def ranked(method: str, params: dict[str, Any]) -> bool:
+        """True for a list in the nodes' own section order, which has no value to merge by."""
+        return method == "thread/list" and params.get("sortKey") == "section_position"
+
+    @staticmethod
+    def place_ok(ranked: bool, value: Any) -> bool:  # noqa: ANN401
+        """True for a node's place in a cursor: for a ranked list DONE or [cursor, skip, rank]."""
+        if not ranked:
+            return value is None or isinstance(value, str)
+        if value == DONE:
+            return True
+        return (
+            isinstance(value, list)
+            and len(value) == 3
+            and (value[0] is None or isinstance(value[0], str))
+            and all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in value[1:])
+        )
+
+    @staticmethod
+    def rows(
+        method: str,
+        fetched: dict[str, dict[str, Any]],
+        ranked_state: dict[str, Any] | None,
+        position: Callable[[Any], tuple[float, str]],
+    ) -> list[tuple[tuple[float, str], str, Any]]:
+        """Every fetched item with its place, in merge order.
+
+        A ranked list (`ranked_state` given) has no value to merge by: section positions are per
+        node and are not in a thread's fields. It is a round robin, the nth item of every node
+        before the n+1th of any, nodes by id.
+        """
+        del method
+        rows = []
+        for name, page in fetched.items():
+            held = ranked_state[name] if ranked_state is not None else None
+            base = held[2] if held is not None else 0
+            for index, item in enumerate(page["items"]):
+                place = (float(base + index), "") if ranked_state is not None else position(item)
+                rows.append((place, name, item))
+        return sorted(rows, key=lambda row: (row[0], row[1]))
+
+    @staticmethod
+    def following(
+        state: dict[str, Any],
+        fetched: dict[str, dict[str, Any]],
+        taken: dict[str, int],
+        ranked: bool,
+    ) -> dict[str, Any]:
+        """Where each node goes on after this page: the cursor to use, or DONE."""
+        result = dict(state)
+        for name, page in fetched.items():
+            count = taken.get(name, 0)
+            whole = count >= len(page["items"])
+            if not ranked:
+                result[name] = (
+                    (page["next"] if page["next"] is not None else DONE) if whole else page["used"]
+                )
+            elif whole:
+                base = (state[name][2] if state[name] is not None else 0) + count
+                result[name] = [page["next"], 0, base] if page["next"] else DONE
+            else:
+                base = (state[name][2] if state[name] is not None else 0) + count
+                result[name] = [page["used"], page["skip"] + count, base]
+        return result
 
     @classmethod
     def boundary_ok(cls, boundary: Any) -> bool:  # noqa: ANN401
@@ -548,10 +619,7 @@ class Router:
         params: dict[str, Any],
     ) -> None:
         """Chooses the node (or all of them) for a request and hands it on."""
-        # A list ordered by section position has no cross-node order (sections are per node and
-        # are not in a thread's fields): it is the home node's own list, never a merge.
-        home_only = method == "thread/list" and params.get("sortKey") == "section_position"
-        if method in LIST_METHODS and not home_only:
+        if method in LIST_METHODS:
             self.spawn(self.merged_list(request_id, key, method, params))
             return
         thread = thread_id_of(params)
@@ -887,21 +955,28 @@ class Router:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             return {"error": {"code": INVALID_PARAMS, "message": "Invalid limit"}}
         limit = min(limit, MAX_PAGE)
+        ranked = Order.ranked(method, params)
         state: dict[str, Any] = dict.fromkeys(sorted(self.settings.nodes))
         boundary: list[Any] | None = None
         if params.get("cursor") is not None:
             decoded = self.cursor.decode(method, params["cursor"])
-            if decoded is None or not set(decoded[0]) <= self.settings.nodes:
+            if decoded is None or not self.cursor_fits(decoded, ranked):
                 return {"error": {"code": INVALID_REQUEST, "message": "Invalid cursor"}}
             state = {name: decoded[0].get(name, DONE) for name in sorted(self.settings.nodes)}
             boundary = decoded[1]
         position = Order.sorter(method, params)
         live = [name for name, value in state.items() if value != DONE]
-        pages = await asyncio.gather(
-            *(
-                self.node_page(name, method, params, (state[name], limit, boundary), position)
-                for name in live
+        # A ranked list keeps, per node, [its cursor, items already taken at it, items taken so far].
+        starts = {
+            name: (
+                (state[name][0], limit, None, state[name][1])
+                if ranked and state[name] is not None
+                else (state[name], limit, boundary, 0)
             )
+            for name in live
+        }
+        pages = await asyncio.gather(
+            *(self.node_page(name, method, params, starts[name], position) for name in live)
         )
         fetched = {
             name: page
@@ -910,14 +985,7 @@ class Router:
         }
         if not fetched:
             return self.no_page(live, pages)
-        merged = sorted(
-            (
-                (position(item), name, item)
-                for name, page in fetched.items()
-                for item in page["items"]
-            ),
-            key=lambda row: (row[0], row[1]),
-        )
+        merged = Order.rows(method, fetched, state if ranked else None, position)
         taken: dict[str, int] = {}
         out: list[Any] = []
         seen: set[str] = set()
@@ -929,17 +997,22 @@ class Router:
                     break
                 seen.add(identity)
                 out.append(item)
-                last = Order.mark(method, last, pos)
+                if not ranked:
+                    last = Order.mark(method, last, pos)
             taken[name] = taken.get(name, 0) + 1
-        following = dict(state)
-        for name, page in fetched.items():
-            if taken.get(name, 0) >= len(page["items"]):
-                following[name] = page["next"] if page["next"] is not None else DONE
-            else:
-                following[name] = page["used"]
+        following = Order.following(state, fetched, taken, ranked)
         more = any(value != DONE for value in following.values())
         cursor = self.cursor.encode(method, following, last) if more else None
         return {"result": self.page_result(method, out, cursor)}
+
+    def cursor_fits(self, decoded: tuple[dict[str, Any], list[Any] | None], ranked: bool) -> bool:
+        """True when a decoded cursor names only this connection's nodes, in this list's shape."""
+        state, boundary = decoded
+        return (
+            set(state) <= self.settings.nodes
+            and all(Order.place_ok(ranked, value) for value in state.values())
+            and not (ranked and boundary is not None)
+        )
 
     @classmethod
     def page_result(cls, method: str, data: list[Any], cursor: str | None) -> dict[str, Any]:
@@ -966,11 +1039,11 @@ class Router:
         node_id: str,
         method: str,
         params: dict[str, Any],
-        start: tuple[Any, int, list[Any] | None],
+        start: tuple[Any, int, list[Any] | None, int],
         position: Callable[[Any], tuple[float, str]],
     ) -> dict[str, Any] | None:
         """One node's page after the boundary: items, the cursor used and the next one; or an error."""
-        cursor, limit, boundary = start
+        cursor, limit, boundary, skip = start
         try:
             held = await self.upstream(node_id)
         except NETWORK_ERRORS:
@@ -990,9 +1063,11 @@ class Router:
             if items is None or not (following is None or isinstance(following, str)):
                 return None
             kept = [item for item in items if self.admit(node_id, method, item, boundary, position)]
-            if kept or following is None:
-                return {"items": kept, "used": cursor, "next": following}
+            passed = kept[skip:]
+            if passed or following is None:
+                return {"items": passed, "used": cursor, "next": following, "skip": skip}
             cursor = following
+            skip = 0
         return None
 
     def admit(
@@ -1187,7 +1262,8 @@ class Handshake:
     def verify(cls, head: bytes, key: bytes) -> bool:
         """True when a node's answer is a 101 whose accept value matches the key we sent."""
         lines = head.split(b"\r\n")
-        if len(lines[0].split(b" ", 2)) < 2 or lines[0].split(b" ", 2)[1] != b"101":
+        status = lines[0].split(b" ", 2)
+        if len(status) < 2 or status[0] != b"HTTP/1.1" or status[1] != b"101":
             return False
         found: dict[bytes, list[bytes]] = {}
         for line in lines[1:]:
@@ -1198,7 +1274,12 @@ class Handshake:
             return False
         accepts = found.get(b"sec-websocket-accept", [])
         upgrades = [value.lower() for value in found.get(b"upgrade", [])]
-        return accepts == [cls.accept(key)] and upgrades == [b"websocket"]
+        tokens = [
+            token.strip().lower()
+            for value in found.get(b"connection", [])
+            for token in value.split(b",")
+        ]
+        return accepts == [cls.accept(key)] and upgrades == [b"websocket"] and b"upgrade" in tokens
 
 
 class Dialer:

@@ -1486,15 +1486,78 @@ def test_recency_sorts_by_recency_at_and_a_missing_one_falls_back_to_updated_at(
     run(go())
 
 
-def test_a_section_position_list_is_the_home_nodes_own_never_a_merge():
+async def section_pages(rig, limit):
+    got, cursor = [], None
+    for _ in range(20):
+        params = {"sortKey": "section_position", "limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        answer = await rig.driver.call("thread/list", params)
+        got += ids(answer)
+        cursor = answer["result"]["nextCursor"]
+        if cursor is None:
+            break
+    return got
+
+
+def test_a_section_position_list_is_a_round_robin_of_every_node_paged_without_gaps():
     async def go():
-        nodes, rig = make()
+        _nodes, rig = make()
         async with rig:
             await rig.start()
-            before = len(nodes["B"].received)
-            answer = await rig.driver.call("thread/list", {"sortKey": "section_position"})
-            assert set(ids(answer)) == {"a1", "a2", "a3"}
-            assert len(nodes["B"].received) == before
+            for limit in (1, 2, 4, 25):
+                got = await section_pages(rig, limit)
+                # the nth of every node before the n+1th of any, nodes by id; each node's own order
+                assert got == ["a3", "b3", "a2", "b2", "a1", "b1"], limit
+
+    run(go())
+
+
+def test_a_section_position_round_robin_with_uneven_nodes_loses_and_repeats_nothing():
+    async def go():
+        nodes = {
+            "A": SimNode("A", [thread(f"a{i}", i) for i in range(1, 6)]),
+            "B": SimNode("B", [thread("b1", 100)]),
+        }
+        _nodes, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            got = await section_pages(rig, 2)
+            assert got == ["a5", "b1", "a4", "a3", "a2", "a1"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/search", "thread/loaded/list"])
+def test_section_position_is_a_thread_list_sort_only(method):
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position"}
+            if method == "thread/search":
+                params["query"] = "x"
+            answer = await rig.driver.call(method, params)
+            if method == "thread/loaded/list":
+                assert "result" in answer  # the loaded list takes no sort key at all
+            else:
+                assert answer["error"]["code"] == -32602
+
+    run(go())
+
+
+def test_a_section_position_cursor_is_not_a_position_of_a_list_of_another_sort():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            first = await rig.driver.call(
+                "thread/list", {"sortKey": "section_position", "limit": 1}
+            )
+            cursor = first["result"]["nextCursor"]
+            # the same cursor on a list of the other sort is not a position of that list
+            answer = await rig.driver.call("thread/list", {"limit": 1, "cursor": cursor})
+            assert answer["error"]["code"] == -32600
 
     run(go())
 
