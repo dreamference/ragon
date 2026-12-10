@@ -459,8 +459,43 @@ def test_a_foreign_listener_on_the_public_port_is_not_readiness(setup: Setup, ca
     )
 
 
-def _tls_server(tmp_path: Path, name: str, port_holder: list[int], stop: threading.Event) -> bytes:
-    """A real loopback TLS listener with a fresh self-signed certificate; returns that certificate's DER."""
+def _read_exact(connection: socket.socket, count: int) -> bytes:
+    data = b""
+    while len(data) < count:
+        chunk = connection.recv(count - len(data))
+        if not chunk:
+            raise OSError("closed")
+        data += chunk
+    return data
+
+
+def _accepts_proxy_header(connection: socket.socket, secret: bytes | None) -> bool:
+    """The listener's rule (public.rs read_proxy_header_checked): v2 TCP header, route TLV if a secret is set."""
+    prefix = _read_exact(connection, 16)
+    signature = admin_module.PROXY_SIGNATURE
+    if prefix[:12] != signature or prefix[12] != 0x21 or prefix[13] != 0x11:
+        return False
+    body = _read_exact(connection, int.from_bytes(prefix[14:16], "big"))
+    if secret is None:
+        return True
+    rest = body[12:]
+    while len(rest) >= 3:
+        length = int.from_bytes(rest[1:3], "big")
+        if rest[0] == admin_module.ROUTE_TLV:
+            return rest[3 : 3 + length] == secret
+        rest = rest[3 + length :]
+    return False
+
+
+def _tls_server(
+    tmp_path: Path,
+    name: str,
+    port_holder: list[int],
+    stop: threading.Event,
+    secret: bytes | None = None,
+    proxy: bool = True,
+) -> bytes:
+    """A loopback TLS listener (PROXY v2 header first, as the real one), self-signed; returns its DER."""
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     now = datetime.datetime.now(datetime.UTC)
@@ -498,6 +533,10 @@ def _tls_server(tmp_path: Path, name: str, port_holder: list[int], stop: threadi
             except OSError:
                 continue
             try:
+                connection.settimeout(2.0)
+                if proxy and not _accepts_proxy_header(connection, secret):
+                    connection.close()
+                    continue
                 with context.wrap_socket(connection, server_side=True):
                     pass
             except OSError:
@@ -622,3 +661,65 @@ def test_the_restart_starts_a_first_service_only_when_none_exists(
     calls = _calls(monkeypatch)
     assert restart_web_server(tmp_path)
     assert calls == [["/bin/ragon", "web", "start"]]
+
+
+def test_the_real_probe_speaks_proxy_v2_and_the_route_secret_the_listener_requires(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    secret_file = tmp_path / "route-secret"
+    secret_file.write_bytes(b"s3cret\n")
+    secret_file.chmod(0o600)
+    stop, port = threading.Event(), []
+    try:
+        der = _tls_server(tmp_path, NAME, port, stop, secret=b"s3cret")
+        assert loopback_serves(NAME, der, port[0], secret_file) is True
+        # no secret file while the listener requires one: refused, so not ready
+        assert loopback_serves(NAME, der, port[0], tmp_path / "absent") is False
+        # a different secret is refused
+        secret_file.write_bytes(b"other")
+        assert loopback_serves(NAME, der, port[0], secret_file) is False
+    finally:
+        stop.set()
+
+
+def test_the_real_probe_sends_no_secret_tlv_when_the_listener_has_no_secret_file(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    stop, port = threading.Event(), []
+    try:
+        der = _tls_server(tmp_path, NAME, port, stop)
+        assert loopback_serves(NAME, der, port[0], tmp_path / "absent") is True
+    finally:
+        stop.set()
+
+
+def test_the_probe_fails_closed_on_an_unusable_secret_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    stop, port = threading.Event(), []
+    try:
+        der = _tls_server(tmp_path, NAME, port, stop)
+        empty = tmp_path / "empty"
+        empty.write_bytes(b" \n")
+        link = tmp_path / "link"
+        link.symlink_to(empty)
+        assert loopback_serves(NAME, der, port[0], empty) is False
+        assert loopback_serves(NAME, der, port[0], link) is False
+        assert loopback_serves(NAME, der, port[0], tmp_path) is False  # a directory
+    finally:
+        stop.set()
+
+
+def test_a_listener_that_wants_proxy_fails_a_probe_that_skipped_the_header(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The finding: TLS straight away is refused by a PROXY-first listener (the old probe's behaviour)."""
+    monkeypatch.setattr(admin_module, "READY_TRIES", 1)
+    monkeypatch.setattr(admin_module, "proxy_header", lambda secret: b"")
+    stop, port = threading.Event(), []
+    try:
+        der = _tls_server(tmp_path, NAME, port, stop)
+        assert loopback_serves(NAME, der, port[0], tmp_path / "absent") is False
+    finally:
+        stop.set()

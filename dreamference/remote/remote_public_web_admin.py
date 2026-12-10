@@ -119,32 +119,78 @@ def leaf_der(serving_pem: bytes) -> bytes | None:
         return None
 
 
-def loopback_serves(name: str, leaf: bytes, port: int = TLS_PORT) -> bool:
+PROXY_SIGNATURE: Final[bytes] = b"\r\n\r\n\x00\r\nQUIT\n"
+ROUTE_TLV: Final[int] = 0xE0
+SECRET_FILE: Final[str] = "route-secret"
+
+
+def default_secret_path() -> Path:
+    """Where the web server reads the route secret (`ragon-rs/web/src/public.rs` PUBLIC_DIR/SECRET_FILE)."""
+    return Path.home() / ".config" / "dreamference" / "web-public" / SECRET_FILE
+
+
+def read_route_secret(path: Path | None = None) -> bytes | None:
+    """The route secret the listener requires: bytes, None when it has no secret file; ValueError when unusable.
+
+    Mirrors the listener: a missing file means no secret is required; a present file that is a symlink,
+    unreadable or empty (after trimming) means the listener itself refuses to start, so readiness is no.
+    """
+    path = path or default_secret_path()
+    try:
+        if not path.is_symlink() and not path.exists():
+            return None
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("the route secret is not a plain file")
+        secret = path.read_bytes().strip()
+    except OSError as error:
+        raise ValueError("the route secret cannot be read") from error
+    if not secret:
+        raise ValueError("the route secret is empty")
+    return secret
+
+
+def proxy_header(secret: bytes | None) -> bytes:
+    """A PROXY protocol v2 header (TCP over IPv4), with the route secret as the route TLV when given."""
+    body = (
+        bytes([192, 0, 2, 1, 127, 0, 0, 1]) + (40000).to_bytes(2, "big") + (3443).to_bytes(2, "big")
+    )
+    if secret is not None:
+        body += bytes([ROUTE_TLV]) + len(secret).to_bytes(2, "big") + secret
+    return PROXY_SIGNATURE + bytes([0x21, 0x11]) + len(body).to_bytes(2, "big") + body
+
+
+def loopback_serves(
+    name: str, leaf: bytes, port: int = TLS_PORT, secret_path: Path | None = None
+) -> bool:
     """True when the loopback TLS listener presents exactly `leaf` for the SNI `name`.
 
-    An accepting socket is not enough: another process may hold the port. The handshake is made with
-    the configured name and the certificate just issued must come back byte for byte. The chain is not
-    validated here (a staging certificate is not trusted); only identity with the installed one counts.
+    An accepting socket is not enough: another process may hold the port. The listener wants a PROXY v2
+    header (with the route secret when it has one) before the handshake, so the probe sends the same,
+    then handshakes with the configured name; the certificate just issued must come back byte for byte.
+    The chain is not validated here (a staging certificate is not trusted); only identity counts.
     """
+    try:
+        header = proxy_header(read_route_secret(secret_path))
+    except ValueError:
+        return False
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     for _ in range(READY_TRIES):
-        presented = _presented(context, name, port)
+        presented = _presented(context, name, port, header)
         if presented is not None:
             return presented == leaf
         time.sleep(READY_PAUSE_S)
     return False
 
 
-def _presented(context: ssl.SSLContext, name: str, port: int) -> bytes | None:
+def _presented(context: ssl.SSLContext, name: str, port: int, header: bytes) -> bytes | None:
     """The DER certificate the loopback listener presents for `name`; None when no handshake is made."""
     try:
-        with (
-            socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw,
-            context.wrap_socket(raw, server_hostname=name) as tls,
-        ):
-            return tls.getpeercert(binary_form=True)
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw:
+            raw.sendall(header)
+            with context.wrap_socket(raw, server_hostname=name) as tls:
+                return tls.getpeercert(binary_form=True)
     except (OSError, ValueError):
         return None
 
