@@ -672,3 +672,26 @@ def test_the_cli_default_public_port_is_the_tunnels_node_port():
     assert default
     assert int(default.group(1)) == NODE_PUBLIC_PORT
     assert any(f.endswith(f":127.0.0.1:{default.group(1)}") for f in RemotePublicRoute.forwards())
+
+
+def test_the_public_web_tests_gate_every_unix_only_item_with_cfg_unix():
+    """A Windows test build must still compile tests/public.rs: each item that names the Unix
+    filesystem extensions (directly or through ScratchDir) sits under #[cfg(unix)]."""
+    path = Path(__file__).resolve().parents[1] / "ragon-rs" / "web" / "tests" / "public.rs"
+    lines = path.read_text().splitlines()
+    item = re.compile(r"^(?:async )?(?:fn|struct|impl)\b")
+    gated = 0
+    for index, line in enumerate(lines):
+        if not item.match(line):
+            continue
+        end = next((i for i in range(index + 1, len(lines)) if lines[i] == "}"), len(lines))
+        body = "\n".join(lines[index : end + 1])
+        if "std::os::unix" not in body and "ScratchDir" not in body:
+            continue
+        above = index - 1
+        while above >= 0 and lines[above].startswith(("#[", "///")):
+            above -= 1
+        attributes = lines[above + 1 : index]
+        assert "#[cfg(unix)]" in attributes, f"line {index + 1}: {line} is Unix-only and ungated"
+        gated += 1
+    assert gated == 6, "ScratchDir, its impl and Drop, and three tests"
