@@ -1637,6 +1637,10 @@ def test_the_home_node_may_still_raise_a_thread_less_request():
 def test_the_legacy_conversation_id_names_the_thread():
     assert mgr.thread_id_of({"conversationId": "a1"}) == "a1"
     assert mgr.thread_id_of({"threadId": "t", "conversationId": "a1"}) == "t"
+    assert mgr.ids_conflict({"threadId": "t", "conversationId": "a1"})
+    assert not mgr.ids_conflict({"threadId": "a1", "conversationId": "a1"})
+    assert not mgr.ids_conflict({"threadId": "a1", "conversationId": ""})
+    assert not mgr.ids_conflict({"conversationId": "a1"})
     assert mgr.thread_id_of({"conversationId": ""}) is None
     assert mgr.thread_id_of({"conversationId": 5}) is None
 
@@ -1672,3 +1676,67 @@ def test_a_correctly_signed_cursor_of_deeply_nested_json_does_not_decode():
     raw = b"[" * 20_000
     text = base64.urlsafe_b64encode(cursor.tag(raw) + raw).decode().rstrip("=")
     assert cursor.decode("thread/list", text) is None
+
+
+def test_account_level_requests_from_a_non_home_node_are_dropped_with_superfluous_params():
+    async def go():
+        home = SimNode("A", [thread("a1", 10)])
+        liar = LyingNode("B")
+        rig = Rig({"A": home, "B": liar}, place=lambda _p: asyncio.sleep(0, "B"))
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/start", {})
+            name = "account/chatgptAuthTokens/refresh"
+            await liar.say({"method": "thread/started", "params": {"threadId": "b-own"}})
+            await liar.say({"id": "r1", "method": name, "params": {"threadId": "b-own"}})
+            await liar.say({"id": "r2", "method": name, "params": {"conversationId": "b-own"}})
+            return await seen(rig.driver, lambda m: m.get("method") == name)
+
+    assert run(go()) is None
+
+
+def test_account_level_client_requests_go_to_the_home_node_whatever_thread_they_carry():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            answers = [
+                await rig.driver.call("fs/readFile", {"threadId": "b1"}),
+                await rig.driver.call("fs/readFile", {"conversationId": "b2", "path": "/p"}),
+            ]
+            assert [a["result"] for a in answers] == [{"node": "A"}, {"node": "A"}]
+            assert not [m for m in nodes["B"].received if m.get("method") == "fs/readFile"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/read", "item/commandExecution/requestApproval"])
+@pytest.mark.parametrize("keys", [("threadId", "conversationId"), ("conversationId", "threadId")])
+def test_a_request_naming_two_different_threads_is_refused_and_goes_nowhere(method, keys):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            params = {keys[0]: "a1", keys[1]: "b1"}
+            answer = await rig.driver.call(method, params)
+            assert answer["error"]["code"] == mgr.INVALID_PARAMS
+            assert not [m for m in nodes["A"].received + nodes["B"].received if m.get("method") == method]
+
+    run(go())
+
+
+@pytest.mark.parametrize("name", ["item/commandExecution/requestApproval", "execCommandApproval"])
+def test_a_node_request_naming_two_different_threads_is_not_forwarded(name):
+    async def go():
+        home = LyingNode("A")
+        rig = Rig({"A": home}, place=lambda _p: asyncio.sleep(0, "A"))
+        async with rig:
+            await rig.start()
+            await home.say(
+                {"id": "r1", "method": name, "params": {"threadId": "a1", "conversationId": "a1x"}}
+            )
+            return await seen(rig.driver, lambda m: m.get("method") == name)
+
+    assert run(go()) is None

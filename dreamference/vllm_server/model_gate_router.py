@@ -79,6 +79,14 @@ LIST_METHODS: Final[frozenset[str]] = frozenset(
 LEARNING_METHODS: Final[frozenset[str]] = frozenset(
     {"thread/start", "thread/resume", "thread/fork"}
 )
+HOME_ONLY_PREFIXES: Final[tuple[str, ...]] = (
+    "account/",
+    "fs/",
+    "command/",
+    "process/",
+    "config/",
+    "model/",
+)
 GLOBAL_NOTIFICATIONS: Final[frozenset[str]] = frozenset(
     {
         "account/updated",
@@ -157,6 +165,20 @@ def thread_id_of(params: Any) -> str | None:  # noqa: ANN401
             if isinstance(value, str) and value:
                 return value
     return None
+
+
+def ids_conflict(params: Any) -> bool:  # noqa: ANN401
+    """True when `threadId` and the legacy `conversationId` are both set and disagree."""
+    if isinstance(params, dict):
+        first, second = params.get("threadId"), params.get("conversationId")
+        present = [v for v in (first, second) if v is not None and v != ""]
+        return len(present) == 2 and present[0] != present[1]
+    return False
+
+
+def home_only(method: str) -> bool:
+    """True for the account-level (and other host-level) methods: the home node alone, always."""
+    return method.startswith(HOME_ONLY_PREFIXES)
 
 
 def threads_of(method: str, result: Any) -> list[str]:  # noqa: ANN401
@@ -551,11 +573,16 @@ class Router:
         """Chooses the node (or all of them) for a request and hands it on."""
         # A list ordered by section position has no cross-node order (sections are per node and
         # are not in a thread's fields): it is the home node's own list, never a merge.
-        home_only = method == "thread/list" and params.get("sortKey") == "section_position"
-        if method in LIST_METHODS and not home_only:
+        if ids_conflict(params):
+            self.client_ids.discard(key)
+            text = "threadId and conversationId name different threads."
+            await self.to_client(error_of(request_id, INVALID_PARAMS, text))
+            return
+        own_list = method == "thread/list" and params.get("sortKey") == "section_position"
+        if method in LIST_METHODS and not own_list:
             self.spawn(self.merged_list(request_id, key, method, params))
             return
-        thread = thread_id_of(params)
+        thread = None if home_only(method) else thread_id_of(params)
         if thread is not None:
             node_id = await self.owner_of(thread)
         elif method == "thread/start":
@@ -797,10 +824,17 @@ class Router:
         key = key_of(message["id"])
         if key is None or not held.ready:
             return
-        thread = thread_id_of(message.get("params"))
+        params = message.get("params")
+        thread = thread_id_of(params)
         home = held.node_id == self.settings.home
+        if ids_conflict(params):
+            return
+        # Account-level requests (token refresh, ...) come from the home node whatever params say.
+        if home_only(method):
+            if not home:
+                return
         # The same rule as `may_notify`: a request with no thread comes only from the home node.
-        if thread is None:
+        elif thread is None:
             if not home:
                 return
         elif self.threads.get(thread, self.settings.home if home else None) != held.node_id:
@@ -840,6 +874,8 @@ class Router:
         """True when this node may speak of the thread (or of nothing): its holder, or the home node."""
         thread = thread_id_of(params)
         home = held.node_id == self.settings.home
+        if ids_conflict(params):
+            return False
         if thread is None:
             return home
         if method == "thread/started":
