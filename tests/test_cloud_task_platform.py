@@ -13,6 +13,12 @@ YES = lambda path: True  # noqa: E731
 MODEL = {"RAGON_API_BASE": "http://127.0.0.1:8000", "AWS_TOKEN": "x"}
 
 
+@pytest.fixture(autouse=True)
+def proven_windows(monkeypatch):
+    """Stand-in for the recorded box proof; without it Windows stays refused."""
+    monkeypatch.setattr(plat, "WINDOWS_NETWORK_DENIAL_PROVEN", True)
+
+
 def job(task_id="task_a"):
     return {"task_id": task_id, "repo_url": REPO, "branch": "main", "prompt": "add y"}
 
@@ -262,3 +268,37 @@ def test_tools_root_is_the_binary_never_its_folder_or_the_disk():
     assert plat.tools_root("/ragon") == "/ragon"  # a file, not the root folder
     with pytest.raises(plat.SandboxUnavailableError):
         plat.tools_root("/")
+
+
+def test_mac_inner_command_uses_the_configured_absolute_ragon_not_the_path(tmp_path):
+    jobs, runner, _ = rig(tmp_path, "darwin", ragon="/opt/ragon/bin/ragon")
+    assert jobs.run(job(), lambda d: True).status == "completed"
+    inner = [c["argv"] for c in runner.calls if "exec" in c["argv"] and "-" in c["argv"]]
+    assert inner and inner[0][-3:] == ["/opt/ragon/bin/ragon", "exec", "-"]
+    assert all(a[-3:] != ["ragon", "exec", "-"] for a in inner)
+
+
+def test_windows_inner_command_uses_the_configured_absolute_ragon(tmp_path):
+    jobs, runner, _ = rig(tmp_path, "win32", ragon="C:/ragon/ragon.exe")
+    jobs.run(job(), lambda d: True)
+    inner = [c["argv"] for c in runner.calls if c["argv"][-2:] == ["exec", "-"]]
+    assert inner and inner[0][-3:] == ["C:/ragon/ragon.exe", "exec", "-"]
+
+
+def test_a_bare_configured_ragon_and_other_commands_stay_as_they_are():
+    assert plat.task_tool("darwin", ["ragon", "exec", "-"], "ragon") == ["ragon", "exec", "-"]
+    assert plat.task_tool("darwin", ["sh", "-s"], "/opt/ragon") == ["sh", "-s"]
+    assert plat.task_tool("linux", ["ragon", "x"], "/opt/ragon") == ["ragon", "x"]
+    with pytest.raises(plat.SandboxUnavailableError):
+        plat.task_tool("darwin", ["ragon"], "/opt/r\nagon")
+
+
+def test_windows_stays_refused_without_the_recorded_proof_even_when_verified(tmp_path, monkeypatch):
+    monkeypatch.setattr(plat, "WINDOWS_NETWORK_DENIAL_PROVEN", False)
+    jobs, runner, sandbox = rig(tmp_path, "win32", ragon="C:/ragon/ragon.exe")
+    assert not sandbox.ready()
+    out = jobs.run(job(), lambda d: True)
+    assert out.status == "failed" and runner.calls == []
+    with pytest.raises(plat.SandboxUnavailableError):
+        sandbox.wrap(space(tmp_path), ["x"])
+    assert not Sandbox("win32", MODEL).ready()

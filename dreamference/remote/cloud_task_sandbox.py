@@ -49,7 +49,7 @@ class Sandbox:
             return True
         if self.mac:
             return bool(self.exists(plat.SANDBOX_EXEC))
-        return self.windows and self.windows_verified
+        return self.windows and self.windows_verified and plat.WINDOWS_NETWORK_DENIAL_PROVEN
 
     def environment(self, space: Space) -> dict[str, str]:
         """The scrubbed environment: a short allow list, the task's own home, the model settings."""
@@ -66,6 +66,8 @@ class Sandbox:
 
     def wrap(self, space: Space, command: list[str]) -> list[str]:
         """The command inside the platform's sandbox; SandboxUnavailableError where there is none."""
+        if self.mac or self.windows:
+            command = plat.task_tool(self.platform, command, self.ragon)
         if self.mac:
             return plat.seatbelt_argv(
                 space,

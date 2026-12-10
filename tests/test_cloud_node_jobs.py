@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
@@ -69,6 +70,12 @@ def job(task_id="task_a", **over):
     }
     document.update(over)
     return document
+
+
+@pytest.fixture(autouse=True)
+def proven_windows(monkeypatch):
+    """Stand-in for the recorded box proof; without it Windows stays refused."""
+    monkeypatch.setattr(plat, "WINDOWS_NETWORK_DENIAL_PROVEN", True)
 
 
 def node(tmp_path, platform="linux", runner=None, namespaces=None):

@@ -9,7 +9,7 @@ a command run without its sandbox.
 import os
 import re
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -33,6 +33,11 @@ MACH_SERVICES: Final[tuple[str, ...]] = (
 MAX_PORT: Final[int] = 65535
 DEL: Final[str] = "\x7f"
 DARWIN: Final[str] = "darwin"
+WIN32: Final[str] = "win32"
+RAGON_NAME: Final[str] = "ragon"
+# Flipped only in a commit that carries the recorded Windows network-denial proof (a box row); a
+# caller's `verified=True` alone never enables the Windows sandbox.
+WINDOWS_NETWORK_DENIAL_PROVEN: Final[bool] = False
 WINDOWS_ENV: Final[tuple[str, ...]] = ("SystemRoot", "ComSpec", "PATHEXT")
 SEATBELT: Final[str] = (
     """(version 1)
@@ -122,7 +127,7 @@ def windows_argv(
     profile's network denial was proven on a Windows box (a later box row); until then the task is
     refused, because nothing here limits a Windows task to the model endpoint.
     """
-    if not verified:
+    if not (verified and WINDOWS_NETWORK_DENIAL_PROVEN):
         raise SandboxUnavailableError("The Windows sandbox's network denial is not proven yet.")
     if profile not in PROFILES:
         raise SandboxUnavailableError("The permission profile is not usable.")
@@ -130,6 +135,22 @@ def windows_argv(
         _clean(ragon), "-c", 'windows.sandbox="unelevated"', "sandbox", "-P", profile,
         "-C", _clean(str(space.work)), "--", *command,
     ]  # fmt: skip
+
+
+def task_tool(platform: str, command: list[str], ragon: str) -> list[str]:
+    """The command with a bare `ragon` replaced by the configured binary (Mac and Windows only).
+
+    The task's PATH is fixed, so a `ragon` installed elsewhere would not be found by name. Only a
+    first word that is exactly `ragon` is replaced, and only with an absolute path; a bare
+    configured name stays as it is.
+    """
+    if platform not in (DARWIN, WIN32):
+        return command
+    if not command or command[0] != RAGON_NAME:
+        return command
+    if not (Path(ragon).is_absolute() or PureWindowsPath(ragon).is_absolute()):
+        return command
+    return [_clean(ragon), *command[1:]]
 
 
 def own_tmp(space: Space) -> dict[str, str]:
