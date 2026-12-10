@@ -365,3 +365,36 @@ def test_an_input_chain_missing_its_allow_for_the_primary_fails_the_read_back():
     allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
     node.host_rules = lambda slot: original(slot).replace(allow, "", 1)
     assert node.make("ragon-task-a") is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '    iifname "rth0" accept\n',
+        '    accept\n',
+        '    iifname "rth0" tcp dport 22 accept\n',
+        '    jump other\n',
+        '    return\n',
+    ],
+)
+def test_an_earlier_terminal_verdict_in_the_input_chain_fails_the_read_back(extra):
+    node, _ = egress()
+    original = node.host_rules
+    allow = f'    iifname "rth0" ip daddr {PRIMARY} tcp dport {PORT} accept\n'
+    node.host_rules = lambda slot: original(slot).replace(allow, extra + allow, 1)
+    assert extra in node.host_rules(0)
+    assert node.make("ragon-task-a") is False
+    assert "ragon-task-a" not in node.slots
+
+
+def test_a_trailing_extra_rule_after_the_drop_fails_the_read_back():
+    node, _ = egress()
+    original = node.host_rules
+    drop = '    iifname "rth0" drop\n'
+    node.host_rules = lambda slot: original(slot).replace(drop, drop + '    counter\n', 1)
+    assert node.make("ragon-task-a") is False
+
+
+def test_the_exact_input_chain_passes_the_read_back():
+    node, _ = egress()
+    assert node.make("ragon-task-a") is True

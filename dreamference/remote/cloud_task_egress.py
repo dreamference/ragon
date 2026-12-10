@@ -214,28 +214,30 @@ class TaskEgress:
         )
 
     def input_chain_drops(self, host: str, slot: int) -> bool:
-        """True when the host table's input chain itself has the hook, the allow, then the drop.
+        """True when the host table's input chain has the hook and EXACTLY the allow, then the drop.
 
-        The checks are made inside the input chain only: an allow rule or a drop that sits in the
-        forward chain says nothing about what the veth can reach on the node.
+        The whole effective rule sequence of the input chain is compared, so an earlier terminal
+        verdict (an accept, a jump, a stray rule) that could make the drop unreachable fails it.
+        An allow or drop in the forward chain says nothing about what the veth can reach.
         """
         start = host.find("chain input")
         if start < 0:
             return False
         end = host.find("chain ", start + len("chain input"))
         chain = host[start : end if end >= 0 else len(host)]
+        lines = [
+            " ".join(line.replace("{", " ").replace("}", " ").split()) for line in chain.splitlines()
+        ]
+        lines = [line for line in lines if line]
+        header = next((i for i, line in enumerate(lines) if "policy" in line), -1)
+        if header < 0 or INPUT_HOOK not in " ".join(lines[: header + 1]):
+            return False
         host_dev = self.devices(slot)[0]
-        allow = re.search(
-            rf'iifname "{host_dev}" ip daddr {re.escape(self.primary)} tcp dport {self.port} accept',
-            chain,
-        )
-        drop = re.search(rf'iifname "{host_dev}" drop', chain)
-        return (
-            INPUT_HOOK in chain
-            and allow is not None
-            and drop is not None
-            and allow.start() < drop.start()
-        )
+        expected = [
+            f'iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept',
+            f'iifname "{host_dev}" drop',
+        ]
+        return lines[header + 1 :] == expected
 
     def drop(self, name: str) -> None:
         """Remove the namespace's rules, namespace and veth; the slot is free again."""
