@@ -176,6 +176,12 @@ pub(crate) fn page(url: &str, title: &str, text: &str, elements: &[(&str, &str, 
     json!({"untrusted": true, "url": url, "title": title, "text": text, "elements": els})
 }
 
+impl FakeState {
+    pub(crate) fn urls_mut(&mut self) -> &mut HashMap<u64, String> {
+        &mut self.urls
+    }
+}
+
 impl Fake {
     pub(crate) fn with_page(self, p: Value) -> Self {
         self.0.lock().unwrap().pages.insert(p["url"].as_str().unwrap().to_owned(), p);
@@ -574,6 +580,57 @@ fn reading_one_origin_and_acting_on_another_asks_about_the_carry_over_first() {
     assert!(prompts[0].to_lowercase().contains("carry-over"), "{}", prompts[0]);
     assert!(prompts[0].contains("shop.example") && prompts[0].contains("bank.example"));
     assert_eq!(rig.fake.sent(|c| matches!(c, Command::Click { .. })), 0);
+}
+
+const BANK: &str = "https://bank.example/";
+
+fn two_sites() -> Fake {
+    shop().with_page(page(BANK, "Bank", "b", &[("e1", "button", "Pay", false)]))
+}
+
+#[test]
+fn navigating_with_a_query_on_another_origin_asks_the_carry_over_first() {
+    let rig = Rig::new(two_sites());
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.fake.clear_log();
+    // the destination's ordinary access is already allowed (the gate lets it through)
+    for args in [json!({"url": "https://bank.example/?q=secret"}), json!({"url": "https://bank.example/?q=secret", "new_tab": true})] {
+        let (r, prompts) = rig.call("thr-1", "browser_open", args, |_| serde_json::from_str(DENY).unwrap());
+        assert!(is_error(&r), "{r}");
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].to_lowercase().contains("carry-over"), "{}", prompts[0]);
+        assert!(prompts[0].contains("shop.example") && prompts[0].contains("bank.example"));
+    }
+    assert!(rig.fake.log().is_empty(), "nothing was sent: {:?}", rig.fake.log());
+    // a query-free navigation and a same-origin one are not asked
+    let (r, prompts) = rig.call("thr-1", "browser_open", json!({"url": BANK}), |_| serde_json::from_str(DENY).unwrap());
+    assert!(!is_error(&r) && prompts.is_empty());
+}
+
+#[test]
+fn an_approved_carry_over_lets_the_query_navigation_through() {
+    let rig = Rig::new(two_sites());
+    rig.go("browser_open", json!({"url": SHOP}));
+    let (r, prompts) = rig.call("thr-1", "browser_open", json!({"url": "https://bank.example/?q=1"}), |_| serde_json::from_str(ALLOW).unwrap());
+    assert!(!is_error(&r), "{r}");
+    assert_eq!(prompts.len(), 1);
+}
+
+#[test]
+fn the_tabs_listing_withholds_a_background_tab_that_moved_to_an_unapproved_origin() {
+    let rig = Rig::new(two_sites().with_page(page(EVIL, "EVIL-TITLE", "e", &[])));
+    rig.go("browser_open", json!({"url": SHOP}));
+    rig.go("browser_open", json!({"url": BANK, "new_tab": true}));
+    rig.go("browser_tabs", json!({"action": "select", "index": 0}));
+    // the background tab (index 1) redirects after the gate looked at it
+    {
+        let mut st = rig.fake.0.lock().unwrap();
+        let id = *st.urls_mut().iter().find(|(_, u)| u.as_str() == BANK).map(|(i, _)| i).unwrap();
+        st.urls_mut().insert(id, EVIL.into());
+    }
+    let l = text_of(&rig.go("browser_tabs", json!({"action": "list"})));
+    assert!(!l.contains("EVIL-TITLE") && !l.contains("evil.example"), "{l}");
+    assert!(l.contains("withheld") && l.contains("shop.example"), "{l}");
 }
 
 #[test]

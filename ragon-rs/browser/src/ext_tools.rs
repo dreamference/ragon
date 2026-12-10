@@ -75,6 +75,8 @@ struct ThreadState {
     refs: HashMap<String, (String, bool)>,
     /// Origins whose page text this thread has read since its last carry-over answer.
     read_origins: BTreeSet<String>,
+    /// Origins the gate has let this thread's pages be on. A tab listing shows only these.
+    vetted: BTreeSet<String>,
     lost: bool,
 }
 
@@ -330,6 +332,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             }
             st.approved_origin = Some(origin.clone());
         }
+        st.vetted.insert(origin.clone());
         st.refs = snap.elements.iter().map(|(r, k, _, s)| (r.clone(), (k.clone(), *s))).collect();
         st.read_origins.insert(origin);
         Ok(snap)
@@ -371,6 +374,15 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         if let Err(denied) = gate.check_navigation(&target, call) {
             return denied;
         }
+        let target_origin = origin_for_url(target.as_str());
+        // §7.1 carry-over: navigating with a query string on another origin than the ones read
+        // asks about the pair first, for a new tab as for the current one, whatever the access rule.
+        if target.as_str().split('#').next().is_some_and(|u| u.contains('?'))
+            && let Err(e) = Self::carry_over_to(st, &target_origin, call)
+        {
+            return e;
+        }
+        st.vetted.insert(target_origin);
         let url = target.as_str().to_owned();
         let step = if !st.scope_open {
             self.send(st, thread, &Command::OpenScope { url: Some(url) }).map(|a| {
@@ -511,7 +523,16 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     let title = entry.and_then(|t| t.get("title")).and_then(Value::as_str).unwrap_or("");
                     let url = entry.and_then(|t| t.get("url")).and_then(Value::as_str).unwrap_or("(no address)");
                     let mark = if st.active == Some(i) { "*" } else { " " };
-                    body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
+                    // The tab may have moved (a redirect, a script) since the gate looked at it:
+                    // its title and address are shown only while its origin is one the gate let
+                    // through. Otherwise nothing of it is returned.
+                    let shown = entry.is_none()
+                        || validate_navigation_url(url).is_ok_and(|t| url_allowed(t.as_str()) && st.vetted.contains(&origin_for_url(t.as_str())));
+                    if shown {
+                        body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
+                    } else {
+                        body.push_str(&format!("{mark} {i}: (withheld: this tab is on an address the agent has not been let to see)\n"));
+                    }
                 }
                 ToolOutput::ok(frame_untrusted_page("about:blank", &cap(&body, SNAPSHOT_MAX_CHARS)))
             }
@@ -571,6 +592,12 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let Some(here) = st.approved_origin.clone() else {
             return Err(ToolOutput::error(STALE));
         };
+        Self::carry_over_to(st, &here, call)
+    }
+
+    /// The question for acting on `here`, whichever origin the thread read before.
+    fn carry_over_to<W: Write>(st: &mut ThreadState, here: &str, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        let here = here.to_owned();
         let sources: Vec<String> = st.read_origins.iter().filter(|o| **o != here).cloned().collect();
         for source in sources {
             let Some(prompt) = ApprovalPrompt::carry_over(&source, &here) else {
