@@ -322,7 +322,11 @@ def test_an_existing_key_is_reused_only_when_its_acl_and_type_are_trusted() -> N
     assert trusted.count("return $false") == 5 and "return $true" in trusted
     reuse = _between(text, "  Assert-Regular $key\r", "& $keygen -q")
     assert "-not (Test-Trusted $key)" in reuse
-    assert "Remove-Item -LiteralPath $key, $pub -Force -ErrorAction Stop" in reuse
+    assert "Remove-Item -LiteralPath $key, $pub" not in reuse
+    # the optional .pub is checked on its own, so a missing one cannot abort after the key is gone
+    key_rm = "Remove-Item -LiteralPath $key -Force -ErrorAction Stop"
+    pub_rm = "if (Test-Path -LiteralPath $pub) { Remove-Item -LiteralPath $pub -Force -ErrorAction Stop }"
+    assert key_rm in reuse and pub_rm in reuse and reuse.index(key_rm) < reuse.index(pub_rm)
     assert reuse.index("Test-Trusted") < reuse.index("Test-Path -LiteralPath $key)) {")
     # type check: a directory or a link is refused for the key, its .pub, known_hosts, service.json
     regular = _between(text, "function Assert-Regular", "function Test-Trusted")
@@ -414,7 +418,7 @@ def test_a_replaced_key_needs_the_old_one_confirmed_revoked_first() -> None:
     block = _between(
         text, "    $old = (& $keygen -l -f $key)", "  if (-not (Test-Path -LiteralPath $key)) {"
     )
-    assert "$ConfirmRevoked -ne $fingerprint" in block and "revoke ' + $fingerprint" in block
+    assert "$ConfirmRevoked -cne $fingerprint" in block and "-ne $fingerprint" not in block.replace("-cne", "") and "revoke ' + $fingerprint" in block
     assert block.index("throw ('the existing key is not trusted") < block.index("Remove-Item")
     assert "cannot read the old key" in block
 
@@ -422,7 +426,8 @@ def test_a_replaced_key_needs_the_old_one_confirmed_revoked_first() -> None:
 def test_the_public_key_and_known_hosts_are_validated_before_use() -> None:
     # Round 3 finding 2: ownership, write access and key/pub agreement.
     text = "\r\n".join(_install())
-    assert "$derived = (& $keygen -y -f $key)" in text and "-ne $derivedBody" in text
+    assert "$derived = (& $keygen -y -f $key)" in text and "-cne $derivedBody" in text
+    assert " -ne $derivedBody" not in text  # base64 key bytes are case-sensitive
     assert (
         text.index("Assert-Exact $key")
         < text.index("& $keygen -y")

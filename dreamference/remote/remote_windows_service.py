@@ -347,11 +347,12 @@ class RemoteWindowsService:
             "    if ($LASTEXITCODE -ne 0 -or -not $old)"
             " { throw 'cannot read the old key; revoke it, delete it by hand' }",
             "    $fingerprint = ($old -split '\\s+')[1]",
-            "    if ($ConfirmRevoked -ne $fingerprint) {",
+            "    if ($ConfirmRevoked -cne $fingerprint) {",
             "      throw ('the existing key is not trusted; revoke ' + $fingerprint + ' at the relay,"
             " then run again with -ConfirmRevoked ' + $fingerprint)",
             "    }",
-            "    Remove-Item -LiteralPath $key, $pub -Force -ErrorAction Stop",
+            "    Remove-Item -LiteralPath $key -Force -ErrorAction Stop",
+            "    if (Test-Path -LiteralPath $pub) { Remove-Item -LiteralPath $pub -Force -ErrorAction Stop }",
             "  }",
             "  if (-not (Test-Path -LiteralPath $key)) {",
             "    $madeKey = $true",
@@ -366,7 +367,7 @@ class RemoteWindowsService:
             "  if ($LASTEXITCODE -ne 0 -or -not $derived) { throw 'ssh-keygen -y failed' }",
             "  $derivedBody = Get-PubBody ($derived -join ' ')",
             "  if (-not (Test-Path -LiteralPath $pub) -or (Get-PubBody (Get-Content -LiteralPath $pub -Raw))"
-            " -ne $derivedBody -or -not (Test-Trusted $pub)) {",
+            " -cne $derivedBody -or -not (Test-Trusted $pub)) {",
             "    if (Test-Path -LiteralPath $pub) { Remove-Item -LiteralPath $pub -Force -ErrorAction Stop }",
             "    Set-Content -LiteralPath $pub -Value ($derivedBody + ' ragon-public-web') -Encoding ascii",
             "  }",
