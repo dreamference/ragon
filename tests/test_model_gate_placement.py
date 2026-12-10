@@ -959,6 +959,22 @@ def test_a_ledger_with_any_damaged_entry_refuses_every_ticket_across_a_restart(t
     assert reborn.verify_ticket(secondary_config(tmp_path), mint()) is None
 
 
+def test_a_ledger_beyond_the_json_decoders_nesting_limit_refuses_tickets(tmp_path, monkeypatch):
+    ledger = '{"entry": [[]]}'
+    (tmp_path / mgp.USED_FILE).write_text(ledger)
+    loads = json.loads
+
+    def limited_decoder(text, **kwargs):
+        if text == ledger:
+            raise RecursionError("decoder nesting limit")
+        return loads(text, **kwargs)
+
+    monkeypatch.setattr(json, "loads", limited_decoder)
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.ledger_bad
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) is None
+
+
 def test_a_ledger_with_more_live_entries_than_the_table_holds_is_refused(tmp_path):
     future = time.time() + 600
     full = {f"n{i}": future for i in range(mgp.TABLE_LIMIT + 1)}
@@ -975,39 +991,50 @@ def test_expired_entries_are_dropped_only_after_the_whole_ledger_validated(tmp_p
     assert mgp.GatePlacement(str(tmp_path)).used == {"live": now + 60}
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX persists a rename by syncing its directory")
 def test_the_ledger_folder_is_synced_after_the_rename(tmp_path, monkeypatch):
-    synced = []
-    real_fsync, real_open = os.fsync, os.open
-    opened = {}
-
-    def spy_open(path, flags, *a, **k):
-        fd = real_open(path, flags, *a, **k)
-        opened[fd] = str(path)
-        return fd
-
-    monkeypatch.setattr(os, "open", spy_open)
-    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(opened.get(fd)), real_fsync(fd))[1])
-    placement = mgp.GatePlacement(str(tmp_path))
-    assert placement.verify_ticket(secondary_config(tmp_path), mint()) == ("acct-a", None)
-    assert str(tmp_path) in synced
-
-
-def test_a_failed_folder_sync_refuses_and_keeps_the_ticket_spent(tmp_path, monkeypatch):
-    placement = mgp.GatePlacement(str(tmp_path))
-    config = secondary_config(tmp_path)
-    token = mint()
+    target = tmp_path / mgp.USED_FILE
+    events = []
     real_fsync = os.fsync
 
     def fsync(fd):
         if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError("io error")
+            assert os.path.samestat(os.fstat(fd), tmp_path.stat())
+            assert target.is_file()
+            events.append("directory")
+        else:
+            assert not target.exists()
+            events.append("file")
         real_fsync(fd)
 
     monkeypatch.setattr(os, "fsync", fsync)
-    assert placement.verify_ticket(config, token) is None  # not granted
-    monkeypatch.setattr(os, "fsync", real_fsync)
-    # Indeterminate: the ledger may hold the spend, so the ticket stays spent (fail closed).
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) == ("acct-a", None)
+    assert events == ["file", "directory"]
+
+
+@pytest.mark.parametrize("role", ["primary", "secondary"])
+def test_an_indeterminate_replacement_refuses_and_keeps_the_ticket_spent(
+    tmp_path, monkeypatch, role
+):
+    placement = mgp.GatePlacement(str(tmp_path))
+    if role == "primary":
+        config = primary_config()
+        token = placement.issue(KEY, {"aud": "P", "sub": "acct-c", "iss": "S", "to": "S"})
+    else:
+        config = secondary_config(tmp_path)
+        token = mint()
+
+    def indeterminate(staging, target):
+        staging.replace(target)
+        return mgp.REPLACE_UNKNOWN
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mgp, "replace_durably", indeterminate)
+        assert placement.verify_ticket(config, token) is None
+    assert placement.issued == {}
     assert placement.verify_ticket(config, token) is None
+    assert mgp.GatePlacement(str(tmp_path)).verify_ticket(config, token) is None
 
 
 def test_a_transient_write_failure_leaves_the_primary_issued_ticket_for_a_retry(
@@ -1069,10 +1096,10 @@ def test_windows_without_the_win_api_fails_closed(tmp_path, monkeypatch):
     assert mgp.replace_durably(tmp_path / "a", tmp_path / "b") == mgp.REPLACE_FAILED
 
 
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync requires a POSIX host")
 def test_posix_reports_unknown_when_only_the_folder_sync_fails(tmp_path, monkeypatch):
     src, dst = tmp_path / "a", tmp_path / "b"
     src.write_text("x")
-    monkeypatch.setattr(mgp, "on_windows", lambda: False)
     monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("io")))
     assert mgp.replace_durably(src, dst) == mgp.REPLACE_UNKNOWN
     assert dst.exists()

@@ -394,7 +394,7 @@ class GatePlacement:
             )
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError):  # includes a duplicated key, see unique_pairs
+        except (OSError, ValueError, RecursionError):  # unreadable, invalid or too deeply nested
             self.ledger_bad = True
             return {}
         now = self.clock()
