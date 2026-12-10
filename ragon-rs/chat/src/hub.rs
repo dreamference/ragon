@@ -1035,16 +1035,23 @@ impl Hub {
         }
         if role != Role::Member {
             // GR-11: counted per user and per group, and only here: a member's task is not.
-            let (line, kind) = match self.rate.check_answers(chat, sender, crate::store::now_secs()) {
+            let now = crate::store::now_secs();
+            let (line, kind) = match self.rate.check_answers(chat, sender, now) {
                 crate::groups::RateVerdict::Allowed => (None, ""),
                 crate::groups::RateVerdict::User { tell } => (tell.then_some(crate::groups::USER_OVER_LIMIT), "refused-rate-user"),
                 crate::groups::RateVerdict::Group { tell } => (tell.then_some(crate::groups::GROUP_OVER_LIMIT), "refused-rate-group"),
             };
             if kind.is_empty() {
-                self.answers_turn(chat, text).await;
-            } else if let Some(line) = line {
+                // The count stays only when a turn started: a busy or unreachable backend costs nothing.
+                if !self.answers_turn(chat, text).await {
+                    self.rate.refund_answers(chat, sender, now);
+                }
+            } else {
+                // Every refusal is audited (GR-15); only the line to the group is said once an hour.
                 crate::groups::log_refusal(&self.config.dir, kind, chat, sender);
-                self.notice(chat, line);
+                if let Some(line) = line {
+                    self.notice(chat, line);
+                }
             }
             return;
         }
@@ -1083,26 +1090,28 @@ impl Hub {
     /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
     /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
     /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
-    async fn answers_turn(&mut self, chat: &str, text: &str) {
-        let Some(link) = self.answers.clone() else { return };
+    async fn answers_turn(&mut self, chat: &str, text: &str) -> bool {
+        let Some(link) = self.answers.clone() else { return false };
         if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
             self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
-            return;
+            return false;
         }
         let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
             Ok(started) => started,
             Err(err) => {
                 self.notice(chat, format!("Ragon is not reachable right now: {err}"));
-                return;
+                return false;
             }
         };
-        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return };
+        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return false };
         self.subscribed.insert(thread.clone());
         self.answers_threads.insert(thread.clone());
         self.start_turn(chat, &thread, text_input(text)).await;
-        if !self.turns.contains_key(&thread) {
+        let running = self.turns.contains_key(&thread);
+        if !running {
             self.answers_threads.remove(&thread);
         }
+        running
     }
 
     /// The link a turn on `thread` for `chat` runs on: the answers-only one for a stranger's.
