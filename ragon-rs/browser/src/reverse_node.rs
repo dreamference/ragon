@@ -57,6 +57,14 @@ struct State {
     pending: HashSet<String>,
 }
 
+impl State {
+    fn detach(&mut self) {
+        self.attached = false;
+        self.session_id.clear();
+        self.pending.clear();
+    }
+}
+
 /// The node session's browser tools, served through the client.
 pub struct NodeBridge<T: Transport> {
     state: Mutex<State>,
@@ -105,7 +113,10 @@ impl<T: Transport> NodeBridge<T> {
             return None;
         }
         let mut s = self.lock();
-        let epoch = s.epoch.checked_add(1)?;
+        let Some(epoch) = s.epoch.checked_add(1) else {
+            s.detach();
+            return None;
+        };
         s.attached = true;
         s.epoch = epoch;
         s.session_id = session_id.to_owned();
@@ -115,10 +126,7 @@ impl<T: Transport> NodeBridge<T> {
 
     /// The client detached or the connection dropped: calls in flight and later ones now fail.
     pub fn on_detached(&self) {
-        let mut s = self.lock();
-        s.attached = false;
-        s.session_id.clear();
-        s.pending.clear();
+        self.lock().detach();
     }
 
     pub fn is_attached(&self) -> bool {
