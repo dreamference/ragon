@@ -79,6 +79,17 @@ impl Counters {
 
     /// Records one event. Returns false when the table is full and the subject is new.
     pub fn add(&mut self, kind: Kind, subject: &str, now: u64, max_subjects: usize) -> bool {
+        if kind != Kind::AddrRequest && !self.events.contains_key(&(kind, subject.to_string())) {
+            // Protected counters (claim, failure, key) may never take the last slots: the reserve
+            // stays for request logs, so request accounting (and health) keeps working.
+            let cap = max_subjects.saturating_sub(Self::request_reserve(max_subjects));
+            if self.protected() >= cap {
+                self.gc(now);
+                if self.protected() >= cap {
+                    return false;
+                }
+            }
+        }
         if self.events.len() >= max_subjects && !self.events.contains_key(&(kind, subject.to_string())) {
             self.gc(now);
             if self.events.len() >= max_subjects {
@@ -96,6 +107,15 @@ impl Counters {
         Self::prune(list, now);
         list.push(now);
         true
+    }
+
+    /// Slots kept for request logs: an eighth of the table, at least one.
+    pub fn request_reserve(max_subjects: usize) -> usize {
+        (max_subjects / 8).max(1)
+    }
+
+    fn protected(&self) -> usize {
+        self.events.keys().filter(|(k, _)| *k != Kind::AddrRequest).count()
     }
 
     fn evict_oldest_requests(&mut self, max_subjects: usize) -> bool {
