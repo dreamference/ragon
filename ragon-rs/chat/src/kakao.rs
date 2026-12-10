@@ -649,6 +649,8 @@ impl Shared {
             reservation.settle(match &result {
                 Ok(_) => Settled::Right,
                 Err(crate::bindings::Refused::Invalid) => Settled::Wrong,
+                // Only the primary's explicit `invalid_code` is a wrong code; a service-credential
+                // error (401/403) or any other refusal says nothing about the code.
                 Err(_) => Settled::Unknown,
             });
             result

@@ -1031,6 +1031,28 @@ async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
     assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the outage");
 }
 
+// #330 round 3 finding 1: a service-credential error (401) from the primary is not a wrong code:
+// three of them must not lock out the right code once the credential is fixed.
+#[tokio::test]
+async fn a_service_credential_error_does_not_count_as_wrong_codes() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post(|| async { (StatusCode::UNAUTHORIZED, Json(json!({ "error": "unauthorized" }))) }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = w.dir.parent().unwrap().parent().unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    ragon_chat::bindings::write_primary(&w.dir, &gate, "node-one", None).unwrap();
+    for n in 0..4 {
+        let said = w.say(&format!("k{n}"), "/pair ABC234", None).await;
+        assert_eq!(said.texts(), ["Something went wrong; please try again."], "a 401 is a failure, not a wrong code");
+    }
+    stand_in_primary(&w, Duration::ZERO).await;
+    let back = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the credential error");
+}
+
 // #250 finding 1: a redeem that succeeds after the caller's wait is settled by its own task: the
 // binding is saved and no wrong code is charged for it.
 #[tokio::test]
