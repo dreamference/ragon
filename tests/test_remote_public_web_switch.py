@@ -889,7 +889,7 @@ def test_launchd_readiness_checks_the_established_server_endpoint(monkeypatch, v
                 if command[0] == "/bin/launchctl":
                     assert command[1:] == [
                         "print",
-                        f"gui/{os.getuid()}/{admin_module.WEB_LAUNCHD_LABEL}",
+                        f"gui/{os.getuid()}/{admin_module.LISTENER_LABEL}",
                     ]
                     query_count += 1
                     pid = other if view == "restarted" and query_count > 1 else service

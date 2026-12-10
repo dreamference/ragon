@@ -155,7 +155,7 @@ def test_a_symlinked_plist_path_is_refused(monkeypatch, _home):
     _calls(monkeypatch)
     _key()
     path = RemoteLaunchd.plist_path()
-    path.parent.mkdir(parents=True)
+    path.parent.mkdir(parents=True, mode=0o700)
     Path(path).symlink_to(_home / "victim")
     with pytest.raises(LaunchdError, match="plain file"):
         RemoteLaunchd.install(NAME, PUBLIC)
@@ -668,29 +668,19 @@ def test_mac_setup_records_only_a_successful_box_result(monkeypatch):
     )
 
 
-def test_certificate_receipt_requires_the_live_owner_and_exact_leaf(monkeypatch):
-    import hashlib
+def test_readiness_uses_the_dedicated_job_and_rejects_a_nested_pid(monkeypatch):
+    import os
 
-    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+    from dreamference.remote import remote_public_web_admin as public_admin
 
-    digest = hashlib.sha256(b"issued").hexdigest()
-    receipt = MacPublicWebTunnel.receipt_path()
-    receipt.parent.mkdir(parents=True)
-    receipt.write_text(json.dumps({"name": PUBLIC, "pid": 42, "leaf": digest}))
-    receipt.chmod(0o600)
-    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: "42")
-    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: port == 3443)
-    assert MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
-    assert not MacPublicWebTunnel._reported_leaf(NAME, digest)
-    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, "wrong")
-    receipt.chmod(0o644)
-    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
-    receipt.chmod(0o600)
-    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: "43")
-    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
-    monkeypatch.setattr(RemoteLaunchd, "listener_pid", lambda: "42")
-    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: False)
-    assert not MacPublicWebTunnel._reported_leaf(PUBLIC, digest)
+    monkeypatch.setattr("sys.platform", "darwin")
+
+    def report(command):
+        assert command == ["/bin/launchctl", "print", f"gui/{os.getuid()}/{LISTENER_LABEL}"]
+        return "\t\tpid = 789\n"
+
+    monkeypatch.setattr(public_admin, "_manager_output", report)
+    assert public_admin._service_pid() == 0
 
 
 def _mac_service_manager(monkeypatch):
@@ -824,3 +814,14 @@ def test_launchd_rechecks_policy_and_socket_ownership_on_wake(
     else:
         assert MacPublicWebTunnel.command(parsed) == 1
         assert not executed
+
+
+def test_a_shared_launch_agent_directory_is_rejected_before_launchctl(monkeypatch):
+    _key()
+    path = RemoteLaunchd.plist_path()
+    path.parent.mkdir(parents=True)
+    path.parent.chmod(0o770)
+    calls = _calls(monkeypatch)
+    with pytest.raises(LaunchdError, match="writable by another user"):
+        RemoteLaunchd.install(NAME, PUBLIC)
+    assert not calls and not path.exists()
