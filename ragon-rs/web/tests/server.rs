@@ -938,6 +938,50 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     serving.await.unwrap().unwrap();
 }
 
+/// An already-open answers-only socket ends when its session is replaced (not only on its next
+/// call), and the replaced cookie no longer upgrades.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replaced_answers_session_closes_its_open_socket_and_its_cookie_no_longer_upgrades() {
+    let scratch = scratch("ws-answers-replaced");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let _app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let first = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, first.parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+    assert!(browser.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    // The same credential signs in again: the first session is replaced; its idle socket is closed.
+    let second = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    assert_ne!(first, second);
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match browser.stream.next().await {
+                None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the replaced session's idle socket stayed open");
+    // Cookie reuse: the replaced cookie cannot upgrade.
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, first.parse().unwrap());
+    assert!(tokio_tungstenite::client_async(upgrade, tcp).await.is_err(), "a replaced cookie upgraded");
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 /// A client request for `/ws` with the server's own Origin and Host.
 trait OriginRequest {
     fn into_client_request_with_origin(self, port: u16) -> tokio_tungstenite::tungstenite::handshake::client::Request;

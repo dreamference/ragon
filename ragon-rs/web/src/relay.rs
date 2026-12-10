@@ -153,15 +153,20 @@ pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_n
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
 /// every message, so a device revoked or narrowed to `watch` while its tab is open is held to it
 /// at once, as its next HTTP request is.
+/// How often an idle answers-only socket re-checks that its session and parent are live.
+const ANSWERS_RECHECK: Duration = Duration::from_secs(2);
+
 pub async fn run_tab_with_bridge(
     socket: WebSocket,
     server: Arc<Server>,
     device_token: Option<String>,
     bridge: bool,
-    answers_parent: Option<crate::server::AnswersParent>,
+    answers_session: Option<crate::server::AnswersSession>,
     watch: bool,
 ) {
-    let answers = answers_parent.is_some();
+    let answers = answers_session.is_some();
+    // Subscribed before the first check, so a replacement after it is never missed.
+    let mut ended = server.answers_ended();
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
@@ -199,7 +204,31 @@ pub async fn run_tab_with_bridge(
         answers,
         watch,
     };
-    while let Some(Ok(frame)) = from_browser.next().await {
+    let mut recheck = tokio::time::interval(ANSWERS_RECHECK);
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let frame = tokio::select! {
+            frame = from_browser.next() => match frame {
+                Some(Ok(frame)) => frame,
+                _ => break,
+            },
+            // An idle answers-only socket ends when its session is replaced or its parent revoked.
+            _ = recheck.tick(), if answers_session.is_some() => {
+                if let Some(session) = answers_session.as_ref()
+                    && !tab.server.answers_session_live(session).await
+                {
+                    break;
+                }
+                continue;
+            }
+            ended_hash = ended.recv(), if answers_session.is_some() => {
+                match ended_hash {
+                    Ok(hash) if answers_session.as_ref().is_some_and(|s| s.hash != hash) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ => break,
+                }
+            }
+        };
         let text = match frame {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -208,8 +237,8 @@ pub async fn run_tab_with_bridge(
         let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
         let id = call.get("call").cloned().unwrap_or(Value::Null);
         // An answers-only tab lives only while the credential that issued its session does.
-        if let Some(parent) = answers_parent.as_ref()
-            && !tab.server.answers_parent_live(parent).await
+        if let Some(session) = answers_session.as_ref()
+            && !tab.server.answers_session_live(session).await
         {
             let _ = out.send(json!({ "answer": id, "error": "This answers-only link's credential was revoked." }));
             break;
