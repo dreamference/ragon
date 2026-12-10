@@ -8148,6 +8148,7 @@ mod unattended_tests {
         .unwrap();
         let gate = ConfigNavigationGate::new(home, dir.path().join("requirements.toml"));
         let log_path = dir.path().join("denials.jsonl");
+        std::fs::File::create(&log_path).unwrap();
         let log = Arc::new(crate::unattended::DenialLog::new(log_path.clone()));
         let info = crate::downloads::DownloadInfo {
             url: "http://127.0.0.1:8080/files/report.zip".to_owned(),

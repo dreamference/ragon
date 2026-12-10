@@ -175,6 +175,14 @@ fn the_browser_declaration_names_the_server_the_log_and_the_home_before_app_serv
     assert_eq!(app_server_command_with(program, &[], &limits, None), app_server_command(program, &limits, None));
 }
 
+/// Makes the log the way the runner does, then appends `text` the way the browser server does.
+fn made_log(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    ragon_automations_runner::env::prepare_browser_log(path).unwrap();
+    let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+}
+
 #[test]
 fn a_hostile_log_is_capped_cleaned_and_consumed() {
     use ragon_automations_runner::env::{MAX_DENIALS, take_browser_denials};
@@ -185,29 +193,30 @@ fn a_hostile_log_is_capped_cleaned_and_consumed() {
         text.push_str(&format!("{}\n", json!({"line": format!("denied {i}\u{7}")})));
     }
     text.push_str(&format!("{}\n", json!({"line": "x".repeat(1000)})));
-    std::fs::write(&path, text).unwrap();
+    made_log(&path, &text);
     let lines = take_browser_denials(&path);
     assert_eq!(lines.len(), MAX_DENIALS);
     assert_eq!(lines[0], "denied 0 ");
     assert!(!path.exists());
     assert!(take_browser_denials(&path).is_empty());
-    std::fs::write(&path, format!("{}\n", json!({"line": "y".repeat(1000)}))).unwrap();
+    made_log(&path, &format!("{}\n", json!({"line": "y".repeat(1000)})));
     assert!(take_browser_denials(&path)[0].chars().count() <= 303);
 }
 
 #[test]
-fn an_oversized_or_linked_or_special_log_is_never_read_whole() {
+fn an_oversized_log_is_never_read_whole_and_a_path_not_made_here_gives_nothing() {
     use ragon_automations_runner::env::{MAX_LOG_BYTES, take_browser_denials};
     let dir = tempfile::tempdir().unwrap();
-    // One valid line far over the byte cap: only the cap's worth is read, so the line is cut
-    // and dropped (read whole it would parse and give a capped denial).
     let path = dir.path().join("big.jsonl");
-    std::fs::write(&path, format!("{}\n", json!({"line": "z".repeat((MAX_LOG_BYTES as usize) * 4)}))).unwrap();
+    made_log(&path, &format!("{}\n", json!({"line": "z".repeat((MAX_LOG_BYTES as usize) * 4)})));
     assert!(take_browser_denials(&path).is_empty());
     let path = dir.path().join("ok.jsonl");
-    std::fs::write(&path, format!("{}\n", json!({"line": "first"}))).unwrap();
+    made_log(&path, &format!("{}\n", json!({"line": "first"})));
     assert_eq!(take_browser_denials(&path), vec!["first".to_owned()]);
-    // A directory and a (unix) link are not regular files.
+    // A file, a directory or a link nobody here made is not read (fail closed).
+    let plain = dir.path().join("plain.jsonl");
+    std::fs::write(&plain, format!("{}\n", json!({"line": "leak"}))).unwrap();
+    assert!(take_browser_denials(&plain).is_empty());
     let sub = dir.path().join("sub");
     std::fs::create_dir(&sub).unwrap();
     assert!(take_browser_denials(&sub).is_empty());
@@ -218,22 +227,66 @@ fn an_oversized_or_linked_or_special_log_is_never_read_whole() {
         let link = dir.path().join("link.jsonl");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(take_browser_denials(&link).is_empty());
-        assert!(target.exists(), "the link's target is untouched");
     }
+}
+
+#[test]
+fn the_log_is_made_fresh_so_an_old_file_or_link_at_the_path_is_not_adopted() {
+    use ragon_automations_runner::env::{prepare_browser_log, take_browser_denials};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.jsonl");
+    std::fs::write(&path, format!("{}\n", json!({"line": "stale"}))).unwrap();
+    prepare_browser_log(&path).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    assert!(take_browser_denials(&path).is_empty());
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("victim.txt");
+        std::fs::write(&target, "keep\n").unwrap();
+        let link = dir.path().join("l.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        prepare_browser_log(&link).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+        assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    }
+}
+
+#[test]
+fn a_different_regular_file_swapped_in_at_the_path_is_not_read() {
+    use ragon_automations_runner::env::take_browser_denials;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.jsonl");
+    made_log(&path, &format!("{}\n", json!({"line": "real"})));
+    // The run replaces the path with another single-link regular file holding forged lines.
+    let forged = dir.path().join("forged.jsonl");
+    std::fs::write(&forged, format!("{}\n", json!({"line": "forged"}))).unwrap();
+    std::fs::rename(&forged, &path).unwrap();
+    assert_eq!(take_browser_denials(&path), vec!["real".to_owned()]);
+    // And when the original holds nothing, the swapped-in file adds nothing.
+    made_log(&path, "");
+    std::fs::write(dir.path().join("f2"), format!("{}\n", json!({"line": "forged"}))).unwrap();
+    std::fs::rename(dir.path().join("f2"), &path).unwrap();
+    assert!(take_browser_denials(&path).is_empty());
 }
 
 #[cfg(unix)]
 #[test]
-fn a_hard_linked_or_pipe_log_is_not_read_and_does_not_block() {
+fn a_log_hard_linked_after_the_run_is_not_read() {
     use ragon_automations_runner::env::take_browser_denials;
     let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("other.jsonl");
-    std::fs::write(&target, format!("{}\n", json!({"line": "leak"}))).unwrap();
-    let alias = dir.path().join("alias.jsonl");
-    std::fs::hard_link(&target, &alias).unwrap();
-    assert!(take_browser_denials(&alias).is_empty());
-    let fifo = dir.path().join("fifo.jsonl");
-    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    assert!(take_browser_denials(&fifo).is_empty());
+    let path = dir.path().join("run.jsonl");
+    made_log(&path, &format!("{}\n", json!({"line": "real"})));
+    std::fs::hard_link(&path, dir.path().join("alias.jsonl")).unwrap();
+    assert!(take_browser_denials(&path).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_log_hard_linked_after_the_run_is_not_read_on_windows() {
+    use ragon_automations_runner::env::take_browser_denials;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.jsonl");
+    made_log(&path, &format!("{}\n", json!({"line": "real"})));
+    std::fs::hard_link(&path, dir.path().join("alias.jsonl")).unwrap();
+    assert!(take_browser_denials(&path).is_empty());
 }

@@ -160,27 +160,14 @@ impl DenialLog {
     }
 }
 
-/// Opens the log for appending. The log is always made fresh with `create_new` (exclusive; it
-/// never follows a link and never reuses a file that was there before, so a hard link made
-/// ahead of the run cannot become the log). Anything already at the path is refused.
+/// Opens the log the runner made for this run, for appending. The runner creates it exclusively
+/// (an empty file with one name) and keeps its own handle for the readback, so this server never
+/// creates a file: it opens what is there without following a final link or blocking, checks the
+/// handle (a regular file, one name, still empty) and refuses anything else, so a link, a pipe, a
+/// hard link to unrelated data or a file left from before is never appended to.
 fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options.append(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
-/// Opens a path for reading without blocking and without following a final link, then checks
-/// the handle itself (not the path): a regular file with one name. A pipe or device would block
-/// an ordinary open, a link is refused by the open, and a file with other names (a hard link to
-/// unrelated data, or one the run linked elsewhere) is refused, as is a reparse point on Windows.
-pub fn open_regular_for_read(path: &Path) -> Option<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
+    options.append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -189,29 +176,68 @@ pub fn open_regular_for_read(path: &Path) -> Option<std::fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, so the file type below reports it.
-        options.custom_flags(0x0020_0000);
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let file = options.open(path)?;
+    if !is_single_regular(&file) || file.metadata()?.len() != 0 {
+        return Err(std::io::Error::other("the denial log is not a fresh plain file with one name"));
+    }
+    Ok(file)
+}
+
+/// Whether the handle (not a path) is a regular file with exactly one name; on Windows also not
+/// a reparse point. The link count is read from the handle on both platforms.
+fn is_single_regular(file: &std::fs::File) -> bool {
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
     if !meta.file_type().is_file() {
-        return None;
+        return false;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 {
-            return None;
-        }
+        meta.nlink() == 1
     }
-    Some(file)
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+        const REPARSE_POINT: u32 = 0x400;
+        // SAFETY: the handle is valid for the call and the struct is plain data.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+        ok != 0 && info.nNumberOfLinks == 1 && info.dwFileAttributes & REPARSE_POINT == 0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Test-only readback by path. The runner never reads by path (it reads the handle it created),
+/// so no production code reopens the log's pathname.
+#[cfg(test)]
+pub fn open_regular_for_read(path: &Path) -> Option<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let file = options.open(path).ok()?;
+    is_single_regular(&file).then_some(file)
 }
 
 /// Bytes read from a denial log at most (the run can write to it).
+#[cfg(test)]
 pub const MAX_LOG_BYTES: u64 = 256 * 1024;
 
 /// The report lines in a denial log, oldest first. The log is data the model could have written
 /// to, so each line is cleaned again and the count is capped.
+#[cfg(test)]
 pub fn read_lines(path: &Path) -> Vec<String> {
     use std::io::{BufRead, Read};
     let Some(file) = open_regular_for_read(path) else {
@@ -231,6 +257,21 @@ pub fn read_lines(path: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The runner makes the log (empty, one name) before the server starts; so do the tests.
+    fn new_log(path: PathBuf) -> DenialLog {
+        if std::fs::symlink_metadata(&path).is_err() {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(&path).unwrap();
+        }
+        DenialLog::new(path)
+    }
 
     #[test]
     fn only_reading_and_navigation_tools_pass() {
@@ -283,7 +324,7 @@ mod tests {
     fn the_log_lists_each_denial_cleaned_and_capped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("denials.jsonl");
-        let log = DenialLog::new(path.clone());
+        let log = new_log(path.clone());
         log.record_tool("browser_click", "click");
         log.record_approval("approval", "submit", "https://shop.example");
         log.record_approval("approval", "download\n\u{202e}evil", "");
@@ -331,14 +372,14 @@ mod tests {
         std::fs::write(&target, "keep\n").unwrap();
         let link = dir.path().join("denials.jsonl");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let log = DenialLog::new(link.clone());
+        let log = new_log(link.clone());
         log.record_tool("browser_click", "click");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
         assert!(read_lines(&link).is_empty());
         // A directory is neither appended to nor read.
         let sub = dir.path().join("d");
         std::fs::create_dir(&sub).unwrap();
-        DenialLog::new(sub.clone()).record_tool("browser_click", "click");
+        new_log(sub.clone()).record_tool("browser_click", "click");
         assert!(read_lines(&sub).is_empty());
     }
 
@@ -350,17 +391,21 @@ mod tests {
         std::fs::write(&target, "keep\n").unwrap();
         let linked = dir.path().join("denials.jsonl");
         std::fs::hard_link(&target, &linked).unwrap();
-        DenialLog::new(linked.clone()).record_tool("browser_click", "click");
+        new_log(linked.clone()).record_tool("browser_click", "click");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
         assert!(read_lines(&linked).is_empty());
-        // A plain file left at the path before the run is refused too, not adopted.
+        // A plain file left at the path before the run, with content, is refused too.
         let old = dir.path().join("old.jsonl");
-        std::fs::write(&old, "").unwrap();
-        DenialLog::new(old.clone()).record_tool("browser_click", "click");
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), "");
+        std::fs::write(&old, "old\n").unwrap();
+        new_log(old.clone()).record_tool("browser_click", "click");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old\n");
+        // The server never creates the log: a missing path stays missing.
+        let missing = dir.path().join("missing.jsonl");
+        DenialLog::new(missing.clone()).record_tool("browser_click", "click");
+        assert!(!missing.exists());
         // A log the run hard-links after it was written is not read back.
         let fresh = dir.path().join("fresh.jsonl");
-        DenialLog::new(fresh.clone()).record_tool("browser_click", "click");
+        new_log(fresh.clone()).record_tool("browser_click", "click");
         assert_eq!(read_lines(&fresh).len(), 1);
         std::fs::hard_link(&fresh, dir.path().join("alias")).unwrap();
         assert!(read_lines(&fresh).is_empty());
@@ -375,7 +420,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         // Without O_NONBLOCK this read would wait for a writer forever.
         assert!(read_lines(&fifo).is_empty());
-        DenialLog::new(fifo.clone()).record_tool("browser_click", "click");
+        new_log(fifo.clone()).record_tool("browser_click", "click");
     }
 
     #[cfg(unix)]
@@ -385,7 +430,7 @@ mod tests {
         let target = dir.path().join("unrelated.txt");
         std::fs::write(&target, "keep\n").unwrap();
         let path = dir.path().join("denials.jsonl");
-        let log = DenialLog::new(path.clone());
+        let log = new_log(path.clone());
         log.record_tool("browser_click", "click");
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
@@ -417,7 +462,7 @@ mod tests {
         fn an_automation_that_tries_each_gated_action_gets_a_denial_for_each_and_nothing_reaches_a_page() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("denials.jsonl");
-            let log = Arc::new(DenialLog::new(path.clone()));
+            let log = Arc::new(new_log(path.clone()));
             let reached = AtomicUsize::new(0);
             let attempts = [
                 ("browser_click", json!({"ref": "e1", "element": "Buy"})),
