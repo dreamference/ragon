@@ -127,6 +127,6 @@ def test_rt_proxy_header_leaves_smuggled_bytes_after_it_intact_and_never_before(
 
 def test_rt_route_the_public_listener_is_told_a_route_secret():
     cfg = R.haproxy_config("box.example.org", "pub.example.org")
-    assert "set-proxy-v2-tlv-fmt(0xE0)" in cfg, (
+    assert " send-proxy-v2 set-proxy-v2-tlv-fmt(0xE0) " in cfg, (
         "no route TLV: the node's route-secret has no producer"
     )
