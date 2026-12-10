@@ -44,7 +44,7 @@ use crate::public::{PublicOptions, parse_public_options};
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] [--public <name> [--public-port N]] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--public <name> [--public-port N]] | ask [--port N] <question> | public deny|allow|unlock <user> | public denied";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] [--public <name> [--public-port N]] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] [--public <name> [--public-port N]] | ask [--port N] <question> | public deny|allow|unlock <user> | public denied | public status";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -639,21 +639,28 @@ pub async fn run_cli_with_runner_gate(
 }
 
 fn public_status(home: &Path) -> i32 {
-    std::process::Command::new(home.join(".local/bin/ragon-admin"))
+    match std::process::Command::new(home.join(".local/bin/ragon-admin"))
         .args(["web", "public", "status"])
         .status()
-        .map_or_else(|error| { eprintln!("Cannot read public page status: {error}"); 1 },
-                     |status| status.code().unwrap_or(1))
+    {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(error) => {
+            eprintln!("Cannot read public page status: {error}");
+            1
+        }
+    }
 }
 
 /// Dispatches the foreground launch agent to the public listener alone.
 async fn public_agent_command<'a, F: std::future::Future<Output = i32>>(
-    words: &[&'a str], serve: impl FnOnce(&'a str, u16) -> F,
+    words: &[&'a str],
+    serve: impl FnOnce(&'a str, u16) -> F,
 ) -> i32 {
-    let [name, port] = words else { return 2 };
-    let Ok(port) = port.parse::<u16>() else { return 2 };
-    if port != crate::public_wiring::TLS_PORT { return 2; }
-    if !crate::public::PublicConfig::new(name, false).is_some_and(|config| config.name() == *name) {
+    let [name, raw_port] = words else { return 2 };
+    let Ok(port) = raw_port.parse::<u16>() else { return 2 };
+    if port != crate::public_wiring::TLS_PORT
+        || !crate::public::PublicConfig::new(name, false).is_some_and(|config| config.name() == *name)
+    {
         return 2;
     }
     serve(name, port).await
@@ -1171,6 +1178,20 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn mac_public_status_propagates_the_admin_command_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = scratch("launchd-status");
+        let admin = home.join(".local/bin/ragon-admin");
+        std::fs::create_dir_all(admin.parent().unwrap()).unwrap();
+        assert_eq!(public_status(&home), 1);
+        std::fs::write(&admin, "#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$*\" = 'web public status' ] || exit 99\nexit 37\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(public_status(&home), 37);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[tokio::test]
     async fn launchd_public_argv_dispatches_only_the_guarded_listener() {
         let argv: Vec<String> = serde_json::from_str(include_str!("../vectors/launchd-public.json")).unwrap();
@@ -1181,7 +1202,7 @@ mod tests {
             assert_eq!(name, "chat.example.org");
             37
         }).await, 37);
-        for bad in [&[][..], &["--lan"][..], &["chat.example.org", "--lan"][..]] {
+        for bad in [&[][..], &["--lan"][..], &["chat.example.org", "--lan"][..], &["chat.example.org", "3100"][..]] {
             assert_eq!(public_agent_command(bad, |_, _| async { panic!("started listener") }).await, 2);
         }
         let home = scratch("launchd-policy");
