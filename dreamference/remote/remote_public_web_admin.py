@@ -66,6 +66,8 @@ class PublicWebAdmin:
             print(f"Not a usable public name: {name!r} (lowercase letters, digits, hyphens, dots).")
             return EXIT_USAGE
         try:
+            # The air gap is checked before anything listens: on or unreadable never binds (PW-27, PW-55).
+            self.certificate.refuse_when_airgapped()
             # No settings and no certificate yet, so `ragon web` has no port-80 responder: this one
             # answers the authority's HTTP-01 fetch and is closed whatever the outcome.
             with ChallengeResponder(self.certificate.store.challenge_folder(), self.responder_port):

@@ -110,6 +110,22 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
     Ok(())
 }
 
+/// Records the page as off, durably: `persist_disabled`, and when that cannot be written (a full disk
+/// fails the temporary file) the setting is removed instead. An absent file is off, and only `enable`
+/// writes it again, so a restart cannot reopen the page from the old `enabled = true`. Err only when
+/// neither worked.
+pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
+    let written = persist_disabled(path, settings);
+    if written.is_ok() {
+        return Ok(());
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}; and the setting could not be removed: {error}", written.unwrap_err())),
+    }
+}
+
 /// The folder of one name under one authority (`PublicWebStore.folder`).
 pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
@@ -125,9 +141,17 @@ pub struct Running {
     pub http_addr: SocketAddr,
     pub name: String,
     pub staging: bool,
+    /// Set while the air gap closed the page but the "off" record could not be written (cleared when a
+    /// retry succeeds): the page is closed either way, and the service says it.
+    unrecorded: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Running {
+    /// The reason the page is closed but still recorded as on, or None when the record is durable.
+    pub fn unrecorded_off(&self) -> Option<String> {
+        self.unrecorded.lock().ok().and_then(|slot| slot.clone())
+    }
+
     /// Closes both listeners and waits for them.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
@@ -168,7 +192,7 @@ pub async fn start_on(
     let Some(settings) = read_settings(&home.join(SETTINGS))? else { return Ok(None) };
     if airgap_on() {
         // PW-55: the air gap turns the page off until an explicit `enable`, not just for this run.
-        return Err(match persist_disabled(&home.join(SETTINGS), &settings) {
+        return Err(match record_off(&home.join(SETTINGS), &settings) {
             Ok(()) => "/airgapped is on: the public page is not served and is recorded as off; `ragon-admin web public enable` turns it on again".to_string(),
             Err(error) => format!("/airgapped is on: the public page is not served ({error})"),
         });
@@ -221,9 +245,11 @@ pub async fn start_on(
             let _ = stop.send(true);
         }));
     }
-    // PW-55: `/airgapped on` closes the page at once.
+    // PW-55: `/airgapped on` closes the page at once; the "off" record follows, and a record that cannot
+    // be written is retried until it is, while the service reports it (`Running::unrecorded_off`).
+    let unrecorded = Arc::new(std::sync::Mutex::new(None));
     {
-        let (stop, mut stopped) = (stop.clone(), stopped.clone());
+        let (stop, mut stopped, unrecorded) = (stop.clone(), stopped.clone(), unrecorded.clone());
         let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
         tasks.push(tokio::spawn(async move {
             loop {
@@ -232,10 +258,26 @@ pub async fn start_on(
                     () = tokio::time::sleep(airgap_check) => {
                         if airgap_on() {
                             eprintln!("/airgapped is on: the public page is closed");
-                            if let Err(error) = persist_disabled(&path, &recorded) {
-                                eprintln!("the public page could not be recorded as off: {error}");
-                            }
                             let _ = stop.send(true);
+                            if let Err(error) = record_off(&path, &recorded) {
+                                eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, and a restart must not be trusted until it is");
+                                if let Ok(mut slot) = unrecorded.lock() {
+                                    *slot = Some(error);
+                                }
+                                // Detached: the stop above does not wait for storage to recover.
+                                tokio::spawn(async move {
+                                    loop {
+                                        tokio::time::sleep(airgap_check).await;
+                                        if record_off(&path, &recorded).is_ok() {
+                                            if let Ok(mut slot) = unrecorded.lock() {
+                                                *slot = None;
+                                            }
+                                            eprintln!("the public page is now recorded as off");
+                                            return;
+                                        }
+                                    }
+                                });
+                            }
                             return;
                         }
                     }
@@ -243,7 +285,7 @@ pub async fn start_on(
             }
         }));
     }
-    Ok(Some(Running { stop, tasks, tls_addr, http_addr, name: settings.name, staging: settings.staging }))
+    Ok(Some(Running { stop, tasks, tls_addr, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
 }
 
 #[cfg(all(test, unix))]

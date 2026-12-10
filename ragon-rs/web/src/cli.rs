@@ -751,6 +751,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     }
     let result = server::serve_with(server, listeners, tls, shutdown).await;
     if let Some(running) = public {
+        if let Some(reason) = running.unrecorded_off() {
+            eprintln!("The public page was closed but is still recorded as on ({reason}); run `ragon-admin web public enable` only once that is fixed, and check {} before the next start", crate::public_wiring::SETTINGS);
+        }
         running.stop().await;
     }
     #[cfg(target_os = "linux")]

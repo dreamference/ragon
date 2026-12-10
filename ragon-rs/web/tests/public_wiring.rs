@@ -276,3 +276,46 @@ async fn a_config_file_that_becomes_unreadable_closes_a_running_page_and_blocks_
     home.settings(&enabled(false));
     assert!(public_wiring::start_on(&home.0, loopback(), loopback(), gate, Duration::from_millis(50)).await.is_err(), "and does not start");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_off_record_is_surfaced_retried_and_never_reopens_the_page_silently() {
+    // SAFETY: geteuid has no preconditions. A root user ignores directory modes, so the failure cannot be made.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let folder = home.0.join(".config/dreamference");
+    let airgap = Arc::new(AtomicBool::new(false));
+    let running = start(&home, airgap.clone()).await.unwrap().expect("started");
+    // Storage fails (neither the rewrite nor the removal can happen), then the air gap turns on.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    airgap.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("the page closes at once, whatever storage does");
+    let reason = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(reason) = running.unrecorded_off() {
+                return reason;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the failure is surfaced to the service");
+    assert!(!reason.is_empty());
+    assert!(settings_text(&home).contains("enabled = true"), "still recorded as on while storage is down");
+    // Storage recovers: the retry makes the off record durable without a restart.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while running.unrecorded_off().is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the retry records it");
+    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
+    running.stop().await;
+    airgap.store(false, Ordering::SeqCst);
+    assert_eq!(public_wiring::read_settings(&home.0.join(public_wiring::SETTINGS)), Ok(None), "a restart stays off");
+}
