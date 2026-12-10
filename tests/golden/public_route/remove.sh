@@ -1,35 +1,39 @@
 set -u
 manifest=/opt/ragon-relay/MANIFEST
 has() { grep -qx "$1" "$manifest" 2>/dev/null; }
-if [ -f /etc/haproxy/haproxy.cfg.ragon-prev ]; then mv -f /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg; fi
-rm -f /etc/rsyslog.d/48-ragon-relay-haproxy.conf /etc/logrotate.d/ragon-relay-haproxy /var/log/ragon-relay-haproxy.log /var/log/ragon-relay-haproxy.log.*
-if [ -f /var/lib/ragon-tunnel/.ssh/authorized_keys ]; then sed -i -E 's/,permitlisten="127\.0\.0\.1:8444"|,permitlisten="127\.0\.0\.1:8480"//g' /var/lib/ragon-tunnel/.ssh/authorized_keys; fi
+failed=0
+must() { "$@" || { echo "failed: $*" >&2; failed=1; }; }
+if [ -f /etc/haproxy/haproxy.cfg.ragon-prev ]; then must mv -f /etc/haproxy/haproxy.cfg.ragon-prev /etc/haproxy/haproxy.cfg; fi
+must rm -f /etc/rsyslog.d/48-ragon-relay-haproxy.conf /etc/logrotate.d/ragon-relay-haproxy /var/log/ragon-relay-haproxy.log /var/log/ragon-relay-haproxy.log.*
+if [ -f /var/lib/ragon-tunnel/.ssh/authorized_keys ]; then must sed -i -E 's/,permitlisten="127\.0\.0\.1:8444"|,permitlisten="127\.0\.0\.1:8480"//g' /var/lib/ragon-tunnel/.ssh/authorized_keys; fi
 if has public_firewall=ufw; then
-  ufw delete allow 80/tcp >/dev/null 2>&1
+  must ufw delete allow 80/tcp
 elif has public_firewall=firewalld; then
-  firewall-cmd --quiet --permanent --remove-port=80/tcp
-  firewall-cmd --quiet --reload
+  must firewall-cmd --quiet --permanent --remove-port=80/tcp
+  must firewall-cmd --quiet --reload
 fi
 if has public_only=yes; then
-  if has public_firewall=ufw; then ufw delete allow 443/tcp >/dev/null 2>&1; fi
-  if has public_firewall=firewalld; then firewall-cmd --quiet --permanent --remove-port=443/tcp; firewall-cmd --quiet --reload; fi
+  if has public_firewall=ufw; then must ufw delete allow 443/tcp; fi
+  if has public_firewall=firewalld; then must firewall-cmd --quiet --permanent --remove-port=443/tcp; must firewall-cmd --quiet --reload; fi
   if has rsyslog=installed; then
-    systemctl disable --now rsyslog 2>/dev/null
-    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rsyslog >/dev/null; else dnf remove -y -q rsyslog >/dev/null; fi
+    must systemctl disable --now rsyslog
+    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rsyslog; else must dnf remove -y -q rsyslog; fi
   fi
   if has haproxy=installed; then
-    systemctl disable --now haproxy 2>/dev/null
-    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy >/dev/null; else dnf remove -y -q haproxy >/dev/null; fi
+    must systemctl disable --now haproxy
+    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get purge -y -q haproxy; else must dnf remove -y -q haproxy; fi
   fi
-  if [ -f /etc/haproxy/haproxy.cfg.ragon-orig ]; then mv -f /etc/haproxy/haproxy.cfg.ragon-orig /etc/haproxy/haproxy.cfg; fi
-  rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf
-  sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }
-  pkill -u ragon-tunnel 2>/dev/null; userdel -r ragon-tunnel 2>/dev/null
-  rm -rf /opt/ragon-relay
-  systemctl restart haproxy 2>/dev/null
+  if [ -f /etc/haproxy/haproxy.cfg.ragon-orig ]; then must mv -f /etc/haproxy/haproxy.cfg.ragon-orig /etc/haproxy/haproxy.cfg; fi
+  must rm -f /etc/ssh/sshd_config.d/ragon-tunnel.conf
+  if sshd -t; then systemctl reload ssh 2>/dev/null || must systemctl reload sshd; else echo 'sshd -t refused the configuration' >&2; failed=1; fi
+  pkill -u ragon-tunnel 2>/dev/null
+  if id -u ragon-tunnel >/dev/null 2>&1; then must userdel -r ragon-tunnel; fi
+  must rm -rf /opt/ragon-relay
 else
-  if [ -f "$manifest" ]; then sed -i '/^public_firewall=/d' "$manifest"; fi
-  systemctl restart haproxy 2>/dev/null
+  if [ -f "$manifest" ]; then must sed -i '/^public_firewall=/d' "$manifest"; fi
 fi
-systemctl restart rsyslog 2>/dev/null
+if command -v haproxy >/dev/null; then must systemctl restart haproxy; fi
+if command -v rsyslogd >/dev/null; then must systemctl restart rsyslog; fi
+if [ "$failed" != 0 ]; then
+  echo 'some required steps failed; the route is not removed' >&2; exit 1; fi
 echo ragon-public-route-removed

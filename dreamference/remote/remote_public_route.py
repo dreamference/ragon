@@ -223,7 +223,9 @@ class RemotePublicRoute:
 
         Returns:
             str: A daily rotation of `BOX_LOG_FILE` keeping the current file and `LOG_DAYS - 1`
-            rotated ones, none older than LOG_DAYS days.
+            rotated ones, none older than LOG_DAYS days. An empty log is rotated too (`ifempty`):
+            `maxage` is judged only when a rotation runs, so a quiet day must still rotate or the
+            archived client addresses would outlive the seven days.
         """
         return "\n".join(
             [
@@ -233,7 +235,7 @@ class RemotePublicRoute:
                 f"    rotate {LOG_DAYS - 1}",
                 f"    maxage {LOG_DAYS}",
                 "    missingok",
-                "    notifempty",
+                "    ifempty",
                 "    compress",
                 "    delaycompress",
                 "    su root adm",
@@ -379,7 +381,9 @@ class RemotePublicRoute:
             "DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; "
             "else dnf install -y -q rsyslog logrotate; fi"
         )
-        undo = f"rm -f {RSYSLOG_DROP_IN} {LOGROTATE_FILE}"
+        # The rules of an earlier setup are copied aside first and put back when the new ones are
+        # refused or rsyslog does not restart on them: a working route keeps its retention.
+        undo = "restore_rules"
         return [
             # Retention is enforced, not hoped for: without rsyslog and logrotate the log would
             # stay as long as the distribution's journal keeps it, so they are installed (and
@@ -390,13 +394,22 @@ class RemotePublicRoute:
             "elif ! command -v logrotate >/dev/null; then",
             f"  {install}",
             "fi",
+            'old="$stage"/old-rules; mkdir -p "$old"',
+            f'if [ -f {RSYSLOG_DROP_IN} ]; then cp -p {RSYSLOG_DROP_IN} "$old"/rsyslog; fi',
+            f'if [ -f {LOGROTATE_FILE} ]; then cp -p {LOGROTATE_FILE} "$old"/logrotate; fi',
+            "restore_rules() {",
+            f'  if [ -f "$old"/rsyslog ]; then cp -p "$old"/rsyslog {RSYSLOG_DROP_IN};',
+            f"  else rm -f {RSYSLOG_DROP_IN}; fi",
+            f'  if [ -f "$old"/logrotate ]; then cp -p "$old"/logrotate {LOGROTATE_FILE};',
+            f"  else rm -f {LOGROTATE_FILE}; fi",
+            "}",
             f'install -m 0644 "$stage"/rsyslog.conf {RSYSLOG_DROP_IN}',
             f'install -m 0644 "$stage"/logrotate.conf {LOGROTATE_FILE}',
             f"if ! rsyslogd -N1 -q || ! logrotate -d {LOGROTATE_FILE} >/dev/null 2>&1; then",
-            f"  {undo}; echo 'the log rules were refused; nothing was changed' >&2; exit 1; fi",
+            f"  {undo}; echo 'the log rules were refused; the previous ones are back' >&2; exit 1; fi",
             "systemctl enable rsyslog >/dev/null 2>&1 || true",
             f"if ! systemctl restart rsyslog; then {undo}; systemctl restart rsyslog || true; "
-            "echo 'rsyslog did not restart; the log rules are undone' >&2; exit 1; fi",
+            "echo 'rsyslog did not restart; the previous log rules are back' >&2; exit 1; fi",
         ]
 
     @classmethod
@@ -418,42 +431,50 @@ class RemotePublicRoute:
                 "set -u",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
                 'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
-                f"if [ -f {cfg}{PREVIOUS_SUFFIX} ]; then mv -f {cfg}{PREVIOUS_SUFFIX} {cfg}; fi",
-                f"rm -f {RSYSLOG_DROP_IN} {LOGROTATE_FILE} {BOX_LOG_FILE} {BOX_LOG_FILE}.*",
-                f'if [ -f {keys} ]; then sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"|'
+                # A piece that is absent is skipped by its own test; a step that is tried and
+                # fails is counted, and the success mark is printed only when none failed.
+                "failed=0",
+                'must() { "$@" || { echo "failed: $*" >&2; failed=1; }; }',
+                f"if [ -f {cfg}{PREVIOUS_SUFFIX} ]; then must mv -f {cfg}{PREVIOUS_SUFFIX} {cfg}; fi",
+                f"must rm -f {RSYSLOG_DROP_IN} {LOGROTATE_FILE} {BOX_LOG_FILE} {BOX_LOG_FILE}.*",
+                f'if [ -f {keys} ]; then must sed -i -E \'s/,permitlisten="127\\.0\\.0\\.1:{PUBLIC_TUNNEL_PORT}"|'
                 f',permitlisten="127\\.0\\.0\\.1:{PUBLIC_HTTP_TUNNEL_PORT}"//g\' {keys}; fi',
                 "if has public_firewall=ufw; then",
-                f"  ufw delete allow {ports} >/dev/null 2>&1",
+                f"  must ufw delete allow {ports}",
                 "elif has public_firewall=firewalld; then",
-                f"  firewall-cmd --quiet --permanent --remove-port={ports}",
-                "  firewall-cmd --quiet --reload",
+                f"  must firewall-cmd --quiet --permanent --remove-port={ports}",
+                "  must firewall-cmd --quiet --reload",
                 "fi",
                 "if has public_only=yes; then",
-                "  if has public_firewall=ufw; then ufw delete allow "
-                f"{BOX_PUBLIC_PORT}/tcp >/dev/null 2>&1; fi",
-                "  if has public_firewall=firewalld; then firewall-cmd --quiet --permanent --remove-port="
-                f"{BOX_PUBLIC_PORT}/tcp; firewall-cmd --quiet --reload; fi",
+                "  if has public_firewall=ufw; then must ufw delete allow "
+                f"{BOX_PUBLIC_PORT}/tcp; fi",
+                "  if has public_firewall=firewalld; then must firewall-cmd --quiet --permanent --remove-port="
+                f"{BOX_PUBLIC_PORT}/tcp; must firewall-cmd --quiet --reload; fi",
                 "  if has rsyslog=installed; then",
-                "    systemctl disable --now rsyslog 2>/dev/null",
-                "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
-                "rsyslog >/dev/null; else dnf remove -y -q rsyslog >/dev/null; fi",
+                "    must systemctl disable --now rsyslog",
+                "    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get "
+                "purge -y -q rsyslog; else must dnf remove -y -q rsyslog; fi",
                 "  fi",
                 "  if has haproxy=installed; then",
-                "    systemctl disable --now haproxy 2>/dev/null",
-                "    if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "
-                "haproxy >/dev/null; else dnf remove -y -q haproxy >/dev/null; fi",
+                "    must systemctl disable --now haproxy",
+                "    if command -v apt-get >/dev/null; then must env DEBIAN_FRONTEND=noninteractive apt-get "
+                "purge -y -q haproxy; else must dnf remove -y -q haproxy; fi",
                 "  fi",
-                f"  if [ -f {cfg}.ragon-orig ]; then mv -f {cfg}.ragon-orig {cfg}; fi",
-                f"  rm -f {SSHD_DROP_IN}",
-                "  sshd -t && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; }",
-                f"  pkill -u {user} 2>/dev/null; userdel -r {user} 2>/dev/null",
-                f"  rm -rf {BOX_RELAY_DIR}",
-                "  systemctl restart haproxy 2>/dev/null",
+                f"  if [ -f {cfg}.ragon-orig ]; then must mv -f {cfg}.ragon-orig {cfg}; fi",
+                f"  must rm -f {SSHD_DROP_IN}",
+                "  if sshd -t; then systemctl reload ssh 2>/dev/null || must systemctl reload sshd; "
+                "else echo 'sshd -t refused the configuration' >&2; failed=1; fi",
+                f"  pkill -u {user} 2>/dev/null",
+                f"  if id -u {user} >/dev/null 2>&1; then must userdel -r {user}; fi",
+                f"  must rm -rf {BOX_RELAY_DIR}",
                 "else",
-                '  if [ -f "$manifest" ]; then sed -i \'/^public_firewall=/d\' "$manifest"; fi',
-                "  systemctl restart haproxy 2>/dev/null",
+                '  if [ -f "$manifest" ]; then must sed -i \'/^public_firewall=/d\' "$manifest"; fi',
                 "fi",
-                "systemctl restart rsyslog 2>/dev/null",
+                # A service that is gone (purged above, or never there) is not restarted.
+                "if command -v haproxy >/dev/null; then must systemctl restart haproxy; fi",
+                "if command -v rsyslogd >/dev/null; then must systemctl restart rsyslog; fi",
+                'if [ "$failed" != 0 ]; then',
+                "  echo 'some required steps failed; the route is not removed' >&2; exit 1; fi",
                 f"echo {PUBLIC_REMOVED_MARK}",
                 "",
             ]
@@ -639,8 +660,16 @@ class RemotePublicRoute:
         if not cls.remove(control, ssh_to):
             print(f"❌ The box {control} did not report the route removed.")
             return 1
-        RemotePublicRecord.forget()
-        cls._tunnel_follows(control)
+        # Only the route of this very box is forgotten: another box's saved route stays.
+        saved = RemotePublicRecord.read()
+        if saved is not None and saved.box == control:
+            RemotePublicRecord.forget()
+        if cls._tunnel_follows(control) is False:
+            print(
+                f"❌ The route is off {control}, but the tunnel unit did not restart without the "
+                "public forwards; run this again or `ragon-admin remote setup` to restart it."
+            )
+            return 1
         print(f"✅ The public route is off {control}.")
         return 0
 
