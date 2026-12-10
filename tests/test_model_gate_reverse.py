@@ -526,3 +526,111 @@ def test_the_shim_detaches_on_a_bad_attach_a_new_attach_a_closed_link_and_ignore
         assert all(set(m["params"]) == set(mgr.BROWSER_CALL_KEYS) for m in sent if "params" in m)
 
     run(go())
+
+
+# -- stale replies and stale detaches (cross-family review of PR 215) ------------------------------
+
+
+def test_a_late_refusal_of_an_older_attach_leaves_the_newer_attachment_and_its_calls_alone():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            session = await started(rig)
+            router = rig.router
+            held = type("Held", (), {"node_id": "A", "gone": False})()
+            router.browser[session] = ("A", 2)
+            router.browser_calls[77] = session
+            router.browser_pending[("A", ("k1",))] = (session, 1)
+            router.browser_pending[("A", ("k2",))] = (session, 2)
+            refusal = {"id": 1, "error": {"code": -1, "message": "no"}}
+            # replies arrive in reverse order: the refusal of epoch 1 comes last
+            await router.browser_answered(
+                held, ("k2",), mgr.BROWSER_ATTACH, {"id": 2, "result": {}}
+            )
+            await router.browser_answered(held, ("k1",), mgr.BROWSER_ATTACH, refusal)
+            assert router.browser.get(session) == ("A", 2)
+            assert router.browser_calls.get(77) == session
+            # the refusal of the attachment that is current does end it
+            router.browser_pending[("A", ("k3",))] = (session, 2)
+            await router.browser_answered(held, ("k3",), mgr.BROWSER_ATTACH, refusal)
+            assert session not in router.browser
+            assert 77 not in router.browser_calls
+
+    run(go())
+
+
+class HoldNode(ShimNode):
+    """A stand-in node that holds every attach request until the test answers it."""
+
+    def __init__(self, name, threads=()):
+        super().__init__(name, threads)
+        self.held: list[tuple] = []
+
+    async def serve(self, link):
+        while True:
+            message = await link.recv()
+            if message is None:
+                return
+            self.received.append(message)
+            if message.get("method") == mgr.BROWSER_ATTACH:
+                self.held.append((link, message))
+                continue
+            if "method" in message:
+                await self.handle(link, message["method"], message)
+
+
+def test_a_late_refusal_through_the_router_leaves_the_newer_attachment_and_its_call_alone():
+    async def go():
+        node = HoldNode("A", [thread("a1", 10)])
+        rig = Rig({"A": node})
+        async with rig:
+            session = await started(rig)
+            for ident, epoch in ((901, 1), (902, 2)):
+                await rig.driver.send(
+                    {
+                        "id": ident,
+                        "method": mgr.BROWSER_ATTACH,
+                        "params": {"session_id": session, "epoch": epoch},
+                    }
+                )
+            while len(node.held) < 2:
+                await asyncio.sleep(0.01)
+            (link1, first), (link2, second) = node.held
+            assert first["params"]["epoch"] == 1 and second["params"]["epoch"] == 2
+            router = rig.router
+            assert router.browser[session][1] == 2
+            router.browser_calls[77] = session
+            # the replies come back in reverse order: the refusal of epoch 1 arrives last
+            await link2.send({"id": second["id"], "result": {}})
+            await link1.send({"id": first["id"], "error": {"code": -1, "message": "no"}})
+            await rig.driver.until(lambda m: m.get("id") == 901)
+            assert router.browser[session][1] == 2
+            assert router.browser_calls.get(77) == session
+
+    run(go())
+
+
+def test_a_stale_detach_for_another_session_leaves_the_active_session_attached():
+    async def go():
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        shim = rev.BrowserShim(send, call_timeout=0.5)
+
+        async def request(method, params):
+            return await shim.on_request({"id": 1, "method": method, "params": params})
+
+        assert (await request(rev.ATTACH_METHOD, {"session_id": "new", "epoch": 2}))["result"] == {}
+        task = asyncio.ensure_future(shim.call("new", "browser_read", {}))
+        await asyncio.sleep(0.05)
+        for stale in ({"session_id": "old"}, {}, {"session_id": 5}):
+            assert (await request(rev.DETACH_METHOD, stale))["result"] == {}
+            assert shim.attached and shim.session == "new"
+        assert not task.done()
+        assert (await request(rev.DETACH_METHOD, {"session_id": "new"}))["result"] == {}
+        assert not shim.attached
+        assert (await asyncio.wait_for(task, 2))["text"] == rev.DETACHED_SENTENCE
+
+    run(go())
