@@ -101,7 +101,11 @@
     const r = await fetch("/api/phone/cloud-task", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
     const why = j.error && typeof j.error === "object" ? j.error.message : j.error;
-    say($("taskout"), r.ok ? "Started: " + ((j.task && j.task.id) || j.id || "ok") : (r.status === 429 ? "Too many tasks. " : "") + (why || "Refused"));
+    // Success is announced only with a task id the primary returned; an answer without one is a failure.
+    const valid = (v) => typeof v === "string" && /^[A-Za-z0-9._:-]{1,200}$/.test(v);
+    const id = j && j.task && valid(j.task.id) ? j.task.id : (j && valid(j.id) ? j.id : null);
+    if (r.ok && id) { say($("taskout"), "Started: " + id); return; }
+    say($("taskout"), r.ok ? "The primary's answer had no task id." : (r.status === 429 ? "Too many tasks. " : "") + (why || "Refused"));
   }
   async function start() {
     const r = await fetch("/api/phone/route");

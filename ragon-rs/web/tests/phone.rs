@@ -222,7 +222,7 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (address, received) = fake_primary().await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
-    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" })] {
+    for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" }), json!({ "environment_id": "a.b", "prompt": "p" }), json!({ "environment_id": "e", "prompt": "p", "branch": ".x" }), json!({ "environment_id": "e", "prompt": "p", "branch": 7 }), json!({ "environment_id": "e", "prompt": "p", "branch": true }), json!({ "environment_id": "e", "prompt": "p", "branch": ["main"] })] {
         let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
@@ -387,4 +387,104 @@ async fn the_page_lists_attaches_and_answers_an_approval_through_the_relay() {
     assert_eq!(decided["result"]["decision"], "accept");
     let _ = stop.send(());
     let _ = serving.await;
+}
+
+/// Finds a `node` to run the page's script against stand-in DOM, fetch and WebSocket objects.
+fn node() -> Option<PathBuf> {
+    let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("node")).find(|c| c.is_file()));
+    on_path.or_else(|| {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        std::fs::read_dir(home.join(".nvm/versions/node")).ok()?.flatten().map(|e| e.path().join("bin/node")).find(|c| c.is_file())
+    })
+}
+
+const DRIVER: &str = r#"
+const fs = require("fs");
+const [, , script, scenario] = process.argv;
+const cfg = JSON.parse(scenario);
+const els = {};
+const el = (id) => (els[id] ||= { id, textContent: "", hidden: false, value: "", onclick: null, append() {}, remove() {}, set className(v) {} });
+global.document = { getElementById: el, createElement: () => el("_" + Math.random()) };
+global.location = { protocol: "http:", host: "x" };
+let sockets = 0;
+global.WebSocket = function () { sockets++; throw new Error("no socket in the stand-in"); };
+global.fetch = async (url) => {
+  const reply = url.includes("cloud-task") ? cfg.task : cfg.route;
+  return { ok: reply.status < 300, status: reply.status, json: async () => { if (reply.raw) throw new Error("not json"); return reply.body; } };
+};
+(async () => {
+  new Function(fs.readFileSync(script, "utf8"))();
+  await new Promise((r) => setTimeout(r, 50));
+  el("env").value = "env-1"; el("prompt").value = "p";
+  let taskout = null;
+  if (el("task").onclick) { el("task").onclick(); await new Promise((r) => setTimeout(r, 50)); taskout = el("taskout").textContent; }
+  console.log(JSON.stringify({ refresh: !!el("refresh").onclick, send: !!el("send").onclick, task: !!el("task").onclick, sockets, route: el("route").textContent, risk: el("risk").hidden, taskout }));
+})();
+"#;
+
+fn run_page(scenario: Value) -> Option<Value> {
+    let node = node()?;
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = scratch(&format!("node{}", N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+    let driver = dir.0.join("driver.js");
+    std::fs::write(&driver, DRIVER).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("static/phone.js");
+    let out = std::process::Command::new(node).arg(&driver).arg(script).arg(scenario.to_string()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    Some(serde_json::from_slice(&out.stdout).unwrap())
+}
+
+#[test]
+fn the_page_offers_no_action_on_the_internet_route_without_the_risk_notice() {
+    let lan = json!({ "status": 200, "body": { "route": "lan", "risk": "" } });
+    let Some(control) = run_page(json!({ "route": lan, "task": { "status": 200, "body": {} } })) else {
+        panic!("node is needed to run the page's script");
+    };
+    assert!(control["refresh"] == true && control["send"] == true && control["task"] == true, "{control}");
+    for risk in [json!(""), Value::Null] {
+        let internet = json!({ "status": 200, "body": { "route": "internet", "risk": risk } });
+        let seen = run_page(json!({ "route": internet, "task": { "status": 200, "body": { "task": { "id": "t1" } } } })).unwrap();
+        assert!(seen["refresh"] == false && seen["send"] == false && seen["task"] == false, "{seen}");
+        assert_eq!(seen["sockets"], 0, "{seen}");
+        assert!(seen["route"].as_str().unwrap().contains("no risk notice"), "{seen}");
+    }
+    // With the sentence the same page is usable.
+    let internet = json!({ "status": 200, "body": { "route": "internet", "risk": phone::RISK_SENTENCE } });
+    let seen = run_page(json!({ "route": internet, "task": { "status": 200, "body": {} } })).unwrap();
+    assert!(seen["task"] == true && seen["risk"] == false, "{seen}");
+}
+
+#[test]
+fn the_page_announces_a_started_task_only_with_a_task_id() {
+    let lan = json!({ "status": 200, "body": { "route": "lan", "risk": "" } });
+    let started = |task: Value| run_page(json!({ "route": lan, "task": task })).unwrap()["taskout"].as_str().unwrap().to_string();
+    assert_eq!(started(json!({ "status": 200, "body": { "task": { "id": "task_1" } } })), "Started: task_1");
+    for answer in [
+        json!({ "status": 200, "body": {} }),
+        json!({ "status": 200, "body": { "error": "the primary's answer was not JSON" } }),
+        json!({ "status": 200, "body": { "task": { "id": 5 } } }),
+        json!({ "status": 200, "body": { "id": "" } }),
+        json!({ "status": 200, "raw": true }),
+    ] {
+        let said = started(answer.clone());
+        assert!(!said.starts_with("Started"), "{answer}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn a_success_from_the_primary_that_is_not_json_is_a_bad_gateway() {
+    let scratch = scratch("notjson");
+    let server = Server::new(config(&scratch.0, 3100)).unwrap();
+    let cookie = sign_in(&server).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), listener.local_addr().unwrap().to_string()).unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 8192];
+        let _ = stream.read(&mut buffer).await;
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nhello").await;
+    });
+    let body = Body::from(json!({ "environment_id": "env-1", "prompt": "p" }).to_string());
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), body)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
 }

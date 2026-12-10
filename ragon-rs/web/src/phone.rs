@@ -122,7 +122,12 @@ pub fn decide(route: Route, signed_in: bool, watch_device: bool, internet_enable
 pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
     let environment = input.get("environment_id").and_then(Value::as_str).unwrap_or("");
     let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
-    let branch = input.get("branch").and_then(Value::as_str).unwrap_or("main");
+    // Only an omitted (or null) branch defaults; a supplied non-string is refused, as RS4 does.
+    let branch = match input.get("branch") {
+        None | Some(Value::Null) => "main",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err("branch is not a branch name"),
+    };
     // The primary's own rules (RS4, `model_gate_cloud.py`): an environment id is `[A-Za-z0-9_-]{1,64}`;
     // a branch starts with a letter or digit and is `[A-Za-z0-9._/-]{1,200}` without `..`.
     let id_ok = |s: &str| (1..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
@@ -186,8 +191,12 @@ pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, V
         .await
         .map_err(|_| "the primary did not answer in time".to_string())?
         .map_err(|_| "the primary's answer was too large".to_string())?;
-    let answer = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({ "error": "the primary's answer was not JSON" }));
-    Ok((status, answer))
+    match serde_json::from_slice(&bytes) {
+        Ok(answer) => Ok((status, answer)),
+        // A success the page cannot read is not a success.
+        Err(_) if (200..300).contains(&status) => Err("the primary's answer was not JSON".to_string()),
+        Err(_) => Ok((status, json!({ "error": "the primary's answer was not JSON" }))),
+    }
 }
 
 /// `Host`, as the page's route check reads it.
@@ -256,6 +265,11 @@ mod tests {
         assert!(ok.get("x").is_none());
         assert!(cloud_task_body(&json!({ "environment_id": "a b", "prompt": "p" })).is_err());
         assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "  " })).is_err());
+        for wrong in [json!(7), json!(true), json!(["main"]), json!({ "a": 1 })] {
+            assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "p", "branch": wrong })).is_err(), "{wrong}");
+        }
+        let omitted = cloud_task_body(&json!({ "environment_id": "e", "prompt": "p" })).unwrap();
+        assert_eq!(omitted["new_task"]["branch"], "main");
         assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "p", "branch": "../x" })).is_err());
         assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "p".repeat(PROMPT_MAX + 1) })).is_err());
     }
