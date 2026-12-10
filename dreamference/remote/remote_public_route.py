@@ -222,9 +222,9 @@ class RemotePublicRoute:
             str: TCP only. 443: the box's name to the control tunnel port, the public name to the
             second port with `send-proxy-v2`, anything else (another name, no name, no TLS hello)
             refused. 80: everything to the third port with `send-proxy-v2`. Both public routes
-            add the route secret as PROXY v2 TLV 0xE0 (`tcp-request connection set-proxy-v2-tlv-fmt`
-            in both frontends, haproxy 2.7 or newer; only a server with `send-proxy-v2` gets
-            it): the node's listener refuses a header without it (PW-10).
+            add the route secret as PROXY v2 TLV 0xE0 (the server option `set-proxy-v2-tlv-fmt(0xE0)`
+            on the two public server lines after `send-proxy-v2`, haproxy 2.9 or newer as PW-64
+            says; only a server with `send-proxy-v2` gets it): the node's listener refuses a header without it (PW-10).
 
         Raises:
             PublicRouteError: A name is invalid, the names are equal or the secret is malformed.
@@ -236,6 +236,7 @@ class RemotePublicRoute:
         # Port 80 carries the PROXY header too (PW-10: the node's listeners refuse a connection without
         # it). The node's own port-80 listener must therefore answer the HTTP challenge itself
         # (rows PW2, PW3); a bare ACME client's own port-80 server could not read the header.
+        tlv = f"set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}"
         logging_lines = ["    log global", "    option tcplog"] if box_log else ["    no log"]
         return "\n".join(
             [
@@ -256,7 +257,6 @@ class RemotePublicRoute:
                 "frontend ragon_tls",
                 f"    bind :{BOX_PUBLIC_PORT}",
                 *PER_SOURCE_CAP,
-                f"    tcp-request connection set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "    tcp-request inspect-delay 5s",
                 "    tcp-request content accept if { req.ssl_hello_type 1 }",
                 f"    use_backend node if {{ req.ssl_sni -i {control} }}",
@@ -265,16 +265,15 @@ class RemotePublicRoute:
                 "frontend ragon_http",
                 f"    bind :{BOX_HTTP_PORT}",
                 *PER_SOURCE_CAP,
-                f"    tcp-request connection set-proxy-v2-tlv-fmt({ROUTE_TLV_TYPE}) {secret}",
                 "    timeout client 30s",
                 "    default_backend public_http",
                 "backend node",
                 f"    server tunnel 127.0.0.1:{BOX_TUNNEL_PORT}",
                 "backend public",
-                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2",
+                f"    server tunnel 127.0.0.1:{PUBLIC_TUNNEL_PORT} send-proxy-v2 {tlv}",
                 "backend public_http",
                 "    timeout server 30s",
-                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2",
+                f"    server tunnel 127.0.0.1:{PUBLIC_HTTP_TUNNEL_PORT} send-proxy-v2 {tlv}",
                 "backend refuse",
                 "    tcp-request content reject",
                 "",

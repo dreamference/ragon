@@ -511,21 +511,21 @@ def test_the_secret_is_random_64_hex_and_never_repeats():
     assert a != b and len(a) == 64 and int(a, 16) >= 0 and a == a.lower()
 
 
-def test_both_public_frontends_add_the_secret_as_tlv_0xe0_and_nothing_else_does():
-    lines = RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET).splitlines()
+def test_both_public_servers_add_the_secret_as_tlv_0xe0_and_nothing_else_does():
+    cfg = RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET)
+    lines = cfg.splitlines()
     tlv = [n for n, ln in enumerate(lines) if "set-proxy-v2-tlv-fmt" in ln]
     assert len(tlv) == 2
     for n in tlv:
-        assert lines[n] == f"    tcp-request connection set-proxy-v2-tlv-fmt(0xE0) {SECRET}"
+        # A server option, after send-proxy-v2, in a backend (never a frontend action).
+        assert lines[n].startswith("    server tunnel 127.0.0.1:")
+        assert lines[n].endswith(f" send-proxy-v2 set-proxy-v2-tlv-fmt(0xE0) {SECRET}")
         front = max(i for i in range(n) if lines[i].startswith(("frontend", "backend")))
-        assert lines[front].startswith("frontend"), (
-            "a tcp-request connection rule belongs in a frontend"
-        )
-    assert RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET).count(SECRET) == 2
+        assert lines[front].startswith("backend")
+    assert "tcp-request connection set-proxy-v2" not in cfg
+    assert cfg.count(SECRET) == 2
     # The control route's server line has no PROXY header: the secret is never sent to it.
-    assert "server tunnel 127.0.0.1:8443" in "\n".join(
-        lines
-    ) and "8443 send-proxy" not in "\n".join(lines)
+    assert "server tunnel 127.0.0.1:8443" in cfg and "8443 send-proxy" not in cfg
 
 
 def test_a_config_without_a_given_secret_gets_a_fresh_one_not_a_constant():
@@ -625,3 +625,21 @@ def test_the_reader_with_a_secret_takes_only_the_header_the_box_writes(box):
     for cut in range(len(prefix)):
         with pytest.raises(PublicRouteError):
             RemotePublicRoute.read_proxy_v2(prefix[:cut], "127.0.0.1", SECRET)
+
+
+def test_the_goldens_pass_a_real_haproxy_parser_when_one_is_installed(tmp_path):
+    """`haproxy -c` (2.9 or newer, where the TLV server option exists) accepts both goldens."""
+    import shutil
+
+    haproxy = shutil.which("haproxy")
+    if haproxy is None:
+        pytest.skip("no haproxy binary on this machine")
+    version = subprocess.run([haproxy, "-v"], capture_output=True, text=True).stdout
+    import re
+
+    m = re.search(r"version (\d+)\.(\d+)", version)
+    if not m or (int(m[1]), int(m[2])) < (2, 9):
+        pytest.skip("haproxy older than 2.9 has no set-proxy-v2-tlv-fmt server option")
+    for name in ("haproxy.cfg", "haproxy-no-box-log.cfg"):
+        done = subprocess.run([haproxy, "-c", "-f", str(GOLDEN / name)], capture_output=True)
+        assert done.returncode == 0, done.stdout + done.stderr
