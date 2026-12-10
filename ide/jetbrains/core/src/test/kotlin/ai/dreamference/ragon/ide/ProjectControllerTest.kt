@@ -26,7 +26,7 @@ class ProjectControllerTest {
             find = { Found(command.first(), FoundVia.SETTING) },
             missing = { RagonFinder.notInstalled() },
             newSession = { found, listener ->
-                AppServerSession(found, ClientInfo(version = "0"), listener, { PlainPrompts() }, restart = restart, command = command)
+                AppServerSession(found, ClientInfo(version = "0"), listener, restart = restart, command = command)
                     .also { created.add(it) }
             },
             executor = { queued.addLast(it) },
