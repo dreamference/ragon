@@ -169,5 +169,6 @@ fn rt_n9_a_flood_of_distinct_sources_does_not_make_the_service_busy_for_all() {
     }
     let honest: IpAddr = "192.0.2.1".parse().unwrap();
     let r = post(&mut s, honest, "/v1/claim", claim(&key(7), "honest", A1, NOW), NOW);
-    assert_ne!(r.status, 503, "busy for an honest address after 100k cheap health checks");
+    assert_eq!(r.status, 200, "busy for an honest address after 100k cheap health checks: {}", r.body);
+    assert_eq!(s.store.get("honest").map(|r| r.address.clone()).as_deref(), Some(A1), "the claim was not stored");
 }

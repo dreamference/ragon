@@ -82,10 +82,12 @@ impl Counters {
         if self.events.len() >= max_subjects && !self.events.contains_key(&(kind, subject.to_string())) {
             self.gc(now);
             if self.events.len() >= max_subjects {
-                // A request-rate log is a throttle, not a record of abuse: a flood of invented
-                // sources evicts the oldest of its own kind instead of refusing every honest
-                // request for 24 hours. Failure and claim counters stay fail-closed.
-                if kind != Kind::AddrRequest || !self.evict_oldest_requests(max_subjects) {
+                // A request-rate log is a throttle, not a record of abuse, so it is the disposable
+                // entry: when the table is full, the oldest request logs make room for any new
+                // counter (a request log of its own, or the claim, failure and key counters a
+                // request needs accounted before it proceeds). When no request log remains to
+                // evict, the add fails and the caller fails closed.
+                if !self.evict_oldest_requests(max_subjects) {
                     return false;
                 }
             }
