@@ -1,13 +1,8 @@
 """Public-page lifecycle on a signed-in macOS primary."""
 
 import argparse
-import hashlib
-import json
 import os
-import stat
 import sys
-import time
-from pathlib import Path
 from typing import Final
 
 from dreamference.config.airgapped_resolver import AirgappedResolver
@@ -22,7 +17,6 @@ from dreamference.remote.remote_launchd import (
 )
 from dreamference.remote.remote_public_route import (
     NODE_HTTP_PORT,
-    NODE_PUBLIC_PORT,
     RemotePublicRoute,
 )
 from dreamference.remote.remote_public_route_error import PublicRouteError
@@ -33,7 +27,6 @@ from dreamference.remote.remote_settings import RemoteSettings
 
 ACTIVATE_TUNNEL: Final[str] = "activate-tunnel"
 AIRGAP_OFF: Final[str] = "off"
-MAX_RECEIPT: Final[int] = 1024
 
 
 class MacPublicWebTunnel(PublicWebTunnel):
@@ -151,51 +144,12 @@ class MacPublicWebTunnel(PublicWebTunnel):
         )
         return "\n".join(lines)
 
-    @staticmethod
-    def receipt_path() -> Path:
-        """The launch agent's private observation of the certificate it bound."""
-        return Path.home() / ".config/dreamference/web-public/launchd-ready.json"
-
     @classmethod
     def restart_listener(cls) -> bool:
-        """Restarts only the public listener after issuance and invalidates its old receipt."""
-        cls.receipt_path().unlink(missing_ok=True)
+        """Restarts only the public listener after issuance."""
         return (
             RemoteLaunchd._run(
                 ["launchctl", "kickstart", "-k", f"{RemoteLaunchd.domain()}/{LISTENER_LABEL}"]
             ).returncode
             == 0
         )
-
-    @classmethod
-    def _reported_leaf(cls, name: str, digest: str) -> bool:
-        pid = RemoteLaunchd.listener_pid()
-        if not pid or not RemoteLaunchd.owns_listener(NODE_PUBLIC_PORT):
-            return False
-        try:
-            fd = os.open(cls.receipt_path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                if info.st_uid != os.getuid() or info.st_mode != stat.S_IFREG | 0o600:
-                    return False
-                text = stream.read(MAX_RECEIPT + 1)
-            if len(text) > MAX_RECEIPT:
-                return False
-            record = json.loads(text)
-        except (OSError, ValueError):
-            return False
-        return (
-            record == {"name": name, "pid": int(pid), "leaf": digest}
-            and RemoteLaunchd.listener_pid() == pid
-        )
-
-    @classmethod
-    def serves(cls, name: str, leaf: bytes) -> bool:
-        """Checks the bound certificate via the listener's receipt without sending a route credential."""
-        digest = hashlib.sha256(leaf).hexdigest()
-        deadline = time.monotonic() + 10
-        while not cls._reported_leaf(name, digest):
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.2)
-        return True

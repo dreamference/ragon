@@ -20,6 +20,8 @@ import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
@@ -41,6 +43,9 @@ RENEW_LABEL: Final[str] = "ai.dreamference.ragon-web-public-renew"
 LISTENER_COMMAND: Final[tuple[str, ...]] = ("ragon", "web", "public", "serve")
 LAUNCHCTL_NOT_FOUND: Final[int] = 113
 READY_TIMEOUT_SECONDS: Final[float] = 2.0
+SIGN_IN_NOTE: Final[str] = (
+    "after a reboot the page returns only once you sign in: a launchd agent starts at sign-in, not at boot"
+)
 KEY_MODE: Final[int] = 0o600
 FOLDER_MODE: Final[int] = 0o700
 THROTTLE_SECONDS: Final[int] = 10
@@ -52,7 +57,7 @@ _LISTEN_LINE: Final[re.Pattern[str]] = re.compile(
     r"^\S+\s+\d+\s+\S+\s+.*\bTCP\s+(?P<name>\S+)\s+\(LISTEN\)\s*$"
 )
 _STATE_LINE: Final[re.Pattern[str]] = re.compile(
-    r"^\s*state\s*=\s*(?P<state>\S+)\s*$", re.MULTILINE
+    r"^\t?state[ \t]*=[ \t]*(?P<state>\S+)[ \t]*$", re.MULTILINE
 )
 _POWER_EVENT: Final[re.Pattern[str]] = re.compile(r"\s(Sleep|Wake|DarkWake)\b")
 _SLEEP: Final[str] = "Sleep"
@@ -93,10 +98,10 @@ class RemoteLaunchd:
         """The PID reported by launchd for its running public listener."""
         job = cls._run(["launchctl", "print", f"{cls.domain()}/{LISTENER_LABEL}"])
         state = _STATE_LINE.search(job.stdout or "")
-        pid = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", job.stdout or "", re.MULTILINE)
+        pids = re.findall(r"^\t?pid = ([1-9][0-9]*)[ \t]*$", job.stdout or "", re.MULTILINE)
         return (
-            pid[1]
-            if not job.returncode and state and state["state"] == STATE_RUNNING and pid
+            pids[0]
+            if not job.returncode and state and state["state"] == STATE_RUNNING and len(pids) == 1
             else None
         )
 
@@ -402,7 +407,30 @@ class RemoteLaunchd:
         return cls._install_jobs(((LISTENER_LABEL, listener), (LABEL, tunnel)))
 
     @classmethod
+    @contextmanager
+    def _plist_lock(cls) -> Iterator[None]:
+        """Serializes the snapshot, launchctl updates and rollback in the user's agent directory."""
+        import fcntl
+
+        folder = cls.plist_path().parent
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(descriptor)
+            if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                raise LaunchdError("the launch agent directory is writable by another user")
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+    @classmethod
     def _install_jobs(cls, jobs: tuple[tuple[str, bytes], ...]) -> bool:
+        with cls._plist_lock():
+            return cls._replace_jobs(jobs)
+
+    @classmethod
+    def _replace_jobs(cls, jobs: tuple[tuple[str, bytes], ...]) -> bool:
         previous = cls._snapshot(tuple(label for label, _ in jobs))
         touched: list[tuple[str, bytes | None, bool]] = []
         failed = False
@@ -518,8 +546,9 @@ class RemoteLaunchd:
     @classmethod
     def remove_tunnel(cls) -> None:
         """Stops the route when the public listener closes under the air-gap policy."""
-        cls._unload(LABEL)
-        cls.plist_path(LABEL).unlink(missing_ok=True)
+        with cls._plist_lock():
+            cls._unload(LABEL)
+            cls.plist_path(LABEL).unlink(missing_ok=True)
 
     @classmethod
     def remove(cls) -> None:
@@ -528,10 +557,11 @@ class RemoteLaunchd:
         Raises:
             LaunchdError: An agent could not be unloaded and is still loaded; no plist was deleted.
         """
-        for label in (LISTENER_LABEL, LABEL):
-            cls._unload(label)
-        for label in (LISTENER_LABEL, LABEL):
-            cls.plist_path(label).unlink(missing_ok=True)
+        with cls._plist_lock():
+            for label in (LABEL, LISTENER_LABEL):
+                cls._unload(label)
+            for label in (LABEL, LISTENER_LABEL):
+                cls.plist_path(label).unlink(missing_ok=True)
 
     @classmethod
     def state(cls, label: str = LABEL) -> str:
@@ -606,9 +636,7 @@ class RemoteLaunchd:
             lines.append(
                 "the page is reachable: the launchd agents are running and the listener answers"
             )
-        lines.append(
-            "after a reboot the page returns only once you sign in: a launchd agent starts at sign-in, not at boot"
-        )
+        lines.append(SIGN_IN_NOTE)
         return lines
 
     # -- the PW-9 socket scan ---------------------------------------------------------------------

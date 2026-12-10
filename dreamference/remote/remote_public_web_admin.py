@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.node.node_settings import LOOPBACK
-from dreamference.remote.remote_launchd import MACOS
+from dreamference.remote.remote_launchd import LISTENER_LABEL, SIGN_IN_NOTE
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
@@ -249,7 +249,7 @@ def loopback_serves(
 def _service_pid() -> int:
     """The main process of the web unit, as reported by its service manager."""
     if sys.platform == MACOS:
-        label = f"gui/{os.getuid()}/{WEB_LAUNCHD_LABEL}"
+        label = f"gui/{os.getuid()}/{LISTENER_LABEL}"
         info = _manager_output(["/bin/launchctl", "print", label])
         # Only the main job's top-level PID. Nested jobs may also have a pid field.
         pids = [
@@ -376,7 +376,6 @@ class PublicWebAdmin:
 
         admin = cls(timer=MacPublicWebTimer, tunnel=MacPublicWebTunnel)
         admin.restart_web = MacPublicWebTunnel.restart_listener
-        admin.serves = MacPublicWebTunnel.serves
         admin.open_tls_route = MacPublicWebTunnel.open_tls_route
         return admin
 
@@ -685,6 +684,8 @@ class PublicWebAdmin:
                 print(
                     "The public page is off. `ragon-admin web public enable --name N` turns it on."
                 )
+            if sys.platform == MACOS:
+                print(SIGN_IN_NOTE)
             return EXIT_OK
         name, staging = current
         report = self.certificate.report(name, staging=staging)
