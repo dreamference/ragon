@@ -412,3 +412,55 @@ def test_a_full_replay_table_refuses_instead_of_dispatching_uncached(tmp_path, m
         ),
     )
     assert second[0] == 503 and len(cluster.received.get(TWO, [])) == 1, second
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["error", "cancelled"])
+def test_failed_shared_delivery_wakes_waiter_and_releases_run_for_retry(tmp_path, cancel):
+    cluster = placed(tmp_path, {PRIMARY: [REPO]}, {ONE: ["acct-a"]})
+    gate = cluster.gates[PRIMARY]
+
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        waiting = asyncio.Event()
+        attempts = []
+
+        async def deliver(payload):
+            attempts.append(payload)
+            if len(attempts) == 1:
+                entered.set()
+                await release.wait()
+                raise OSError("delivery failed")
+            return await cluster.deliver(payload)
+
+        placement = AP(gate, deliver)
+        document = doc(account="acct-a")
+
+        async def ask(duplicate=False):
+            if duplicate:
+                waiting.set()
+            return await placement.answer_place(cluster.configs[PRIMARY], ONE, None, document)
+
+        first = asyncio.create_task(ask())
+        await asyncio.wait_for(entered.wait(), 2)
+        waiter = asyncio.create_task(ask(duplicate=True))
+        await waiting.wait()
+        assert not waiter.done() and len(attempts) == 1
+        if cancel:
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        else:
+            release.set()
+            with pytest.raises(OSError, match="delivery failed"):
+                await first
+        with pytest.raises(OSError, match="cancelled" if cancel else "delivery failed"):
+            await asyncio.wait_for(waiter, 2)
+        assert gate.inflight == {} and gate.answered == {}
+        assert cluster.delivered == []
+        answer = await ask()
+        assert answer == (200, {"node": PRIMARY, "local": False})
+        assert await ask() == answer
+        assert len(attempts) == 2 and cluster.delivered == [document["payload"]]
+
+    asyncio.run(exercise())

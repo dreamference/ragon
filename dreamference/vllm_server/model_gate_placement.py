@@ -62,6 +62,7 @@ STATUS_TTL_S: Final[float] = 5.0
 BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
+LEDGER_BYTE_LIMIT: Final[int] = TABLE_LIMIT * 128
 DEFAULT_CAPACITY: Final[int] = 12
 TICKET_KEY_LABEL: Final[bytes] = b"ragon-session-ticket"
 CALL_KEY_LABEL: Final[bytes] = b"ragon-node-call"
@@ -389,9 +390,12 @@ class GatePlacement:
         """
         self.ledger_bad = False
         try:
-            data = json.loads(
-                (self.state_dir / USED_FILE).read_text(), object_pairs_hook=unique_pairs
-            )
+            with (self.state_dir / USED_FILE).open("rb") as handle:
+                raw = handle.read(LEDGER_BYTE_LIMIT + 1)
+            if len(raw) > LEDGER_BYTE_LIMIT:
+                self.ledger_bad = True
+                return {}
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs)
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, RecursionError):  # unreadable, invalid or too deeply nested
@@ -424,18 +428,26 @@ class GatePlacement:
         is set and the caller keeps the nonce spent.
         """
         target = self.state_dir / USED_FILE
-        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         self.ledger_unknown = False
+        encoded = json.dumps(self.used).encode("ascii")
+        if len(encoded) > LEDGER_BYTE_LIMIT:
+            return False  # A restart must be able to read every spend we grant.
+        staging = target.with_name(f".{target.name}.{secrets.token_hex(16)}.tmp")
         try:
-            with staging.open("w") as handle:
-                handle.write(json.dumps(self.used))
+            # Remove the old fixed staging entry without opening it.
+            target.with_name(f".{target.name}.{os.getpid()}.tmp").unlink(missing_ok=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(staging, flags, 0o600)
+        except OSError:
+            return False  # A colliding path belongs to another writer.
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
                 handle.flush()
                 os.fsync(handle.fileno())
+            outcome = replace_durably(staging, target)
         except OSError:
-            with contextlib.suppress(OSError):
-                staging.unlink()
-            return False
-        outcome = replace_durably(staging, target)
+            outcome = REPLACE_FAILED
         if outcome == REPLACE_FAILED:
             with contextlib.suppress(OSError):
                 staging.unlink()

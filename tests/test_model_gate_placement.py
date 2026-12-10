@@ -1067,10 +1067,13 @@ def test_windows_replaces_with_write_through_and_never_opens_the_folder(tmp_path
     monkeypatch.setitem(sys.modules, "ctypes", fake)
     monkeypatch.setattr(mgp, "on_windows", lambda: True)
 
-    def no_open(*a, **k):
-        raise AssertionError("a folder handle is a POSIX-only path")
+    real_open = os.open
 
-    monkeypatch.setattr(os, "open", no_open)
+    def files_only(path, *args, **kwargs):
+        assert path != tmp_path, "a folder handle is a POSIX-only path"
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", files_only)
     placement = mgp.GatePlacement(str(tmp_path))
     assert placement.verify_ticket(secondary_config(tmp_path), mint()) == ("acct-a", None)
     assert calls == [0x1 | 0x8]
@@ -1103,3 +1106,93 @@ def test_posix_reports_unknown_when_only_the_folder_sync_fails(tmp_path, monkeyp
     monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("io")))
     assert mgp.replace_durably(src, dst) == mgp.REPLACE_UNKNOWN
     assert dst.exists()
+
+
+@pytest.mark.parametrize("kind", ["regular", "symlink"])
+def test_a_stale_staging_entry_is_removed_before_a_private_ledger_is_created(tmp_path, kind):
+    ledger = tmp_path / mgp.USED_FILE
+    stale = ledger.with_name(f".{ledger.name}.{os.getpid()}.tmp")
+    sentinel = tmp_path / "sentinel"
+    sentinel.write_bytes(b"preserve")
+    if kind == "regular":
+        stale.write_bytes(b"stale")
+    else:
+        try:
+            stale.symlink_to(sentinel)
+        except OSError:
+            pytest.skip("symlink creation unavailable")
+
+    placement = mgp.GatePlacement(str(tmp_path))
+    token = mint()
+    config = secondary_config(tmp_path)
+    assert placement.verify_ticket(config, token) == ("acct-a", None)
+    assert sentinel.read_bytes() == b"preserve"
+    assert not os.path.lexists(stale)
+    assert stat.S_ISREG(ledger.lstat().st_mode)
+    if os.name == "posix":
+        assert ledger.stat().st_mode & 0o077 == 0
+    assert mgp.GatePlacement(str(tmp_path)).verify_ticket(config, token) is None
+
+
+def test_a_staging_create_collision_refuses_the_ticket_and_preserves_both_files(
+    tmp_path, monkeypatch
+):
+    ledger = tmp_path / mgp.USED_FILE
+    ledger.write_bytes(b"{}")
+    placement = mgp.GatePlacement(str(tmp_path))
+    collisions = []
+
+    def collision(path, flags, mode):
+        required = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        assert flags & required == required
+        assert mode == 0o600
+        path.write_bytes(b"occupied")
+        collisions.append(path)
+        raise FileExistsError
+
+    monkeypatch.setattr(os, "open", collision)
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) is None
+    assert placement.used == {}
+    assert ledger.read_bytes() == b"{}"
+    assert len(collisions) == 1 and collisions[0].read_bytes() == b"occupied"
+
+
+@pytest.mark.parametrize("extra_byte", [False, True])
+def test_ledger_reads_one_byte_past_the_limit_and_refuses_overflow(
+    tmp_path, monkeypatch, extra_byte
+):
+    limit = 128
+    monkeypatch.setattr(mgp, "LEDGER_BYTE_LIMIT", limit)
+    ledger = tmp_path / mgp.USED_FILE
+    ledger.write_bytes(b"{}".ljust(limit + extra_byte))
+    real_open = pathlib.Path.open
+    reads = []
+
+    def bounded_open(path, mode):
+        handle = real_open(path, mode)
+        raw_read = handle.read
+
+        def read(size=-1):
+            reads.append(size)
+            assert mode == "rb" and 0 < size <= limit + 1
+            return raw_read(size)
+
+        handle.read = read
+        return handle
+
+    monkeypatch.setattr(pathlib.Path, "open", bounded_open)
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert reads == [limit + 1]
+    assert placement.ledger_bad is extra_byte
+    if extra_byte:
+        assert placement.verify_ticket(secondary_config(tmp_path), mint()) is None
+        assert placement.used == {}
+
+
+def test_a_spend_cannot_write_a_ledger_too_large_to_reload(tmp_path, monkeypatch):
+    monkeypatch.setattr(mgp, "LEDGER_BYTE_LIMIT", 2)
+    ledger = tmp_path / mgp.USED_FILE
+    ledger.write_bytes(b"{}")
+    placement = mgp.GatePlacement(str(tmp_path))
+    assert placement.verify_ticket(secondary_config(tmp_path), mint()) is None
+    assert placement.used == {} and ledger.read_bytes() == b"{}"
