@@ -217,4 +217,28 @@ mod tests {
         assert_eq!(read_bounded_line(&mut reader, &mut buf).unwrap(), Some(true));
         assert_eq!(read_bounded_line(&mut reader, &mut buf).unwrap(), None);
     }
+
+    #[test]
+    fn a_valid_oversized_message_is_dropped_bounded_and_the_next_valid_one_is_listed() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.clone();
+        std::fs::create_dir_all(dir.join("chat")).unwrap();
+        let big = json!({ "t": 1400, "dir": "in", "chat": "kakao:a", "sender": "a", "text": "b".repeat(MAX_LINE_BYTES * 3) }).to_string();
+        assert!(big.len() > MAX_LINE_BYTES && serde_json::from_str::<Value>(&big).is_ok());
+        let short = json!({ "t": 1500, "dir": "in", "chat": "kakao:a", "sender": "a", "text": "after" }).to_string();
+        let body = format!("{big}\n{short}\n");
+        std::fs::write(path(&dir), body.as_bytes()).unwrap();
+        let answer = list(&dir, 2000).unwrap();
+        let texts: Vec<&str> = answer["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+        assert_eq!(texts, ["after"]);
+        // the helper itself: the valid oversized line comes back as skipped, with nothing retained,
+        // then the short line is read whole
+        let mut buf = Vec::new();
+        let mut reader = std::io::BufReader::with_capacity(4096, body.as_bytes());
+        assert_eq!(read_bounded_line(&mut reader, &mut buf).unwrap(), Some(false));
+        assert!(buf.is_empty());
+        assert!(buf.capacity() <= 2 * MAX_LINE_BYTES, "retained buffer {} is not bounded", buf.capacity());
+        assert_eq!(read_bounded_line(&mut reader, &mut buf).unwrap(), Some(true));
+        assert_eq!(buf, short.as_bytes());
+    }
 }
