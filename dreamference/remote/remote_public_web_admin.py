@@ -1,8 +1,10 @@
 """`ragon-admin web public enable|status|renew` (PUBLIC_WEB PW-26, PW-24, PW-53; row PW3 wiring).
 
-- `enable [--staging] --name N` gets the certificate first (from the staging service under `--staging`,
-  PW-26), and only when that worked records the setting `ragon web serve` reads and installs the renewal
-  timer: a failed or refused enable leaves the page off. It refuses at `/airgapped on` (PW-55) because
+- `enable [--staging] --name N` records the setting `ragon web serve` reads, starts the route and
+  restarts the web server so its challenge responder answers, and only then gets the certificate (from the
+  staging service under `--staging`, PW-26; HTTP-01 needs the route and the responder), then installs the
+  renewal timer: a failed or refused enable turns the setting, the route and the sessions off again.
+  It refuses at `/airgapped on` (PW-55) because
   the ACME exchange is refused there (PW-27).
 - `status` prints the certificate lines, "expired" first (PW-24), then the setting and the timer.
 - `renew` is what the timer runs: renews when due, and sends the notice once at expiry and once a day
@@ -21,6 +23,9 @@ last is wired the listener answers 401 to every path (`ragon-rs/web/src/public_w
 """
 
 import os
+import shutil
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -48,6 +53,26 @@ PAGE_NOT_YET: Final[str] = (
 )
 
 
+RESTART_TIMEOUT_S: Final[int] = 60
+
+
+def restart_web_server() -> bool:
+    """Runs `ragon web start`, which restarts the node's web server so it reads the setting again."""
+    ragon = shutil.which("ragon")
+    if ragon is None:
+        return False
+    try:
+        done = subprocess.run(
+            [ragon, "web", "start"],
+            capture_output=True,
+            timeout=RESTART_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
 class PublicWebAdmin:
     """The commands, on injected collaborators (the tests replace all of them)."""
 
@@ -66,6 +91,7 @@ class PublicWebAdmin:
         self.notice = notice or PublicWebNotice()
         self.timer = timer
         self.tunnel = tunnel
+        self.restart_web: Callable[[], bool] = restart_web_server
         gates = gates or PublicWebGates()
         self.first_notice = gates.first_notice
         self.accounts = gates.accounts
@@ -135,24 +161,56 @@ class PublicWebAdmin:
         if not self.first_notice.confirm(name, staging=staging):
             print("The public page is not enabled: the notice was not confirmed.")
             return EXIT_FAILED
-        try:
-            self.certificate.obtain(name, staging=staging)
-            self.settings.write(name, staging=staging)
-        except (AcmeError, PublicRouteError, OSError, ValueError) as error:
-            print(f"The public page is not enabled: {error}")
-            return EXIT_FAILED
-        self.closed_marker.unlink(missing_ok=True)
-        if not self.tunnel.install(dns_name):
+        # The authority's HTTP-01 check arrives through the route and is answered by the node's
+        # challenge responder, which runs only while the setting is on and the route is up: so the
+        # setting, the route and the responder come first, and the certificate is asked for through
+        # them. Any failure on the way turns everything off again.
+        failure = self._open_route_and_get_certificate(name, dns_name, staging=staging)
+        if failure is not None:
             self._close()
-            print("The public page is not enabled: the route's tunnel could not be started.")
+            self._restart_web()
+            print(f"The public page is not enabled: {failure}")
             return EXIT_FAILED
         installed = self.timer.install()
         timer = "installed" if installed else "NOT installed (systemctl --user failed)"
         kind = "a staging certificate (browsers do not trust it)" if staging else "a certificate"
         print(f"Obtained {kind} for {name}. Renewal timer: {timer}.")
-        print("Restart the web server so it starts the listener: `ragon web start`.")
+        if self._restart_web():
+            print("The web server was restarted and now serves the page's listener.")
+        else:
+            print("Restart the web server so it starts the listener: `ragon web start`.")
         print(PAGE_NOT_YET)
         return EXIT_OK if installed else EXIT_FAILED
+
+    def _open_route_and_get_certificate(
+        self, name: str, dns_name: str, *, staging: bool
+    ) -> str | None:
+        """Setting, route, responder, then the certificate; the sentence of the first failure, or None."""
+        try:
+            self.settings.write(name, staging=staging)
+            self.closed_marker.unlink(missing_ok=True)
+            routed = self.tunnel.install(dns_name)
+        except (PublicRouteError, OSError, ValueError) as error:
+            return str(error)
+        if not routed:
+            return "the route's tunnel could not be started."
+        if not self._restart_web():
+            return (
+                "the node's web server could not be restarted to answer the certificate "
+                "challenge (`ragon web start`)."
+            )
+        try:
+            self.certificate.obtain(name, staging=staging)
+        except (AcmeError, PublicRouteError, OSError, ValueError) as error:
+            return str(error)
+        return None
+
+    def _restart_web(self) -> bool:
+        """True when the web server was restarted; a seam that raises counts as a failure."""
+        try:
+            return bool(self.restart_web())
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def _close(self) -> bool:
         """Records the page as off, closes the route, asks for every session to end; False on a doubt.
@@ -165,7 +223,12 @@ class PublicWebAdmin:
         except OSError as error:
             print(f"The setting could not be turned off: {error}")
             closed = False
-        if not self.tunnel.remove():
+        try:
+            removed = self.tunnel.remove()
+        except OSError as error:
+            print(f"The route's tunnel files could not be removed: {error}")
+            removed = False
+        if not removed:
             print(
                 "The route's tunnel could not be stopped; stop ragon-public-tunnel.service by hand."
             )

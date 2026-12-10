@@ -786,7 +786,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         eprintln!(
             "Public page for {} on loopback {} (TLS) and {} (port 80){}",
             running.name,
-            running.tls_addr,
+            running.tls_addr.map_or_else(|| "no listener yet".to_string(), |addr| addr.to_string()),
             running.http_addr,
             if running.staging { ", staging certificate" } else { "" }
         );

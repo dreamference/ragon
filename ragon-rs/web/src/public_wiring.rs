@@ -44,6 +44,11 @@ pub const HTTP_PORT: u16 = 3480;
 pub const ACCEPTED: &str = ".config/dreamference/web-public-accepted";
 /// The route's tunnel unit, stopped when the page closes.
 pub const TUNNEL_UNIT: &str = "ragon-public-tunnel.service";
+/// The SHA-256 of the notice's risk paragraph (`PublicWebFirstNotice.digest()`); a test in
+/// `tests/test_remote_public_web_switch.py` keeps the two equal. A record of any other digest is stale.
+pub const NOTICE_DIGEST: &str = "43a2918ecd4d8a85f463f0d45d691911101fe71a830e24e2550c3ec51dcf034c";
+/// How long closing the route may take before it is said to have failed.
+pub const ROUTE_CLOSE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_SETTINGS: u64 = 4096;
 const RELOAD_EVERY: Duration = Duration::from_secs(60);
 const AIRGAP_CHECK: Duration = Duration::from_secs(5);
@@ -95,7 +100,8 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
 }
 
 /// True only when the node holds the record of the typed confirmation: a plain small file of ours that
-/// nobody else can write, holding `accepted ` and the notice's 64-digit hash. Anything else is "no".
+/// nobody else can write, holding `accepted ` and the digest of the notice shown now (`NOTICE_DIGEST`):
+/// a well-formed record of another text is stale and asks again. Anything else is "no".
 pub fn notice_accepted(home: &Path) -> bool {
     let path = home.join(ACCEPTED);
     let Ok(meta) = std::fs::symlink_metadata(&path) else { return false };
@@ -113,7 +119,7 @@ pub fn notice_accepted(home: &Path) -> bool {
     let Ok(text) = std::fs::read_to_string(&path) else { return false };
     text.trim_end_matches('\n')
         .strip_prefix("accepted ")
-        .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .is_some_and(|digest| digest == NOTICE_DIGEST)
 }
 
 /// Records the page as off in the node's setting (`enabled = false`, name and authority kept), by one
@@ -150,33 +156,83 @@ pub fn turn_setting_off(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// What closing the route means on this machine: the tunnel unit is stopped. Only the Linux user unit
-/// exists today (rows PW15 and PW16 add the other systems); elsewhere there is nothing to stop.
-pub fn stop_tunnel_unit() {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "stop", TUNNEL_UNIT])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+/// One `systemctl --user` call, bounded: `Ok(true)` when it exited 0; the child is killed at the deadline.
+#[cfg(target_os = "linux")]
+fn systemctl_user(args: &[&str], limit: Duration) -> Result<bool, String> {
+    let mut child = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("systemctl: {error}"))?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("systemctl --user {} did not finish in {limit:?}", args.join(" ")));
+            }
+            Err(error) => return Err(format!("systemctl: {error}")),
+        }
     }
 }
 
-/// The page's route closer: a function that stops the tunnel (a stand-in in the tests).
-pub type CloseRoute = Arc<dyn Fn() + Send + Sync>;
+/// Closes the route through `run` (one service-manager call per slice of arguments): the unit's boot
+/// activation is disabled first, so a restart cannot bring the route back, then it is stopped. Every
+/// failure is returned, none is swallowed.
+pub fn close_unit_with(run: &dyn Fn(&[&str]) -> Result<bool, String>) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for args in [["disable", TUNNEL_UNIT], ["stop", TUNNEL_UNIT]] {
+        match run(&args) {
+            Ok(true) => {}
+            Ok(false) => failed.push(format!("`systemctl --user {} {}` failed", args[0], args[1])),
+            Err(error) => failed.push(error),
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// What closing the route means on this machine: the tunnel unit is disabled and stopped. Only the Linux
+/// user unit exists today (rows PW15 and PW16 add the other systems); elsewhere there is nothing to stop.
+pub fn stop_tunnel_unit() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        close_unit_with(&|args| systemctl_user(args, Duration::from_secs(15)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(())
+    }
+}
+
+/// The page's route closer: stops the tunnel and says why when it could not (a stand-in in the tests).
+pub type CloseRoute = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Runs the route closer off the async threads, bounded by `limit`; a failure or a timeout is said on stderr.
+async fn close_route_bounded(close_route: &CloseRoute, limit: Duration) {
+    let route = close_route.clone();
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(move || route())).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => eprintln!("The public route could not be closed: {error}; stop {TUNNEL_UNIT} by hand"),
+        Ok(Err(error)) => eprintln!("The public route's closer failed: {error}; stop {TUNNEL_UNIT} by hand"),
+        Err(_) => eprintln!("The public route was not closed within {limit:?}; stop {TUNNEL_UNIT} by hand"),
+    }
+}
 
 /// Closes the page for good until an admin enables it again: the setting off, the route stopped.
-async fn close_page(home: &Path, close_route: &CloseRoute) {
+async fn close_page(home: &Path, close_route: &CloseRoute, limit: Duration) {
     let path = home.join(SETTINGS);
     if let Err(error) = turn_setting_off(&path) {
         if error.kind() != std::io::ErrorKind::NotFound {
             eprintln!("The public page's setting could not be turned off: {error}");
         }
     }
-    let close_route = close_route.clone();
-    let _ = tokio::task::spawn_blocking(move || close_route()).await;
+    close_route_bounded(close_route, limit).await;
 }
 
 /// The folder of one name under one authority (`PublicWebStore.folder`).
@@ -190,7 +246,8 @@ pub struct Running {
     stop: tokio::sync::watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// The bound TLS and port-80 addresses.
-    pub tls_addr: SocketAddr,
+    /// `None` while there is no certificate yet: only the challenge responder runs.
+    pub tls_addr: Option<SocketAddr>,
     pub http_addr: SocketAddr,
     pub name: String,
     pub staging: bool,
@@ -235,7 +292,7 @@ pub async fn start_on(
     airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
     airgap_check: Duration,
 ) -> Result<Option<Running>, String> {
-    start_with(home, tls_addr, http_addr, airgap_on, airgap_check, Arc::new(|| {})).await
+    start_with(home, tls_addr, http_addr, airgap_on, airgap_check, Arc::new(|| Ok(()))).await
 }
 
 /// `start_on` with the function that stops the route when the page closes.
@@ -247,65 +304,94 @@ pub async fn start_with(
     airgap_check: Duration,
     close_route: CloseRoute,
 ) -> Result<Option<Running>, String> {
+    start_bounded(home, tls_addr, http_addr, airgap_on, airgap_check, close_route, ROUTE_CLOSE_TIMEOUT).await
+}
+
+/// `start_with` with the bound on closing the route (tests make it short).
+pub async fn start_bounded(
+    home: &Path,
+    tls_addr: SocketAddr,
+    http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
+    airgap_check: Duration,
+    close_route: CloseRoute,
+    close_limit: Duration,
+) -> Result<Option<Running>, String> {
     let settings = match read_settings(&home.join(SETTINGS)) {
         Ok(Some(settings)) => settings,
         Ok(None) => return Ok(None),
         Err(error) => {
             // A setting that cannot be trusted keeps the route shut as well as the listener.
-            let route = close_route.clone();
-            let _ = tokio::task::spawn_blocking(move || route()).await;
+            close_route_bounded(&close_route, close_limit).await;
             return Err(error);
         }
     };
     if airgap_on() {
         // PW-55: the level closes the page for good; `off` does not reopen it.
-        close_page(home, &close_route).await;
+        close_page(home, &close_route, close_limit).await;
         return Err("/airgapped is on: the public page is closed and stays off until it is enabled again".to_string());
     }
     if !notice_accepted(home) {
-        let route = close_route.clone();
-        let _ = tokio::task::spawn_blocking(move || route()).await;
+        close_route_bounded(&close_route, close_limit).await;
         return Err("the first-enable notice was not confirmed by typing (`ragon-admin web public enable`); the public page is not served".to_string());
     }
     let folder = name_folder(home, &settings.name, settings.staging);
-    let store = CertStore::open(folder.join(public_cert::SERVING))
-        .map_err(|error| format!("no usable certificate for {} ({error}); the public page is not served", settings.name))?;
-    let tls = public_cert::reloadable_tls_config(store.clone()).map_err(|error| error.to_string())?;
-    let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
-    let tls_listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
+    // No usable certificate yet is the state in which the first one is asked for: the authority's
+    // HTTP-01 check arrives through the route on port 80, so only the challenge responder runs then,
+    // never a TLS listener with nothing to present.
+    let serving = match CertStore::open(folder.join(public_cert::SERVING)) {
+        Ok(store) => {
+            let tls = public_cert::reloadable_tls_config(store.clone()).map_err(|error| error.to_string())?;
+            Some((store, tls))
+        }
+        Err(error) => {
+            eprintln!("No usable certificate for {} yet ({error}): only the challenge responder runs", settings.name);
+            None
+        }
+    };
     let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
-    let (tls_addr, http_addr) = (
-        tls_listener.local_addr().map_err(|e| e.to_string())?,
-        http_listener.local_addr().map_err(|e| e.to_string())?,
-    );
-    let tls_listener = PublicListener::new(tls_listener, tls).map_err(|error| error.to_string())?;
+    let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
     let http_listener = PlainListener::new(http_listener).map_err(|error| error.to_string())?;
+    let (store, tls) = match serving {
+        Some((store, tls)) => (Some(store), Some(tls)),
+        None => (None, None),
+    };
+    let tls_bound = match tls {
+        Some(tls) => {
+            let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
+            let listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
+            let bound = listener.local_addr().map_err(|e| e.to_string())?;
+            let listener = PublicListener::new(listener, tls).map_err(|error| error.to_string())?;
+            Some((listener, bound, config))
+        }
+        None => None,
+    };
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let stop_signal = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stopped| *stopped).await;
     };
     let mut tasks = Vec::new();
-    let watch = store.watch(RELOAD_EVERY);
+    let watch = store.map(|store| store.watch(RELOAD_EVERY));
     {
         let stopped = stopped.clone();
         tasks.push(tokio::spawn(async move {
             stop_signal(stopped).await;
-            watch.abort();
+            if let Some(watch) = watch {
+                watch.abort();
+            }
         }));
     }
-    let tls_router = public::public_router(config, public::deny_router());
     let challenges = home.join(STORE).join(CHALLENGES);
     let http_router = public_cert::challenge_router(&settings.name, challenges);
-    for (serve, what) in [
-        (
-            tokio::spawn(public::serve_public(tls_listener, tls_router, stop_signal(stopped.clone()))),
-            "the public TLS listener",
-        ),
-        (
-            tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))),
-            "the port-80 responder",
-        ),
-    ] {
+    let mut serves = Vec::new();
+    let mut tls_bound_addr = None;
+    if let Some((listener, bound, config)) = tls_bound {
+        let tls_router = public::public_router(config, public::deny_router());
+        tls_bound_addr = Some(bound);
+        serves.push((tokio::spawn(public::serve_public(listener, tls_router, stop_signal(stopped.clone()))), "the public TLS listener"));
+    }
+    serves.push((tokio::spawn(public_cert::serve_plain(http_listener, http_router, stop_signal(stopped.clone()))), "the port-80 responder"));
+    for (serve, what) in serves {
         let stop = stop.clone();
         tasks.push(tokio::spawn(async move {
             if let Ok(Err(error)) = serve.await {
@@ -316,7 +402,8 @@ pub async fn start_with(
         }));
     }
     // PW-55: `/airgapped on` closes the page at once, and for good; `disable` or a setting that cannot be
-    // trusted closes it too. The route is stopped with it.
+    // trusted closes it too. The listeners are told to close FIRST, and only then is the route stopped
+    // (bounded; a stalled service manager cannot keep the listener serving).
     {
         let (stop, mut stopped) = (stop.clone(), stopped.clone());
         let (home, name, staging) = (home.to_path_buf(), settings.name.clone(), settings.staging);
@@ -331,23 +418,22 @@ pub async fn start_with(
                 }
                 if airgap_on() {
                     eprintln!("/airgapped is on: the public page is closed");
-                    close_page(&home, &close_route).await;
                     let _ = stop.send(true);
+                    close_page(&home, &close_route, close_limit).await;
                     return;
                 }
                 let still_on = matches!(read_settings(&home.join(SETTINGS)), Ok(Some(ref now)) if now.name == name && now.staging == staging)
                     && notice_accepted(&home);
                 if !still_on {
                     eprintln!("The public page's setting turned it off (or cannot be trusted): the page is closed");
-                    let route = close_route.clone();
-                    let _ = tokio::task::spawn_blocking(move || route()).await;
                     let _ = stop.send(true);
+                    close_route_bounded(&close_route, close_limit).await;
                     return;
                 }
             }
         }));
     }
-    Ok(Some(Running { stop, tasks, tls_addr, http_addr, name: settings.name, staging: settings.staging }))
+    Ok(Some(Running { stop, tasks, tls_addr: tls_bound_addr, http_addr, name: settings.name, staging: settings.staging }))
 }
 
 #[cfg(all(test, unix))]

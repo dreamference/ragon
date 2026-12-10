@@ -49,7 +49,7 @@ impl Home {
     /// The record of the typed confirmation (what `ragon-admin web public enable` writes).
     fn accept(&self) {
         let path = self.0.join(public_wiring::ACCEPTED);
-        std::fs::write(&path, format!("accepted {}\n", "ab".repeat(32))).unwrap();
+        std::fs::write(&path, format!("accepted {}\n", public_wiring::NOTICE_DIGEST)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     fn settings(&self, text: &str) {
@@ -99,6 +99,7 @@ async fn start_counting(home: &Home, airgap: Arc<AtomicBool>, closed: Arc<Atomic
         Duration::from_millis(50),
         Arc::new(move || {
             closed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
         }),
     )
     .await
@@ -156,9 +157,10 @@ async fn nothing_starts_without_the_setting_or_with_it_off() {
 async fn no_certificate_or_air_gap_or_a_bad_file_means_no_listener() {
     let home = Home::new();
     home.settings(&enabled(false));
-    assert!(start(&home, Arc::default()).await.unwrap_err().contains("no usable certificate"));
     home.certificate(true); // a staging pair does not serve a production setting
-    assert!(start(&home, Arc::default()).await.is_err(), "the other authority's folder is not used");
+    let only = start(&home, Arc::default()).await.unwrap().expect("challenge responder");
+    assert!(only.tls_addr.is_none(), "the other authority's folder is not used: no TLS listener");
+    only.stop().await;
     home.certificate(false);
     assert!(start(&home, Arc::new(AtomicBool::new(true))).await.unwrap_err().contains("airgapped"));
     home.settings("enabled = true\nname = ");
@@ -172,12 +174,12 @@ async fn the_page_serves_the_certificate_the_challenge_and_nothing_else() {
     let leaf = home.certificate(false);
     home.challenge("tok-1", "tok-1.thumb");
     let running = start(&home, Arc::default()).await.unwrap().expect("started");
-    assert!(running.tls_addr.ip().is_loopback() && running.http_addr.ip().is_loopback());
-    let (served, answer) = tls_get(running.tls_addr, "/").await;
+    assert!(running.tls_addr.unwrap().ip().is_loopback() && running.http_addr.ip().is_loopback());
+    let (served, answer) = tls_get(running.tls_addr.unwrap(), "/").await;
     assert_eq!(served, leaf, "the store's certificate is presented");
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
     assert!(answer.to_lowercase().contains("strict-transport-security"), "a production certificate pins HSTS");
-    let (_, node) = tls_get(running.tls_addr, "/api/monitor/notices").await;
+    let (_, node) = tls_get(running.tls_addr.unwrap(), "/api/monitor/notices").await;
     assert!(node.starts_with("HTTP/1.1 401"), "none of the LAN server is reachable: {node}");
     let challenge = plain_get(running.http_addr, "/.well-known/acme-challenge/tok-1").await;
     assert!(challenge.starts_with("HTTP/1.1 200") && challenge.ends_with("tok-1.thumb"), "{challenge}");
@@ -195,7 +197,7 @@ async fn staging_serves_the_staging_pair_and_never_pins_hsts() {
     assert_ne!(production, staging);
     let running = start(&home, Arc::default()).await.unwrap().expect("started");
     assert!(running.staging);
-    let (served, answer) = tls_get(running.tls_addr, "/").await;
+    let (served, answer) = tls_get(running.tls_addr.unwrap(), "/").await;
     assert_eq!(served, staging);
     assert!(!answer.to_lowercase().contains("strict-transport-security"), "{answer}");
     running.stop().await;
@@ -208,7 +210,7 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
     home.certificate(false);
     let level = Arc::new(AtomicBool::new(false));
     let running = start(&home, level.clone()).await.unwrap().expect("started");
-    let (tls, http) = (running.tls_addr, running.http_addr);
+    let (tls, http) = (running.tls_addr.unwrap(), running.http_addr);
     assert!(plain_get(http, "/").await.starts_with("HTTP/1.1 301"));
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed within the check interval");
@@ -232,6 +234,17 @@ fn setting_text(home: &Home) -> String {
     std::fs::read_to_string(home.0.join(public_wiring::SETTINGS)).unwrap()
 }
 
+/// The listeners close first now, so the route's closer is awaited separately.
+async fn route_stopped(route: &AtomicUsize) {
+    for _ in 0..100 {
+        if route.load(Ordering::SeqCst) >= 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the route was not stopped");
+}
+
 async fn closed_within(running: &Running) {
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed within the check interval");
 }
@@ -246,7 +259,7 @@ async fn the_listener_does_not_open_without_the_typed_confirmations_record() {
     let error = start_counting(&home, Arc::default(), route.clone()).await.unwrap_err();
     assert!(error.contains("first-enable notice"), "{error}");
     assert_eq!(route.load(Ordering::SeqCst), 1, "the route is shut with it");
-    for bad in ["accepted short\n", "yes\n", &format!("accepted {}\n", "G".repeat(64)), &format!("accepted {}x\n", "ab".repeat(32))] {
+    for bad in ["accepted short\n", "yes\n", &format!("accepted {}\n", "G".repeat(64)), &format!("accepted {}x\n", "ab".repeat(32)), &format!("accepted {}\n", "ab".repeat(32))] {
         let path = home.0.join(public_wiring::ACCEPTED);
         std::fs::write(&path, bad).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -254,12 +267,12 @@ async fn the_listener_does_not_open_without_the_typed_confirmations_record() {
         assert!(start(&home, Arc::default()).await.is_err());
     }
     let path = home.0.join(public_wiring::ACCEPTED);
-    std::fs::write(&path, format!("accepted {}\n", "ab".repeat(32))).unwrap();
+    std::fs::write(&path, format!("accepted {}\n", public_wiring::NOTICE_DIGEST)).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
     assert!(!public_wiring::notice_accepted(&home.0), "writable by others");
     std::fs::remove_file(&path).unwrap();
     let elsewhere = home.0.join("elsewhere");
-    std::fs::write(&elsewhere, format!("accepted {}\n", "ab".repeat(32))).unwrap();
+    std::fs::write(&elsewhere, format!("accepted {}\n", public_wiring::NOTICE_DIGEST)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
     assert!(!public_wiring::notice_accepted(&home.0), "a link is not a record");
     std::fs::remove_file(&path).unwrap();
@@ -293,7 +306,7 @@ async fn the_level_turning_on_while_serving_closes_everything_for_good() {
     let running = start_counting(&home, level.clone(), route.clone()).await.unwrap().expect("started");
     level.store(true, Ordering::SeqCst);
     closed_within(&running).await;
-    assert!(route.load(Ordering::SeqCst) >= 1, "the route was stopped");
+    route_stopped(&route).await;
     assert!(setting_text(&home).starts_with("enabled = false"), "{}", setting_text(&home));
     running.stop().await;
     level.store(false, Ordering::SeqCst);
@@ -307,10 +320,10 @@ async fn disable_closes_a_running_page_and_its_route_without_a_restart() {
     home.certificate(false);
     let route = Arc::new(AtomicUsize::new(0));
     let running = start_counting(&home, Arc::default(), route.clone()).await.unwrap().expect("started");
-    let tls = running.tls_addr;
+    let tls = running.tls_addr.unwrap();
     home.settings(&format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
     closed_within(&running).await;
-    assert!(route.load(Ordering::SeqCst) >= 1);
+    route_stopped(&route).await;
     running.stop().await;
     assert!(TcpStream::connect(tls).await.is_err(), "no connection is accepted after disable");
 }
@@ -347,4 +360,72 @@ fn turning_a_setting_off_keeps_the_name_and_removes_a_file_it_cannot_rewrite() {
     public_wiring::turn_setting_off(&path).unwrap();
     assert!(!path.exists(), "a name that is not a host name is not written back");
     assert!(public_wiring::turn_setting_off(&path).is_err(), "nothing to turn off");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_well_formed_stale_digest_is_not_a_confirmation() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let path = home.0.join(public_wiring::ACCEPTED);
+    std::fs::write(&path, format!("accepted {}\n", "0".repeat(64))).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!public_wiring::notice_accepted(&home.0), "changed risk terms ask again");
+    assert!(start(&home, Arc::default()).await.unwrap_err().contains("first-enable notice"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_node_answers_the_challenge_with_no_certificate_and_serves_no_tls() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.challenge("tok", "tok.thumb");
+    let running = start(&home, Arc::default()).await.unwrap().expect("the responder runs before the first certificate");
+    assert!(running.tls_addr.is_none(), "nothing to present, so no TLS listener");
+    let answer = plain_get(running.http_addr, &format!("/.well-known/acme-challenge/tok")).await;
+    assert!(answer.contains("200") && answer.contains("tok.thumb"), "{answer}");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_route_closer_cannot_keep_the_listener_serving() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let level = Arc::new(AtomicBool::new(false));
+    let seen = level.clone();
+    let running = public_wiring::start_bounded(
+        &home.0,
+        loopback(),
+        loopback(),
+        Arc::new(move || seen.load(Ordering::SeqCst)),
+        Duration::from_millis(50),
+        Arc::new(|| {
+            std::thread::sleep(Duration::from_secs(4));
+            Ok(())
+        }),
+        Duration::from_millis(300),
+    )
+    .await
+    .unwrap()
+    .expect("started");
+    let tls = running.tls_addr.unwrap();
+    level.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(2), running.closed()).await.expect("the listener is told to close without waiting for the route");
+    running.stop().await;
+    assert!(TcpStream::connect(tls).await.is_err(), "no connection after the level turned on");
+}
+
+#[test]
+fn closing_the_unit_disables_its_boot_activation_and_surfaces_failures() {
+    use std::cell::RefCell;
+    let calls = RefCell::new(Vec::new());
+    let ok = public_wiring::close_unit_with(&|args| {
+        calls.borrow_mut().push(args.join(" "));
+        Ok(true)
+    });
+    assert!(ok.is_ok());
+    assert_eq!(*calls.borrow(), vec!["disable ragon-public-tunnel.service", "stop ragon-public-tunnel.service"]);
+    let failed = public_wiring::close_unit_with(&|args| if args[0] == "stop" { Ok(false) } else { Err("manager stalled".to_string()) });
+    let error = failed.unwrap_err();
+    assert!(error.contains("manager stalled") && error.contains("stop"), "{error}");
 }

@@ -110,6 +110,8 @@ class Setup:
         self.terminal = True
         self.accounts = FakeAccounts(1)
         self.box_ready = True
+        self.restarts = 0
+        self.restart_works = True
         self.first_notice = PublicWebFirstNotice(
             tmp_path / "accepted", self._ask, lambda: self.terminal
         )
@@ -129,6 +131,11 @@ class Setup:
                 tmp_path / "control" / "end-all.req",
             ),
         )
+        self.admin.restart_web = self._restart
+
+    def _restart(self) -> bool:
+        self.restarts += 1
+        return self.restart_works
 
     def _ask(self, prompt: str) -> str:
         self.asked += 1
@@ -176,7 +183,7 @@ def test_a_refused_or_failed_enable_leaves_the_page_off(setup: Setup, capsys) ->
     setup.rig.airgap = "off"
     setup.rig.authority.knobs.fail_new_order = True
     assert setup.admin.enable(NAME, staging=True) == 1
-    assert not setup.settings.path.exists()
+    assert setup.settings.read() is None, "the setting is off again"
     assert setup.rig.store.serving(NAME, staging=True) is None
 
 

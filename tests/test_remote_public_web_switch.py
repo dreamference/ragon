@@ -14,6 +14,7 @@ import pytest
 
 from dreamference.audit.egress_audit import EgressAudit
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_first_notice import (
     RISK_PARAGRAPH,
     PublicWebFirstNotice,
@@ -121,6 +122,77 @@ def test_a_route_that_does_not_start_leaves_the_page_off(setup: Setup, capsys) -
     assert setup.admin.enable(NAME, staging=True) == 1
     assert "tunnel could not be started" in capsys.readouterr().out
     assert setup.settings.read() is None, "the setting is turned off again"
+
+
+def test_the_route_and_responder_are_up_before_the_authority_is_asked(setup: Setup) -> None:
+    seen: dict[str, object] = {}
+    real = setup.rig.certificate.obtain
+
+    def obtain(name: str, *, staging: bool = False):
+        seen["setting"] = setup.settings.read()
+        seen["tunnel"] = list(FakeTunnel.installed)
+        seen["restarts"] = setup.restarts
+        return real(name, staging=staging)
+
+    setup.rig.certificate.obtain = obtain  # type: ignore[method-assign]
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert seen == {"setting": (NAME, True), "tunnel": ["box.example.org"], "restarts": 1}
+    assert setup.restarts == 2, "restarted again to start the TLS listener"
+
+
+def test_a_failed_issuance_rolls_the_page_back(setup: Setup, capsys) -> None:
+    def obtain(name: str, *, staging: bool = False):
+        raise PublicRouteError("the authority refused")
+
+    setup.rig.certificate.obtain = obtain  # type: ignore[method-assign]
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "the authority refused" in capsys.readouterr().out
+    assert setup.settings.read() is None
+    assert FakeTunnel.removed == 1 and not FakeTunnel.unit
+    assert setup.admin.end_request.read_text() == "end-all\n"
+    assert setup.restarts == 2, "the responder is stopped again"
+
+
+def test_a_web_server_that_cannot_restart_leaves_the_page_off(setup: Setup) -> None:
+    setup.restart_works = False
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert setup.settings.read() is None and FakeTunnel.removed == 1
+    assert setup.rig.authority.log == [], "the authority was not asked"
+
+
+def test_tunnel_filesystem_errors_on_enable_restore_the_off_state(
+    setup: Setup, capsys, monkeypatch
+) -> None:
+    def broken(cls, dns_name: str) -> bool:
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(FakeTunnel, "install", classmethod(broken))
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "read-only file system" in capsys.readouterr().out
+    assert setup.settings.read() is None
+    assert setup.rig.authority.log == []
+
+
+def test_tunnel_filesystem_errors_on_disable_still_revoke_the_sessions(
+    setup: Setup, capsys, monkeypatch
+) -> None:
+    assert setup.admin.enable(NAME, staging=True) == 0
+
+    def broken(cls) -> bool:
+        raise PermissionError("cannot delete the unit")
+
+    monkeypatch.setattr(FakeTunnel, "remove", classmethod(broken))
+    assert setup.admin.disable() == 1
+    assert "cannot delete the unit" in capsys.readouterr().out
+    assert setup.settings.read() is None
+    assert setup.admin.end_request.read_text() == "end-all\n"
+
+
+def test_the_rust_notice_digest_is_the_notice_digest() -> None:
+    wiring = (
+        Path(__file__).resolve().parent.parent / "ragon-rs" / "web" / "src" / "public_wiring.rs"
+    )
+    assert f'NOTICE_DIGEST: &str = "{PublicWebFirstNotice.digest()}"' in wiring.read_text()
 
 
 # -- the first-enable notice -----------------------------------------------------------------------
