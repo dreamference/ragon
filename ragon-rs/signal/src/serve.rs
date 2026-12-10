@@ -541,6 +541,9 @@ impl Daemon {
                         Translated::Requirements { prompt, automation } => {
                             self.request("thread/start", agent::thread_start_params(&prompt, automation), Pending::OpenThread).await;
                         }
+                        Translated::Resume { thread } => {
+                            self.request("thread/resume", json!({ "threadId": thread }), Pending::OpenThread).await;
+                        }
                         Translated::Respond(response) => {
                             if let Some(agent) = self.agent.as_mut() {
                                 let _ = agent.connection.send(response).await;
@@ -912,7 +915,7 @@ impl Daemon {
                 let input = agent::turn_input(&text, &[]);
                 self.request("turn/steer", json!({ "threadId": thread, "input": input, "expectedTurnId": turn }), Pending::Other).await;
             }
-            Action::ResumeThread(thread) => self.request("thread/resume", json!({ "threadId": thread }), Pending::OpenThread).await,
+            Action::ResumeThread(thread) => self.request("configRequirements/read", Value::Null, Pending::ResumeRequirements { thread }).await,
             Action::Upload { thread, attachments } => {
                 let uploads = self.upload(&thread, &attachments).await;
                 let actions = self.bridge.on_agent(AgentEvent::Uploaded { thread, uploads }, now_ms());

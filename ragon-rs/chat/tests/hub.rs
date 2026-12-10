@@ -1687,7 +1687,11 @@ fn script_with_requirements(requirements: Result<Value, String>) -> Script {
 #[tokio::test]
 async fn requirements_that_turn_in_app_automation_off_keep_the_tool_out_of_the_thread() {
     let off = json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } });
-    for (tag, answer) in [("auto-off", Ok(off)), ("auto-unreadable", Err("no".to_string())), ("auto-garbled", Ok(json!({})))] {
+    for (tag, answer) in [("auto-off", Ok(off)), ("auto-unreadable", Err("no".to_string())), ("auto-garbled", Ok(json!({}))),
+        ("auto-str-flag", Ok(json!({ "requirements": { "featureRequirements": { "in_app_local_automation": "true" } } }))),
+        ("auto-num-flag", Ok(json!({ "requirements": { "featureRequirements": { "in_app_local_automation": 1 } } }))),
+        ("auto-bad-features", Ok(json!({ "requirements": { "featureRequirements": "on" } }))),
+        ("auto-bad-req", Ok(json!({ "requirements": [] })))] {
         let mut rig = rig(tag, script_with_requirements(answer), false, |_| {});
         rig.inbound.send(text(CHAT, "make me a check")).unwrap();
         settle().await;
@@ -1723,6 +1727,11 @@ fn the_requirements_gate_reads_strictly() {
     assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": true } } })));
     assert!(!automation_allowed(&json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } })));
     assert!(!automation_allowed(&json!({})));
+    for bad in [json!("x"), json!(true), json!([]), json!({ "featureRequirements": "x" }), json!({ "featureRequirements": [] }),
+        json!({ "featureRequirements": { "in_app_local_automation": "true" } }), json!({ "featureRequirements": { "in_app_local_automation": 0 } }),
+        json!({ "featureRequirements": { "in_app_local_automation": [false] } })] {
+        assert!(!automation_allowed(&json!({ "requirements": bad })), "{bad}");
+    }
     assert_eq!(thread_start_params("ask", false), json!({ "prompt": "ask" }));
 }
 
@@ -1831,4 +1840,28 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+}
+
+#[tokio::test]
+async fn a_resumed_thread_reads_the_requirements_again_and_a_changed_answer_refuses_the_tool() {
+    let requirements = Arc::new(Mutex::new(json!({ "requirements": null })));
+    let base = default_script();
+    let shared = requirements.clone();
+    let mut rig = rig("auto-resume", Arc::new(move |method, params| if method == "configRequirements/read" { Ok(shared.lock().unwrap().clone()) } else { base(method, params) }), false, |_| {});
+    rig.inbound.send(text(CHAT, "make me a check")).unwrap();
+    settle().await;
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    // The requirements change while the connection is down; the thread is resumed, not started.
+    *requirements.lock().unwrap() = json!({ "requirements": { "featureRequirements": { "in_app_local_automation": false } } });
+    rig.events.send(json!({ "method": CONNECTED })).unwrap();
+    settle().await;
+    rig.inbound.send(text(CHAT, "one more")).unwrap();
+    settle().await;
+    assert_eq!(rig.log.params("thread/resume")[0]["threadId"], "th1");
+    tool_call(&mut rig, 95, json!({ "mode": "delete", "id": "daily" })).await;
+    settle().await;
+    assert!(rig.log.params("web_request").is_empty());
+    let responses = rig.log.responses.lock().unwrap().clone();
+    assert_eq!(responses.last().unwrap().1["success"], false, "{responses:?}");
+    assert!(rig.telegram.try_recv().map_or(true, |o| !matches!(o, Outbound::Approval { .. })));
 }

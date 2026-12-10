@@ -523,9 +523,21 @@ pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
 /// tool on. `{"requirements": null}` is no requirement at all; a result without the field is not
 /// understood and so turns the tool off.
 pub fn automation_allowed(result: &Value) -> bool {
-    match result.get("requirements") {
-        None => false,
-        Some(req) => req.pointer("/featureRequirements/in_app_local_automation").and_then(Value::as_bool) != Some(false),
+    // Every level must have the expected shape; anything else is not understood and so turns the tool off.
+    let Some(req) = result.get("requirements") else { return false };
+    if req.is_null() {
+        return true;
+    }
+    let Some(req) = req.as_object() else { return false };
+    let features = match req.get("featureRequirements") {
+        None | Some(Value::Null) => return true,
+        Some(Value::Object(features)) => features,
+        Some(_) => return false,
+    };
+    match features.get("in_app_local_automation") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(allowed)) => *allowed,
+        Some(_) => false,
     }
 }
 
@@ -805,8 +817,8 @@ pub struct Hub {
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads this connection is subscribed to (started or resumed since it was made).
     subscribed: HashSet<String>,
-    /// What the last requirements read allowed for the in-app automation tool; unknown until one was read.
-    automation: Option<bool>,
+    /// What the requirements read for each thread allowed for the in-app automation tool; a thread without an entry has none.
+    automation: HashMap<String, bool>,
     airgap: Box<dyn Fn() -> bool + Send>,
     airgapped: bool,
     airgap_read: Instant,
@@ -893,7 +905,7 @@ impl Hub {
             seen_pairs: HashSet::new(),
             current_repo_cache: HashMap::new(),
             subscribed: HashSet::new(),
-            automation: None,
+            automation: HashMap::new(),
             airgap,
             airgapped,
             airgap_read: Instant::now(),
@@ -1291,9 +1303,22 @@ impl Hub {
         self.notice(chat, format!("New thread{since}; /use 2 to go back."));
     }
 
+    /// Reads the requirements for `thread` (on its chat's link) and records whether the tool may run
+    /// in it; unreadable or malformed answers record "no".
+    async fn read_automation(&mut self, chat: &str, thread: &str) {
+        self.automation.remove(thread);
+        let allowed = match self.agent_for(chat).request("configRequirements/read", Value::Null).await {
+            Ok(result) => automation_allowed(&result),
+            Err(_) => false,
+        };
+        self.automation.insert(thread.to_string(), allowed);
+    }
+
     async fn ensure_thread(&mut self, chat: &str, first: &str) -> Result<String, String> {
         if let Some(thread) = self.current(chat) {
             if !self.subscribed.contains(&thread) {
+                // A resumed thread's tool gate is read afresh: requirements may have changed.
+                self.read_automation(chat, &thread).await;
                 self.agent_for(chat).request("thread/resume", json!({ "threadId": thread })).await?;
                 self.subscribed.insert(thread.clone());
             }
@@ -1305,13 +1330,13 @@ impl Hub {
             Ok(result) => automation_allowed(&result),
             Err(_) => false,
         };
-        self.automation = Some(automation);
         let started = match self.agent_for(chat).request("thread/start", thread_start_params("chat", automation)).await {
             Err(err) if err.contains("no prompt named") => self.agent_for(chat).request("thread/start", thread_start_params("ask", automation)).await?,
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
         self.subscribed.insert(thread.clone());
+        self.automation.insert(thread.clone(), automation);
         let name = thread_name(first);
         let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         if topic_of(chat).is_some() {
@@ -1810,8 +1835,9 @@ impl Hub {
             agent.respond(id, tool_result(false, "That tool is not available here."));
             return;
         }
-        if self.automation == Some(false) {
-            agent.respond(id, tool_result(false, "Scheduled automations are turned off by this machine's requirements."));
+        let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
+        if self.automation.get(thread) != Some(&true) {
+            agent.respond(id, tool_result(false, "Scheduled automations are not available here: this machine's requirements are off or unread."));
             return;
         }
         if self.chat_refused(chat) {
@@ -2453,8 +2479,11 @@ impl Hub {
     /// that ended while the bridge was away.
     async fn reconnected(&mut self) {
         self.subscribed.clear();
+        self.automation.clear();
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
+            let chat = self.turns.get(&thread).map(|t| t.chat.clone()).unwrap_or_default();
+            self.read_automation(&chat, &thread).await;
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
             let agent = self.agent_for_thread(&thread);
             if agent.request("thread/resume", json!({ "threadId": thread })).await.is_ok() {

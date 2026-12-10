@@ -52,6 +52,8 @@ pub enum Pending {
     OpenThread,
     /// `configRequirements/read` before a thread starts with `prompt` (§AUTOMATIONS 1: the tool only when allowed).
     Requirements { prompt: String },
+    /// `configRequirements/read` before `thread/resume` of `thread`: a resumed thread's tool gate is read afresh.
+    ResumeRequirements { thread: String },
     StartTurn { thread: String },
     /// The owner's follow-up steered into a turn: refused, it is asked next (§19.4).
     Steer { thread: String, text: String },
@@ -66,15 +68,29 @@ pub enum Translated {
     Respond(Value),
     /// The requirements were read: start `prompt`'s thread, offering the automation tool only when `automation`.
     Requirements { prompt: String, automation: bool },
+    /// The requirements were read for a resume: send `thread/resume` for `thread`.
+    Resume { thread: String },
 }
 
 /// Whether the requirements a `configRequirements/read` result carries leave the in-app automation
 /// tool on. `{"requirements": null}` is no requirement at all; a result without the field is not
 /// understood and so turns the tool off.
 pub fn automation_allowed(result: &Value) -> bool {
-    match result.get("requirements") {
-        None => false,
-        Some(req) => req.pointer("/featureRequirements/in_app_local_automation").and_then(Value::as_bool) != Some(false),
+    // Every level must have the expected shape; anything else is not understood and so turns the tool off.
+    let Some(req) = result.get("requirements") else { return false };
+    if req.is_null() {
+        return true;
+    }
+    let Some(req) = req.as_object() else { return false };
+    let features = match req.get("featureRequirements") {
+        None | Some(Value::Null) => return true,
+        Some(Value::Object(features)) => features,
+        Some(_) => return false,
+    };
+    match features.get("in_app_local_automation") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(allowed)) => *allowed,
+        Some(_) => false,
     }
 }
 
@@ -99,6 +115,10 @@ fn thread_of(params: &Value) -> Option<String> {
 
 impl Translator {
     pub fn expect(&mut self, id: &Value, what: Pending) {
+        // A requirements read in flight leaves the tool unproven until its answer is in.
+        if matches!(what, Pending::Requirements { .. } | Pending::ResumeRequirements { .. }) {
+            self.automation = None;
+        }
         self.pending.insert(id.to_string(), what);
     }
 
@@ -122,6 +142,11 @@ impl Translator {
                         self.automation = Some(automation);
                         vec![Translated::Requirements { prompt, automation }]
                     }
+                    (Pending::ResumeRequirements { thread }, error) => {
+                        let automation = error.is_none() && automation_allowed(message.get("result").unwrap_or(&Value::Null));
+                        self.automation = Some(automation);
+                        vec![Translated::Resume { thread }]
+                    }
                     (Pending::OpenThread, Some(error)) => vec![Translated::Event(AgentEvent::ThreadFailed { error })],
                     (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
@@ -131,8 +156,8 @@ impl Translator {
             // A server request: approvals are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
                 if method == "item/tool/call" {
-                    if self.automation == Some(false) {
-                        return vec![Translated::Respond(json!({ "id": id, "result": crate::bridge::tool_result(false, "Scheduled automations are turned off by this machine's requirements.") }))];
+                    if self.automation != Some(true) {
+                        return vec![Translated::Respond(json!({ "id": id, "result": crate::bridge::tool_result(false, "Scheduled automations are not available: this machine's requirements are off or unread.") }))];
                     }
                     return vec![Translated::Event(AgentEvent::ToolCall {
                         id: id.clone(),
@@ -878,10 +903,36 @@ mod tests {
     fn a_tool_call_keeps_its_thread_and_turn_and_is_refused_while_requirements_forbid_it() {
         let call = json!({ "id": 5, "method": "item/tool/call", "params": { "threadId": "t1", "turnId": "u1", "tool": "automation_update", "arguments": {} } });
         let mut t = Translator::default();
+        t.expect(&json!(6), Pending::Requirements { prompt: "chat".to_string() });
+        t.read(&json!({ "id": 6, "result": { "requirements": null } }));
         assert!(matches!(&t.read(&call)[..], [Translated::Event(AgentEvent::ToolCall { thread, turn: Some(turn), .. })] if thread == "t1" && turn == "u1"));
         t.expect(&json!(7), Pending::Requirements { prompt: "chat".to_string() });
         t.read(&json!({ "id": 7, "result": { "requirements": { "featureRequirements": { "in_app_local_automation": false } } } }));
         assert!(matches!(&t.read(&call)[..], [Translated::Respond(r)] if r["id"] == 5 && r["result"]["success"] == false));
+    }
+
+    #[test]
+    fn malformed_requirements_turn_the_tool_off_at_every_level() {
+        for bad in [json!("x"), json!([]), json!({ "featureRequirements": "x" }), json!({ "featureRequirements": { "in_app_local_automation": "true" } }), json!({ "featureRequirements": { "in_app_local_automation": 1 } })] {
+            assert!(!automation_allowed(&json!({ "requirements": bad })), "{bad}");
+        }
+        assert!(automation_allowed(&json!({ "requirements": { "featureRequirements": {} } })));
+    }
+
+    #[test]
+    fn a_resumed_thread_reads_requirements_and_a_tool_call_before_that_is_refused() {
+        let call = json!({ "id": 5, "method": "item/tool/call", "params": { "threadId": "t1", "turnId": "u1", "tool": "automation_update", "arguments": {} } });
+        let mut t = Translator::default();
+        // No requirements read yet (a resumed thread, or a changed answer in flight): refused.
+        assert!(matches!(&t.read(&call)[..], [Translated::Respond(r)] if r["result"]["success"] == false));
+        t.expect(&json!(7), Pending::ResumeRequirements { thread: "t1".to_string() });
+        assert!(matches!(&t.read(&call)[..], [Translated::Respond(_)]), "in flight");
+        assert_eq!(t.read(&json!({ "id": 7, "result": { "requirements": null } })), vec![Translated::Resume { thread: "t1".to_string() }]);
+        assert!(matches!(&t.read(&call)[..], [Translated::Event(AgentEvent::ToolCall { .. })]));
+        // Changed requirements on the next resume turn it off again.
+        t.expect(&json!(8), Pending::ResumeRequirements { thread: "t1".to_string() });
+        t.read(&json!({ "id": 8, "result": { "requirements": { "featureRequirements": { "in_app_local_automation": false } } } }));
+        assert!(matches!(&t.read(&call)[..], [Translated::Respond(_)]));
     }
 
     #[test]

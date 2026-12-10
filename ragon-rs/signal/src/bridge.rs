@@ -752,7 +752,7 @@ enum Local {
     Night { task: String, repos: Vec<(String, String)> },
     /// An automation create, edit or delete the owner answers YES to before it is sent.
     /// `thread` is the one a model's tool call (`call`) belongs to; empty for `/auto`.
-    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, call: Value, thread: String },
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, call: Value, thread: String, turn: String },
 }
 
 #[derive(Clone, Debug)]
@@ -965,9 +965,9 @@ impl Bridge {
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
-                        Some(Local::AutoWrite { method, path, body, done, call, thread }) if input == Input::Yes => {
+                        Some(Local::AutoWrite { method, path, body, done, call, thread, turn }) if input == Input::Yes => {
                             // A tool call's write only runs while its own turn is still the running one.
-                            if !call.is_null() && !self.turn_is_live(&thread) {
+                            if !call.is_null() && !self.turn_is_live(&thread, Some(&turn)) {
                                 actions.push(Action::AnswerApproval { id: call, result: tool_result(false, "The turn ended; nothing was changed.") });
                                 actions.push(Action::Notice("Not changed.".to_string()));
                             } else {
@@ -1023,7 +1023,7 @@ impl Bridge {
                             _ => String::new(),
                         };
                         let text = format!("{text}\n\nReply YES or NO.");
-                        self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: Value::Null, thread: String::new() }) });
+                        self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: Value::Null, thread: String::new(), turn: String::new() }) });
                         self.show_next_approval(&mut actions);
                     }
                     None => actions.push(Action::Auto(op)),
@@ -1258,8 +1258,10 @@ impl Bridge {
     }
 
     /// Whether `thread` is the one whose turn is running now.
-    fn turn_is_live(&self, thread: &str) -> bool {
-        matches!(&self.phase, Phase::Running { thread: t, .. } if t == thread)
+    /// Whether `thread`'s turn `turn` is the running, not-stopping one; an unknown turn on either
+    /// side is not live (fail closed).
+    fn turn_is_live(&self, thread: &str, turn: Option<&str>) -> bool {
+        matches!((&self.phase, turn), (Phase::Running { thread: t, turn: Some(running), stopping: false, .. }, Some(asked)) if t == thread && running == asked)
     }
 
     fn show_next_approval(&mut self, actions: &mut Vec<Action>) {
@@ -1576,9 +1578,9 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::ToolCall { id, thread, turn: _, tool, arguments } => {
+            AgentEvent::ToolCall { id, thread, turn, tool, arguments } => {
                 let refuse = |why: &str| Action::AnswerApproval { id: id.clone(), result: tool_result(false, why) };
-                if !self.turn_is_live(&thread) {
+                if !self.turn_is_live(&thread, turn.as_deref()) {
                     // A call from a thread that is not the running turn (finished, stopped, unknown).
                     actions.push(refuse("That turn is not running; nothing was changed."));
                 } else if tool != AUTOMATION_TOOL {
@@ -1596,7 +1598,7 @@ impl Bridge {
                                     _ => String::new(),
                                 };
                                 let text = format!("{text}\n\nReply YES or NO.");
-                                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: id, thread: thread.clone() }) });
+                                self.approvals.push_back(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::AutoWrite { method, path, body, done, call: id, thread: thread.clone(), turn: turn.clone().unwrap_or_default() }) });
                                 self.show_next_approval(&mut actions);
                             }
                             None => actions.push(refuse("Nothing to ask.")),
@@ -2794,6 +2796,7 @@ mod tests {
         let mut b = connected();
         b.on_message(msg("make me a check", 90), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
         let asked = b.on_agent(call(7, json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check the build", "cwds": ["/w/app"] })), 10);
         assert!(!asked.iter().any(|a| matches!(a, Action::AutoWrite { .. } | Action::AnswerApproval { .. })), "nothing is sent or answered before the owner: {asked:?}");
         let text = notices(&asked).join("\n");
@@ -2809,24 +2812,25 @@ mod tests {
         b.on_agent(call(9, json!({ "mode": "delete", "id": "daily-1" })), 30);
         let late = b.on_tick(30 + 11 * 60_000);
         assert!(refused(&late, 9) && !late.iter().any(|a| matches!(a, Action::AutoWrite { .. })), "{late:?}");
-        // A stop while it waits refuses the call too.
-        b.on_agent(call(10, json!({ "mode": "delete", "id": "daily-1" })), 40);
-        let stopped = b.on_message(msg("/stop", 3), 41);
-        assert!(refused(&stopped, 10), "{stopped:?}");
-
         // A view is read without a question; a refused argument or another tool is answered at once.
         let view = b.on_agent(call(11, json!({ "mode": "view", "id": "daily-1" })), 50);
         assert!(view.iter().any(|a| matches!(a, Action::ToolView { call, which: Some(w) } if *call == json!(11) && w == "daily-1")), "{view:?}");
         assert!(refused(&b.on_agent(call(12, json!({ "mode": "create", "name": "x", "rrule": "FREQ=DAILY", "prompt": "p", "model": "m" })), 51), 12));
         let other = b.on_agent(AgentEvent::ToolCall { id: json!(13), thread: "t1".to_string(), turn: None, tool: "other".to_string(), arguments: json!({}) }, 52);
         assert!(refused(&other, 13));
+
+        // A stop while it waits refuses the call too.
+        b.on_agent(call(10, json!({ "mode": "delete", "id": "daily-1" })), 40);
+        let stopped = b.on_message(msg("/stop", 3), 41);
+        assert!(refused(&stopped, 10), "{stopped:?}");
     }
 
     fn running_with_a_write_waiting() -> Bridge {
         let mut b = connected();
         b.on_message(msg("make me a check", 90), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
-        let asked = b.on_agent(AgentEvent::ToolCall { id: json!(21), thread: "t1".to_string(), turn: None, tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
+        let asked = b.on_agent(AgentEvent::ToolCall { id: json!(21), thread: "t1".to_string(), turn: Some("u1".to_string()), tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10);
         assert!(notices(&asked).join("\n").contains("YES"), "{asked:?}");
         b
     }
@@ -2859,13 +2863,54 @@ mod tests {
             if running {
                 b.on_message(msg("hi", 90), 0);
                 b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".to_string(), turn: "u1".to_string() }, 0);
             }
-            b.on_agent(AgentEvent::ToolCall { id: json!(31), thread: thread.to_string(), turn: None, tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10)
+            b.on_agent(AgentEvent::ToolCall { id: json!(31), thread: thread.to_string(), turn: Some("u1".to_string()), tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }, 10)
         };
         for actions in [refuse_of("t9", true), refuse_of("t1", false)] {
             assert!(actions.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(31) && result["success"] == false)), "{actions:?}");
             assert!(notices(&actions).is_empty(), "{actions:?}");
         }
+    }
+
+    fn call_on(turn: Option<&str>, id: i64) -> AgentEvent {
+        AgentEvent::ToolCall { id: json!(id), thread: "t1".to_string(), turn: turn.map(str::to_string), tool: AUTOMATION_TOOL.to_string(), arguments: json!({ "mode": "delete", "id": "daily-1" }) }
+    }
+
+    fn was_refused(actions: &[Action], id: i64) -> bool {
+        actions.iter().any(|a| matches!(a, Action::AnswerApproval { id: got, result } if *got == json!(id) && result["success"] == false)) && notices(actions).is_empty()
+    }
+
+    #[test]
+    fn a_stale_or_unbound_turn_id_or_a_stopping_turn_is_refused_and_never_asked() {
+        let mut b = running_with_a_write_waiting();
+        b.on_agent(AgentEvent::RequestResolved { id: json!(21) }, 1);
+        // Another turn of the same thread, and a call with no turn id at all.
+        assert!(was_refused(&b.on_agent(call_on(Some("u0"), 32), 10), 32));
+        assert!(was_refused(&b.on_agent(call_on(None, 33), 11), 33));
+        // After Stop the turn is stopping: a call that arrives then is refused.
+        b.on_message(msg("/stop", 6), 12);
+        assert!(was_refused(&b.on_agent(call_on(Some("u1"), 34), 13), 34));
+    }
+
+    #[test]
+    fn a_write_asked_in_one_turn_is_not_sent_by_a_yes_given_in_the_next() {
+        let mut b = running_with_a_write_waiting();
+        // The turn ends without the bridge hearing (no TurnCompleted); a new turn of the same thread runs.
+        if let Phase::Running { turn, .. } = &mut b.phase {
+            *turn = Some("u2".to_string());
+        }
+        let late = b.on_message(msg("YES", 5), 30);
+        assert!(answered_no_write(&late), "{late:?}");
+        assert!(late.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(21) && result["success"] == false)), "{late:?}");
+    }
+
+    #[test]
+    fn a_yes_after_stop_writes_nothing() {
+        let mut b = running_with_a_write_waiting();
+        let stopped = b.on_message(msg("/stop", 6), 20);
+        assert!(stopped.iter().any(|a| matches!(a, Action::AnswerApproval { id, result } if *id == json!(21) && result["success"] == false)), "{stopped:?}");
+        assert!(answered_no_write(&b.on_message(msg("YES", 7), 21)));
     }
 
     #[test]
