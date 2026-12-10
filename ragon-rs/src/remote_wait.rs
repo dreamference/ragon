@@ -118,6 +118,54 @@ pub fn plan(
     }
 }
 
+/// What dialling an address came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialed {
+    /// The session is up.
+    Connected,
+    /// The node refused with this status and body.
+    Refused { status: u16, body: String },
+}
+
+/// Dials an address (the launcher's real session connection; a stand-in in tests).
+pub trait Dial {
+    fn dial(&self, address: &str, verified: bool) -> Dialed;
+}
+
+/// How `ragon --remote [address]` ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attached {
+    /// The session is up at this address.
+    Connected { address: String },
+    /// The user stopped the wait; nothing was dialled.
+    Stopped,
+    /// Nothing was dialled, or the node refused; the sentence says why.
+    Failed(String),
+}
+
+/// The remote attach entry point: decides with [`plan`], dials only what the plan allows, and
+/// turns a refusal into its sentence. The bare form dials nothing while the primary is silent or
+/// is not the pinned one; an explicit secondary is dialled once and never replaced by the primary.
+/// The launcher's `--remote` path (row rs-w1-remote-default) calls this with the real [`Probe`]
+/// and [`Dial`]; until it does, nothing in the launcher reaches the bare-form wait.
+pub fn attach(
+    explicit: Option<&str>,
+    primary: Option<&str>,
+    probe: &dyn Probe,
+    pause: &dyn Pause,
+    say: &dyn Say,
+    dial: &dyn Dial,
+) -> Attached {
+    match plan(explicit, primary, probe, pause, say) {
+        Plan::Stopped => Attached::Stopped,
+        Plan::Refused(sentence) => Attached::Failed(sentence.to_owned()),
+        Plan::Dial { address, verified } => match dial.dial(&address, verified) {
+            Dialed::Connected => Attached::Connected { address },
+            Dialed::Refused { status, body } => Attached::Failed(explain_refusal(status, &body)),
+        },
+    }
+}
+
 /// The sentence for a secondary's refusal of an explicit attach.
 pub fn explain_refusal(status: u16, body: &str) -> String {
     if status == 401 && body.contains(UNREACHABLE) {
@@ -385,5 +433,105 @@ mod tests {
         let t = Instant::now();
         assert!(!long.pause());
         assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    struct Dials(RefCell<Vec<(String, bool)>>, Dialed);
+    impl Dial for Dials {
+        fn dial(&self, address: &str, verified: bool) -> Dialed {
+            self.0.borrow_mut().push((address.to_owned(), verified));
+            self.1.clone()
+        }
+    }
+    fn dials(result: Dialed) -> Dials {
+        Dials(RefCell::new(vec![]), result)
+    }
+
+    #[test]
+    fn the_attach_entry_waits_through_a_primary_outage_and_dials_it_on_recovery() {
+        let (probe, said, dial) = (
+            script(&[Answer::Silent, Answer::Silent, Answer::Primary]),
+            Said::default(),
+            dials(Dialed::Connected),
+        );
+        let got = attach(
+            None,
+            Some(PRIMARY),
+            &probe,
+            &Tries(Cell::new(10)),
+            &said,
+            &dial,
+        );
+        assert_eq!(
+            got,
+            Attached::Connected {
+                address: PRIMARY.into()
+            }
+        );
+        assert_eq!(*said.0.borrow(), vec![WAITING.to_owned()]);
+        assert_eq!(
+            *dial.0.borrow(),
+            vec![(PRIMARY.to_owned(), true)],
+            "dialled once, verified"
+        );
+    }
+
+    #[test]
+    fn the_attach_entry_never_dials_while_the_primary_is_down_or_not_the_primary() {
+        for answer in [Answer::Silent, Answer::NotPrimary] {
+            let dial = dials(Dialed::Connected);
+            let got = attach(
+                None,
+                Some(PRIMARY),
+                &script(&[answer]),
+                &Tries(Cell::new(3)),
+                &Said::default(),
+                &dial,
+            );
+            assert_eq!(got, Attached::Stopped);
+            assert!(dial.0.borrow().is_empty(), "nothing dialled for {answer:?}");
+        }
+        let dial = dials(Dialed::Connected);
+        let got = attach(
+            None,
+            None,
+            &NeverAsked,
+            &Tries(Cell::new(0)),
+            &Said::default(),
+            &dial,
+        );
+        assert_eq!(got, Attached::Failed(NO_PRIMARY.into()));
+        assert!(dial.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_attach_entry_dials_an_explicit_secondary_as_given_and_explains_its_refusal() {
+        let dial = dials(Dialed::Refused {
+            status: 401,
+            body: UNREACHABLE.into(),
+        });
+        let got = attach(
+            Some(" wss://second.local:8000/ "),
+            Some(PRIMARY),
+            &NeverAsked,
+            &Tries(Cell::new(0)),
+            &Said::default(),
+            &dial,
+        );
+        assert_eq!(
+            *dial.0.borrow(),
+            vec![("wss://second.local:8000/".to_owned(), false)]
+        );
+        assert_eq!(got, Attached::Failed(explain_refusal(401, UNREACHABLE)));
+        let dial = dials(Dialed::Connected);
+        let got = attach(
+            Some(""),
+            Some(PRIMARY),
+            &NeverAsked,
+            &Tries(Cell::new(0)),
+            &Said::default(),
+            &dial,
+        );
+        assert_eq!(got, Attached::Failed(EMPTY_ADDRESS.into()));
+        assert!(dial.0.borrow().is_empty());
     }
 }
