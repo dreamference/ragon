@@ -48,9 +48,9 @@ impl Request {
     }
 }
 
-/// A pairing code as a host shows it: letters, digits and dashes.
+/// A pairing code as a host shows it: the base64url alphabet (letters, digits, dash, underscore).
 fn is_code(text: &str) -> bool {
-    !text.is_empty() && text.len() <= CODE_MAX && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    !text.is_empty() && text.len() <= CODE_MAX && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
 /// A host id as the node issues it: nothing that could change a URL or a document.
@@ -154,7 +154,11 @@ pub async fn execute(request: &Request, base: &str, bearer: &str) -> Result<Vec<
         }
         Request::List => host_lines(&document).ok_or_else(odd),
         Request::Revoke(_) => {
+            let Request::Revoke(asked) = request else { return Err(odd()) };
             let id = document.get("revoked").and_then(Value::as_str).ok_or_else(odd)?;
+            if id != asked {
+                return Err(odd());
+            }
             Ok(vec![format!("Revoked {}.", clean(id))])
         }
         Request::Usage => Ok(Vec::new()),
@@ -235,6 +239,7 @@ mod tests {
     #[test]
     fn the_command_line_is_read_strictly() {
         assert_eq!(Request::from_args(&args(&["claim", "ABCD-1234"])), Request::Claim("ABCD-1234".into()));
+        assert_eq!(Request::from_args(&args(&["claim", "Ab_-9z_Q"])), Request::Claim("Ab_-9z_Q".into()));
         assert_eq!(Request::from_args(&args(&["list"])), Request::List);
         assert_eq!(Request::from_args(&args(&["revoke", "srv_1"])), Request::Revoke("srv_1".into()));
         for bad in [&["claim"][..], &["claim", "a b"], &["claim", "../x"], &["claim", "a", "b"], &["list", "x"], &["revoke"], &["revoke", "a/b"], &["revoke", "a\"b"], &[], &["other"]] {
@@ -300,6 +305,19 @@ mod tests {
         assert_eq!(execute(&Request::Revoke("a".into()), &base, "k").await.unwrap(), vec!["Revoked a.".to_string()]);
         let request = seen.recv().unwrap();
         assert!(request.starts_with("POST /ragon/v1/relay/revoke ") && request.ends_with(r#"{"server_id":"a"}"#));
+    }
+
+    #[tokio::test]
+    async fn a_revoke_answer_naming_another_host_is_not_a_success() {
+        let (base, _) = stand_in("200 OK", r#"{"revoked":"other"}"#);
+        assert!(execute(&Request::Revoke("a".into()), &base, "k").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn claim_sends_a_code_with_an_underscore() {
+        let (base, seen) = stand_in("200 OK", r#"{"name":"devbox"}"#);
+        execute(&Request::Claim("ab_CD-9".into()), &base, "k").await.unwrap();
+        assert!(seen.recv().unwrap().ends_with(r#"{"code":"ab_CD-9"}"#));
     }
 
     #[tokio::test]
