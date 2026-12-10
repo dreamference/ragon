@@ -778,7 +778,7 @@ enum Local {
     NightAdd { task: String },
     /// An automation create, edit or delete the owner must answer YES to before it is sent
     /// (AUTOMATIONS §3.3, §5).
-    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String },
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String, key: String },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
@@ -1802,7 +1802,7 @@ impl Hub {
         self.approvals.insert(
             id.clone(),
             Pending {
-                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string() }),
+                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string(), key: self.binding_key(chat) }),
                 chat: chat.to_string(),
                 thread,
                 request: call,
@@ -1842,11 +1842,31 @@ impl Hub {
         self.automation.get(&pending.thread) == Some(&true) && !self.chat_refused(&pending.chat) && self.live_turn(&pending.thread, &pending.chat, Some(turn)).is_some()
     }
 
-    /// Answers the model's tool call a question was asked for, when there was one.
-    fn tool_answer(&self, pending: &Pending, success: bool, text: &str) {
-        if !pending.request.is_null() {
-            self.agent_for(&pending.chat).respond(pending.request.clone(), tool_result(success, text));
+    /// The binding key a chat's link signs in with now ("" without accounts or when unbound).
+    fn binding_key(&self, chat: &str) -> String {
+        if self.factory.is_none() {
+            return String::new();
         }
+        crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).map(|b| b.key.clone()).unwrap_or_default()
+    }
+
+    /// Answers the model's tool call a question was asked for, when there was one. The answer goes
+    /// back on the link that asked, never on a replacement the chat was re-paired to.
+    fn tool_answer(&self, pending: &Pending, success: bool, text: &str) {
+        if pending.request.is_null() {
+            return;
+        }
+        let agent = match &pending.local {
+            Some(Local::AutoWrite { key, .. }) if self.factory.is_some() => {
+                let agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match agents.get(key) {
+                    Some(agent) => agent.clone(),
+                    None => return,
+                }
+            }
+            _ => self.agent_for(&pending.chat),
+        };
+        agent.respond(pending.request.clone(), tool_result(success, text));
     }
 
     /// A call of `automation_update` in a phone thread (AUTOMATIONS §5). Only the owner's chat
@@ -2664,7 +2684,12 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
-                (Local::AutoWrite { method, path, body, done, turn }, Reply::Approve) => {
+                (Local::AutoWrite { method, path, body, done, turn, key }, Reply::Approve) => {
+                    if *key != self.binding_key(&pending.chat) {
+                        self.tool_answer(&pending, false, "The chat was paired again since the question was asked; nothing was changed.");
+                        self.close(pending.chat, approval.to_string(), "Not changed: the pairing changed.");
+                        return;
+                    }
                     if is_tool_question(&pending) && !self.tool_write_allowed(&pending, turn) {
                         self.tool_answer(&pending, false, "Scheduled automations are no longer available in this turn; nothing was changed.");
                         self.close(pending.chat, approval.to_string(), "Not changed.");

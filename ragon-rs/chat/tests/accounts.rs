@@ -32,6 +32,8 @@ use tokio::sync::mpsc;
 struct Link {
     requests: Arc<Mutex<Vec<String>>>,
     closed: Arc<Mutex<bool>>,
+    /// Tool-call answers the hub gave on this link: `(call id, result)`.
+    responses: Arc<Mutex<Vec<(Value, Value)>>>,
 }
 
 type Reply = Arc<dyn Fn(&str) -> Result<Value, String> + Send + Sync>;
@@ -45,6 +47,11 @@ fn serve_link(link: &Link, reply: Reply) -> AgentHandle {
                 AgentCommand::Request { method, reply: to, .. } => {
                     link.requests.lock().unwrap().push(method.clone());
                     let _ = to.send(reply(&method));
+                }
+                AgentCommand::Respond { id, result } => link.responses.lock().unwrap().push((id, result)),
+                AgentCommand::WebRequest { reply: to, .. } => {
+                    link.requests.lock().unwrap().push("web_request".to_string());
+                    let _ = to.send(Ok(json!({})));
                 }
                 AgentCommand::Web { path, reply: to, .. } => {
                     link.requests.lock().unwrap().push(format!("web {path}"));
@@ -281,4 +288,42 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
     pause(300).await;
     assert_eq!(rig.links.lock().unwrap().len(), before, "no link is started for the unbound chat");
     assert!(notices(&all(&mut rig.telegram)).iter().any(|n| n.contains("Revoked")));
+}
+
+/// A tool question is bound to the link that asked it: when the same chat is paired again to
+/// another account between the question and the YES, nothing is written on either link, and the
+/// model's call is answered "not changed" on the link that made it (AX5 fourth review, #359).
+#[tokio::test]
+async fn a_repairing_between_the_tool_question_and_the_yes_writes_nothing_on_either_account() {
+    let base = ok_script();
+    let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
+    let mut rig = rig("repair-tool", Some("ada"), &[("telegram:7", "ada", "key-ada", "telegram:7")], script, |_| {});
+    rig.inbound.send(text("telegram:7", "make me a check")).unwrap();
+    pause(300).await;
+    let call = json!({ "threadId": "th1", "turnId": "tu1", "tool": "automation_update", "arguments": { "mode": "delete", "id": "daily" } });
+    rig.events.send(json!({ "id": 41, "method": "item/tool/call", "params": call })).unwrap();
+    pause(300).await;
+    let approval = all(&mut rig.telegram)
+        .into_iter()
+        .find_map(|o| match o {
+            Outbound::Approval { id, .. } => Some(id),
+            _ => None,
+        })
+        .expect("the delete is asked first");
+    // The chat is paired again, to the same account name with a new binding key.
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("telegram", "7", Binding { username: "ada".into(), key: "key-ada-2".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    pause(400).await;
+    for (key, link) in rig.links.lock().unwrap().iter() {
+        assert!(!link.requests.lock().unwrap().iter().any(|r| r == "web_request"), "link {key} got a write");
+    }
+    let asked = rig.link("key-ada").expect("the asking link");
+    let answers = asked.responses.lock().unwrap().clone();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!((answers[0].0.clone(), answers[0].1["success"].clone()), (json!(41), json!(false)));
+    if let Some(new) = rig.link("key-ada-2") {
+        assert!(new.responses.lock().unwrap().is_empty(), "the replacement link never answers the old call");
+    }
 }
