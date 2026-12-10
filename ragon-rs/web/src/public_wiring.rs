@@ -38,6 +38,8 @@ pub const HTTP_PORT: u16 = 3480;
 const MAX_SETTINGS: u64 = 4096;
 const RELOAD_EVERY: Duration = Duration::from_secs(60);
 const AIRGAP_CHECK: Duration = Duration::from_secs(5);
+/// How long a shutdown waits for an unwritten "off" record before it reports failure.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Deserialize)]
 struct Raw {
@@ -152,11 +154,24 @@ impl Running {
         self.unrecorded.lock().ok().and_then(|slot| slot.clone())
     }
 
-    /// Closes both listeners and waits for them.
-    pub async fn stop(self) {
+    /// Closes both listeners and waits for them, giving an unwritten "off" record `SHUTDOWN_WAIT` to
+    /// become durable. Err (the reason) when it is still not: the caller must not exit as if clean.
+    pub async fn stop(self) -> Result<(), String> {
+        self.stop_within(SHUTDOWN_WAIT).await
+    }
+
+    /// `stop` with a given wait for the "off" record (tests).
+    pub async fn stop_within(self, wait: Duration) -> Result<(), String> {
         let _ = self.stop.send(true);
-        for task in self.tasks {
-            let _ = task.await;
+        let deadline = tokio::time::Instant::now() + wait;
+        for mut task in self.tasks {
+            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
+                task.abort();
+            }
+        }
+        match self.unrecorded.lock().ok().and_then(|slot| slot.clone()) {
+            Some(reason) => Err(reason),
+            None => Ok(()),
         }
     }
 
@@ -253,35 +268,34 @@ pub async fn start_on(
         let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
         tasks.push(tokio::spawn(async move {
             loop {
-                tokio::select! {
+                let closed = tokio::select! {
                     _ = stopped.wait_for(|s| *s) => return,
-                    () = tokio::time::sleep(airgap_check) => {
-                        if airgap_on() {
-                            eprintln!("/airgapped is on: the public page is closed");
-                            let _ = stop.send(true);
-                            if let Err(error) = record_off(&path, &recorded) {
-                                eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, and a restart must not be trusted until it is");
-                                if let Ok(mut slot) = unrecorded.lock() {
-                                    *slot = Some(error);
-                                }
-                                // Detached: the stop above does not wait for storage to recover.
-                                tokio::spawn(async move {
-                                    loop {
-                                        tokio::time::sleep(airgap_check).await;
-                                        if record_off(&path, &recorded).is_ok() {
-                                            if let Ok(mut slot) = unrecorded.lock() {
-                                                *slot = None;
-                                            }
-                                            eprintln!("the public page is now recorded as off");
-                                            return;
-                                        }
-                                    }
-                                });
+                    () = tokio::time::sleep(airgap_check) => airgap_on(),
+                };
+                if !closed {
+                    continue;
+                }
+                eprintln!("/airgapped is on: the public page is closed");
+                let _ = stop.send(true);
+                if let Err(error) = record_off(&path, &recorded) {
+                    eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, and a restart must not be trusted until it is");
+                    if let Ok(mut slot) = unrecorded.lock() {
+                        *slot = Some(error);
+                    }
+                    // Not detached: this task is awaited by `Running::stop`, which gives the retry a
+                    // bounded time and then reports the failure (fail closed).
+                    loop {
+                        tokio::time::sleep(airgap_check).await;
+                        if record_off(&path, &recorded).is_ok() {
+                            if let Ok(mut slot) = unrecorded.lock() {
+                                *slot = None;
                             }
-                            return;
+                            eprintln!("the public page is now recorded as off");
+                            break;
                         }
                     }
                 }
+                return;
             }
         }));
     }

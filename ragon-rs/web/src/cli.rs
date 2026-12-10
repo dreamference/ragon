@@ -750,16 +750,19 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         );
     }
     let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let mut unrecorded = false;
     if let Some(running) = public {
-        if let Some(reason) = running.unrecorded_off() {
+        if let Err(reason) = running.stop().await {
             eprintln!("The public page was closed but is still recorded as on ({reason}); run `ragon-admin web public enable` only once that is fixed, and check {} before the next start", crate::public_wiring::SETTINGS);
+            unrecorded = true;
         }
-        running.stop().await;
     }
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
     match result {
+        // An unrecorded "off" is never a clean exit: a supervisor must not restart as if all were well.
+        Ok(()) if unrecorded => 1,
         Ok(()) => 0,
         Err(err) => {
             eprintln!("{err}");

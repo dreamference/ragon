@@ -315,7 +315,38 @@ async fn a_failed_off_record_is_surfaced_retried_and_never_reopens_the_page_sile
     .await
     .expect("the retry records it");
     assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
-    running.stop().await;
+    assert_eq!(running.stop().await, Ok(()));
     airgap.store(false, Ordering::SeqCst);
     assert_eq!(public_wiring::read_settings(&home.0.join(public_wiring::SETTINGS)), Ok(None), "a restart stays off");
+}
+
+#[tokio::test]
+async fn a_shutdown_before_the_off_record_is_durable_fails_closed() {
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let folder = home.0.join(".config/dreamference");
+    let airgap = Arc::new(AtomicBool::new(false));
+    let running = start(&home, airgap.clone()).await.unwrap().expect("started");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    airgap.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while running.unrecorded_off().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("surfaced");
+    // The process is asked to exit while storage is still down: the retry is not dropped silently.
+    let result = running.stop_within(Duration::from_millis(300)).await;
+    assert!(result.is_err(), "an unrecorded off record must make the shutdown report failure");
+    assert!(settings_text(&home).contains("enabled = true"));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // The restart, with the air gap still on, records it off and serves nothing.
+    assert!(start(&home, airgap.clone()).await.is_err());
+    assert_eq!(public_wiring::read_settings(&home.0.join(public_wiring::SETTINGS)), Ok(None));
 }

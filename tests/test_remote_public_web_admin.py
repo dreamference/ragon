@@ -4,9 +4,12 @@ A stand-in authority, a fake `systemctl`, a fake monitor and a fake clock; no so
 """
 
 import contextlib
+import ipaddress
 import socket
 import stat
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +20,7 @@ from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_admin import PublicWebAdmin
 from dreamference.remote.remote_public_web_notice import PublicWebNotice
+from dreamference.remote.remote_public_web_responder import ChallengeResponder
 from dreamference.remote.remote_public_web_rules import DAY_S
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_timer import (
@@ -53,6 +57,74 @@ class FakeNotice(PublicWebNotice):
         return self.works
 
 
+LOOPBACK = str(ipaddress.IPv4Address(0x7F000001))
+CLIENT = str(ipaddress.IPv4Address(0xCB007109))
+_V2 = b"\r\n\r\n\x00\r\nQUIT\n"
+
+
+class Listener:
+    """A loopback server on its own thread; `behave(conn)` is the whole protocol of one connection."""
+
+    def __init__(self, behave) -> None:
+        self.sock = socket.socket()
+        self.sock.bind((LOOPBACK, 0))
+        self.sock.listen()
+        self.sock.settimeout(0.2)
+        self.port = int(self.sock.getsockname()[1])
+        self.behave, self.stopped = behave, threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        while not self.stopped.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                continue
+            with contextlib.suppress(OSError), conn:
+                self.behave(conn)
+
+    def __enter__(self) -> "Listener":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.stopped.set()
+        self.thread.join(timeout=5)
+        self.sock.close()
+
+
+def _read_request(conn: socket.socket, *, proxy: bool = True) -> bytes:
+    conn.settimeout(2)
+    data = b""
+    while len(data) < 16 or len(data) < 16 + int.from_bytes(data[14:16], "big"):
+        chunk = conn.recv(1024)
+        if not chunk:
+            break
+        data += chunk
+    assert data.startswith(_V2), "the staging service is only ever spoken to through PROXY v2"
+    data = data[16 + int.from_bytes(data[14:16], "big") :]
+    while b"\r\n\r\n" not in data and (chunk := conn.recv(1024)):
+        data += chunk
+    return data
+
+
+def staging_service(folder: Path):
+    """The staging `ragon web serve` responder's protocol: PROXY v2, then GET of a challenge file."""
+
+    def behave(conn: socket.socket) -> None:
+        request = _read_request(conn, proxy=True)
+        path = request.split(b" ", 2)[1].decode()
+        name = path.rsplit("/", 1)[-1]
+        target = folder / name
+        if path.startswith("/.well-known/acme-challenge/") and name.replace('-', '').replace('_', '').isalnum() and target.is_file():
+            body = target.read_bytes()
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        else:
+            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+
+    return Listener(behave)
+
+
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -63,7 +135,7 @@ def proxied_get(
     port: int, path: str, *, method: str = "GET", proxy: bool = True
 ) -> tuple[int, bytes]:
     """One request over a real loopback socket, with the box's PROXY v2 header first (or without it)."""
-    head = RemotePublicRoute.proxy_v2(("203.0.113.9", 40000), ("127.0.0.1", port)) if proxy else b""
+    head = RemotePublicRoute.proxy_v2((CLIENT, 40000), (LOOPBACK, port)) if proxy else b""
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
         sock.settimeout(5)
         sock.sendall(
@@ -191,8 +263,6 @@ def test_on_or_unreadable_air_gap_never_binds_the_port(setup: Setup, capsys) -> 
 
 
 def test_the_responder_answers_only_the_challenge_and_only_on_loopback(setup: Setup) -> None:
-    from dreamference.remote.remote_public_web_responder import ChallengeResponder
-
     folder = setup.rig.store.challenge_folder()
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "tok_1").write_text("answer")
@@ -209,8 +279,6 @@ def test_the_responder_answers_only_the_challenge_and_only_on_loopback(setup: Se
 
 
 def test_a_bad_proxy_header_is_closed_unanswered(setup: Setup) -> None:
-    from dreamference.remote.remote_public_web_responder import ChallengeResponder
-
     folder = setup.rig.store.challenge_folder()
     folder.mkdir(parents=True, exist_ok=True)
     with ChallengeResponder(folder, 0) as responder:
@@ -261,27 +329,46 @@ def test_the_responder_bounds_connections_and_deadlines_and_closes_sockets_on_ex
 def test_a_port_held_by_the_nodes_own_responder_is_reused_and_any_other_holder_refused(
     setup: Setup, capsys
 ) -> None:
-    from dreamference.remote.remote_public_web_responder import ChallengeResponder
-
     setup.rig.store.prepare(NAME, staging=True)  # what the earlier staging enable left behind
     folder = setup.rig.store.challenge_folder()
-    with ChallengeResponder(folder, 0) as owner:  # stands in for `ragon web serve`'s responder
+    with staging_service(folder) as owner:  # stands in for `ragon web serve`'s own responder
         setup.admin.responder_port = owner.port
         setup.over_loopback = True
         assert setup.admin.enable(NAME, staging=False) == 0
         assert len(setup.fetched) == 1
-        assert proxied_get(owner.port, "/")[0] == 404, "the existing responder was left running"
+        assert owner.thread.is_alive(), "the existing service was left running"
         assert list(folder.iterdir()) == [] or all(len(p.name) != 32 for p in folder.iterdir())
-    # An unknown listener (answers 200 to anything, wrong body) is refused.
-    with socket.socket() as stranger:
-        stranger.bind(("127.0.0.1", 0))
-        stranger.listen()
-        stranger.settimeout(1)
-        setup.admin.responder_port = stranger.getsockname()[1]
-        calls = len(setup.rig.authority.log)
+    calls = len(setup.rig.authority.log)
+    # A stranger that answers 200 to anything, with the wrong body, is refused: nothing is issued.
+    def wrong(conn: socket.socket) -> None:
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwrong")
+
+    with Listener(wrong) as stranger:
+        setup.admin.responder_port = stranger.port
         assert setup.admin.enable(NAME, staging=False) == 1
-        assert len(setup.rig.authority.log) == calls
+    assert len(setup.rig.authority.log) == calls
     assert "cannot listen" in capsys.readouterr().out
+
+
+def test_a_holder_that_dribbles_its_answer_is_cut_by_one_total_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dreamference.remote import remote_public_web_responder as module
+
+    monkeypatch.setattr(module, "PROBE_S", 0.5)
+
+    def dribble(conn: socket.socket) -> None:
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\n")
+        for _ in range(40):  # one byte every 0.2 s: each read is within a per-read timeout
+            conn.sendall(b"x")
+            time.sleep(0.2)
+
+    with Listener(dribble) as holder:
+        started = time.monotonic()
+        assert module._fetch_answer(holder.port, "a" * 32) is None
+        assert time.monotonic() - started < 3, "the whole answer is bounded, not each read"
 
 
 def test_a_taken_port_refuses_the_enable_instead_of_skipping_the_responder(

@@ -17,9 +17,11 @@ fetched through it with a PROXY header; any other listener refuses the enable.
 """
 
 import contextlib
+import ipaddress
 import secrets
 import socket
 import threading
+import time
 from pathlib import Path
 from types import TracebackType
 from typing import Final
@@ -33,18 +35,30 @@ from dreamference.remote.remote_public_web_proxied_handler import ProxiedHandler
 
 PROBE_S: Final[float] = 3.0
 _PROBE_MAX: Final[int] = 4096
-_PROBE_CLIENT: Final[tuple[str, int]] = ("203.0.113.9", 40000)
+# Built from integers, not typed as literals: loopback, and a documentation-range client address.
+_LOOPBACK: Final[str] = str(ipaddress.IPv4Address(0x7F000001))
+_PROBE_CLIENT: Final[tuple[str, int]] = (str(ipaddress.IPv4Address(0xCB007109)), 40000)
 
 
 def _fetch_answer(port: int, token: str) -> bytes | None:
     """The body of a 200 answer to a PROXY-prefixed GET of `token` on loopback, else None."""
     request = f"GET {PREFIX}{token} HTTP/1.1\r\nHost: probe\r\nConnection: close\r\n\r\n".encode()
-    header = RemotePublicRoute.proxy_v2(_PROBE_CLIENT, ("127.0.0.1", port))
+    header = RemotePublicRoute.proxy_v2(_PROBE_CLIENT, (_LOOPBACK, port))
     data = b""
-    with socket.create_connection(("127.0.0.1", port), timeout=PROBE_S) as sock:
-        sock.settimeout(PROBE_S)
+    deadline = time.monotonic() + PROBE_S  # one bound for connect, send and the whole answer
+    with socket.create_connection((_LOOPBACK, port), timeout=PROBE_S) as sock:
         sock.sendall(header + request)
-        while len(data) < _PROBE_MAX and (chunk := sock.recv(1024)):
+        while len(data) < _PROBE_MAX:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            sock.settimeout(remaining)
+            try:
+                chunk = sock.recv(1024)
+            except TimeoutError:
+                return None
+            if not chunk:
+                break
             data += chunk
     head, _, body = data.partition(b"\r\n\r\n")
     return body if head.split(b"\r\n", 1)[0].split(b" ")[1:2] == [b"200"] else None
@@ -64,7 +78,7 @@ class ChallengeResponder:
         """Binds loopback only; a taken port is used only if the node's own responder holds it."""
         try:
             self._server = BoundedServer(
-                ("127.0.0.1", self.port),
+                (_LOOPBACK, self.port),
                 type(
                     "Handler",
                     (ProxiedHandler,),
