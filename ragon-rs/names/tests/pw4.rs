@@ -501,3 +501,34 @@ fn a_plain_http_address_off_this_machine_is_refused_not_used() {
     let t = HttpTransport { base: "http://names.example".into() };
     assert!(t.post("/v1/claim", "{}").unwrap_err().contains("https://"));
 }
+
+// Capacity boundary (cross-family finding 1): the table is full of disposable request logs; a valid
+// claim must still be counted (key and claim counters) and published.
+#[test]
+fn a_valid_claim_at_the_counter_capacity_boundary_is_counted_and_stored() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 3;
+    for i in [50u8, 51] {
+        let r = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(i) }, NOW);
+        assert_eq!(r.status, 200);
+    }
+    assert_eq!(s.counter_subjects(), 2);
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(s.claims_today(peer(1), NOW), 1);
+    assert_eq!(s.store.get("alpha").unwrap().address, A1);
+    assert!(s.counter_subjects() <= 3);
+}
+
+// When no disposable entry is left to evict the claim is refused and nothing is published.
+#[test]
+fn a_claim_that_cannot_be_counted_is_not_published() {
+    let z = MemoryZone::new();
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), z.clone());
+    s.cfg.limits.max_subjects = 1; // the key counter takes the only slot; the claim counter has none
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
+    assert_eq!((r.status, code(&r).as_str()), (503, "busy"), "{}", r.body);
+    assert!(s.store.is_empty());
+    assert_eq!(s.claims_today(peer(1), NOW), 0);
+    assert!(s.counter_subjects() <= 1);
+}

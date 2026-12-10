@@ -70,6 +70,11 @@ impl<Z: DnsZone> Service<Z> {
     }
 
     /// How many counters (one per kind and address or key) the abuse table holds now (a test reads it).
+    /// Claims counted today for a source address (for tests and operators).
+    pub fn claims_today(&self, peer: IpAddr, now: u64) -> usize {
+        self.counters.count(Kind::AddrClaim, &crate::limits::addr_key(peer), now, DAY)
+    }
+
     pub fn counter_subjects(&self) -> usize {
         self.counters.subjects()
     }
@@ -209,7 +214,11 @@ impl<Z: DnsZone> Service<Z> {
         if self.store.count_key(&c.public_key) >= lim.max_names_per_key {
             return fail(429, "too_many_names", "this key already holds the most names it may");
         }
-        self.counters.add(Kind::AddrClaim, peer, now, lim.max_subjects);
+        // The claim must be accounted before it is published: a claim that cannot be counted
+        // (the table is full of counters that may not be evicted) is refused, never granted free.
+        if !self.counters.add(Kind::AddrClaim, peer, now, lim.max_subjects) {
+            return fail(503, "busy", "the service is busy");
+        }
         let rec = Record { name: c.name.clone(), address: c.address, public_key: c.public_key, updated: c.ts };
         if let Err(e) = self.zone.set(&rec.name, ip, self.cfg.ttl) {
             return fail(503, "zone", &format!("the zone could not be written: {e}"));
