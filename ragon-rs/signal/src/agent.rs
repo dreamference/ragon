@@ -135,6 +135,7 @@ impl Translator {
                     Some(kind) => vec![Translated::Event(AgentEvent::Approval {
                         id: id.clone(),
                         thread: thread_of(&params).unwrap_or_default(),
+                        turn: params.get("turnId").and_then(Value::as_str).unwrap_or_default().to_string(),
                         kind,
                         command: params.get("command").and_then(Value::as_str).map(str::to_string),
                         cwd: params.get("cwd").and_then(Value::as_str).map(str::to_string),
@@ -819,7 +820,7 @@ mod tests {
         let approval = json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {"threadId": "a", "turnId": "u", "itemId": "i", "command": "rm -rf build", "cwd": "/x", "reason": "cleanup"}});
         assert_eq!(
             events(&mut t, approval),
-            vec![AgentEvent::Approval { id: json!(7), thread: "a".to_string(), kind: ApprovalKind::Command, command: Some("rm -rf build".to_string()), cwd: Some("/x".to_string()), reason: Some("cleanup".to_string()) }]
+            vec![AgentEvent::Approval { id: json!(7), thread: "a".to_string(), turn: "u".to_string(), kind: ApprovalKind::Command, command: Some("rm -rf build".to_string()), cwd: Some("/x".to_string()), reason: Some("cleanup".to_string()) }]
         );
         let other = t.read(&json!({"id": "e1", "method": "mcpServer/elicitation/request", "params": {"threadId": "a"}}));
         assert!(matches!(&other[0], Translated::Respond(v) if v["id"] == json!("e1") && v["error"]["code"] == json!(-32601)));
