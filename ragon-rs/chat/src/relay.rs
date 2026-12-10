@@ -643,6 +643,15 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
     }
 }
 
+const SWEEP_EVERY: Duration = Duration::from_millis(250);
+
+/// Drops the requests nobody waits for any more: the HTTP waiter gave up (its receiver is gone) or
+/// the request outlived the deadline. Without this an unanswered request held a slot until the node
+/// replied or the tunnel dropped, and enough of them refused every new request.
+fn expire_pending(pending: &mut HashMap<u32, (Instant, oneshot::Sender<Option<Vec<u8>>>)>) {
+    pending.retain(|_, (since, reply)| !reply.is_closed() && since.elapsed() < DEADLINE);
+}
+
 async fn serve_tunnel<S>(mut socket: tokio_tungstenite::WebSocketStream<S>, name: String, shared: Arc<Shared>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -656,21 +665,23 @@ where
     if let Ok(mut registry) = shared.registry.lock() {
         registry.touch(&name, now_secs());
     }
-    let mut pending: HashMap<u32, oneshot::Sender<Option<Vec<u8>>>> = HashMap::new();
+    let mut pending: HashMap<u32, (Instant, oneshot::Sender<Option<Vec<u8>>>)> = HashMap::new();
     let mut next_id: u32 = 0;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval(PING_EVERY);
+    let mut sweep = tokio::time::interval(SWEEP_EVERY);
     loop {
         tokio::select! {
             outgoing = incoming.recv() => {
                 let Some(outgoing) = outgoing else { break };
+                expire_pending(&mut pending);
                 if pending.len() >= MAX_PENDING {
                     let _ = outgoing.reply.send(None);
                     continue;
                 }
                 next_id = next_id.wrapping_add(1);
                 let frame = encode_frame(next_id, KIND_REQUEST, &encode_request(&outgoing.target, &outgoing.body));
-                pending.insert(next_id, outgoing.reply);
+                pending.insert(next_id, (Instant::now(), outgoing.reply));
                 if socket.send(Message::Binary(frame.into())).await.is_err() {
                     break;
                 }
@@ -682,8 +693,8 @@ where
                     Message::Binary(bytes) => {
                         if let Some((id, kind, payload)) = decode_frame(&bytes) {
                             match (kind, pending.remove(&id)) {
-                                (KIND_ANSWER, Some(reply)) => { let _ = reply.send(Some(payload.to_vec())); }
-                                (_, Some(reply)) => { let _ = reply.send(None); }
+                                (KIND_ANSWER, Some((_, reply))) => { let _ = reply.send(Some(payload.to_vec())); }
+                                (_, Some((_, reply))) => { let _ = reply.send(None); }
                                 _ => {}
                             }
                         }
@@ -692,6 +703,7 @@ where
                     _ => {}
                 }
             }
+            _ = sweep.tick() => expire_pending(&mut pending),
             _ = ping.tick() => {
                 if heard.elapsed() > IDLE_LIMIT || socket.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
@@ -710,6 +722,28 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requests_nobody_waits_for_are_dropped_so_the_tunnel_takes_new_ones() {
+        let mut pending: HashMap<u32, (Instant, oneshot::Sender<Option<Vec<u8>>>)> = HashMap::new();
+        let mut waiters = Vec::new();
+        // MAX_PENDING requests whose HTTP waiters timed out (receivers dropped) ...
+        for id in 0..MAX_PENDING as u32 {
+            let (tx, rx) = oneshot::channel();
+            pending.insert(id, (Instant::now(), tx));
+            drop(rx);
+        }
+        // ... one that is merely too old, and one live request
+        let (old_tx, old_rx) = oneshot::channel();
+        pending.insert(1000, (Instant::now().checked_sub(DEADLINE + Duration::from_millis(1)).unwrap(), old_tx));
+        let (live_tx, live_rx) = oneshot::channel();
+        pending.insert(1001, (Instant::now(), live_tx));
+        waiters.push(old_rx);
+        assert!(pending.len() >= MAX_PENDING);
+        expire_pending(&mut pending);
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), vec![1001]);
+        drop(live_rx);
+    }
 
     #[test]
     fn frames_round_trip_and_refuse_short_or_long() {

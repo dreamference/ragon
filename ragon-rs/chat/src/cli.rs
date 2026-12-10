@@ -32,7 +32,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao relay on | kakao relay off | kakao relay status | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao relay on | kakao relay off | kakao relay status | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -213,6 +213,7 @@ fn has_extra_words(args: &[String]) -> bool {
         (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
         (Some("telegram" | "discord"), Some("remove")) => 3,
         (Some("kakao"), Some("relay")) => 3,
+        (Some("kakao"), Some("setup")) => 2,
         _ => return false,
     };
     args.len() > takes
@@ -227,6 +228,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
         (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
     ) || matches!(args, [a, b, c] if a == "kakao" && b == "relay" && c == "on")
+        || matches!(args, [a, b] if a == "kakao" && b == "setup")
 }
 
 /// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
@@ -318,7 +320,7 @@ pub async fn run_cli_with_browse(
             }
         },
         Some("kakao") => match (args.get(1).map(String::as_str), args.get(2).map(String::as_str)) {
-            (Some("relay"), Some("on")) => kakao_relay_on(&dir, &environment).await,
+            (Some("setup"), None) | (Some("relay"), Some("on")) => kakao_relay_on(&dir, &environment).await,
             (Some("relay"), Some("off")) => kakao_relay_off(&dir).await,
             (Some("relay"), Some("status")) => {
                 println!("{}", crate::relay_client::status(&dir));
@@ -348,7 +350,13 @@ async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
     let relay_box = crate::hooks::HooksConfig::load(&environment.home).is_some();
     let say = |line: &str| println!("{line}\n");
     let ask = |prompt: &str| read_line(prompt, false);
-    match crate::relay_client::setup(dir, endpoint.as_ref(), relay_box, &None, &say, &ask).await {
+    kakao_consent(dir, endpoint.as_ref(), relay_box, &None, &say, &ask).await
+}
+
+/// The guarded consent step behind `kakao setup` and `kakao relay on`: with a relay box configured
+/// the shared relay is refused before anything is asked; otherwise SR-3's sentence and a typed `yes`.
+async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoint>, relay_box: bool, tls: &crate::relay_client::Tls, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> i32 {
+    match crate::relay_client::setup(dir, endpoint, relay_box, tls, say, ask).await {
         Ok(url) => {
             println!("The shared relay is on. Paste this skill URL into the chatbot admin center (keep it private):\n{url}\nThen `ragon chat kakao pair` and `ragon chat start`.");
             0
@@ -362,15 +370,19 @@ async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
 
 async fn kakao_relay_off(dir: &Path) -> i32 {
     match crate::relay_client::off(dir, &None).await {
-        None => {
+        Err(err) => {
+            eprintln!("Could not turn the shared relay off: the setup file could not be removed ({err}). It may still be connected; remove {} by hand.", dir.join(crate::relay_client::CONFIG_FILE).display());
+            1
+        }
+        Ok(None) => {
             println!("The shared relay is already off.");
             0
         }
-        Some(true) => {
+        Ok(Some(true)) => {
             println!("The shared relay is off and its name is freed.");
             0
         }
-        Some(false) => {
+        Ok(Some(false)) => {
             println!("The shared relay is off on this node. The relay could not be reached, so it frees the name itself after 30 days without a request.");
             0
         }
@@ -488,7 +500,7 @@ async fn serve(environment: &Environment) -> i32 {
             adapters += 1;
             if let Some(relay) = relay_config {
                 eprintln!("ragon chat: KakaoTalk: answering through the shared relay (outbound tunnel)");
-                _relay_tunnel = Some(crate::relay_client::run(relay, hooks_handler.clone(), None));
+                _relay_tunnel = Some(crate::relay_client::run_watched(Some(dir.clone()), relay, hooks_handler.clone(), None));
             } else {
                 eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
             }
@@ -1143,5 +1155,35 @@ mod tests {
         assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// `kakao setup` reaches the guarded consent (it is not a usage error) and with a private relay
+    /// box configured it refuses before it asks anything and writes nothing.
+    #[tokio::test]
+    async fn kakao_setup_asks_consent_only_without_a_private_relay() {
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_bridge_command(&words(&["kakao", "setup"])));
+        assert!(has_extra_words(&words(&["kakao", "setup", "--yes"])));
+        assert!(!has_extra_words(&words(&["kakao", "setup"])));
+        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let endpoint = crate::relay_client::Endpoint { url: "wss://relay.invalid:1".to_string(), domain: "relay.invalid".to_string() };
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let ask = |_: &str| {
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            Some("no".to_string())
+        };
+        // with a private relay box: refused, the sentence is never shown, nothing asked
+        let shown = std::sync::Mutex::new(String::new());
+        let say = |line: &str| shown.lock().unwrap().push_str(line);
+        assert_eq!(kakao_consent(&dir, Some(&endpoint), true, &None, &say, &ask).await, 1);
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst) && shown.lock().unwrap().is_empty());
+        // without one: the sentence and the typed reply; anything but `yes` leaves the relay off
+        assert_eq!(kakao_consent(&dir, Some(&endpoint), false, &None, &say, &ask).await, 1);
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(shown.lock().unwrap().contains(crate::relay_client::SENTENCE));
+        assert!(crate::relay_client::ClientConfig::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

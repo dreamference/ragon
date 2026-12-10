@@ -108,8 +108,12 @@ impl ClientConfig {
         relay::write_private(&dir.join(CONFIG_FILE), &text.to_string())
     }
 
-    pub fn remove(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(CONFIG_FILE));
+    /// Removes the setup; a file that is already gone is success, any other failure is returned.
+    pub fn remove(dir: &Path) -> io::Result<()> {
+        match std::fs::remove_file(dir.join(CONFIG_FILE)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -204,10 +208,17 @@ pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured
     Ok(config.skill_url())
 }
 
-/// `ragon chat kakao relay off`: frees the name at the relay (best effort) and always removes the
-/// local setup, so the node stops dialling. Returns whether the relay confirmed the release.
-pub async fn off(dir: &Path, tls: &Tls) -> Option<bool> {
-    let config = ClientConfig::load(dir)?;
+/// `ragon chat kakao relay off`: removes the local setup FIRST, so a running node stops its tunnel
+/// and never dials again (fail closed), then frees the name at the relay (best effort). `Ok(None)`:
+/// it was already off; `Ok(Some(released))`: whether the relay confirmed the release; `Err`: the
+/// setup could not be removed, nothing was released and the node may still be connected.
+pub async fn off(dir: &Path, tls: &Tls) -> io::Result<Option<bool>> {
+    let Some(config) = ClientConfig::load(dir) else {
+        // An unreadable or half-written file also counts as on until it is gone.
+        ClientConfig::remove(dir)?;
+        return Ok(None);
+    };
+    ClientConfig::remove(dir)?;
     let released = async {
         let mut socket = connect(&config.endpoint, relay::RELEASE_PATH, Some(&config.token), tls).await.ok()?;
         match tokio::time::timeout(Duration::from_secs(15), socket.next()).await {
@@ -217,8 +228,7 @@ pub async fn off(dir: &Path, tls: &Tls) -> Option<bool> {
     }
     .await
     .unwrap_or(false);
-    ClientConfig::remove(dir);
-    Some(released)
+    Ok(Some(released))
 }
 
 /// `ragon chat kakao relay status`: always carries SR-3's sentence.
@@ -242,13 +252,26 @@ impl Drop for Tunnel {
 
 /// Keeps one outbound tunnel to the relay up, with back-off, answering through `handler`.
 pub fn run(config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
+    run_watched(None, config, handler, tls)
+}
+
+/// As [`run`], and with `dir` the tunnel follows the setup on disk: it checks before every dial and
+/// every second while connected that the same setup is still there, and ends (closing the live
+/// session and its reconnect loop) as soon as `relay off` removed or changed it, even from another
+/// process.
+pub fn run_watched(dir: Option<std::path::PathBuf>, config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
+    let expected = config.clone();
+    let enabled = move || dir.as_ref().is_none_or(|d| ClientConfig::load(d).as_ref() == Some(&expected));
     Tunnel(tokio::spawn(async move {
         let mut wait = BACKOFF_FIRST;
         loop {
+            if !enabled() {
+                return;
+            }
             match connect(&config.endpoint, relay::TUNNEL_PATH, Some(&config.token), &tls).await {
                 Ok(socket) => {
                     wait = BACKOFF_FIRST;
-                    session(socket, &config, &handler).await;
+                    session(socket, &config, &handler, &enabled).await;
                 }
                 Err(err) => eprintln!("ragon chat: KakaoTalk relay: not connected ({err})"),
             }
@@ -258,7 +281,7 @@ pub fn run(config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
     }))
 }
 
-async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, config: &ClientConfig, handler: &Handler) {
+async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, config: &ClientConfig, handler: &Handler, enabled: &(dyn Fn() -> bool + Send + Sync)) {
     let expected: Arc<str> = Arc::from(format!("{}{}", hooks::PATH_PREFIX, config.secret));
     let (mut write, mut read) = socket.split();
     let (out, mut outgoing) = tokio::sync::mpsc::channel::<Vec<u8>>(CONCURRENT * 2);
@@ -271,11 +294,22 @@ async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::M
         }
     });
     let idle = Duration::from_secs(100);
+    let mut watch = tokio::time::interval(Duration::from_secs(1));
+    let mut heard = tokio::time::Instant::now();
     loop {
-        let message = match tokio::time::timeout(idle, read.next()).await {
-            Ok(Some(Ok(message))) => message,
-            _ => break,
+        let message = tokio::select! {
+            _ = watch.tick() => {
+                if !enabled() || heard.elapsed() > idle {
+                    break;
+                }
+                continue;
+            }
+            message = read.next() => match message {
+                Some(Ok(message)) => message,
+                _ => break,
+            },
         };
+        heard = tokio::time::Instant::now();
         let Message::Binary(bytes) = message else {
             if matches!(message, Message::Close(_)) {
                 break;

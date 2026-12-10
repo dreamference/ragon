@@ -244,7 +244,7 @@ async fn opting_out_frees_the_name_and_closes_the_door() {
     let (handler, calls, _) = counting(b"{}");
     let tunnel = relay_client::run(config.clone(), handler, w.client_tls.clone());
     wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
-    assert_eq!(relay_client::off(&w.dir, &w.client_tls).await, Some(true));
+    assert_eq!(relay_client::off(&w.dir, &w.client_tls).await.unwrap(), Some(true));
     drop(tunnel);
     assert!(ClientConfig::load(&w.dir).is_none());
     assert_eq!(w.relay.names(), 0);
@@ -412,4 +412,41 @@ fn the_unit_runs_as_its_own_user_and_touches_nothing_else() {
     for forbidden in ["User=root", "systemctl", "haproxy", "Requires=", "BindsTo=", "PartOf=", "docker", "ReadWritePaths=/"] {
         assert!(!unit.contains(forbidden), "{forbidden}");
     }
+}
+
+/// A failed release (the relay cannot be verified) still ends the live tunnel: the setup goes first,
+/// the running client notices on its own, and it does not dial again although the relay would still
+/// accept the old token. The tunnel handle is NOT dropped.
+#[tokio::test]
+async fn a_failed_release_still_stops_the_live_tunnel_and_its_reconnects() {
+    let root = scratch("failedoff");
+    let w = world(&root.0, None).await;
+    let config = opt_in(&w).await;
+    let (handler, calls, _) = counting(b"{}");
+    let _tunnel = relay_client::run_watched(Some(w.dir.clone()), config.clone(), handler, w.client_tls.clone());
+    wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
+    // no trust roots for the test certificate: the release cannot reach the relay
+    assert_eq!(relay_client::off(&w.dir, &None).await.unwrap(), Some(false));
+    assert!(ClientConfig::load(&w.dir).is_none());
+    assert_eq!(w.relay.names(), 1, "the name was not released at the relay");
+    wait_for("the live tunnel to end", || !w.relay.tunnel_up(&config.name)).await;
+    // the relay still takes the token, yet no reconnect follows (first back-off is 1 s)
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!w.relay.tunnel_up(&config.name));
+    let reply = kakao(&w, &format!("{}.{DOMAIN}", config.name), &post(&format!("/kakao/{}", config.secret), b"{}")).await;
+    assert!(status_line(&reply).contains("404"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// An opt-out whose setup file cannot be removed is an error, not a quiet success.
+#[tokio::test]
+async fn an_opt_out_that_cannot_remove_the_setup_says_so() {
+    let root = scratch("offfail");
+    let w = world(&root.0, None).await;
+    let config = opt_in(&w).await;
+    std::fs::remove_file(w.dir.join(relay_client::CONFIG_FILE)).unwrap();
+    // a folder where the file belongs: it cannot be loaded and cannot be unlinked as a file
+    std::fs::create_dir(w.dir.join(relay_client::CONFIG_FILE)).unwrap();
+    assert!(relay_client::off(&w.dir, &w.client_tls).await.is_err());
+    assert!(w.relay.names() >= 1 && config.name.len() > 0);
 }
