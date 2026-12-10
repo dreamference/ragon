@@ -399,14 +399,52 @@ fn node() -> Option<PathBuf> {
         let declared = PathBuf::from(declared);
         return declared.is_file().then_some(declared);
     }
+    find_node(&std::env::var_os("PATH")?, std::env::var("PATHEXT").ok().as_deref())
+}
+
+/// The first `node` on `search` that can be run: a regular file that is executable (Unix mode bits), so
+/// a plain file earlier on the path never shadows a working runtime later on it.
+fn find_node(search: &std::ffi::OsStr, pathext: Option<&str>) -> Option<PathBuf> {
     let names: Vec<String> = if cfg!(windows) {
-        let ext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into());
+        let ext = pathext.unwrap_or(".EXE;.CMD;.BAT;.COM");
         std::iter::once("node".to_string()).chain(ext.split(';').filter(|e| !e.is_empty()).map(|e| format!("node{}", e.to_ascii_lowercase()))).collect()
     } else {
         vec!["node".to_string()]
     };
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|c| c.is_file())
+    std::env::split_paths(search).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|c| is_runnable(c))
+}
+
+fn is_runnable(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else { return false };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_executable_node_earlier_on_path_does_not_shadow_a_runnable_one_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let (a, b, c) = (scratch("nodepath-a"), scratch("nodepath-b"), scratch("nodepath-c"));
+    let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(a.0.join("node"), "plain file").unwrap();
+    mode(&a.0.join("node"), 0o644);
+    std::fs::write(b.0.join("node"), "#!/bin/sh\n").unwrap();
+    mode(&b.0.join("node"), 0o755);
+    let both = std::env::join_paths([&a.0, &b.0]).unwrap();
+    assert_eq!(find_node(&both, None), Some(b.0.join("node")));
+    // Only the non-executable candidate (and an empty directory): nothing is found, fail closed.
+    let only = std::env::join_paths([&a.0, &c.0]).unwrap();
+    assert_eq!(find_node(&only, None), None);
 }
 
 const DRIVER: &str = r#"
