@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::Body;
 use axum::http::Request;
@@ -35,7 +35,7 @@ impl Drop for Scratch {
 /// The accounts service: `at1` and `at2` are valid access tokens of `ann`, a refresh gives `at2`.
 const FIRST_ELSEWHERE: &str = "box has no accounts yet. Its first account is made on box itself.";
 
-async fn accounts(group_binding: Arc<AtomicBool>) -> String {
+async fn accounts(group_binding: Arc<AtomicBool>, group_checks: Arc<AtomicUsize>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -44,6 +44,7 @@ async fn accounts(group_binding: Arc<AtomicBool>) -> String {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let binding_active = binding_active.clone();
             let group_binding = group_binding.clone();
+            let group_checks = group_checks.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -80,6 +81,7 @@ async fn accounts(group_binding: Arc<AtomicBool>) -> String {
                     // A session JWT, as accounts_oauth.py answers it: never a binding's key.
                     (200, json!({ "username": "ann", "user_id": 7, "role": "admin", "must_change": false, "has_password": true, "binding_verified": false }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer group-fixture") {
+                    group_checks.fetch_add(1, Ordering::SeqCst);
                     (200, json!({ "username": "fixture", "user_id": "7", "key_name": "bridge-group", "binding_verified": group_binding.load(Ordering::SeqCst) }))
                 } else if first.starts_with("GET /ragon/v1/users/me") && text.contains("Authorization: Bearer sk-ragon-bk1") {
                     (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
@@ -144,7 +146,7 @@ fn fresh_root(tag: &str) -> PathBuf {
 /// A `ragon web` whose home names no account yet.
 async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
     let dir = fresh_root(tag);
-    let config = Config { accounts_addr: accounts(Arc::new(AtomicBool::new(true))).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
+    let config = Config { accounts_addr: accounts(Arc::new(AtomicBool::new(true)), Arc::default()).await, ..Config::for_test(&dir, dir.join("home"), 3100) };
     (Server::new(config).unwrap(), Scratch(dir))
 }
 
@@ -732,10 +734,14 @@ async fn connect_socket(port: u16, cookie: &str) -> Result<Socket, tokio_tungste
     tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
 }
 
-async fn assert_idle_socket_ended(mut socket: Socket) {
+async fn assert_idle_socket_ended(socket: Socket) {
+    assert_socket_ended_by(socket, tokio::time::Instant::now() + std::time::Duration::from_secs(5)).await;
+}
+
+async fn assert_socket_ended_by(mut socket: Socket, deadline: tokio::time::Instant) {
     use futures::StreamExt;
     use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
-    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next()).await.expect("idle tab stayed open");
+    let frame = tokio::time::timeout_at(deadline, socket.next()).await.expect("idle tab stayed open");
     assert!(matches!(frame, None | Some(Ok(Message::Close(_))) | Some(Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)))));
 }
 
@@ -778,10 +784,14 @@ async fn replacement_revocation_and_narrowing_end_idle_tabs_and_refuse_cookie_re
 
 #[tokio::test]
 async fn withdrawing_binding_attestation_ends_an_idle_tab_and_refuses_a_cached_binding() {
+    use futures::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::Message;
     let dir = Scratch(fresh_root("group-binding"));
+    let checks = Arc::new(AtomicUsize::new(0));
     let active = Arc::new(AtomicBool::new(true));
     let server = Server::new(Config {
-        accounts_addr: accounts(active.clone()).await,
+        accounts_addr: accounts(active.clone(), checks.clone()).await,
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     }).unwrap();
     std::fs::write(server.config.state_dir.join(server::SERVED_ACCOUNT), r#"{"user_id":"7"}"#).unwrap();
@@ -791,9 +801,49 @@ async fn withdrawing_binding_attestation_ends_an_idle_tab_and_refuses_a_cached_b
     let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mint = || answers_session_for(&server, header::AUTHORIZATION, Some("Bearer group-fixture".into()));
     let cookie = mint().await.1.unwrap();
-    let socket = connect_socket(port, &cookie).await.unwrap();
+    let issued = tokio::time::Instant::now();
+    let mint_checks = checks.load(Ordering::SeqCst);
+    assert_eq!(mint_checks, 1, "one fresh attestation at issuance");
+    let mut socket = connect_socket(port, &cookie).await.unwrap();
+    let idle = connect_socket(port, &cookie).await.unwrap();
+    let app_server = ragon_web_server::app_server::TestListener::bind(&server.config.socket).unwrap();
+    let producer = tokio::spawn(async move {
+        let stream = app_server.accept().await.unwrap();
+        let mut upstream = tokio_tungstenite::accept_async(stream).await.unwrap();
+        for n in 0..100 {
+            let frame = json!({"method": "item/agentMessage/delta", "params": {"delta": n.to_string()}});
+            upstream.send(Message::text(frame.to_string())).await.unwrap();
+        }
+        // Keep the upstream open until the test ends.
+        while upstream.next().await.is_some() {}
+    });
+    let start = json!({"call": 1, "message": {"type": "work/start"}});
+    socket.send(Message::text(start.to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut received = 0;
+        let mut started = false;
+        while received < 100 || !started {
+            let frame = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let value: Value = serde_json::from_str(&frame).unwrap();
+            if value["answer"] == 1 {
+                assert!(value.get("result").is_some(), "{value}");
+                started = true;
+            } else if let Some(delta) = value.pointer("/event/payload/params/delta") {
+                assert_eq!(delta, &json!(received.to_string()));
+                received += 1;
+            }
+        }
+    }).await.expect("did not receive the streamed turn");
+    assert_eq!(checks.load(Ordering::SeqCst), mint_checks, "admission and frames reused the issuing attestation");
+
+    // Two tabs, one shared renewal after a full idle TTL. Withdrawal ends both by the next one.
+    tokio::time::sleep_until(issued + Duration::from_secs(31)).await;
+    assert_eq!(checks.load(Ordering::SeqCst), mint_checks + 1);
     active.store(false, Ordering::SeqCst);
-    assert_idle_socket_ended(socket).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    tokio::join!(assert_socket_ended_by(socket, deadline), assert_socket_ended_by(idle, deadline));
+    assert_eq!(checks.load(Ordering::SeqCst), mint_checks + 2);
+    producer.abort();
     assert_cookie_refused(port, &cookie).await;
     assert_eq!(mint().await.0, StatusCode::UNAUTHORIZED);
     serving.abort();

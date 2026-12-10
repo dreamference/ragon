@@ -167,11 +167,11 @@ pub(crate) async fn run_tab_with_bridge(
     let answers = session.is_some();
     let (mut to_browser, mut from_browser) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
-    let writer_session = session.clone();
+    let mut writer_session = session.clone();
     let writer_server = server.clone();
     let writer = tokio::spawn(async move {
         while let Some(value) = outgoing.recv().await {
-            if let Some(session) = &writer_session && !session.live(&writer_server).await {
+            if let Some(session) = &mut writer_session && !session.may_forward(&writer_server).await {
                 break;
             }
             if to_browser.send(Message::Text(value.to_string().into())).await.is_err() {
@@ -209,16 +209,10 @@ pub(crate) async fn run_tab_with_bridge(
     };
     let session_server = tab.server.clone();
     let expired = async {
-        let Some(mut session) = session.clone() else { return std::future::pending::<()>().await };
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        loop {
-            tokio::select! {
-                biased;
-                _ = session.ended.changed() => break,
-                _ = tick.tick() => if !session.live(&session_server).await { break; },
-            }
-        }
+        let Some(session) = session.clone() else { return std::future::pending::<()>().await };
+        session.expired(&session_server).await;
     };
+    let mut reader_session = session.clone();
     let receive = async {
         while let Some(Ok(frame)) = from_browser.next().await {
             let text = match frame {
@@ -229,7 +223,7 @@ pub(crate) async fn run_tab_with_bridge(
             let Ok(call) = serde_json::from_str::<Value>(text.as_str()) else { continue };
             let id = call.get("call").cloned().unwrap_or(Value::Null);
             // An answers-only tab lives only while the credential that issued its session does.
-            if let Some(session) = &session && !session.live(&tab.server).await {
+            if let Some(session) = &mut reader_session && !session.may_forward(&tab.server).await {
                 break;
             }
             if let Some(token) = device_token.as_deref() {
