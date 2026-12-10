@@ -34,7 +34,7 @@ class Tester(acc.Console):
         return self.answers.pop(0) if self.answers else ""
 
 
-GOOD = ["pong", "Approved. file1 file2", "Declined."]
+GOOD = ["pong", "Approved. file1 file2", "y", "Declined.", "y"]
 
 
 @pytest.mark.parametrize("adapter", ["kakao", "wechat", "wecom"])
@@ -42,14 +42,14 @@ def test_a_good_run_passes_every_step_and_prints_each_step_before_asking(adapter
     tester = Tester(GOOD)
     result = acc.run(adapter, tester, lambda: "Bridge: running", now=lambda: "2026-12-07T10:00:00Z")
     assert result.passed and [r["step"] for r in result.results] == ["ping", "approve", "decline"]
-    asks = [i for i, line in enumerate(tester.log) if line.startswith("ASK")]
+    asks = [i for i, line in enumerate(tester.log) if line.startswith("ASK > ")]
     steps = [i for i, line in enumerate(tester.log) if line.startswith("\nStep ")]
     assert len(asks) == len(steps) == 3 and all(s < a for s, a in zip(steps, asks))
     assert acc.ADAPTERS[adapter]["name"] in tester.log[0]
 
 
 def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) -> None:
-    tester = Tester(["", "Approved.", "Declined."])
+    tester = Tester(["", "Approved.", "y", "Declined.", "y"])
     assert acc.main(["--wechat", "--out", str(tmp_path), "--ragon", "/nonexistent/ragon"], console=tester) == 1
     report = json.loads(next(tmp_path.glob("*.json")).read_text())
     assert report["passed"] is False and report["steps"][0]["passed"] is False
@@ -57,12 +57,34 @@ def test_a_wrong_answer_fails_the_run_and_the_exit_code_says_so(tmp_path: Path) 
 
 def test_the_transcript_and_status_are_written_with_tokens_masked(tmp_path: Path) -> None:
     secret = "A" * 40
-    result = acc.run("kakao", Tester(["pong " + secret, "ok", "declined"]), lambda: f"skill https://x.test/kakao/{secret}")
+    result = acc.run("kakao", Tester(["pong " + secret, "ok", "y", "declined", "y"]), lambda: f"skill https://x.test/kakao/{secret}")
     json_path, md_path = acc.write(result, tmp_path)
     for path in (json_path, md_path):
         assert secret not in path.read_text() and "[masked]" in path.read_text()
     assert json.loads(json_path.read_text())["adapter"] == "kakao"
     assert "Verdict: passed" in md_path.read_text()
+
+
+def test_a_refused_approval_fails_even_with_text_and_a_good_ping_and_decline() -> None:
+    result = acc.run("kakao", Tester(["pong", "Approval timed out.", "n", "Declined.", "y"]), lambda: "")
+    assert [r["passed"] for r in result.results] == [True, False, True] and not result.passed
+
+
+def test_unclear_confirmation_fails_closed() -> None:
+    for answer in ("", "maybe", "n"):
+        assert not acc.run("wechat", Tester(["pong", "listing", answer, "Declined.", "y"]), lambda: "").passed
+        assert not acc.run("wechat", Tester(["pong", "listing", "y", "Declined.", answer]), lambda: "").passed
+
+
+@pytest.mark.parametrize("text", ["거부되었습니다.", "已拒绝。", "Declined."])
+def test_the_decline_step_passes_on_an_explicit_confirmation_in_any_language(text: str) -> None:
+    result = acc.run("wecom", Tester(["pong", "ok", "y", text, "y"]), lambda: "")
+    assert result.passed and result.results[2]["confirmed"] is True
+
+
+def test_a_decline_the_tester_does_not_confirm_fails_whatever_the_text_says() -> None:
+    result = acc.run("kakao", Tester(["pong", "ok", "y", "Declined.", "n"]), lambda: "")
+    assert not result.passed and result.results[2]["confirmed"] is False
 
 
 def test_each_adapter_tells_the_tester_how_to_answer_an_approval() -> None:
@@ -71,18 +93,52 @@ def test_each_adapter_tells_the_tester_how_to_answer_an_approval() -> None:
     assert "Approve" in kakao and "Decline" in kakao and "YES" in wechat and "NO" in wechat
 
 
-def test_the_stand_in_mode_runs_the_adapters_conformance_test(monkeypatch: pytest.MonkeyPatch) -> None:
+def _export(root: Path) -> Path:
+    workspace = root / "codex-rs"
+    (workspace / "ragon" / "chat").mkdir(parents=True)
+    (workspace / "Cargo.toml").write_text("[workspace]\n")
+    (workspace / "ragon" / "chat" / "Cargo.toml").write_text("[package]\n")
+    return workspace
+
+
+def test_the_stand_in_mode_runs_the_adapters_conformance_test_in_the_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     calls: list[list[str]] = []
+    cwds: list[object] = []
 
     class Done:
         returncode = 0
 
-    monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: calls.append(command) or Done())
+    monkeypatch.setattr(acc.subprocess, "run", lambda command, **kw: calls.append(command) or cwds.append(kw.get("cwd")) or Done())
+    workspace = _export(tmp_path)
+    # The documented entry point: run from the repository root, which has no Cargo.toml.
+    monkeypatch.chdir(ROOT)
+    assert not (ROOT / "Cargo.toml").exists()
+    monkeypatch.setenv(acc.EXPORT_ENV, str(workspace))
     assert acc.main(["--kakao", "--stand-in"], console=Tester([])) == 0
     assert acc.main(["--wechat", "--stand-in"], console=Tester([])) == 0
     assert acc.main(["--wecom", "--stand-in"], console=Tester([])) == 2
+    assert cwds == [workspace, workspace]
     assert [c[c.index("--test") + 1] for c in calls] == ["kakao", "wechat_ilink"]
     assert all(c[-1] == "the_acceptance_sequence_ping_pong_approve_then_decline" for c in calls)
+
+
+def test_the_stand_in_mode_refuses_without_the_export_instead_of_running_cargo_anywhere(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ran: list[object] = []
+    monkeypatch.setattr(acc.subprocess, "run", lambda *a, **k: ran.append(a))
+    monkeypatch.delenv(acc.EXPORT_ENV, raising=False)
+    monkeypatch.setattr(acc, "DEFAULT_EXPORT", tmp_path / "missing")
+    tester = Tester([])
+    assert acc.main(["--kakao", "--stand-in"], console=tester) == 2 and not ran
+    assert "ragon-admin codex build" in " ".join(tester.log)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    (bare / "Cargo.toml").write_text("[workspace]\n")  # a workspace without the chat crate
+    assert acc.main(["--kakao", "--stand-in", "--workspace", str(bare)], console=Tester([])) == 2 and not ran
+    assert acc.resolve_workspace(str(_export(tmp_path / "ok"))) is not None
 
 
 def test_the_rust_stand_in_tests_exist_for_both_adapters() -> None:
