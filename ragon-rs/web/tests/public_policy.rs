@@ -834,6 +834,9 @@ async fn recording_app_server(socket: &std::path::Path) -> tokio::sync::mpsc::Un
                             replies.push(json!({ "id": value["id"], "result": { "turn": { "id": "turn-1" } } }));
                         }
                         Some("turn/interrupt") => {
+                            // The turn takes a moment to wind down: a start sent right behind the
+                            // interrupt reaches the relay before the completion does.
+                            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                             RUNNING.lock().unwrap().retain(|r| thread.as_str() != Some(r.as_str()));
                             replies.push(json!({ "id": value["id"], "result": {} }));
                             replies.push(json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "turn-1", "status": "interrupted" } } }));
@@ -1238,15 +1241,9 @@ async fn signed_tab(port: u16, session: &str, csrf: Option<&str>) -> Result<(WsS
     Ok(futures::StreamExt::split(socket))
 }
 
-/// Finding 8 of the #402 review: the verified sign-in service (not a stand-in credential) is the
-/// credential of the application router, and the relay works behind it: two accounts sign in,
-/// each socket is bound to the account that signed in, and a socket without a session or without
-/// the session's token never opens.
-#[tokio::test(flavor = "multi_thread")]
-#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
-async fn the_signed_in_application_binds_the_relay_to_the_account_the_sign_in_service_verified() {
-    let env = env("signedin", &[NAME]).await;
-    let _received = recording_app_server(&env.server.config.socket).await;
+/// The application behind the verified sign-in service (stand-in accounts), with the client's
+/// address put in as the listener's PROXY header would.
+fn signed_in_router(env: &Env) -> Router {
     let limits = ragon_web_server::public_limits::Config { signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
     let cfg = ragon_web_server::public_signin::Config { floor_ms: 1, ..Default::default() };
     let service = ragon_web_server::public_signin::Service::new(
@@ -1258,12 +1255,24 @@ async fn the_signed_in_application_binds_the_relay_to_the_account_the_sign_in_se
         Arc::new(ragon_web_server::public_signin::SystemTiming::new()),
     )
     .unwrap();
-    let app = public::signed_in_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), service).unwrap().layer(axum::middleware::from_fn(
+    public::signed_in_app(env.server.clone(), PublicConfig::new(NAME, true).unwrap(), env.connect.clone(), service).unwrap().layer(axum::middleware::from_fn(
         |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
             request.extensions_mut().insert(ConnectInfo(ClientAddr("203.0.113.9:40000".parse().unwrap())));
             next.run(request).await
         },
-    ));
+    ))
+}
+
+/// Finding 8 of the #402 review: the verified sign-in service (not a stand-in credential) is the
+/// credential of the application router, and the relay works behind it: two accounts sign in,
+/// each socket is bound to the account that signed in, and a socket without a session or without
+/// the session's token never opens.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn the_signed_in_application_binds_the_relay_to_the_account_the_sign_in_service_verified() {
+    let env = env("signedin", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let app = signed_in_router(&env);
     let sign_in = |name: &'static str, password: &'static str| {
         let app = app.clone();
         async move {
@@ -1312,4 +1321,81 @@ async fn the_signed_in_application_binds_the_relay_to_the_account_the_sign_in_se
         let resume = json!({ "id": 21, "method": "thread/resume", "params": { "threadId": threads[1 - i] } });
         assert!(send_message(sink, stream, 4, resume).await.get("error").is_some());
     }
+}
+
+/// Finding 3, the other half: a start sent right behind an interrupt is a new turn, and the
+/// completion of the interrupted one must not give back the count the new one holds.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "the stand-in app-server is on a Unix socket")]
+async fn a_start_right_behind_an_interrupt_keeps_its_count_when_the_old_turn_completes() {
+    use futures::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let env = env("behindstop", &[NAME]).await;
+    let _received = recording_app_server(&env.server.config.socket).await;
+    let port = serve_app(public_app(&env)).await;
+    let (mut sink, mut stream) = open_account(port, PUBLIC_COOKIE).await;
+    let a = start_thread(&mut sink, &mut stream, 2, 10).await;
+    let b = start_thread(&mut sink, &mut stream, 3, 11).await;
+    let c = start_thread(&mut sink, &mut stream, 4, 12).await;
+    assert!(send_message(&mut sink, &mut stream, 5, turn_start(100, &a, "go")).await.get("error").is_none());
+    assert!(send_message(&mut sink, &mut stream, 6, turn_start(101, &b, "go")).await.get("error").is_none());
+    // The interrupt of A and a new start on A leave together, before anything comes back.
+    let stop = json!({ "id": 110, "method": "turn/interrupt", "params": { "threadId": a, "turnId": "turn-1" } });
+    for (call_id, message) in [(50, stop), (51, turn_start(102, &a, "again"))] {
+        let frame = json!({ "call": call_id, "message": { "type": "work/send", "message": message } });
+        sink.send(Message::Text(frame.to_string().into())).await.unwrap();
+    }
+    assert!(event_where(&mut stream, |p| p["method"] == json!("turn/completed")).await.is_some());
+    assert!(event_where(&mut stream, |p| p["id"] == json!(102) && p.get("result").is_some()).await.is_some());
+    let refused = send_message(&mut sink, &mut stream, 60, turn_start(103, &c, "go")).await;
+    assert!(refused["error"].to_string().contains("running turns"), "the old turn's completion gave back the new turn's count: {refused}");
+}
+
+/// Finding 8, the sessionless side: behind the sign-in service every path answers 401 with no body
+/// until sign-in (PW-34), whatever the method; only the GET of the connector's return is open,
+/// and neither a LAN session nor a paired device's cookie is a credential.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_signed_in_application_answers_401_until_sign_in_and_only_the_connector_return_is_open() {
+    let env = env("signedin-401", &[NAME]).await;
+    let app = signed_in_router(&env);
+    let owner = owner_cookie(&env).await;
+    let (_, device) = auth::add_device(&env.server.config.state_dir, "phone").unwrap();
+    let request = |method: &str, path: &str, cookie: Option<&str>| {
+        let mut b = Request::builder().method(method).uri(path).header(header::HOST, NAME).header(header::ORIGIN, format!("https://{NAME}"));
+        if let Some(cookie) = cookie {
+            b = b.header(header::COOKIE, cookie);
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    let device_cookie = format!("{}={device}", auth::DEVICE_COOKIE);
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/healthz"),
+        ("GET", "/devices"),
+        ("GET", "/api/airgapped"),
+        ("GET", "/ws"),
+        ("GET", "/forge/"),
+        ("POST", "/api/transcribe"),
+        ("POST", "/api/apps/connect?app=gmail"),
+        ("POST", "/apps/callback?state=a&code=b"),
+        ("DELETE", "/apps/callback?state=a&code=b"),
+        ("HEAD", "/apps/callback?state=a&code=b"),
+    ] {
+        for cookie in [None, Some(owner.as_str()), Some(device_cookie.as_str())] {
+            let response = app.clone().oneshot(request(method, path, cookie)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{method} {path} {}", cookie.is_some());
+            assert!(response.headers().get(header::CONTENT_SECURITY_POLICY).is_some(), "{method} {path}");
+            assert!(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().is_empty(), "{method} {path}: a body before sign-in");
+        }
+    }
+    // The connector's return is the one open route: its state is the credential.
+    let response = app.clone().oneshot(request("GET", "/apps/callback?state=nope&code=abc", None)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    // A real session reaches the shared routes.
+    let login = Request::post("/auth/login").header(header::HOST, NAME).header(header::ORIGIN, format!("https://{NAME}")).body(Body::from(json!({ "username": "account-a", "password": ROSTER_PASSWORD }).to_string())).unwrap();
+    let response = app.clone().oneshot(login).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let id = response.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let response = app.clone().oneshot(request("GET", "/api/airgapped", Some(&id))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }

@@ -419,6 +419,11 @@ pub fn signed_in_app(
         }
     }));
     let exempt = crate::apps_connect::callback_route(connect).layer(axum::middleware::from_fn(|mut request: Request, next: Next| async move {
+        // Only the GET of the connector's return is open; any other method on the path is
+        // answered as every other sessionless request is (PW-34).
+        if !session_exempt(request.method(), request.uri().path()) {
+            return Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap_or_default();
+        }
         request.extensions_mut().insert(FromPublic);
         request.headers_mut().remove(header::COOKIE);
         next.run(request).await
