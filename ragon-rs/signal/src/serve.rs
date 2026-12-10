@@ -100,6 +100,7 @@ struct Daemon {
     answers: Option<Agent>,
     answers_translator: Translator,
     next_answers_ms: u64,
+    answers_unavailable: bool,
     attempts: usize,
     next_attempt_ms: u64,
     last_owner_message_ms: Option<u64>,
@@ -261,6 +262,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         answers: None,
         answers_translator: Translator::default(),
         next_answers_ms: 0,
+        answers_unavailable: false,
         attempts: 0,
         next_attempt_ms: 0,
         last_owner_message_ms: None,
@@ -531,17 +533,16 @@ impl Daemon {
     async fn connect_answers(&mut self) {
         self.next_answers_ms = now_ms() + 10_000;
         // The session is minted by `ragon web` for this bridge's verified credential, never read from a file.
-        let cookie = match agent::answers_session(self.config.port, &self.cookie).await {
-            Ok(cookie) => cookie,
-            Err(err) => return self.note_error(format!("the answers-only link is not open: {err}")),
-        };
-        match Connection::open(self.config.port, &cookie).await {
-            Ok((mut connection, incoming)) => {
-                let starting = connection.call(json!({ "type": "work/start" })).await.ok();
-                self.answers_translator = Translator::default();
-                self.answers = Some(Agent { connection, incoming, starting });
-            }
-            Err(err) => self.note_error(format!("the answers-only link is not open: {err}")),
+        let opening = async {
+            let cookie = agent::answers_session(self.config.port, &self.cookie).await?;
+            let (mut connection, incoming) = Connection::open(self.config.port, &cookie).await?;
+            let starting = connection.call(json!({ "type": "work/start" })).await?;
+            Ok::<_, String>(Agent { connection, incoming, starting: Some(starting) })
+        }.await;
+        self.answers_unavailable = opening.is_err();
+        if let Ok(agent) = opening {
+            self.answers_translator = Translator::default();
+            self.answers = Some(agent);
         }
     }
 
@@ -1316,7 +1317,7 @@ impl Daemon {
 
     fn write_status(&self, running: bool) {
         let Some(runtime) = &self.runtime_dir else { return };
-        let status = json!({
+        let mut status = json!({
             "running": running,
             // Which bridge this is and whose agent it answers with (§18.3), for `ragon signal status`.
             "instance": self.config.instance.as_deref().unwrap_or(crate::unit::DEFAULT_INSTANCE),
@@ -1339,6 +1340,9 @@ impl Daemon {
             "signalCliVersion": self.config.signal_cli_version,
             "updatedMs": now_ms(),
         });
+        if self.answers_unavailable {
+            status["answersLinkUnavailable"] = json!(true);
+        }
         let _ = state::write_status(runtime, &status);
     }
 }
@@ -1426,6 +1430,7 @@ mod tests {
             answers: None,
             answers_translator: Translator::default(),
             next_answers_ms: 0,
+            answers_unavailable: false,
             attempts: 0,
             next_attempt_ms: 0,
             last_owner_message_ms: None,
@@ -1446,6 +1451,42 @@ mod tests {
         };
 
         (daemon, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_connection_failures_preserve_the_binding_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for minted in [false, true] {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let (mut daemon, dir) = test_daemon(listener.local_addr().unwrap().port());
+            let peer = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                assert!(stream.read(&mut request).await.unwrap() > 0);
+                if minted {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: ragon_session=test\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                    drop(stream);
+                    let (mut upgrade, _) = listener.accept().await.unwrap();
+                    assert!(upgrade.read(&mut request).await.unwrap() > 0);
+                    upgrade.write_all(b"HTTP/1.1 401 Refused\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                } else {
+                    stream.write_all(b"HTTP/1.1 401 Refused\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                }
+            });
+            daemon.note_error("refused the binding key".to_string());
+            daemon.connect_answers().await;
+            peer.await.unwrap();
+            assert!(daemon.answers.is_none());
+            let runtime = dir.join("run");
+            daemon.runtime_dir = Some(runtime.clone());
+            daemon.write_status(true);
+            let status: Value = serde_json::from_slice(&std::fs::read(runtime.join("status.json")).unwrap()).unwrap();
+            assert_eq!(status["lastError"], "refused the binding key");
+            assert_eq!(status["answersLinkUnavailable"], true);
+            daemon.signal.kill().await;
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[cfg(unix)]
