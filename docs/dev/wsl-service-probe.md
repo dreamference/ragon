@@ -11,7 +11,7 @@ On 2026-12-10 the question could not be put to WSL. None of the four Windows fil
 WSL installed: `VirtualMachinePlatform` and `Microsoft-Windows-Subsystem-Linux` are Disabled on
 each one. Enabling them takes a restart, and no box is restarted while the owner is away
 (DECISIONS 12-04). So W4 has neither a yes nor a no yet. The answer comes from the owner's run
-below, which needs two restarts.
+below, which needs three restarts.
 
 What could be done without a restart was done on one fill box: a rehearsal of the whole harness
 with a stand-in payload (a `cmd` loop instead of `wsl.exe`). Nothing in it says whether WSL
@@ -56,7 +56,7 @@ The variants:
 | Start all four from ssh | All four ran in session 0, interactive=False, admin=False, with HKCU writable. The virtual account's profile is `C:\Windows\ServiceProfiles\<name>`; the local users' profiles are under `C:\Users`. The Password task ran from an ssh-started `Start-ScheduledTask`. |
 | Survival after the ssh session ended (3 min) | All four heartbeats were under 7 s old, with the same payload pids. |
 | Stop and restart (the `cycle` phase) | No host process was left after the stop. All four were back within 15 s of the restart. |
-| Cleanup | Services, tasks, the task folder, the logon rights and both users were removed, and the logon rights matched the baseline. **Three profiles stayed loaded**: the User Profile Service (`ProfSvc`) kept handles on their `_Classes` hives after the last process exited, and `reg unload` was refused. They go away at the next boot. Cleanup now removes leftover `RagonSc1` profiles by path, and stage 1 of the owner's run starts with that cleanup. |
+| Cleanup | Services, tasks, the task folder, the logon rights and both users were removed, and the logon rights matched the baseline. **Three profiles stayed loaded**: the User Profile Service (`ProfSvc`) kept handles on their `_Classes` hives after the last process exited, and `reg unload` was refused. They should be removable after the next boot. Cleanup now also removes leftover `RagonSc1` profiles by path, and the owner's run calls it in the stage after each restart (stages 2 and 5). Whether that works after a boot is not verified until the owner's run. |
 
 Evidence: `scratch/sc1/evidence/` (`setup`, `start-check`, `check-after-signout`, `cycle`,
 `s4u-retry`, `cleanup`, `cleanup-2`, `dryruns`, `snapshot-diff`). The only snapshot differences
@@ -80,17 +80,17 @@ which has nothing to do with the probe.
 
 ## The owner's run (from 2026-12-17)
 
-Run on the Windows box in an elevated PowerShell over ssh, from a folder holding
+The scripts are on branch `rows/w2-sc1-wsl2-probe` (PR #341) until it lands. Run on the Windows box in an elevated PowerShell over ssh, from a folder holding
 `sc1-probe.ps1`, `sc1-host.cs` and `sc1-owner.ps1`. Every stage can be previewed with
-`-DryRun`. Evidence goes to `C:\ProgramData\RagonSc1-evidence`.
+`-DryRun`. Evidence goes to `C:\ProgramData\RagonSc1-evidence`. The run takes three restarts (two for the probe, one to free the probe profiles), four with `-DisableWsl`.
 
 | Stage | Command | Then |
 | --- | --- | --- |
-| 1 | `.\sc1-owner.ps1 -Stage 1`: cleanup of leftovers, snapshot, enable the two features | `Restart-Computer -Force` |
-| 2 | `.\sc1-owner.ps1 -Stage 2`: install or update WSL, set up the five variants with `-Payload wsl`, start them, wait 4 minutes, check | end the ssh session, wait 5 minutes |
+| 1 | `.\sc1-owner.ps1 -Stage 1`: snapshot, enable the two features | `Restart-Computer -Force` |
+| 2 | `.\sc1-owner.ps1 -Stage 2`: remove leftover probe profiles, install or update WSL, set up the five variants with `-Payload wsl`, start them, wait 4 minutes, check | end the ssh session, wait 5 minutes |
 | 3 | `.\sc1-owner.ps1 -Stage 3`: check after sign-out, `wsl --shutdown` and restart (`cycle`), check again, arm `svc-virtual`, `svc-user` and `task-user` for boot | restart with nobody signed in, wait 10 minutes, ssh in |
-| 4 | `.\sc1-owner.ps1 -Stage 4`: wait until 5 minutes of uptime, record who is signed in, the boot evidence, a summary, cleanup, snapshot diff | copy the evidence back and scrub it |
-| 5 | `.\sc1-owner.ps1 -Stage 5`, only if the box should not keep WSL: disable the features | `Restart-Computer -Force` |
+| 4 | `.\sc1-owner.ps1 -Stage 4`: wait until 5 minutes of uptime, record who is signed in, the boot evidence, a summary, cleanup | `Restart-Computer -Force`, which frees the profiles the boot variants held |
+| 5 | `.\sc1-owner.ps1 -Stage 5`: remove leftover probe profiles, snapshot diff against stage 1. Add `-DisableWsl` if the box should not keep WSL. | copy the evidence back and scrub it; after `-DisableWsl`, `Restart-Computer -Force` |
 
 How to read the result (from `4-summary.txt` and `4-afterboot.txt`):
 
