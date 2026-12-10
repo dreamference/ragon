@@ -16,7 +16,8 @@ use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::agent::AgentHandle;
+use crate::agent::{AgentHandle, LinkEvent, LinkId};
+use crate::bindings::Binding;
 use crate::agent::CONNECTED;
 use crate::attachments;
 use crate::attachments::Media;
@@ -141,7 +142,7 @@ pub const HELP: &str = "Ragon, from your phone. Each conversation is an Ask thre
 /use <n> — continue thread n from /threads\n\
 /status — what Ragon is doing\n\
 /night add <task> — queue a task for Night Shift tonight, with this thread's last exchange; /night status — the queue\n\
-/auto list — scheduled automations; /auto show|pause|resume|run <id>\n\
+/auto list — scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>], /auto edit <id> name|schedule|prompt|dir <text>, /auto delete <id> (each asks YES/NO first)\n\
 /push — push this chat's repository branch to the forge, after you confirm\n\
 /merge — merge its branch into the default branch, after you confirm\n\
 /whoami — the account this chat is paired to; /sessions — chats paired to it\n\
@@ -215,6 +216,7 @@ impl HubConfig {
 
 /// One turn the bridge started, until it completes.
 struct Turn {
+    link: LinkId,
     chat: String,
     id: Option<String>,
     /// Agent messages in order: (item id, text, phase).
@@ -228,6 +230,8 @@ struct Turn {
     limit_reason: Option<String>,
     /// When it started (milliseconds since the epoch): files changed since are the agent's.
     started_ms: u64,
+    /// The owner pressed Stop: no tool call of this turn is taken any more.
+    stopping: bool,
 }
 
 impl Turn {
@@ -327,7 +331,9 @@ pub fn night_status_text(value: &Value) -> String {
 }
 
 /// Help line when `/auto` is given without a valid subcommand (AUTOMATIONS §3.3).
-pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>.";
+pub const AUTO_USAGE: &str = "/auto list shows scheduled automations; /auto show|pause|resume|run <id>; /auto add <name> | <RRULE> | <prompt> [| <dir>]; /auto edit <id> name|schedule|prompt|dir <text>; /auto delete <id>.";
+/// Longest prompt a phone may write: the whole text is shown in the question the owner answers.
+pub const AUTO_PHONE_PROMPT_CHARS: usize = 1_500;
 /// Cap on an automation report's text (AUTOMATIONS §4.7).
 pub const AUTO_REPORT_CHARS: usize = 3_500;
 
@@ -339,6 +345,10 @@ pub enum AutoOp {
     Pause(String),
     Resume(String),
     Run(String),
+    /// Create, edit and delete (AUTOMATIONS §3.3): the bridge asks YES/NO before it sends any.
+    Add { name: String, rrule: String, prompt: String, dir: Option<String> },
+    Edit { id: String, field: String, value: String },
+    Delete(String),
 }
 
 /// An automation id is `[A-Za-z0-9_-]`, at most 128 characters, and never a route name (§3.1).
@@ -358,7 +368,209 @@ pub fn parse_auto_op(rest: &str) -> Result<AutoOp, &'static str> {
         ["pause", id] => valid_auto_id(id).then(|| AutoOp::Pause((*id).to_string())).ok_or("Invalid automation id."),
         ["resume", id] => valid_auto_id(id).then(|| AutoOp::Resume((*id).to_string())).ok_or("Invalid automation id."),
         ["run", id] => valid_auto_id(id).then(|| AutoOp::Run((*id).to_string())).ok_or("Invalid automation id."),
+        ["delete", id] => valid_auto_id(id).then(|| AutoOp::Delete((*id).to_string())).ok_or("Invalid automation id."),
+        ["add", ..] => parse_auto_add(rest.trim_start()["add".len()..].trim()),
+        ["edit", id, field, ..] => {
+            if !valid_auto_id(id) {
+                return Err("Invalid automation id.");
+            }
+            let field = match *field {
+                "name" => "name",
+                "schedule" | "rrule" => "rrule",
+                "prompt" => "prompt",
+                "dir" | "project" => "cwds",
+                _ => return Err(AUTO_USAGE),
+            };
+            let value = rest.trim_start()["edit".len()..].trim_start()[id.len()..].trim_start()[words[2].len()..].trim();
+            if value.is_empty() {
+                return Err(AUTO_USAGE);
+            }
+            if field == "prompt" && value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+                return Err("That prompt is too long for the phone; edit it in Work.");
+            }
+            Ok(AutoOp::Edit { id: (*id).to_string(), field: field.to_string(), value: value.to_string() })
+        }
         _ => Err(AUTO_USAGE),
+    }
+}
+
+/// `<name> | <RRULE> | <prompt> [| <dir>]`.
+fn parse_auto_add(rest: &str) -> Result<AutoOp, &'static str> {
+    let parts: Vec<&str> = rest.splitn(4, '|').map(str::trim).collect();
+    let [name, rrule, prompt, ..] = parts.as_slice() else { return Err(AUTO_USAGE) };
+    if name.is_empty() || name.chars().count() > 80 || prompt.is_empty() || !rrule.to_ascii_uppercase().contains("FREQ=") {
+        return Err(AUTO_USAGE);
+    }
+    if prompt.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+        return Err("That prompt is too long for the phone; create it in Work.");
+    }
+    let dir = parts.get(3).copied().filter(|d| !d.is_empty()).map(str::to_string);
+    Ok(AutoOp::Add { name: (*name).to_string(), rrule: (*rrule).to_string(), prompt: (*prompt).to_string(), dir })
+}
+
+/// The dynamic tool a phone thread is offered (AUTOMATIONS §5): the name `ragon web`'s policy
+/// defines under `windowTools`.
+pub const AUTOMATION_TOOL: &str = "automation_update";
+
+/// What a call of [`AUTOMATION_TOOL`] from a phone thread asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolCall {
+    /// `view`: the list, or one automation.
+    View(Option<String>),
+    /// `create`, `update`, `delete`: each is asked as YES/NO before it is sent.
+    Write(AutoOp),
+}
+
+fn plain_line(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control)
+}
+
+/// Reads the tool's arguments. Strict on purpose: a key the phone may not set (model, effort,
+/// destination, target thread, extra settings), a second field in one update, a second project or
+/// a text the owner could not read whole in the question is refused, so the model sees why and the
+/// owner is never asked about something the question does not show.
+pub fn parse_tool_call(args: &Value) -> Result<ToolCall, String> {
+    let object = args.as_object().ok_or_else(|| "The arguments must be an object.".to_string())?;
+    let mode = object.get("mode").and_then(Value::as_str).ok_or_else(|| "mode must be view, create, update or delete.".to_string())?;
+    let allowed: &[&str] = match mode {
+        "view" | "delete" => &["mode", "id"],
+        "create" => &["mode", "kind", "name", "rrule", "prompt", "cwds"],
+        "update" => &["mode", "id", "name", "rrule", "prompt", "status", "cwds"],
+        _ => return Err("mode must be view, create, update or delete.".to_string()),
+    };
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(format!("`{key}` cannot be set from the phone; use Work for it."));
+    }
+    let text = |key: &str| -> Result<Option<&str>, String> {
+        match object.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.as_str())),
+            Some(_) => Err(format!("`{key}` must be text.")),
+        }
+    };
+    let id = || -> Result<String, String> {
+        text("id")?.filter(|id| valid_auto_id(id)).map(str::to_string).ok_or_else(|| "id must name one automation.".to_string())
+    };
+    let cwds = || -> Result<Option<String>, String> {
+        match object.get("cwds") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(list)) if list.len() <= 1 => match list.first() {
+                None => Ok(None),
+                Some(Value::String(dir)) if plain_line(dir, 500) => Ok(Some(dir.trim().to_string())),
+                Some(_) => Err("cwds must hold one plain folder path.".to_string()),
+            },
+            Some(_) => Err("cwds may hold one folder from the phone.".to_string()),
+        }
+    };
+    let name = |value: &str| -> Result<String, String> {
+        if plain_line(value, 80) { Ok(value.trim().to_string()) } else { Err("name must be one plain line of at most 80 characters.".to_string()) }
+    };
+    let rrule = |value: &str| -> Result<String, String> {
+        if plain_line(value, 500) && value.to_ascii_uppercase().contains("FREQ=") { Ok(value.trim().to_string()) } else { Err("rrule must be an RFC 5545 rule with FREQ=.".to_string()) }
+    };
+    let prompt = |value: &str| -> Result<String, String> {
+        if value.trim().is_empty() || value.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+            return Err("prompt must be text.".to_string());
+        }
+        if value.chars().count() > AUTO_PHONE_PROMPT_CHARS {
+            return Err("That prompt is too long for the phone; create it in Work.".to_string());
+        }
+        Ok(value.trim().to_string())
+    };
+    match mode {
+        "view" => Ok(ToolCall::View(match text("id")? {
+            None => None,
+            Some(_) => Some(id()?),
+        })),
+        "delete" => Ok(ToolCall::Write(AutoOp::Delete(id()?))),
+        "create" => {
+            if text("kind")?.is_some_and(|kind| kind != "cron") {
+                return Err("Only scheduled (cron) automations can be created from the phone.".to_string());
+            }
+            Ok(ToolCall::Write(AutoOp::Add {
+                name: name(text("name")?.unwrap_or_default())?,
+                rrule: rrule(text("rrule")?.unwrap_or_default())?,
+                prompt: prompt(text("prompt")?.unwrap_or_default())?,
+                dir: cwds()?,
+            }))
+        }
+        _ => {
+            let id = id()?;
+            let mut edits = Vec::new();
+            if let Some(value) = text("name")? {
+                edits.push(("name", name(value)?));
+            }
+            if let Some(value) = text("rrule")? {
+                edits.push(("rrule", rrule(value)?));
+            }
+            if let Some(value) = text("prompt")? {
+                edits.push(("prompt", prompt(value)?));
+            }
+            if let Some(value) = text("status")? {
+                match value.to_ascii_uppercase().as_str() {
+                    status @ ("ACTIVE" | "PAUSED") => edits.push(("status", status.to_string())),
+                    _ => return Err("status must be ACTIVE or PAUSED.".to_string()),
+                }
+            }
+            if object.get("cwds").is_some_and(|v| !v.is_null()) {
+                edits.push(("cwds", cwds()?.ok_or_else(|| "cwds must hold one folder path.".to_string())?));
+            }
+            match <[(&str, String); 1]>::try_from(edits) {
+                Ok([(field, value)]) => Ok(ToolCall::Write(AutoOp::Edit { id, field: field.to_string(), value })),
+                Err(_) => Err("An update changes one thing at a time: name, rrule, prompt, status or cwds.".to_string()),
+            }
+        }
+    }
+}
+
+/// Whether the requirements a `configRequirements/read` result carries leave the in-app automation
+/// tool on. `{"requirements": null}` is no requirement at all; a result without the field is not
+/// understood and so turns the tool off.
+pub fn automation_allowed(result: &Value) -> bool {
+    // Every level must have the expected shape; anything else is not understood and so turns the tool off.
+    let Some(req) = result.get("requirements") else { return false };
+    if req.is_null() {
+        return true;
+    }
+    let Some(req) = req.as_object() else { return false };
+    let features = match req.get("featureRequirements") {
+        None | Some(Value::Null) => return true,
+        Some(Value::Object(features)) => features,
+        Some(_) => return false,
+    };
+    match features.get("in_app_local_automation") {
+        None => true,
+        Some(Value::Bool(allowed)) => *allowed,
+        Some(_) => false,
+    }
+}
+
+/// The `thread/start` parameters: the tool is named only when requirements allow it.
+pub fn thread_start_params(prompt: &str, automation: bool) -> Value {
+    if automation { json!({ "prompt": prompt, "windowTools": [AUTOMATION_TOOL] }) } else { json!({ "prompt": prompt }) }
+}
+
+/// The answer to a tool call.
+pub fn tool_result(success: bool, text: &str) -> Value {
+    json!({ "success": success, "contentItems": [{ "type": "inputText", "text": text }] })
+}
+
+/// The JSON a confirmed phone write sends, and the question's text: the whole name, schedule and
+/// prompt, never a cut preview (AUTOMATIONS §5). `None` for the ops that need no question.
+pub fn auto_write_request(op: &AutoOp) -> Option<(&'static str, String, Option<Value>, String)> {
+    match op {
+        AutoOp::Add { name, rrule, prompt, dir } => {
+            let cwds: Vec<&str> = dir.iter().map(String::as_str).collect();
+            let text = format!("Create this scheduled automation?\n\nName: {name}\nSchedule: {rrule}\nProject: {}\nPrompt: {prompt}", dir.as_deref().unwrap_or("none"));
+            Some(("POST", "/api/automations".to_string(), Some(json!({ "kind": "cron", "name": name, "prompt": prompt, "status": "ACTIVE", "rrule": rrule, "cwds": cwds })), text))
+        }
+        AutoOp::Edit { id, field, value } => {
+            let body = if field == "cwds" { json!({ "cwds": [value] }) } else { json!({ field.as_str(): value }) };
+            let label = if field == "rrule" { "schedule" } else if field == "cwds" { "project" } else { field.as_str() };
+            Some(("PATCH", format!("/api/automations/{id}"), Some(body), format!("Change the {label} of {id} to:\n\n{value}")))
+        }
+        AutoOp::Delete(id) => Some(("DELETE", format!("/api/automations/{id}"), None, format!("Delete the scheduled automation {id}?"))),
+        _ => None,
     }
 }
 
@@ -560,18 +772,28 @@ struct Pending {
 }
 
 /// What the bridge itself asks the user to confirm.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum Local {
     /// A file the agent made, to send into the chat (MOONSHOT §3.7).
     SendFile { thread: String, name: String },
     /// A Night Shift task to queue in the repository the user picks (MOONSHOT §3.5).
     NightAdd { task: String },
+    /// An automation create, edit or delete the owner must answer YES to before it is sent
+    /// (AUTOMATIONS §3.3, §5).
+    AutoWrite { method: &'static str, path: String, body: Option<Value>, done: String, turn: String, link: PhoneLink },
     /// A Telegram Mini App first-launch device pairing request (CHAT_REPOS §12.1 G2).
     LaunchPair { id: String },
     /// `/push` or `/merge` (CHAT_REPOS §4.7): `confirm` is `ragon web`'s single-use nonce, bound
     /// to this bridge's session, the thread, the intent and the commit and target it was issued
     /// for; it is sent only when the user presses the button.
     RepoConfirm { action: RefusedAction, thread: String, confirm: String, repo: RepoName, notified: bool },
+}
+
+/// The binding and command channel selected together when the question was asked.
+#[derive(Clone)]
+struct PhoneLink {
+    binding: Option<Binding>,
+    agent: AgentHandle,
 }
 
 pub struct Hub {
@@ -606,6 +828,8 @@ pub struct Hub {
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads this connection is subscribed to (started or resumed since it was made).
     subscribed: HashSet<String>,
+    /// What the requirements read for each thread allowed for the in-app automation tool; a thread without an entry has none.
+    automation: HashMap<String, LinkId>,
     airgap: Box<dyn Fn() -> bool + Send>,
     airgapped: bool,
     airgap_read: Instant,
@@ -650,6 +874,11 @@ fn duration(ms: u64) -> String {
     }
 }
 
+/// An automation write the model's `automation_update` call is waiting on.
+fn is_tool_question(pending: &Pending) -> bool {
+    matches!(pending.local, Some(Local::AutoWrite { .. })) && !pending.request.is_null()
+}
+
 fn cut(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
@@ -687,6 +916,7 @@ impl Hub {
             seen_pairs: HashSet::new(),
             current_repo_cache: HashMap::new(),
             subscribed: HashSet::new(),
+            automation: HashMap::new(),
             airgap,
             airgapped,
             airgap_read: Instant::now(),
@@ -725,6 +955,10 @@ impl Hub {
         let Some(factory) = &self.factory else { return self.agent.clone() };
         let bindings = crate::bindings::Bindings::load(&self.config.dir);
         let Some(binding) = bindings.for_chat(base_of(chat)) else { return AgentHandle::channel().0 };
+        self.bound_agent(binding, factory.as_ref())
+    }
+
+    fn bound_agent(&self, binding: &Binding, factory: &(dyn Fn(&str) -> AgentHandle + Send + Sync)) -> AgentHandle {
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
@@ -778,7 +1012,11 @@ impl Hub {
     }
 
     /// Runs until both channels close.
-    pub async fn run(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>) {
+    pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
+        self.run_events(inbound, events).await;
+    }
+
+    pub async fn run_events<E: Into<LinkEvent>>(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<E>) {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -797,7 +1035,7 @@ impl Hub {
                     None => break,
                 },
                 event = events.recv() => match event {
-                    Some(event) => self.on_event(event).await,
+                    Some(event) => self.on_link_event(event.into()).await,
                     None => break,
                 },
                 _ = tick.tick() => self.on_tick(),
@@ -1048,6 +1286,10 @@ impl Hub {
 
     async fn stop(&mut self, chat: &str) {
         let Some(thread) = self.current(chat) else { return };
+        self.drop_tool_questions(&thread, "The conversation was stopped; nothing was changed.");
+        if let Some(running) = self.turns.get_mut(&thread) {
+            running.stopping = true;
+        }
         let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
             self.notice(chat, "Nothing is running.");
             return;
@@ -1083,23 +1325,52 @@ impl Hub {
         self.notice(chat, format!("New thread{since}; /use 2 to go back."));
     }
 
+    /// Reads the requirements for `thread` (on its chat's link) and records whether the tool may run
+    /// in it; unreadable or malformed answers record "no".
+    async fn read_automation(&mut self, agent: &AgentHandle, thread: &str) {
+        self.automation.remove(thread);
+        let allowed = match agent.request("configRequirements/read", Value::Null).await {
+            Ok(result) => automation_allowed(&result),
+            Err(_) => false,
+        };
+        if allowed {
+            self.automation.insert(thread.to_string(), agent.id());
+        } else {
+            self.drop_tool_questions(thread, "Scheduled automations were turned off; nothing was changed.");
+        }
+    }
+
     async fn ensure_thread(&mut self, chat: &str, first: &str) -> Result<String, String> {
         if let Some(thread) = self.current(chat) {
             if !self.subscribed.contains(&thread) {
-                self.agent_for(chat).request("thread/resume", json!({ "threadId": thread })).await?;
+                // A resumed thread's tool gate is read afresh: requirements may have changed.
+                let agent = self.agent_for(chat);
+                self.read_automation(&agent, &thread).await;
+                agent.request("thread/resume", json!({ "threadId": thread })).await?;
                 self.subscribed.insert(thread.clone());
             }
             return Ok(thread);
         }
         // `chat`: Ask with the phone block (RAGON_CHAT §16.3); `ask` from a `ragon web` without it.
-        let started = match self.agent_for(chat).request("thread/start", json!({ "prompt": "chat" })).await {
-            Err(err) if err.contains("no prompt named") => self.agent_for(chat).request("thread/start", json!({ "prompt": "ask" })).await?,
+        // Requirements that turn in-app automation off keep the tool out of the thread; an unreadable answer does too.
+        let agent = self.agent_for(chat);
+        let automation = match agent.request("configRequirements/read", Value::Null).await {
+            Ok(result) => automation_allowed(&result),
+            Err(_) => false,
+        };
+        let started = match agent.request("thread/start", thread_start_params("chat", automation)).await {
+            Err(err) if err.contains("no prompt named") => agent.request("thread/start", thread_start_params("ask", automation)).await?,
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
         self.subscribed.insert(thread.clone());
+        if automation {
+            self.automation.insert(thread.clone(), agent.id());
+        } else {
+            self.automation.remove(&thread);
+        }
         let name = thread_name(first);
-        let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
+        let _ = agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         if topic_of(chat).is_some() {
             self.send(Outbound::ThreadNamed { chat: chat.to_string(), name: name.clone() });
         }
@@ -1258,9 +1529,11 @@ impl Hub {
     }
 
     async fn start_turn(&mut self, chat: &str, thread: &str, input: Value) {
+        let agent = self.agent_for(chat);
         self.turns.insert(
             thread.to_string(),
             Turn {
+                link: agent.id(),
                 chat: chat.to_string(),
                 id: None,
                 items: Vec::new(),
@@ -1270,10 +1543,11 @@ impl Hub {
                 watch: Watch::new(now_ms()),
                 limit_reason: None,
                 started_ms: now_ms(),
+                stopping: false,
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
-        match self.agent_for(chat).request("turn/start", json!({ "threadId": thread, "input": input })).await {
+        match agent.request("turn/start", json!({ "threadId": thread, "input": input })).await {
             Ok(result) => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(thread), result.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id.get_or_insert_with(|| id.to_string());
@@ -1292,6 +1566,10 @@ impl Hub {
     }
 
     pub async fn on_event(&mut self, event: Value) {
+        self.on_link_event(event.into()).await;
+    }
+
+    async fn on_link_event(&mut self, LinkEvent { message: event, source }: LinkEvent) {
         let method = event.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
         let params = event.get("params").cloned().unwrap_or(Value::Null);
         if method == CONNECTED {
@@ -1309,7 +1587,7 @@ impl Hub {
             return;
         }
         if let Some(id) = event.get("id").cloned() {
-            self.server_request(id, &method, params);
+            self.server_request(id, &method, params, source);
             return;
         }
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -1353,7 +1631,7 @@ impl Hub {
             "turn/completed" => self.finish(&thread, &params["turn"]).await,
             "serverRequest/resolved" => {
                 let request = params.get("requestId").cloned().unwrap_or(Value::Null);
-                let resolved: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.request == request).map(|(id, _)| id.clone()).collect();
+                let resolved: Vec<String> = self.approvals.iter().filter(|(_, p)| (p.local.is_none() || is_tool_question(p)) && p.request == request).map(|(id, _)| id.clone()).collect();
                 for id in resolved {
                     if let Some(pending) = self.approvals.remove(&id) {
                         self.close(pending.chat, id, "Answered elsewhere.");
@@ -1498,8 +1776,18 @@ impl Hub {
             self.other_account(chat);
             return;
         }
+        if let Some((method, path, body, text)) = auto_write_request(&op) {
+            let thread = self.current(chat).unwrap_or_default();
+            let Some(link) = self.phone_link(chat) else {
+                self.other_account(chat);
+                return;
+            };
+            self.auto_ask(link, chat, &thread, "", method, path, body, text, &op, Value::Null);
+            return;
+        }
         let agent = self.agent_for(chat);
         let answer = match op {
+            AutoOp::Add { .. } | AutoOp::Edit { .. } | AutoOp::Delete(_) => return,
             AutoOp::List => match agent.web("/api/automations", None).await {
                 Ok(value) => auto_list_text(&value),
                 Err(err) => format!("Scheduled automations could not be read: {err}"),
@@ -1529,6 +1817,150 @@ impl Hub {
             },
         };
         self.notice(chat, answer);
+    }
+
+    /// Asks the owner YES/NO before an automation is created, edited or deleted from the phone.
+    /// The write is sent only on the answer, with the owner's YES on it; a chat that is not the
+    /// owner's never gets here (`chat_refused`).
+    #[allow(clippy::too_many_arguments)]
+    fn auto_ask(&mut self, link: PhoneLink, chat: &str, thread: &str, turn: &str, method: &'static str, path: String, body: Option<Value>, text: String, op: &AutoOp, call: Value) {
+        let done = match op {
+            AutoOp::Add { name, .. } => format!("Created {name}."),
+            AutoOp::Edit { id, .. } => format!("Updated {id}."),
+            AutoOp::Delete(id) => format!("Deleted {id}."),
+            _ => return,
+        };
+        self.next_approval += 1;
+        let id = ragon_web_server::auth::random_hex(8);
+        let thread = thread.to_string();
+        self.approvals.insert(
+            id.clone(),
+            Pending {
+                local: Some(Local::AutoWrite { method, path, body, done, turn: turn.to_string(), link }),
+                chat: chat.to_string(),
+                thread,
+                request: call,
+                method: "local/autoWrite".to_string(),
+                params: Value::Null,
+                replies: vec![Reply::Approve, Reply::Decline],
+                free_text: false,
+                deadline: Instant::now() + self.config.approval_timeout,
+                seq: self.next_approval,
+            },
+        );
+        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec!["Yes".to_string(), "No".to_string()] });
+    }
+
+    /// Closes the automation questions a tool call of `thread` is waiting on and refuses the call:
+    /// after a Stop or the turn's end a late YES must not write anything.
+    fn drop_tool_questions(&mut self, thread: &str, why: &str) {
+        let open: Vec<String> = self.approvals.iter().filter(|(_, p)| p.thread == thread && is_tool_question(p)).map(|(id, _)| id.clone()).collect();
+        for id in open {
+            if let Some(pending) = self.approvals.remove(&id) {
+                self.tool_answer(&pending, false, why);
+                self.close(pending.chat, id, "Not changed.");
+            }
+        }
+    }
+
+    /// The id of `thread`'s running, not-stopping turn when it is `asked` and belongs to `chat`.
+    fn live_turn(&self, thread: &str, chat: &str, asked: Option<&str>) -> Option<String> {
+        let running = self.turns.get(thread)?;
+        let (Some(id), Some(asked)) = (running.id.as_deref(), asked) else { return None };
+        (running.chat == chat && !running.stopping && id == asked).then(|| id.to_string())
+    }
+
+    /// Whether a confirmed tool write may still be sent: the requirements for its thread still allow
+    /// the tool, the owner's chat still holds, and the turn that asked is still the live one.
+    fn tool_write_allowed(&self, thread: &str, chat: &str, turn: &str, agent: &AgentHandle) -> bool {
+        self.automation.get(thread).is_some_and(|link| link.matches(agent))
+            && self.turns.get(thread).is_some_and(|running| running.link.matches(agent))
+            && self.live_turn(thread, chat, Some(turn)).is_some()
+    }
+
+    /// Only a current binding for the served owner can originate or confirm a phone write.
+    fn phone_link(&self, chat: &str) -> Option<PhoneLink> {
+        let Some(factory) = &self.factory else { return Some(PhoneLink { binding: None, agent: self.agent.clone() }) };
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        let binding = bindings.for_chat(base_of(chat))?;
+        let owner = self.owner.as_ref().and_then(|owner| owner())?;
+        if binding.username != owner || binding.key.is_empty() || self.refused.get(&binding.key).is_some_and(|at| at.elapsed() < crate::agent::FORBIDDEN_RETRY) {
+            return None;
+        }
+        Some(PhoneLink { binding: Some(binding.clone()), agent: self.bound_agent(binding, factory.as_ref()) })
+    }
+
+    fn tool_answer(&self, pending: &Pending, success: bool, text: &str) {
+        if let Some(Local::AutoWrite { link, .. }) = &pending.local
+            && !pending.request.is_null()
+        {
+            link.agent.respond(pending.request.clone(), tool_result(success, text));
+        }
+    }
+
+    /// A call of `automation_update` in a phone thread (AUTOMATIONS §5). Only the owner's chat
+    /// reaches it; every create, update and delete is asked YES/NO first, exactly as `/auto` does,
+    /// and the model gets the answer after it. Anything unreadable is refused with the reason.
+    fn tool_call(&mut self, id: Value, chat: &str, params: &Value, agent: AgentHandle) {
+        if params.get("tool").and_then(Value::as_str) != Some(AUTOMATION_TOOL) {
+            agent.respond(id, tool_result(false, "That tool is not available here."));
+            return;
+        }
+        let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
+        if !self.automation.get(thread).is_some_and(|link| link.matches(&agent)) {
+            agent.respond(id, tool_result(false, "Scheduled automations are not available here: this machine's requirements are off or unread."));
+            return;
+        }
+        let Some(turn) = self.live_turn(thread, chat, params.get("turnId").and_then(Value::as_str)) else {
+            agent.respond(id, tool_result(false, "Scheduled automations are available only while the turn that asked is running."));
+            return;
+        };
+        let Some(link) = self.phone_link(chat).filter(|link| link.agent.same_link(&agent)) else {
+            agent.respond(id, tool_result(false, "Scheduled automations are managed from the owner's own account."));
+            return;
+        };
+        if !self.turns.get(thread).is_some_and(|running| running.link.matches(&agent)) {
+            agent.respond(id, tool_result(false, "The connection that started this turn has changed."));
+            return;
+        }
+        match parse_tool_call(params.get("arguments").unwrap_or(&Value::Null)) {
+            Err(why) => agent.respond(id, tool_result(false, &why)),
+            Ok(ToolCall::Write(op)) => match auto_write_request(&op) {
+                Some((method, path, body, text)) => self.auto_ask(link, chat, thread, &turn, method, path, body, text, &op, id),
+                None => agent.respond(id, tool_result(false, "Nothing to ask.")),
+            },
+            Ok(ToolCall::View(which)) => {
+                tokio::spawn(async move {
+                    let answer = match agent.web("/api/automations", None).await {
+                        Ok(value) => match &which {
+                            Some(which) => tool_result(true, &cut(&auto_show_text(&value, which), AUTO_REPORT_CHARS)),
+                            None => tool_result(true, &cut(&auto_list_text(&value), AUTO_REPORT_CHARS)),
+                        },
+                        Err(err) => tool_result(false, &format!("Scheduled automations could not be read: {err}")),
+                    };
+                    agent.respond(id, answer);
+                });
+            }
+        }
+    }
+
+    /// Dispatches a validated question using only the link captured in that question.
+    fn auto_write(&self, pending: &Pending) {
+        let Some(Local::AutoWrite { link, method, path, body, done, .. }) = pending.local.clone() else { return };
+        let Some(adapter) = self.adapters.get(adapter_of(&pending.chat)).cloned() else { return };
+        let agent = link.agent;
+        let chat = pending.chat.clone();
+        let call = pending.request.clone();
+        tokio::spawn(async move {
+            let (ok, text) = match agent.web_request_confirmed(method, &path, body, true).await {
+                Ok(_) => (true, done),
+                Err(err) => (false, format!("Not changed: {err}")),
+            };
+            if !call.is_null() {
+                agent.respond(call, tool_result(ok, &text));
+            }
+            let _ = adapter.send(Outbound::Notice { chat, text });
+        });
     }
 
     /// Asks which repository and confirms before anything is queued: the bridge's own question,
@@ -2112,6 +2544,7 @@ impl Hub {
     async fn after_turn(&mut self, chat: &str, thread: &str) {
         let chat = chat.to_string();
         // Approvals of a finished turn can no longer be answered.
+        self.drop_tool_questions(thread, "The turn ended; nothing was changed.");
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
             if let Some(pending) = self.approvals.remove(&id) {
@@ -2129,10 +2562,12 @@ impl Hub {
     /// that ended while the bridge was away.
     async fn reconnected(&mut self) {
         self.subscribed.clear();
+        self.automation.clear();
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
             let agent = self.agent_for_thread(&thread);
+            self.read_automation(&agent, &thread).await;
             if agent.request("thread/resume", json!({ "threadId": thread })).await.is_ok() {
                 self.subscribed.insert(thread.clone());
             }
@@ -2147,10 +2582,16 @@ impl Hub {
         }
     }
 
-    fn server_request(&mut self, id: Value, method: &str, params: Value) {
+    fn server_request(&mut self, id: Value, method: &str, params: Value, source: Option<AgentHandle>) {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        if method == "item/tool/call" {
+            if let Some(source) = source.or_else(|| self.factory.is_none().then(|| self.agent.clone())) {
+                self.tool_call(id, &chat, &params, source);
+            }
+            return;
+        }
         let (text, options, replies, free_text) = match method {
             "item/commandExecution/requestApproval" => {
                 let mut text = "Ragon wants to run a command".to_string();
@@ -2280,6 +2721,29 @@ impl Hub {
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
+                (Local::AutoWrite { turn, link, .. }, Reply::Approve) => {
+                    if pending.deadline <= Instant::now() {
+                        self.tool_answer(&pending, false, "The question expired; nothing was changed.");
+                        self.close(pending.chat, approval.to_string(), "Not changed: the question expired.");
+                        return;
+                    }
+                    if !self.phone_link(&pending.chat).is_some_and(|current| current.binding == link.binding && current.agent.same_link(&link.agent)) {
+                        self.tool_answer(&pending, false, "The chat was paired again since the question was asked; nothing was changed.");
+                        self.close(pending.chat, approval.to_string(), "Not changed: the pairing changed.");
+                        return;
+                    }
+                    if is_tool_question(&pending) && !self.tool_write_allowed(&pending.thread, &pending.chat, turn, &link.agent) {
+                        self.tool_answer(&pending, false, "Scheduled automations are no longer available in this turn; nothing was changed.");
+                        self.close(pending.chat, approval.to_string(), "Not changed.");
+                        return;
+                    }
+                    self.auto_write(&pending);
+                    "Sending it."
+                }
+                (Local::AutoWrite { .. }, _) => {
+                    self.tool_answer(&pending, false, "The owner said no; nothing was changed.");
+                    "Not changed."
+                }
                 (Local::LaunchPair { id }, Reply::Approve) => {
                     self.launch_pair_decide(id, true);
                     "Approved."
@@ -2392,6 +2856,10 @@ impl Hub {
                     let outcome = match local {
                         Local::SendFile { .. } => "No answer in time; the file stays in the thread's folder.",
                         Local::NightAdd { .. } => "No answer in time; not queued.",
+                        Local::AutoWrite { .. } => {
+                            self.tool_answer(&pending, false, "The owner did not answer in time; nothing was changed.");
+                            "No answer in time; the automation is unchanged."
+                        }
                         Local::LaunchPair { id } => {
                             self.launch_pair_decide(id, false);
                             "Declined: no answer in time."
@@ -2414,6 +2882,7 @@ mod tests {
 
     fn turn(items: &[(&str, &str, Option<&str>)]) -> Turn {
         Turn {
+            link: AgentHandle::channel().0.id(),
             chat: "telegram:1".to_string(),
             id: None,
             items: items.iter().map(|(id, text, phase)| (id.to_string(), text.to_string(), phase.map(str::to_string))).collect(),
@@ -2423,7 +2892,72 @@ mod tests {
             watch: Watch::new(0),
             limit_reason: None,
             started_ms: 0,
+            stopping: false,
         }
+    }
+
+    /// One in-memory automation turn with an affirmative requirements read on its own link.
+    fn automation_hub() -> (Hub, mpsc::UnboundedReceiver<crate::agent::AgentCommand>) {
+        let (agent, commands) = AgentHandle::channel();
+        let dir = std::env::temp_dir().join(ragon_web_server::auth::random_hex(16));
+        let mut hub = Hub::new(HubConfig::new(dir), agent.clone(), Box::new(|| false));
+        let mut running = turn(&[]);
+        running.id = Some("turn-one".into());
+        running.link = agent.id();
+        hub.turns.insert("thread-one".into(), running);
+        hub.automation.insert("thread-one".into(), agent.id());
+        let (adapter, _) = mpsc::unbounded_channel();
+        hub.add_adapter("telegram", adapter);
+        (hub, commands)
+    }
+
+    fn automation_call(hub: &mut Hub, source: AgentHandle) {
+        let params = json!({ "tool": AUTOMATION_TOOL, "threadId": "thread-one", "turnId": "turn-one",
+            "arguments": { "mode": "delete", "id": "daily" } });
+        hub.tool_call(json!(41), "telegram:1", &params, source);
+    }
+
+    #[tokio::test]
+    async fn dispatch_and_response_stay_on_the_approved_link() {
+        use crate::agent::AgentCommand;
+        let (mut hub, mut original) = automation_hub();
+        let source = hub.agent.clone();
+        automation_call(&mut hub, source);
+        let question = hub.approvals.drain().next().unwrap().1;
+        // The channel available for new work changes at the validation/dispatch boundary.
+        let (replacement, mut other) = AgentHandle::channel();
+        hub.agent = replacement;
+        hub.auto_write(&question);
+        let limit = Duration::from_secs(2);
+        let write = tokio::time::timeout(limit, original.recv()).await.expect("write on original link");
+        let Some(AgentCommand::WebRequest { confirmed: true, reply, .. }) = write else { panic!("expected confirmed request") };
+        reply.send(Ok(json!({}))).unwrap();
+        let response = tokio::time::timeout(limit, original.recv()).await.expect("answer on original link");
+        assert!(matches!(response, Some(AgentCommand::Respond { id, result }) if id == json!(41) && result["success"] == true));
+        assert!(other.try_recv().is_err(), "the replacement received an old command");
+    }
+
+    #[test]
+    fn another_channel_cannot_use_the_running_turns_permission() {
+        let (mut hub, mut original) = automation_hub();
+        let (other, mut refused) = AgentHandle::channel();
+        automation_call(&mut hub, other);
+        assert!(hub.approvals.is_empty());
+        assert!(original.try_recv().is_err());
+        assert!(matches!(refused.try_recv(), Ok(crate::agent::AgentCommand::Respond { id, result }) if id == json!(41) && result["success"] == false));
+    }
+
+    #[tokio::test]
+    async fn a_yes_at_the_deadline_cannot_dispatch_before_the_expiry_tick() {
+        let (mut hub, mut original) = automation_hub();
+        hub.config.approval_timeout = Duration::ZERO;
+        let source = hub.agent.clone();
+        automation_call(&mut hub, source);
+        let id = hub.approvals.keys().next().unwrap().clone();
+        hub.resolve(&id, Reply::Approve);
+        tokio::task::yield_now().await;
+        assert!(matches!(original.try_recv(), Ok(crate::agent::AgentCommand::Respond { result, .. }) if result["success"] == false));
+        assert!(original.try_recv().is_err());
     }
 
     fn pending(method: &str, params: Value) -> Pending {
@@ -2645,7 +3179,29 @@ mod tests {
         assert_eq!(parse_auto_op("resume daily-1"), Ok(AutoOp::Resume("daily-1".to_string())));
         assert_eq!(parse_auto_op("run daily-1"), Ok(AutoOp::Run("daily-1".to_string())));
         assert_eq!(parse_auto_op(""), Err(AUTO_USAGE));
-        assert_eq!(parse_auto_op("delete daily-1"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("delete daily-1"), Ok(AutoOp::Delete("daily-1".to_string())));
+        assert_eq!(parse_auto_op("delete"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("remove daily-1"), Err(AUTO_USAGE));
+        assert_eq!(
+            parse_auto_op("add Morning | FREQ=DAILY;BYHOUR=9 | check the build | /w/app"),
+            Ok(AutoOp::Add { name: "Morning".into(), rrule: "FREQ=DAILY;BYHOUR=9".into(), prompt: "check the build".into(), dir: Some("/w/app".into()) })
+        );
+        assert_eq!(parse_auto_op("add Morning | daily | x"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("add Morning | FREQ=DAILY"), Err(AUTO_USAGE));
+        assert_eq!(
+            parse_auto_op("edit daily-1 prompt look at the logs"),
+            Ok(AutoOp::Edit { id: "daily-1".into(), field: "prompt".into(), value: "look at the logs".into() })
+        );
+        assert_eq!(parse_auto_op("edit daily-1 model gpt"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("edit daily-1 prompt"), Err(AUTO_USAGE));
+        assert_eq!(parse_auto_op("edit ../x name y"), Err("Invalid automation id."));
+        let (method, path, body, text) = auto_write_request(&parse_auto_op("add Morning | FREQ=DAILY | check | /w/app").unwrap()).unwrap();
+        assert_eq!((method, path.as_str()), ("POST", "/api/automations"));
+        let body = body.unwrap();
+        assert_eq!(body["kind"], "cron");
+        assert!(body.get("model").is_none() && body.get("sidecar").is_none());
+        assert!(text.contains("Morning") && text.contains("FREQ=DAILY") && text.contains("check") && text.contains("/w/app"));
+        assert!(auto_write_request(&AutoOp::List).is_none());
         assert_eq!(parse_auto_op("run ../bad"), Err("Invalid automation id."));
         assert_eq!(parse_auto_op("show reports"), Err("Invalid automation id."));
         assert_eq!(parse_auto_op("pause runs"), Err("Invalid automation id."));

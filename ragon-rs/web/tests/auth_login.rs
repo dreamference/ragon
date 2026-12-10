@@ -422,6 +422,9 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
         ("GET", "/api/automations/reports"),
         ("PATCH", "/api/automations/daily"),
         ("POST", "/api/automations/daily/run"),
+        // Writes pass the route gate for a binding key; the caller check wants the owner's YES.
+        ("POST", "/api/automations"),
+        ("DELETE", "/api/automations/daily"),
     ] {
         let (status, _) = call(&server, req(method, path).header(header::AUTHORIZATION, "Bearer sk-ragon-bk1").body(Body::empty()).unwrap()).await;
         assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path} with the binding key");
@@ -432,8 +435,6 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
     }
     let overlong_path = format!("/api/automations/{}", "a".repeat(129));
     for (method, path) in [
-        ("POST", "/api/automations"),
-        ("DELETE", "/api/automations/daily"),
         ("GET", "/api/automations/runs"),
         ("POST", "/api/automations/runs/run-1/read"),
         ("DELETE", "/api/automations/reports"),

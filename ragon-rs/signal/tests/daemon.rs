@@ -254,6 +254,7 @@ async fn fake_ragon_web_keeping(
                     let id = inner["id"].clone();
                     match inner["method"].as_str() {
                         Some("initialize") => socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap(),
+                        Some("configRequirements/read") => socket.send(event(json!({ "id": id, "result": { "requirements": null } }))).await.unwrap(),
                         Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))).await.unwrap(),
                         Some("turn/start") => {
                             for payload in [
@@ -394,9 +395,9 @@ async fn the_owners_question_is_answered_through_ragon_web_and_a_strangers_is_no
     }
     assert_eq!(messages[0], json!({ "type": "work/start" }));
     let methods: Vec<&str> = messages.iter().filter_map(|m| m["message"]["method"].as_str()).collect();
-    assert_eq!(methods, vec!["initialize", "initialized", "thread/start", "turn/start"]);
+    assert_eq!(methods, vec!["initialize", "initialized", "configRequirements/read", "thread/start", "turn/start"]);
     let start = messages.iter().find(|m| m["message"]["method"] == "thread/start").unwrap();
-    assert_eq!(start["message"]["params"], json!({ "prompt": "chat" }));
+    assert_eq!(start["message"]["params"], json!({ "prompt": "chat", "windowTools": ["automation_update"] }));
     let turn = messages.iter().find(|m| m["message"]["method"] == "turn/start").unwrap();
     assert_eq!(turn["message"]["params"]["input"][0]["text"], "what is 2+2?");
 

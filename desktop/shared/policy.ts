@@ -208,7 +208,9 @@ export function parsePolicy(value: unknown): Policy {
     adminActions: adminCatalogue(value.adminActions),
   };
   for (const [name, spec] of policy.windowTools) {
-    if (!isObject(spec) || spec.name !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
+    // A tool of a namespace (`automation_update` lives in `codex_app`) carries its own name inside.
+    const own = isObject(spec) && spec.type === "namespace" && Array.isArray(spec.tools) && isObject(spec.tools[0]) ? spec.tools[0].name : isObject(spec) ? spec.name : undefined;
+    if (own !== name) throw new Error(`policy.json: the window tool \`${name}\` must carry its own name`);
   }
   if (![...policy.scratchPrompts].every((name) => policy.namedPrompts.has(name))) {
     throw new Error("policy.json: every scratch prompt must also be a named prompt");
