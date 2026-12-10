@@ -122,6 +122,11 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
             return false;
         }
         let mut s = self.lock();
+        if s.pending.is_some() {
+            // One outstanding attach per connection: a second ask before the node's answer would
+            // leave the client taking one epoch while the node serves the other.
+            return false;
+        }
         s.generation += 1;
         s.attached = false;
         s.session_id.clear();
@@ -168,7 +173,7 @@ impl<B: LocalBrowser, A: Approver> ReverseHost<B, A> {
     pub fn detach(&self) {
         let mut s = self.lock();
         s.attached = false;
-        s.epoch += 1;
+        s.epoch = 0; // the local generation invalidates running calls; no wire epoch is incremented
         s.generation += 1;
         s.pending = None;
         s.session_id.clear();
@@ -360,6 +365,28 @@ mod tests {
         assert_eq!(h.handle(&req(1, "c", "browser_open"))["text"], DETACHED_SENTENCE);
         h.detach();
         assert!(!h.adopt("s1", 9), "a detach cancels the open ask");
+    }
+
+    #[test]
+    fn a_second_attach_before_the_answer_is_refused_and_the_first_epoch_holds() {
+        let (h, ..) = host(Outcome::Approved(Grant::Once));
+        assert!(h.begin_attach("s1"));
+        assert!(!h.begin_attach("s1"), "one outstanding attach");
+        assert!(!h.begin_attach("s2"));
+        assert!(h.adopt("s1", 5));
+        assert_eq!(h.handle(&req(5, "a", "browser_open"))["is_error"], false);
+        assert!(h.begin_attach("s1"), "after the answer a new attach is allowed");
+    }
+
+    #[test]
+    fn detach_at_the_maximum_epoch_does_not_overflow_and_clears_it() {
+        let (h, ..) = host(Outcome::Approved(Grant::Once));
+        assert!(h.begin_attach("s1"));
+        assert!(h.adopt("s1", u64::MAX));
+        assert_eq!(h.handle(&req(u64::MAX, "a", "browser_open"))["is_error"], false);
+        h.detach();
+        assert_eq!(h.handle(&req(u64::MAX, "b", "browser_open"))["text"], DETACHED_SENTENCE);
+        assert!(h.begin_attach("s1") && h.adopt("s1", u64::MAX));
     }
 
     #[test]
