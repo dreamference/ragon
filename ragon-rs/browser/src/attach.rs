@@ -241,28 +241,19 @@ fn read_file(directory: &File, name: &str, limit: u64) -> Result<Option<Vec<u8>>
     Ok(Some(bytes))
 }
 
-/// An opened user-data directory on Windows: held open without delete sharing, so the path its
-/// files are opened by cannot be renamed or replaced while they are read.
+/// An opened user-data directory on Windows: it and every ancestor are held open without delete
+/// sharing, and its files are opened relative to its handle.
 #[cfg(windows)]
 struct Directory {
-    _handle: File,
-    path: PathBuf,
+    held: crate::windows_files::Held,
 }
 
 #[cfg(windows)]
 fn open_directory(root: &Path) -> Result<Directory, AttachReason> {
-    use crate::windows_files::{Problem, open_checked, reject_link_ancestors};
-    // The directory is opened and held first, then its ancestors are checked: while the handle
-    // is held the directory and the path above it cannot be renamed away.
-    let opened = open_checked(root, true).and_then(|opened| {
-        reject_link_ancestors(root)?;
-        Ok(opened)
-    });
-    match opened {
-        Ok((handle, _)) => Ok(Directory {
-            _handle: handle,
-            path: root.to_path_buf(),
-        }),
+    use crate::windows_files::{Problem, open_directory_chain};
+    // Every component is opened relative to the one before and kept open.
+    match open_directory_chain(root) {
+        Ok(held) => Ok(Directory { held }),
         Err(Problem::Absent) => Err(AttachReason::NoProfile),
         Err(Problem::CannotOpen) => {
             Err(unsafe_file("the user-data directory cannot be opened safely"))
@@ -279,7 +270,7 @@ fn read_file(
     limit: u64,
 ) -> Result<Option<Vec<u8>>, AttachReason> {
     use crate::windows_files::{Problem, open_child};
-    let (file, size) = match open_child(&directory._handle, &directory.path, name) {
+    let (file, size) = match open_child(&directory.held.directory, name) {
         Ok(opened) => opened,
         Err(Problem::Absent) => return Ok(None),
         Err(problem) => return Err(unsafe_file(&format!("`{name}` {problem}"))),
