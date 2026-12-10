@@ -115,20 +115,24 @@ fn proxy_v2() -> Vec<u8> {
 
 /// A TLS request through the route's PROXY header; the served leaf and the whole answer.
 async fn tls_get(addr: SocketAddr, path: &str) -> (Vec<u8>, String) {
+    let mut tls = tls_handshake(addr, &proxy_v2()).await.unwrap();
+    let leaf = tls.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+    tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut answer)).await;
+    (leaf, String::from_utf8_lossy(&answer).to_string())
+}
+
+async fn tls_handshake(addr: SocketAddr, header: &[u8]) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAny))
         .with_no_client_auth();
-    let mut tcp = TcpStream::connect(addr).await.unwrap();
-    tcp.write_all(&proxy_v2()).await.unwrap();
-    let mut tls = tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(NAME.to_string()).unwrap(), tcp).await.unwrap();
-    let leaf = tls.get_ref().1.peer_certificates().unwrap()[0].to_vec();
-    tls.write_all(format!("GET {path} HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
-    let mut answer = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(10), tls.read_to_end(&mut answer)).await;
-    (leaf, String::from_utf8_lossy(&answer).to_string())
+    let mut tcp = TcpStream::connect(addr).await?;
+    tcp.write_all(header).await?;
+    tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(NAME.to_string()).unwrap(), tcp).await
 }
 
 async fn plain_get(addr: SocketAddr, path: &str) -> String {
@@ -439,4 +443,41 @@ fn closing_the_unit_disables_its_boot_activation_and_surfaces_failures() {
     let failed = public_wiring::close_unit_with(&|args| if args[0] == "stop" { Ok(false) } else { Err("manager stalled".to_string()) });
     let error = failed.unwrap_err();
     assert!(error.contains("manager stalled") && error.contains("stop"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_listener_checks_the_configured_route_secret_before_tls() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let path = home.0.join(public_wiring::STORE).join("route-secret");
+    let secret = vec![b'x'; 497];
+    std::fs::write(&path, &secret).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let running = start(&home, Arc::default()).await.unwrap().unwrap();
+    let addr = running.tls_addr.unwrap();
+    assert!(tls_handshake(addr, &proxy_v2()).await.is_err());
+    let mut header = proxy_v2();
+    header[14..16].copy_from_slice(&512u16.to_be_bytes());
+    header.push(0xe0);
+    header.extend(497u16.to_be_bytes());
+    header.extend(secret);
+    assert!(tls_handshake(addr, &header).await.is_ok());
+    *header.last_mut().unwrap() ^= 1;
+    assert!(tls_handshake(addr, &header).await.is_err());
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unusable_route_secret_prevents_even_challenge_only_startup() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    let dir = home.0.join(public_wiring::STORE);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route-secret");
+    for raw in [vec![b'x'; 498], [vec![b' '; 512], vec![b'x']].concat(), Vec::new()] {
+        std::fs::write(&path, raw).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(start(&home, Arc::default()).await.is_err());
+    }
 }

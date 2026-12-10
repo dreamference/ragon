@@ -23,9 +23,11 @@ last is wired the listener answers 401 to every path (`ragon-rs/web/src/public_w
 """
 
 import os
+import secrets
 import shutil
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import time
@@ -33,6 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.node.node_settings import LOOPBACK
 from dreamference.remote.remote_launchd import MACOS
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_route_error import PublicRouteError
@@ -59,6 +62,7 @@ PAGE_NOT_YET: Final[str] = (
 
 
 RESTART_TIMEOUT_S: Final[int] = 60
+MACOS: Final[str] = "darwin"
 WEB_UNIT: Final[str] = "ragon-web.service"
 WEB_LAUNCHD_LABEL: Final[str] = "ai.dreamference.ragon-web"
 CHALLENGE_PORT: Final[int] = 3480  # loopback port-80 responder (public_wiring.rs HTTP_PORT)
@@ -96,15 +100,52 @@ def restart_web_server(home: Path | None = None) -> bool:
     return ragon is not None and _run_quiet([ragon, "web", "start"])
 
 
-def loopback_listening(port: int) -> bool:
-    """True when something accepts connections on loopback `port` within a few seconds."""
-    for _ in range(READY_TRIES):
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+def loopback_listening(port: int, store: PublicWebStore | None = None) -> bool:
+    """Verify that the current responder serves a fresh answer from the node's challenge folder."""
+    store = store or PublicWebStore()
+    token, answer = secrets.token_hex(24), secrets.token_hex(32)
+    store.put_challenge(token, answer)
+    try:
+        request = (
+            f"GET /.well-known/acme-challenge/{token} HTTP/1.1\r\n"
+            "Host: localhost\r\nConnection: close\r\n\r\n"
+        ).encode("ascii")
+        for _ in range(READY_TRIES):
+            if _answers_challenge(port, proxy_header(None) + request, answer.encode("ascii")):
                 return True
-        except OSError:
             time.sleep(READY_PAUSE_S)
-    return False
+        return False
+    finally:
+        store.drop_challenge(token)
+
+
+def _answers_challenge(port: int, request: bytes, answer: bytes) -> bool:
+    """Read a short HTTP response within one deadline; the answer itself never goes in the request."""
+    try:
+        with socket.create_connection((LOOPBACK, port), timeout=1.0) as peer:
+            peer.sendall(request)
+            response = _challenge_response(peer)
+    except OSError:
+        return False
+    headers, separator, body = response.partition(b"\r\n\r\n")
+    return bool(separator) and headers.startswith(b"HTTP/1.1 200 ") and body == answer
+
+
+def _challenge_response(peer: socket.socket) -> bytes:
+    """Bound the entire HTTP response in bytes and elapsed time, including slow partial reads."""
+    limit = 4096
+    deadline = time.monotonic() + 2
+    data = bytearray()
+    while len(data) <= limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return b""
+        peer.settimeout(remaining)
+        chunk = peer.recv(limit + 1 - len(data))
+        if not chunk:
+            return bytes(data)
+        data.extend(chunk)
+    return b""
 
 
 def leaf_der(serving_pem: bytes) -> bytes | None:
@@ -121,32 +162,203 @@ def leaf_der(serving_pem: bytes) -> bytes | None:
         return None
 
 
-def loopback_serves(name: str, leaf: bytes, port: int = TLS_PORT) -> bool:
+PROXY_SIGNATURE: Final[bytes] = b"\r\n\r\n\x00\r\nQUIT\n"
+ROUTE_TLV: Final[int] = 0xE0
+MAX_PROXY_BODY: Final[int] = 512
+MAX_ROUTE_SECRET: Final[int] = MAX_PROXY_BODY - 12 - 3  # IPv4 addresses/ports and TLV framing
+SECRET_FILE: Final[str] = "route-secret"
+
+
+def default_secret_path() -> Path:
+    """Where the web server reads the route secret (`ragon-rs/web/src/public.rs` PUBLIC_DIR/SECRET_FILE)."""
+    return Path.home() / ".config" / "dreamference" / "web-public" / SECRET_FILE
+
+
+def read_route_secret(path: Path | None = None) -> bytes | None:
+    """The route secret the listener requires: bytes, None when it has no secret file; ValueError when unusable.
+
+    Mirrors the listener: a missing file means no secret is required; a present file that is a symlink,
+    unreadable or empty (after trimming) means the listener itself refuses to start, so readiness is no.
+    """
+    path = path or default_secret_path()
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("the route secret is not a regular file")
+    except FileNotFoundError:
+        return None
+    try:
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(path, flags), "rb", buffering=0) as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError("the route secret must be a private regular file")
+            if info.st_size > MAX_PROXY_BODY:
+                raise ValueError("the route secret file is too large")
+            raw = stream.read(MAX_PROXY_BODY + 1)
+    except (AttributeError, OSError) as error:
+        raise ValueError("the route secret cannot be read safely") from error
+    secret = raw.strip(b" \t\n\r\f")  # Rust u8::is_ascii_whitespace
+    if len(raw) > MAX_PROXY_BODY or not 1 <= len(secret) <= MAX_ROUTE_SECRET:
+        raise ValueError("the route secret cannot fit in a PROXY header")
+    return secret
+
+
+def proxy_header(secret: bytes | None) -> bytes:
+    """A PROXY protocol v2 header (TCP over IPv4), with the route secret as the route TLV when given."""
+    body = (
+        bytes([192, 0, 2, 1, 127, 0, 0, 1]) + (40000).to_bytes(2, "big") + (3443).to_bytes(2, "big")
+    )
+    if secret is not None:
+        if not 1 <= len(secret) <= MAX_ROUTE_SECRET:
+            raise ValueError("the route secret cannot fit in a PROXY header")
+        body += bytes([ROUTE_TLV]) + len(secret).to_bytes(2, "big") + secret
+    return PROXY_SIGNATURE + bytes([0x21, 0x11]) + len(body).to_bytes(2, "big") + body
+
+
+def loopback_serves(
+    name: str, leaf: bytes, port: int = TLS_PORT, secret_path: Path | None = None
+) -> bool:
     """True when the loopback TLS listener presents exactly `leaf` for the SNI `name`.
 
-    An accepting socket is not enough: another process may hold the port. The handshake is made with
-    the configured name and the certificate just issued must come back byte for byte. The chain is not
-    validated here (a staging certificate is not trusted); only identity with the installed one counts.
+    An accepting socket is not enough: another process may hold the port. The listener wants a PROXY v2
+    header before TLS. For a credentialed route the kernel must first identify the connected peer
+    as the running web service. Only that same connection receives the header. The probe
+    then handshakes with the configured name; the certificate just issued must come back byte for byte.
+    The chain is not validated here (a staging certificate is not trusted); only identity counts.
     """
+    try:
+        secret = read_route_secret(secret_path)
+        header = proxy_header(secret)
+    except (ValueError, OSError):
+        return False
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     for _ in range(READY_TRIES):
-        presented = _presented(context, name, port)
+        presented = _presented(context, name, port, header, secret is not None)
         if presented is not None:
             return presented == leaf
         time.sleep(READY_PAUSE_S)
     return False
 
 
-def _presented(context: ssl.SSLContext, name: str, port: int) -> bytes | None:
+def _service_pid() -> int:
+    """The main process of the web unit, as reported by its service manager."""
+    if sys.platform == MACOS:
+        label = f"gui/{os.getuid()}/{WEB_LAUNCHD_LABEL}"
+        info = _manager_output(["/bin/launchctl", "print", label])
+        # Only the main job's top-level PID. Nested jobs may also have a pid field.
+        pids = [
+            line.removeprefix("\tpid = ")
+            for line in info.splitlines()
+            if line.startswith("\tpid = ")
+        ]
+        return int(pids[0]) if len(pids) == 1 else 0
+    return int(
+        _manager_output(["systemctl", "--user", "show", WEB_UNIT, "--property=MainPID", "--value"])
+    )
+
+
+def _manager_output(command: list[str]) -> str:
+    """Bound a local service or socket query and reject unsuccessful output."""
+    return subprocess.run(command, capture_output=True, check=True, timeout=2, text=True).stdout
+
+
+def _launchd_owns_peer(connection: socket.socket, pid: int) -> bool:
+    """Require the established, reverse endpoint pair in the launchd job's open sockets."""
+    local_host, local_port = connection.getpeername()
+    remote_host, remote_port = connection.getsockname()
+    endpoint = f"n{local_host}:{local_port}->{remote_host}:{remote_port}"
+    fields = _manager_output(
+        ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-i4TCP", "-sTCP:ESTABLISHED", "-Fn"]
+    ).splitlines()
+    processes = [field for field in fields if field.startswith("p")]
+    return processes == [f"p{pid}"] and endpoint in fields and _service_pid() == pid
+
+
+def _proc_endpoint(address: tuple[str, int]) -> str:
+    """The connected IPv4 endpoint as rendered by the kernel TCP table."""
+    host, port = address
+    packed = int.from_bytes(socket.inet_aton(host), sys.byteorder)
+    return f"{packed:08X}:{port:04X}"
+
+
+def _peer_inode(connection: socket.socket) -> str | None:
+    """Identify the accepted end in this connection's network namespace."""
+    local = _proc_endpoint(connection.getpeername())
+    remote = _proc_endpoint(connection.getsockname())
+    inode_column = 9
+    with Path("/proc/self/net/tcp").open() as table:
+        for line in table:
+            fields = line.split()
+            if (
+                len(fields) > inode_column
+                and fields[1:4] == [local, remote, "01"]
+                and int(fields[inode_column])
+            ):
+                return f"socket:[{fields[inode_column]}]"
+    return None
+
+
+def _holds_socket(descriptors: Path, expected: str) -> bool:
+    """Find a socket inode among a pinned process's open descriptors."""
+    for descriptor in descriptors.iterdir():
+        try:
+            if str(descriptor.readlink()) == expected:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _service_owns_peer(connection: socket.socket) -> bool:
+    """Verify the established peer before disclosing a route credential on this same stream."""
+    if sys.platform != MACOS and not sys.platform.startswith("linux"):
+        return False
+    try:
+        pid = _service_pid()
+        if pid <= 0:
+            return False
+        if sys.platform == MACOS:
+            return _launchd_owns_peer(connection, pid)
+        # A completed connect can precede accept(). Keep the same stream while the
+        # service acquires its descriptor; an unaccepted queue entry has no socket inode.
+        deadline = time.monotonic() + 0.25
+        while (expected := _peer_inode(connection)) is None:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+        # The directory descriptor pins the process identity even if its numeric PID is recycled.
+        directory = os.open(f"/proc/{pid}/fd", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return (
+                _holds_socket(Path(f"/proc/self/fd/{directory}"), expected)
+                and _service_pid() == pid
+            )
+        finally:
+            os.close(directory)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def _presented(
+    context: ssl.SSLContext, name: str, port: int, header: bytes, credential: bool
+) -> bytes | None:
     """The DER certificate the loopback listener presents for `name`; None when no handshake is made."""
     try:
-        with (
-            socket.create_connection(("127.0.0.1", port), timeout=2.0) as raw,
-            context.wrap_socket(raw, server_hostname=name) as tls,
-        ):
-            return tls.getpeercert(binary_form=True)
+        with socket.create_connection((LOOPBACK, port), timeout=2.0) as raw:
+            if (
+                credential or sys.platform.startswith("linux") or sys.platform == MACOS
+            ) and not _service_owns_peer(raw):
+                return None
+            raw.sendall(header)
+            with context.wrap_socket(raw, server_hostname=name) as tls:
+                return tls.getpeercert(binary_form=True)
     except (OSError, ValueError):
         return None
 
@@ -161,11 +373,9 @@ class PublicWebAdmin:
             return cls()
         from dreamference.remote.mac_public_web_timer import MacPublicWebTimer
         from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
-        from dreamference.remote.remote_launchd import RemoteLaunchd
 
         admin = cls(timer=MacPublicWebTimer, tunnel=MacPublicWebTunnel)
         admin.restart_web = MacPublicWebTunnel.restart_listener
-        admin.listening = RemoteLaunchd.wait_for_listener
         admin.serves = MacPublicWebTunnel.serves
         admin.open_tls_route = MacPublicWebTunnel.open_tls_route
         return admin
@@ -186,7 +396,9 @@ class PublicWebAdmin:
         self.timer = timer
         self.tunnel = tunnel
         self.restart_web: Callable[[], bool] = restart_web_server
-        self.listening: Callable[[int], bool] = loopback_listening
+        self.listening: Callable[[int], bool] = lambda port: loopback_listening(
+            port, self.certificate.store
+        )
         self.open_tls_route: Callable[[str], bool] | None = None
         self.serves: Callable[[str, bytes], bool] = loopback_serves
         gates = gates or PublicWebGates()
@@ -276,16 +488,16 @@ class PublicWebAdmin:
         except (OSError, PublicRouteError, subprocess.SubprocessError) as error:
             print(f"The renewal timer could not be written: {error}")
             installed = False
-        if not installed and sys.platform == MACOS:
+        if not installed:
             self._close()
-            print("The public page was disabled because its renewal agent could not start.")
+            self._restart_web()
+            print("The public page is not enabled: renewal timer NOT installed.")
             return EXIT_FAILED
-        timer = "installed" if installed else "NOT installed (systemctl --user failed)"
         kind = "a staging certificate (browsers do not trust it)" if staging else "a certificate"
-        print(f"Obtained {kind} for {name}. Renewal timer: {timer}.")
+        print(f"Obtained {kind} for {name}. Renewal timer: installed.")
         print("The web server was restarted and now serves the page's listener.")
         print(PAGE_NOT_YET)
-        return EXIT_OK if installed else EXIT_FAILED
+        return EXIT_OK
 
     def _open_route_and_get_certificate(
         self, name: str, dns_name: str, *, staging: bool
@@ -349,7 +561,7 @@ class PublicWebAdmin:
         """True when the readiness probe says the loopback port is up; a probe that raises is a no."""
         try:
             return bool(self.listening(port))
-        except (OSError, ValueError):
+        except (OSError, ValueError, PublicRouteError):
             return False
 
     def _restart_web(self) -> bool:

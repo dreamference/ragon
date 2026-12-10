@@ -370,6 +370,7 @@ async fn start_for(
         close_route_bounded(&close_route, close_limit).await;
         return Err("the first-enable notice was not confirmed by typing (`ragon-admin web public enable`); the public page is not served".to_string());
     }
+    let route_secret = public::load_route_secret(&home.join(STORE))?;
     let folder = name_folder(home, &settings.name, settings.staging);
     // No usable certificate yet is the state in which the first one is asked for: the authority's
     // HTTP-01 check arrives through the route on port 80, so only the challenge responder runs then,
@@ -396,7 +397,10 @@ async fn start_for(
             let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
             let listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
             let bound = listener.local_addr().map_err(|e| e.to_string())?;
-            let listener = PublicListener::new(listener, tls).map_err(|error| error.to_string())?;
+            let listener = match route_secret {
+                Some(secret) => PublicListener::with_route_secret(listener, tls, secret),
+                None => PublicListener::new(listener, tls),
+            }.map_err(|error| error.to_string())?;
             Some((listener, bound, config))
         }
         None => None,

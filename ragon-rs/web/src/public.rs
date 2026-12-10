@@ -432,11 +432,50 @@ pub struct PublicTls {
     pub route_secret: Option<Vec<u8>>,
 }
 
+/// The optional PROXY route credential shared by the standalone and managed TLS listeners.
+pub(crate) fn load_route_secret(dir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    let path = dir.join(SECRET_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() => {}
+        _ => return Err("the route secret is not a readable regular file".into()),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(&path).map_err(|err| err.to_string())?;
+    let meta = file.metadata().map_err(|err| err.to_string())?;
+    if !meta.is_file() {
+        return Err("the route secret is not a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return Err("the route secret must be a private file owned by the web user".into());
+        }
+    }
+    let mut raw = Vec::new();
+    file.take((MAX_PROXY_BODY + 1) as u64).read_to_end(&mut raw).map_err(|err| err.to_string())?;
+    let secret = raw.trim_ascii();
+    // IPv4 addresses and ports take 12 bytes and the TLV header takes three.
+    if raw.len() > MAX_PROXY_BODY || !(1..=MAX_PROXY_BODY - 15).contains(&secret.len()) {
+        return Err("the route secret cannot fit in a PROXY header".into());
+    }
+    Ok(Some(secret.to_vec()))
+}
+
 /// Loads the public certificate, key and optional route secret. Refuses (fails closed) a symlink,
 /// a key readable by others, a missing or malformed file, and a key that does not match. An
 /// expired certificate loads and serves (PW-24).
 pub fn load_public_tls(dir: &std::path::Path) -> Result<PublicTls, String> {
-    let (chain_path, key_path, secret_path) = (dir.join(CHAIN_FILE), dir.join(KEY_FILE), dir.join(SECRET_FILE));
+    let (chain_path, key_path) = (dir.join(CHAIN_FILE), dir.join(KEY_FILE));
     plain_file(&chain_path, false)?;
     plain_file(&key_path, true)?;
     let chain = CertificateDer::pem_file_iter(&chain_path)
@@ -448,19 +487,7 @@ pub fn load_public_tls(dir: &std::path::Path) -> Result<PublicTls, String> {
     }
     let key = PrivateKeyDer::from_pem_file(&key_path).map_err(|err| err.to_string())?;
     let config = tls_config(chain, key).map_err(|err| format!("the public certificate and key do not match: {err}"))?;
-    let route_secret = match std::fs::symlink_metadata(&secret_path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-        Err(err) => return Err(format!("{}: {err}", secret_path.display())),
-        Ok(_) => {
-            plain_file(&secret_path, true)?;
-            let secret = std::fs::read(&secret_path).map_err(|err| err.to_string())?;
-            let secret = secret.trim_ascii().to_vec();
-            if secret.is_empty() {
-                return Err(format!("{} is empty", secret_path.display()));
-            }
-            Some(secret)
-        }
-    };
+    let route_secret = load_route_secret(dir)?;
     Ok(PublicTls { config, hsts: true, route_secret })
 }
 
