@@ -531,6 +531,39 @@ async fn rt_b3_two_valid_session_cookies_never_mix_accounts() {
     assert_eq!(got.status, 401, "ambiguous cookies accepted: {}", got.body);
 }
 
+// B3b an ambiguous request refreshes no idle time: both sessions still expire on schedule.
+#[tokio::test]
+async fn rt_b3b_an_ambiguous_request_does_not_refresh_idle_time() {
+    let r = rig();
+    let app = r.app();
+    let (ann, _) = signed_in(&r, &app, "ann").await;
+    let (root, _) = signed_in(&r, &app, "root").await;
+    let idle = public_session::Config::default().idle_secs;
+    r.advance(idle - 10);
+    let req = Request::get("/thing").header(header::COOKIE, format!("__Host-ragon_session={ann}; __Host-ragon_session={root}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 401);
+    r.advance(20);
+    assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401, "ann kept alive by a refused request");
+    assert_eq!(send(&app, get_with("/thing", &root)).await.status, 401, "root kept alive by a refused request");
+}
+
+// B3c a stale session (password epoch moved on) beside a valid one of another account does not
+// shadow it; the stale one is ended.
+#[tokio::test]
+async fn rt_b3c_a_stale_cookie_does_not_shadow_a_valid_one() {
+    let r = rig();
+    let app = r.app();
+    let (ann, _) = signed_in(&r, &app, "ann").await;
+    let (root, _) = signed_in(&r, &app, "root").await;
+    r.accts.inner.lock().unwrap().accounts.get_mut("ann").unwrap().epoch += 1;
+    let req = Request::get("/thing").header(header::COOKIE, format!("__Host-ragon_session={ann}; __Host-ragon_session={root}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 200);
+    assert_eq!(send(&app, get_with("/thing", &ann)).await.status, 401);
+    // the same session presented twice is not ambiguous
+    let req = Request::get("/thing").header(header::COOKIE, format!("__Host-ragon_session={root}; __Host-ragon_session={root}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 200);
+}
+
 // B4 CSRF: duplicate, empty, other-session, prefix, case, whitespace-padded tokens on a state change.
 #[tokio::test]
 async fn rt_b4_csrf_token_variants() {

@@ -248,6 +248,43 @@ impl Store {
         Some(e.view.clone())
     }
 
+    /// The live session of a cookie id WITHOUT restarting its idle time (an expired one is ended,
+    /// as in `lookup`). For a request that may still be refused: only `touch` refreshes.
+    pub fn peek(&mut self, id: &str, now: u64) -> Option<View> {
+        let now = self.tick(now);
+        if !id_shape_ok(id) {
+            return None;
+        }
+        let key = key_of(id);
+        let dead = match self.sessions.get(&key) {
+            None => return None,
+            Some(e) => self.over(&e.view, now),
+        };
+        if dead {
+            self.drop_key(&key);
+            return None;
+        }
+        self.sessions.get(&key).map(|e| e.view.clone())
+    }
+
+    /// Restarts the idle time of the live session with this store key (never the absolute
+    /// lifetime); false if it is gone or over.
+    pub fn touch(&mut self, key: &str, now: u64) -> bool {
+        let now = self.tick(now);
+        let dead = match self.sessions.get(key) {
+            None => return false,
+            Some(e) => self.over(&e.view, now),
+        };
+        if dead {
+            self.drop_key(key);
+            return false;
+        }
+        if let Some(e) = self.sessions.get_mut(key) {
+            e.view.last_seen = now;
+        }
+        true
+    }
+
     /// The node-side access token of a live session, for the requests the node makes for it.
     pub fn access_token(&self, key: &str) -> Option<&str> {
         self.sessions.get(key).map(|e| e.tokens.access.as_str())

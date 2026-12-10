@@ -71,12 +71,18 @@ def test_rt_route_haproxy_limits_connections_per_source():
     assert len(frontends) == 2
     for text in frontends:
         head = text.split("\nbackend ")[0]
-        assert "stick-table type ipv6 size 100k expire 30s store conn_cur" in head, head
+        assert "stick-table type ipv6 size 100k expire 30s store conn_cur,conn_rate(10s)" in head, (
+            head
+        )
         assert "tcp-request connection track-sc0 src" in head, head
         assert "tcp-request connection reject if { sc0_conn_cur ge 50 }" in head, head
+        # PW-46: also at most 100 new connections per 10 seconds from one source
+        assert "tcp-request connection reject if { sc0_conn_rate gt 100 }" in head, head
     parsed = StandInHaproxy(cfg)
     assert [f.max_per_source for f in parsed.frontends.values()] == [50, 50]
     assert all(f.stick_table and f.tracks_src for f in parsed.frontends.values())
+    assert [f.max_rate_per_source for f in parsed.frontends.values()] == [100, 100]
+    assert all(f.rate_table for f in parsed.frontends.values())
 
 
 def _hdr(src="203.0.113.9", extra=b""):
