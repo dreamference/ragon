@@ -61,11 +61,17 @@ pub struct SendFailed;
 /// The session connection's write side.
 pub trait Outbound: Send + Sync {
     fn send(&self, frame: &str) -> Result<(), SendFailed>;
+    /// Tears the connection down. Called when a frame could not be written, so the far end's
+    /// reader sees the connection drop and ends its calls; it is not left to notice by itself.
+    fn close(&self) {}
 }
 
 impl<T: Outbound + ?Sized> Outbound for Arc<T> {
     fn send(&self, frame: &str) -> Result<(), SendFailed> {
         (**self).send(frame)
+    }
+    fn close(&self) {
+        (**self).close()
     }
 }
 
@@ -176,6 +182,7 @@ impl<O: Outbound> Transport for Arc<WireTransport<O>> {
             self.slots().remove(id);
             // The connection is gone: the other calls in flight cannot be answered either.
             self.fail_before(u64::MAX, TransportError::Detached);
+            self.out.close();
             return Err(TransportError::Closed);
         }
         match rx.recv_timeout(timeout) {
@@ -329,6 +336,7 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
             json!({ TAG: "attach", "session_id": self.session_id, "epoch": epoch }).to_string();
         if self.out.send(&frame).is_err() {
             self.host.detach();
+            self.out.close();
             return None;
         }
         Some(epoch)
@@ -349,6 +357,7 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
     fn send_or_detach(&self, frame: &str) {
         if self.out.send(frame).is_err() {
             self.host.detach();
+            self.out.close();
         }
     }
 
@@ -389,6 +398,7 @@ impl<B: LocalBrowser + 'static, A: Approver + 'static, O: Outbound + 'static>
                 // client at once so no other call (an open approval prompt included) lingers.
                 if out.send(&frame).is_err() {
                     host.detach();
+                    out.close(); // the node's connection drops too: its calls end at once
                 }
             }
         };
@@ -453,7 +463,10 @@ pub enum Routed {
 /// connection.
 pub struct SessionConnection<E: Channel> {
     end: E,
-    closed: std::sync::atomic::AtomicBool,
+    /// `true` once closed. Held for the whole of a frame's handling and of the close, so a close
+    /// never runs between the closed check and `on_frame` (an attach in flight finishes before the
+    /// teardown, which then ends it) and a frame after the close is refused.
+    closed: Mutex<bool>,
 }
 
 impl<E: Channel> SessionConnection<E> {
@@ -462,8 +475,12 @@ impl<E: Channel> SessionConnection<E> {
         end.on_open();
         Self {
             end,
-            closed: std::sync::atomic::AtomicBool::new(false),
+            closed: Mutex::new(false),
         }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.closed.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The session reader's entry point for one text frame. A frame is this channel's when it is
@@ -480,15 +497,31 @@ impl<E: Channel> SessionConnection<E> {
         if !ours {
             return Routed::Foreign;
         }
-        if self.closed.load(Ordering::SeqCst) {
+        let closed = self.state();
+        if *closed {
             return Routed::Taken(Err(FrameError::Refused));
         }
         Routed::Taken(self.end.on_frame(text))
     }
 
+    /// The remote session's reader loop: every text frame the connection delivers goes through
+    /// [`dispatch`](Self::dispatch); frames that are not this channel's go to `foreign` (the
+    /// session's own handling). When the frames end (the connection dropped or a read failed) the
+    /// connection is closed.
+    pub fn run(&self, frames: impl IntoIterator<Item = String>, mut foreign: impl FnMut(&str)) {
+        for text in frames {
+            if self.dispatch(&text) == Routed::Foreign {
+                foreign(&text);
+            }
+        }
+        self.close();
+    }
+
     /// Session teardown: the connection dropped. Idempotent.
     pub fn close(&self) {
-        if !self.closed.swap(true, Ordering::SeqCst) {
+        let mut closed = self.state();
+        if !*closed {
+            *closed = true;
             self.end.on_closed();
         }
     }
@@ -574,6 +607,8 @@ mod tests {
     }
     trait Reader: Send + Sync {
         fn read(&self, frame: &str);
+        /// The connection this reader reads from dropped.
+        fn closed(&self);
     }
     impl<P: Reader> Outbound for Pipe<P> {
         fn send(&self, frame: &str) -> Result<(), SendFailed> {
@@ -590,6 +625,13 @@ mod tests {
             }
             Ok(())
         }
+        fn close(&self) {
+            // The far end's reader sees the connection drop, as a socket close would show it.
+            let peer = self.peer.lock().unwrap().clone();
+            if let Some(p) = peer {
+                p.closed();
+            }
+        }
     }
 
     type ToClient = Pipe<ClientEnd>;
@@ -600,10 +642,16 @@ mod tests {
         fn read(&self, frame: &str) {
             let _ = self.0.on_frame(frame);
         }
+        fn closed(&self) {
+            self.0.on_closed();
+        }
     }
     impl Reader for ClientEnd {
         fn read(&self, frame: &str) {
             let _ = self.0.on_frame(frame);
+        }
+        fn closed(&self) {
+            self.0.on_closed();
         }
     }
 
@@ -1187,8 +1235,8 @@ mod tests {
             0,
             "the approval left open is a denial after the disconnect"
         );
-        // The node learns of the drop from its own connection; both calls end at once.
-        r.node.0.on_closed();
+        // The failed reply tore the connection down: the node's reader saw it drop and both
+        // calls end at once, with no notification made by hand.
         for out in [first.join().unwrap(), second.join().unwrap()] {
             assert!(
                 out.is_error && out.text == DETACHED_SENTENCE,
@@ -1204,10 +1252,16 @@ mod tests {
         fn read(&self, frame: &str) {
             let _ = self.0.dispatch(frame);
         }
+        fn closed(&self) {
+            self.0.close();
+        }
     }
     impl Reader for ClientConn {
         fn read(&self, frame: &str) {
             let _ = self.0.dispatch(frame);
+        }
+        fn closed(&self) {
+            self.0.close();
         }
     }
 
@@ -1281,5 +1335,168 @@ mod tests {
         // Closing the client's connection detaches its host.
         client.0.close();
         assert!(!host.is_attached());
+    }
+
+    /// A real byte-stream stand-in: frames travel over a channel to the far end's reader loop;
+    /// closing drops the sender, which ends that loop as a closed socket would.
+    struct ChanOut {
+        tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+        cut: AtomicBool,
+    }
+    impl ChanOut {
+        fn new(tx: std::sync::mpsc::Sender<String>) -> Arc<Self> {
+            Arc::new(Self {
+                tx: Mutex::new(Some(tx)),
+                cut: AtomicBool::new(false),
+            })
+        }
+    }
+    impl Outbound for ChanOut {
+        fn send(&self, frame: &str) -> Result<(), SendFailed> {
+            if self.cut.load(Ordering::SeqCst) {
+                return Err(SendFailed);
+            }
+            match self.tx.lock().unwrap().as_ref() {
+                Some(tx) => tx.send(frame.to_owned()).map_err(|_| SendFailed),
+                None => Err(SendFailed),
+            }
+        }
+        fn close(&self) {
+            self.tx.lock().unwrap().take();
+        }
+    }
+
+    #[test]
+    fn the_session_reader_loop_sets_up_routes_and_a_failed_reply_ends_the_nodes_calls() {
+        use std::sync::mpsc::channel as chan;
+        let (gate_tx, gate_rx) = channel();
+        let acted = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(ReverseHost::new(
+            Browser {
+                acted: acted.clone(),
+            },
+            Person {
+                asked: asked.clone(),
+                outcome: Outcome::Approved(Grant::Once),
+                gate: Mutex::new(Some(gate_rx)),
+            },
+        ));
+        let (to_client_tx, to_client_rx) = chan::<String>();
+        let (to_node_tx, to_node_rx) = chan::<String>();
+        let (node_out, client_out) = (ChanOut::new(to_client_tx), ChanOut::new(to_node_tx));
+        let node = Arc::new(SessionConnection::open(NodeSession::new(
+            "s1",
+            node_out.clone(),
+            false,
+            Duration::from_secs(30),
+        )));
+        let node_foreign = Arc::new(Mutex::new(vec![]));
+        let nr = {
+            let (node, seen) = (node.clone(), node_foreign.clone());
+            std::thread::spawn(move || {
+                node.run(to_node_rx, |t| seen.lock().unwrap().push(t.to_owned()))
+            })
+        };
+        // The reader loop is the entry: the open attaches, the loop routes the attach frame.
+        let client = Arc::new(SessionConnection::open(ClientSession::new(
+            "s1",
+            host.clone(),
+            client_out.clone(),
+        )));
+        let cr = {
+            let client = client.clone();
+            std::thread::spawn(move || client.run(to_client_rx, |_| {}))
+        };
+        until(|| host.is_attached() && node.end().is_attached());
+        // A frame that is not ours reaches the session's own handling.
+        client_out.send(r#"{"type":"chat","text":"hi"}"#).unwrap();
+        until(|| node_foreign.lock().unwrap().len() == 1);
+        // Two calls: the first waits at an approval prompt, then the client's replies fail.
+        let n1 = node.clone();
+        let first = std::thread::spawn(move || {
+            n1.end()
+                .call("browser_click", &json!({"ref": "e1", "element": "Send"}))
+        });
+        until(|| asked.load(Ordering::SeqCst) != 0);
+        client_out.cut.store(true, Ordering::SeqCst);
+        let n2 = node.clone();
+        let second = std::thread::spawn(move || {
+            n2.end()
+                .call("browser_open", &json!({"url": "https://example.com"}))
+        });
+        until(|| !host.is_attached());
+        let _ = gate_tx.send(());
+        for out in [first.join().unwrap(), second.join().unwrap()] {
+            assert!(
+                out.is_error && out.text == DETACHED_SENTENCE,
+                "{}",
+                out.text
+            );
+        }
+        // Both readers ended on the dropped connection and closed their ends.
+        nr.join().unwrap();
+        assert!(!node.end().is_attached());
+        assert_eq!(acted.load(Ordering::SeqCst), 0);
+        node_out.close(); // the node's connection closes: the client's reader loop ends
+        cr.join().unwrap();
+        assert!(!host.is_attached());
+    }
+
+    /// An end whose frame handling can be held open, to overlap a close with it.
+    struct Slow {
+        events: Mutex<Vec<&'static str>>,
+        entered: AtomicBool,
+        release: Mutex<Option<Receiver<()>>>,
+    }
+    impl Channel for Arc<Slow> {
+        fn on_open(&self) {}
+        fn on_frame(&self, _: &str) -> Result<(), FrameError> {
+            self.events.lock().unwrap().push("frame-start");
+            self.entered.store(true, Ordering::SeqCst);
+            let rx = self.release.lock().unwrap().take();
+            if let Some(rx) = rx {
+                let _ = rx.recv();
+            }
+            self.events.lock().unwrap().push("frame-end");
+            Ok(())
+        }
+        fn on_closed(&self) {
+            self.events.lock().unwrap().push("closed");
+        }
+    }
+
+    #[test]
+    fn a_close_never_runs_inside_a_frame_in_flight() {
+        let (release, rx) = channel();
+        let slow = Arc::new(Slow {
+            events: Mutex::new(vec![]),
+            entered: AtomicBool::new(false),
+            release: Mutex::new(Some(rx)),
+        });
+        let conn = Arc::new(SessionConnection::open(slow.clone()));
+        let c1 = conn.clone();
+        let frame = std::thread::spawn(move || c1.dispatch(&format!("{{\"{TAG}\":\"attach\"}}")));
+        until(|| slow.entered.load(Ordering::SeqCst));
+        let c2 = conn.clone();
+        let closer = std::thread::spawn(move || c2.close());
+        std::thread::sleep(Duration::from_millis(100)); // the close is now waiting its turn
+        assert_eq!(
+            *slow.events.lock().unwrap(),
+            vec!["frame-start"],
+            "the teardown must not run between the closed check and the frame's handling"
+        );
+        release.send(()).unwrap();
+        frame.join().unwrap();
+        closer.join().unwrap();
+        assert_eq!(
+            *slow.events.lock().unwrap(),
+            vec!["frame-start", "frame-end", "closed"],
+            "the frame finishes, then the teardown ends it"
+        );
+        assert_eq!(
+            conn.dispatch(&format!("{{\"{TAG}\":\"attach\"}}")),
+            Routed::Taken(Err(FrameError::Refused))
+        );
     }
 }
