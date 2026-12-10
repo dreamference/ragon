@@ -13,35 +13,6 @@ import type { TurnView } from "./store";
 import { baseName } from "./tabs";
 import type { Listen } from "./turns";
 
-/**
- * Top-level entries that mark a folder as a code project (§6.1, DK-4). Upstream's only folder test
- * is its project-root marker list, which defaults to `.git` (docs/dev/desk-view-upstream.md), so this
- * is the same single entry; the launcher side (P1.3) mirrors it. Entries starting with `*.` would
- * match by file suffix.
- */
-export const PROJECT_FILES = [".git"] as const;
-
-/**
- * Whether a folder is a desk folder rather than a code project (§6.1, DK-4): not inside a git
- * repository and without a `.git` entry at its top, as upstream decides project roots.
- */
-export function isDeskFolder(entryNames: readonly string[], inGit = false): boolean {
-  if (inGit) return false;
-  for (const raw of entryNames) {
-    const lower = baseName(raw).toLowerCase();
-    if (!lower) continue;
-    for (const marker of PROJECT_FILES) {
-      if (marker.startsWith("*.")) {
-        const suffix = marker.slice(1).toLowerCase();
-        if (lower.length > suffix.length && lower.endsWith(suffix)) return false;
-      } else if (lower === marker.toLowerCase()) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 export type FolderViewMode = "code" | "files";
 
 /** Normalises a folder path for the per-folder view preference. */
@@ -52,16 +23,19 @@ export function folderViewKey(cwd: string): string {
   return trimmed.replace(/[\\/]+$/, "");
 }
 
-/** Which Work view shows for `cwd`: the saved choice for that folder if any, else files for a desk folder and code otherwise. */
+/**
+ * Which Work view shows for `cwd` (DK-4): the saved choice for that folder if any, else the normal
+ * Work view for every folder. Upstream has no folder-driven view switch (docs/dev/desk-view-upstream.md),
+ * so nothing switches automatically; only the per-folder header switch changes the view.
+ */
 export function folderViewMode(
   cwd: string | null | undefined,
-  isDesk: boolean,
   saved: Record<string, unknown> | undefined,
 ): FolderViewMode {
   if (!cwd || !cwd.trim()) return "code";
   const picked = saved?.[folderViewKey(cwd)];
   if (picked === "code" || picked === "files") return picked;
-  return isDesk ? "files" : "code";
+  return "code";
 }
 
 /** Updates the saved per-folder view map with `mode` for `cwd`. */
@@ -553,25 +527,6 @@ export function turnDeskSteps(turns: readonly TurnView[], cwd: string | null): D
     }
   }
   return steps;
-}
-
-/** Check the top-level markers and whether the folder belongs to a git worktree. */
-export async function probeDeskFolder(client: RpcClient, cwd: string): Promise<boolean> {
-  const listing = await client.request("fs/readDirectory", { path: cwd }).catch(() => null);
-  if (!listing) return false;
-  const entries = listing.entries.filter((entry) =>
-    entry.isFile || entry.fileName === ".git" || /\.(?:xcodeproj|xcworkspace)$/i.test(entry.fileName),
-  ).map((entry) => entry.fileName);
-  if (!isDeskFolder(entries)) return false;
-
-  const git = await (client.request("command/exec", {
-    command: ["git", "rev-parse", "--git-dir"],
-    cwd,
-    timeoutMs: 2000,
-    outputBytesCap: 1024,
-    sandboxPolicy: { type: "readOnly", networkAccess: false },
-  }) as Promise<CommandExecResponse>).catch(() => null);
-  return isDeskFolder(entries, git?.exitCode === 0);
 }
 
 export interface DeskSnapshot {
