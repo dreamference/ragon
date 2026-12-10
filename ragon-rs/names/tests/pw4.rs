@@ -532,3 +532,30 @@ fn a_claim_that_cannot_be_counted_is_not_published() {
     assert_eq!(s.claims_today(peer(1), NOW), 0);
     assert!(s.counter_subjects() <= 1);
 }
+
+// Cross-family finding 1 (round 2): protected counters never take the last slot, so a refused claim
+// leaves request accounting working and the table bounded.
+#[test]
+fn a_refused_claim_leaves_health_working_and_the_table_bounded() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 1;
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
+    assert_eq!(r.status, 503, "{}", r.body);
+    for i in [1u8, 2, 3] {
+        let h = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(i) }, NOW + 1);
+        assert_eq!(h.status, 200, "health after a refused claim, peer {i}");
+        assert!(s.counter_subjects() <= 1);
+    }
+}
+
+#[test]
+fn many_claimants_cannot_fill_the_table_with_protected_counters() {
+    let mut s = Service::new(Config::new("n.test"), Store::in_memory(), MemoryZone::new());
+    s.cfg.limits.max_subjects = 8;
+    for i in 1..=30u8 {
+        let _ = post(&mut s, i, "/v1/claim", claim_req(&key(i), &format!("n{i}"), A1, NOW), NOW);
+        assert!(s.counter_subjects() <= 8);
+        let h = s.handle(&Request { method: "GET".into(), path: "/v1/health".into(), body: String::new(), peer: peer(200) }, NOW);
+        assert_eq!(h.status, 200, "health after claimant {i}");
+    }
+}
