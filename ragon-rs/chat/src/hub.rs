@@ -2491,7 +2491,7 @@ mod tests {
 
     #[test]
     fn kakao_help_says_the_image_only_limit_in_all_three_languages_and_others_are_unchanged() {
-        let help = help_for("kakao:alice");
+        let help = help_for("kakao:user1");
         assert!(help.starts_with(HELP));
         for line in ["KakaoTalk takes and sends images only; I can't handle this file.", "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.", "KakaoTalk 只能收发图片,无法处理此文件。"] {
             assert!(help.contains(line), "{line}");

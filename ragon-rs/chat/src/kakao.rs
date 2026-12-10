@@ -43,8 +43,8 @@
 //! - progress has no edit call, so a draft is dropped: one waiting message (the `useCallback`
 //!   reply, or "Working on it" with Answer) and then the answer.
 //!
-//! Not here: the `ragon chat kakao setup` and `pair` commands (the image-only sentence for setup and
-//! `/help` goes in with them), and the shared relay (KW14).
+//! Not here: the `ragon chat kakao setup` and `pair` commands (they print `setup_notice()`, the
+//! image-only sentence in all three languages, KW-1), and the shared relay (KW14).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -112,6 +112,12 @@ pub fn valid_user_key(key: &str) -> bool {
 
 fn valid_nonce(text: &str) -> bool {
     !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// KW-1: what `ragon chat kakao setup` prints before anything is paired: the image-only limit in
+/// English, Korean and Chinese, one line each.
+pub fn setup_notice() -> String {
+    [lines::Lang::En, lines::Lang::Ko, lines::Lang::Zh].iter().map(|lang| lines::render(&Line::ImagesOnly, *lang)).collect::<Vec<_>>().join("\n")
 }
 
 // -- the stored setup -------------------------------------------------------------------------
@@ -682,13 +688,14 @@ impl Shared {
             chat.callback = None;
         }
         if request.media != Attached::None {
+            let say = |line: Line<'_>| reply(&[lines::render(&line, lang)], &[]);
+            // A media object that is null, incomplete or wrongly typed is refused before anything is
+            // consumed: a queued reply stays queued for its user.
+            let Attached::Some(kind, url) = &request.media else { return say(Line::ImageFailed) };
             // Something is stored that its user has not read: this message fetches it and is not taken.
             if !chat.outbox.is_empty() {
                 return fetch(chat, lang, &mut minter);
             }
-            let say = |line: Line<'_>| reply(&[lines::render(&line, lang)], &[]);
-            // A media object that is incomplete or wrongly typed is refused, never read as text.
-            let Attached::Some(kind, url) = &request.media else { return say(Line::ImageFailed) };
             if kind != "image" {
                 return say(Line::ImagesOnly);
             }
@@ -1039,7 +1046,8 @@ impl Request {
             callback: text("/userRequest/callbackUrl").filter(|url| !url.is_empty()),
             block: text("/userRequest/block/id").unwrap_or_default(),
             media: match value.pointer("/userRequest/params/media") {
-                None | Some(Value::Null) => Attached::None,
+                None => Attached::None,
+                // An explicit null is a media field that is present and unusable, not an absent one.
                 Some(_) => match (text("/userRequest/params/media/type"), text("/userRequest/params/media/url")) {
                     (Some(kind), Some(url)) if !url.is_empty() => Attached::Some(kind, url),
                     _ => Attached::Malformed,
