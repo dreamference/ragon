@@ -155,7 +155,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 }
 
 fn config() -> WecomConfig {
-    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()] }
+    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), bot_name: "Ragon".into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()] }
 }
 
 fn stand_secret(stand: &Stand) {
@@ -587,7 +587,65 @@ async fn a_member_who_is_not_named_starts_no_task_and_answers_no_approval() {
     }
     settle().await;
     assert_eq!(rig.turn_starts().len(), 1, "only the named member's task started");
-    assert!(rig.responses.lock().unwrap().iter().all(|(_, result)| result["decision"] != "accept"), "nothing was approved by the stranger");
+    // Until GR2's hub code is composed (PR #260) every request in a group is declined, so the one
+    // request is answered `decline` at once and the stranger's four messages add no answer.
+    assert_eq!(*rig.responses.lock().unwrap(), vec![(json!(57), json!({ "decision": "decline" }))], "declined, and nothing more answered");
+    assert!(rig.stand.responses().iter().all(|f| !f["headers"]["req_id"].as_str().unwrap_or_default().starts_with("req-s")), "the stranger got no frame at all");
+    assert!(rig.stand.texts().iter().all(|t| !t.contains("Reply YES or NO")), "no approval was asked in the group");
+}
+
+#[tokio::test]
+async fn a_message_to_another_member_or_bot_is_not_a_tag_and_reaches_nothing() {
+    let rig = default_rig("other-tag").await;
+    for (n, text) in ["@Alice please run this", "@Ragonx run this", "@ragon run this", "@Alice @Ragon run this"].iter().enumerate() {
+        rig.deliver(callback(&format!("req-t{n}"), &format!("mt{n}"), NAMED, Some(GROUP), text));
+    }
+    settle().await;
+    assert!(rig.turn_starts().is_empty(), "no task for a message addressed to someone else");
+    assert!(rig.agent_log.lock().unwrap().is_empty(), "nothing reached the agent");
+    assert!(rig.stand.responses().is_empty(), "nothing was said in the group");
+    // The real tag still works afterwards, with a space or U+2005 after the name.
+    rig.deliver(callback("req-ok", "mok", NAMED, Some(GROUP), "@Ragon\u{2005}hello"));
+    until("the tagged task", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "hello");
+}
+
+#[tokio::test]
+async fn a_message_to_another_member_in_an_unknown_group_gets_no_line_and_is_not_remembered() {
+    let rig = default_rig("other-tag-unknown").await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some("other-group"), "@Alice hello"));
+    settle().await;
+    assert!(rig.stand.texts().is_empty(), "no unknown-group line for a message that did not tag the bot");
+    assert!(Groups::load(&rig.dir).mark_told("wecom:~other-group"), "the group was not marked told");
+}
+
+#[tokio::test]
+async fn with_no_bot_name_no_group_message_is_a_tag() {
+    let mut cfg = config();
+    cfg.bot_name = String::new();
+    let rig = rig("no-name", false, fast(), cfg).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
+    rig.deliver(callback("req-2", "m2", NAMED, Some(GROUP), "@ hello"));
+    settle().await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(rig.stand.responses().is_empty());
+    // One to one is unaffected.
+    rig.deliver(callback("req-3", "m3", OWNER, None, "hello"));
+    until("the one-to-one task", || !rig.turn_starts().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_bot_name_with_spaces_is_a_tag_and_a_name_that_is_a_prefix_of_it_is_not() {
+    let mut cfg = config();
+    cfg.bot_name = "Ragon Bot".into();
+    let rig = rig("name-spaces", false, fast(), cfg).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon do it"));
+    rig.deliver(callback("req-2", "m2", NAMED, Some(GROUP), "@Ragon Bot do it"));
+    until("the task", || !rig.turn_starts().is_empty()).await;
+    settle().await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "do it");
 }
 
 #[tokio::test]
@@ -782,6 +840,7 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     let saved = WecomConfig::load(&dir).unwrap();
     assert_eq!((saved.bot_id.as_str(), saved.secret.as_str(), saved.users.clone()), (BOT, SECRET, vec![OWNER.to_string()]));
     assert!(saved.consented > 0);
+    assert_eq!(saved.bot_name, "", "no name answered: groups stay off");
     let subscribe = stand.frames("aibot_subscribe");
     assert_eq!(subscribe.len(), 1);
     #[cfg(unix)]
@@ -840,4 +899,18 @@ async fn the_config_fails_closed_without_consent_secret_or_the_enabled_flag() {
     value["consented"] = json!(0);
     std::fs::write(WecomConfig::path(&dir), value.to_string()).unwrap();
     assert!(WecomConfig::load(&dir).is_none());
+}
+
+#[tokio::test]
+async fn setup_saves_a_valid_bot_name_and_drops_an_odd_one() {
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let dir = scratch("setup-name");
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "@Ragon Bot"]);
+    wecom::setup(&dir, &url, Lang::En, &mut io).await;
+    assert_eq!(WecomConfig::load(&dir).unwrap().bot_name, "Ragon Bot");
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "Bad\u{7}Name"]);
+    wecom::setup(&dir, &url, Lang::En, &mut io).await;
+    assert_eq!(WecomConfig::load(&dir).unwrap().bot_name, "Ragon Bot", "an odd name does not replace the saved one");
 }

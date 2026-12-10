@@ -185,19 +185,21 @@ fn is_kick(frame: &Value) -> bool {
     frame.get("cmd").and_then(Value::as_str) == Some("aibot_event_callback") && frame.pointer("/body/event/eventtype").and_then(Value::as_str) == Some("disconnected_event")
 }
 
-/// Whether a group message tags the bot: WeCom puts the bot's `@name` first in the text it
-/// delivers. Anything else is not a tag (fail closed); replies to the bot's messages are not
-/// recognised yet, since the callback's quote shape is a live finding (KW0).
-pub fn is_tag(text: &str) -> bool {
-    text.trim_start().starts_with('@')
-}
-
-/// A group message's text without the leading `@name` that tagged the bot.
-pub fn strip_tag(text: &str) -> &str {
-    let text = text.trim_start();
-    match text.strip_prefix('@') {
-        Some(rest) => rest.split_once(char::is_whitespace).map_or("", |(_, after)| after).trim_start(),
-        None => text,
+/// The text of a group message that tags this bot, without the tag: WeCom puts the bot's `@name`
+/// first in the text it delivers, so the text must start with `@` and exactly `bot_name`, then end
+/// or continue after whitespace (a space, or the U+2005 WeCom inserts). A message that names
+/// another member or another bot (`@Alice`, `@Ragonx`), one that has no tag, and any message while
+/// `bot_name` is not set are not tags (fail closed). Replies to the bot's messages are not recognised
+/// yet, since the callback's quote shape is a live finding (KW0).
+pub fn tag_rest<'a>(text: &'a str, bot_name: &str) -> Option<&'a str> {
+    if !crate::store::valid_bot_name(bot_name) {
+        return None;
+    }
+    let rest = text.trim_start().strip_prefix('@')?.strip_prefix(bot_name)?;
+    match rest.chars().next() {
+        None => Some(""),
+        Some(c) if c.is_whitespace() => Some(rest.trim_start()),
+        Some(_) => None,
     }
 }
 
@@ -523,6 +525,8 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
     let Some(member) = io.ask("Your WeCom userid (the member who may use the bot): ", false).map(|id| id.trim().to_string()).filter(|id| valid_id(id)) else {
         return SetupResult::Failed("The userid is missing or has characters a userid does not have.".to_string());
     };
+    // Optional: without it no group message counts as a tag. A name that does not pass is not saved.
+    let bot_name = io.ask("The bot's name as members @-mention it in a group (empty: groups stay off): ", false).map(|n| n.trim().trim_start_matches('@').to_string()).filter(|n| crate::store::valid_bot_name(n));
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     match open(url, &bot_id, &secret).await {
         Ok((mut socket, Subscribed::Yes)) => {
@@ -534,6 +538,9 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
     let mut config = WecomConfig::load(dir).unwrap_or_default();
     config.bot_id = bot_id;
     config.secret = secret;
+    if let Some(name) = bot_name {
+        config.bot_name = name;
+    }
     config.consented = consented;
     if !config.users.contains(&member) {
         config.users.push(member.clone());
@@ -588,6 +595,7 @@ pub struct Handler {
     pub shared: SharedRef,
     pub language: Option<Lang>,
     replier: Replier,
+    bot_name: String,
     accounts: bool,
     seen: VecDeque<String>,
     told: HashSet<String>,
@@ -599,7 +607,14 @@ pub struct Handler {
 
 impl Handler {
     pub fn new(dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef, replier: Replier, accounts: bool) -> Handler {
-        Handler { dir, hub, shared, language: None, replier, accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0, refusal_every: REFUSAL_EVERY, refused: HashMap::new() }
+        Handler { dir, hub, shared, language: None, replier, bot_name: String::new(), accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0, refusal_every: REFUSAL_EVERY, refused: HashMap::new() }
+    }
+
+    /// The name members @-mention the bot by in a group; without it no group message is a tag.
+    #[must_use]
+    pub fn with_bot_name(mut self, name: &str) -> Handler {
+        self.bot_name = name.to_string();
+        self
     }
 
     #[must_use]
@@ -689,16 +704,20 @@ impl Handler {
 
     /// A message in a group (MESSENGER_GROUPS GR-3, GR-8): only a tag reaches the hub, as
     /// `Inbound::Group` with the sender's `userid`; the hub owns the allow-list, the roles, the
-    /// approvals and the answers-only profile. A message that does not start with the bot's `@`,
+    /// approvals and the answers-only profile. A message that does not start with the bot's own `@name`
+    /// (`tag_rest`: another member's tag, an unset name, no tag),
     /// and any file or picture, is dropped here unread and unstored. An unknown group is passed on
     /// once per run (the hub says its one line and remembers it), and only while the table of told
     /// groups has room, so a flood of groups costs nothing.
     fn group_message(&mut self, group: &str, message: &Incoming) {
-        if message.unsupported || !is_tag(&message.text) {
+        if message.unsupported {
             return;
         }
+        let Some(rest) = tag_rest(&message.text, &self.bot_name) else {
+            return;
+        };
         let chat = group_key(group);
-        let text: String = strip_tag(&message.text).trim().chars().take(GROUP_TEXT_LIMIT).collect();
+        let text: String = rest.trim().chars().take(GROUP_TEXT_LIMIT).collect();
         if !crate::groups::Groups::load(&self.dir).is_allowed(&chat) {
             if self.told.len() >= TOLD_GROUPS || !self.told.insert(group.to_string()) {
                 return;
@@ -936,7 +955,7 @@ pub fn start_with(
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
     tokio::spawn(Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).run(outbound));
-    let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts).with_refusal_every(timing.refusal_every);
+    let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts).with_refusal_every(timing.refusal_every).with_bot_name(&config.bot_name);
     handler.language = language;
     tokio::spawn(handler.run(events_rx));
     tokio::spawn(Link::new(url, config, dir, events_tx, frames_rx, timing).run());
@@ -975,12 +994,25 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_tag_is_dropped_from_a_group_message() {
-        assert_eq!(strip_tag("@Ragon hello"), "hello");
-        assert_eq!(strip_tag("@Ragon\u{2005}你好"), "你好");
-        assert_eq!(strip_tag("  @Ragon   hi there"), "hi there");
-        assert_eq!(strip_tag("@Ragon"), "");
-        assert_eq!(strip_tag("hello @Ragon"), "hello @Ragon");
+    fn a_tag_names_this_bot_and_is_dropped_from_the_message() {
+        assert_eq!(tag_rest("@Ragon hello", "Ragon"), Some("hello"));
+        assert_eq!(tag_rest("@Ragon\u{2005}你好", "Ragon"), Some("你好"));
+        assert_eq!(tag_rest("  @Ragon   hi there", "Ragon"), Some("hi there"));
+        assert_eq!(tag_rest("@Ragon", "Ragon"), Some(""));
+        assert_eq!(tag_rest("@My Bot do it", "My Bot"), Some("do it"));
+        assert_eq!(tag_rest("hello @Ragon", "Ragon"), None);
+    }
+
+    #[test]
+    fn a_message_for_someone_else_or_with_no_bot_name_is_not_a_tag() {
+        assert_eq!(tag_rest("@Alice hi", "Ragon"), None);
+        assert_eq!(tag_rest("@Ragonx hi", "Ragon"), None);
+        assert_eq!(tag_rest("@ragon hi", "Ragon"), None);
+        assert_eq!(tag_rest("@My hi", "My Bot"), None);
+        assert_eq!(tag_rest("@Ragon hi", ""), None, "unset name: fail closed");
+        assert_eq!(tag_rest("@ hi", ""), None);
+        assert_eq!(tag_rest("@Ragon hi", "Rag\u{0}on"), None);
+        assert_eq!(tag_rest("@Ragon hi", "@Ragon"), None);
     }
 
     fn callback(chattype: &str, chat: Option<&str>, from: &str, msgtype: &str) -> Value {

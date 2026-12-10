@@ -1317,7 +1317,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wecom-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()] }.save(&dir).unwrap();
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), bot_name: String::new(), consented: 1, users: vec!["owner".into()] }.save(&dir).unwrap();
         assert_eq!(wecom_edit(&dir, "lisi", true), 0);
         assert_eq!(wecom_edit(&dir, "lisi", true), 1, "twice is refused");
         assert_eq!(wecom_edit(&dir, "bad id", true), 1);
@@ -1352,7 +1352,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(cmd(&dir, "list", None), 1, "WeCom off: nothing changes");
-        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()] }.save(&dir).unwrap();
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), bot_name: String::new(), consented: 1, users: vec!["owner".into()] }.save(&dir).unwrap();
         // Without a terminal, or without the typed yes, the group stays off (GR-5).
         assert_eq!(cmd(&dir, "allow g1", None), 1);
         assert_eq!(cmd(&dir, "allow g1", Some(vec!["y"])), 1);
