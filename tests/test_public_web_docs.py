@@ -97,3 +97,14 @@ def test_the_dev_note_states_the_digest_rule() -> None:
     text = _flat(DEV)
     assert "one hash over both texts" in text
     assert "either one" in text
+
+
+def test_the_page_asks_for_a_fully_qualified_name_and_the_start_step() -> None:
+    raw = PAGE.read_text(encoding="utf-8")
+    assert 'name="the-name-you-chose"' not in raw
+    match = re.search(r'^name="([^"]+)"', raw, re.MULTILINE)
+    assert match is not None and "." in match.group(1)
+    text = _flat(PAGE)
+    assert "fully qualified public DNS name" in text
+    assert raw.index("ragon-admin web public enable") < raw.index("ragon web start")
+    assert "does not start the listener" in text

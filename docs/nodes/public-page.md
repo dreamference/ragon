@@ -41,15 +41,18 @@ Before `enable` shows the notice, it checks that the page can work, and refuses 
 - `/airgapped` is off.
 
 ```bash
-name="the-name-you-chose"
+name="your-claimed-name.example.net"  # your fully qualified public DNS name
 ragon-admin web public enable --name "$name"
+ragon web start
 ragon-admin web public status
 ragon-admin web public renew
 ragon-admin web public disable
 ```
 
 The first `enable` prints the notice above and opens the page only after the exact confirmation phrase is
-typed at a terminal; a pipe or a script cannot confirm for you. Once you have confirmed, the node keeps
+typed at a terminal; a pipe or a script cannot confirm for you. `enable` gets the certificate and
+installs the route and the renewal timer, but it does not start the listener: run `ragon web start`
+afterwards (it restarts the web server so it serves the public address). Once you have confirmed, the node keeps
 the acceptance, and a later `enable` does not ask again, as long as the risk text is unchanged. If the
 text of either risk paragraph changes in a new version, the next `enable` shows the notice and asks again.
 While the page is on, the admin banner repeats the notice. `/airgapped on` closes the page at once, and it
