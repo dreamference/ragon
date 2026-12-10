@@ -37,16 +37,15 @@ class Kernel:
             and argv[:3] != ["nft", "delete", "table"]
         ):
             return 1, ""
-        joined = " ".join(argv)
         if argv[:3] == ["ip", "netns", "exec"] and argv[4:7] == ["nft", "-f", "-"]:
             self.inside[argv[3]] = stdin
         elif argv[:3] == ["nft", "-f", "-"]:
             slot = re.search(r"table ip ragon_task_(\d+)", stdin).group(1)
             self.host[slot] = stdin
-        elif "nft list ruleset" in joined:
+        elif argv[-2:] == ["list", "ruleset"]:
             return 0, "" if self.hide_rules else self.inside.get(argv[3], "")
-        elif argv[:4] == ["nft", "list", "table", "ip"]:
-            return 0, "" if self.hide_rules else self.host.get(argv[4].rsplit("_", 1)[1], "")
+        elif argv[-4:-1] == ["list", "table", "ip"]:
+            return 0, "" if self.hide_rules else self.host.get(argv[-1].rsplit("_", 1)[1], "")
         elif argv == ["cat", FORWARD_FILE]:
             return 0, self.forward + "\n"
         elif argv[:3] == ["ip", "netns", "delete"]:
@@ -130,7 +129,9 @@ def test_a_made_namespace_has_both_layers_and_is_proved_by_reading_them_back():
     # The rules go in before the read-back, and the namespace rules before the host's forward rule.
     flat = [" ".join(c) for c in kernel.log[:14]]
     assert flat.index("ip netns exec ragon-task-a nft -f -") < flat.index("nft -f -")
-    assert flat.index("nft -f -") < flat.index("ip netns exec ragon-task-a nft list ruleset")
+    assert flat.index("nft -f -") < flat.index(
+        "ip netns exec ragon-task-a nft --numeric-priority list ruleset"
+    )
 
 
 def test_every_failing_command_leaves_nothing_behind():
@@ -371,10 +372,10 @@ def test_an_input_chain_missing_its_allow_for_the_primary_fails_the_read_back():
     "extra",
     [
         '    iifname "rth0" accept\n',
-        '    accept\n',
+        "    accept\n",
         '    iifname "rth0" tcp dport 22 accept\n',
-        '    jump other\n',
-        '    return\n',
+        "    jump other\n",
+        "    return\n",
     ],
 )
 def test_an_earlier_terminal_verdict_in_the_input_chain_fails_the_read_back(extra):
@@ -391,7 +392,7 @@ def test_a_trailing_extra_rule_after_the_drop_fails_the_read_back():
     node, _ = egress()
     original = node.host_rules
     drop = '    iifname "rth0" drop\n'
-    node.host_rules = lambda slot: original(slot).replace(drop, drop + '    counter\n', 1)
+    node.host_rules = lambda slot: original(slot).replace(drop, drop + "    counter\n", 1)
     assert node.make("ragon-task-a") is False
 
 
@@ -399,7 +400,9 @@ def test_a_trailing_extra_rule_after_the_drop_fails_the_read_back():
 def test_a_dormant_host_table_fails_the_read_back(flag):
     node, _ = egress()
     original = node.host_rules
-    node.host_rules = lambda slot: original(slot).replace(" {\n  chain input", f" {{\n  {flag}\n  chain input", 1)
+    node.host_rules = lambda slot: original(slot).replace(
+        " {\n  chain input", f" {{\n  {flag}\n  chain input", 1
+    )
     assert "dormant" in node.host_rules(0)
     assert node.make("ragon-task-a") is False
     assert "ragon-task-a" not in node.slots
@@ -413,7 +416,7 @@ def test_a_host_table_with_another_name_fails_the_read_back():
 
 def _renamed(kernel, argv, stdin):
     code, out = kernel(argv, stdin)
-    if argv[:4] == ["nft", "list", "table", "ip"]:
+    if argv[-4:-1] == ["list", "table", "ip"]:
         out = out.replace("table ip ragon_task_", "table ip other_task_", 1)
     return code, out
 
@@ -421,3 +424,34 @@ def _renamed(kernel, argv, stdin):
 def test_the_exact_input_chain_passes_the_read_back():
     node, _ = egress()
     assert node.make("ragon-task-a") is True
+
+
+@pytest.mark.parametrize(
+    ("layer", "expected", "changed"),
+    [
+        ("host", "table ip ragon_task_0", "table ip ragon_task_01"),
+        ("host", "table ip ragon_task_0", "table ip ragon_task_0_extra"),
+        ("host", "chain input {", "chain input_other {"),
+        ("host", "priority -10; policy accept", "priority 0; policy accept"),
+        ("host", "chain forward {", "chain unused {"),
+        ("host", 'oifname "rth0" drop', 'oifname "rth1" drop'),
+        ("host", "masquerade", "counter"),
+        ("inside", "table inet ragon_task", "table inet ragon_task_extra"),
+        ("inside", "chain output {", "chain unused {"),
+        ("inside", 'oif "lo" accept', 'oif "lo " accept'),
+    ],
+)
+def test_unexpected_table_readback_refuses_and_removes_namespace(layer, expected, changed):
+    node, kernel = egress()
+
+    def readback(argv, stdin=""):
+        code, output = kernel(argv, stdin)
+        if "list" in argv and ("ruleset" in argv) == (layer == "inside"):
+            assert expected in output
+            output = output.replace(expected, changed, 1)
+        return code, output
+
+    node.run = readback
+    assert not node.make("ragon-task-a")
+    assert node.slots == {}
+    assert ["ip", "netns", "delete", "ragon-task-a"] in kernel.log

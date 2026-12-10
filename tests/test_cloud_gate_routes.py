@@ -308,11 +308,6 @@ def test_ids_and_branches_with_a_trailing_newline_are_refused(tmp_path):
     assert not mgc.BRANCH_RE.fullmatch("main\n")
     assert not mgc.BRANCH_RE.match("main\n")
     assert c.spool({**JOB, "task_id": "t1", "branch": "main\n"}) is False
-    assert (
-        not mgc.job_ok_url("https://forge.example/a/b.git\n")
-        if hasattr(mgc, "job_ok_url")
-        else True
-    )
     assert not mgc.repo_url_ok("https://forge.example/a/b.git\n")
     assert not mgc.repo_url_ok("git@forge.example:a/b.git\n")
 
@@ -442,5 +437,6 @@ def test_a_cleanup_failure_after_the_final_link_keeps_the_marker_and_the_job(tmp
     assert (spool / "t1.json").exists()
     assert (spool / "t1.seen").exists()
     monkeypatch.setattr(Path, "unlink", real)
+    (spool / "t1.tmp").unlink()  # cleanup recovered; only the replay marker will remain
     (spool / "t1.json").unlink()  # the runner took the job
     assert c.spool({**JOB, "task_id": "t1"}) is False  # the replay is still refused

@@ -26,9 +26,6 @@ SLOTS: Final[int] = 1024
 BASE: Final[str] = "10.200"  # slot n gets 10.200.(n // 64).(n % 64 * 4)/30
 COMMAND_TIMEOUT_S: Final[float] = 30.0
 TABLE: Final[str] = "ragon_task"
-INSIDE_POLICY: Final[str] = "policy drop"
-ACCEPT_POLICY: Final[str] = "policy accept"
-INPUT_HOOK: Final[str] = "hook input"
 FORWARD_ON: Final[str] = "1"
 FORWARD_FILE: Final[str] = "/proc/sys/net/ipv4/ip_forward"  # the node install turns it on
 
@@ -99,15 +96,26 @@ class TaskEgress:
 
     def inside_rules(self) -> str:
         """The nftables rules inside the namespace: loopback, replies, the primary, nothing else."""
+        return "\n".join(self._inside_policy()) + "\n"
+
+    def _inside_policy(self) -> tuple[str, ...]:
         return (
-            f"table inet {TABLE} {{\n"
-            "  chain input { type filter hook input priority 0; policy drop;\n"
-            '    iif "lo" accept\n    ct state established,related accept\n  }\n'
-            "  chain forward { type filter hook forward priority 0; policy drop; }\n"
-            "  chain output { type filter hook output priority 0; policy drop;\n"
-            '    oif "lo" accept\n    ct state established,related accept\n'
-            f"    ip daddr {self.primary} tcp dport {self.port} accept\n  }}\n"
-            "}\n"
+            f"table inet {TABLE} {{",
+            "  chain input {",
+            "    type filter hook input priority 0; policy drop;",
+            '    iif "lo" accept',
+            "    ct state established,related accept",
+            "  }",
+            "  chain forward {",
+            "    type filter hook forward priority 0; policy drop;",
+            "  }",
+            "  chain output {",
+            "    type filter hook output priority 0; policy drop;",
+            '    oif "lo" accept',
+            "    ct state established,related accept",
+            f"    ip daddr {self.primary} tcp dport {self.port} accept",
+            "  }",
+            "}",
         )
 
     def host_rules(self, slot: int) -> str:
@@ -119,23 +127,32 @@ class TaskEgress:
         and the namespace's own `inet` output drop is the barrier); a later row loads it on a real
         node and may add an `ip6` table.
         """
+        return "\n".join(self._host_policy(slot)) + "\n"
+
+    def _host_policy(self, slot: int) -> tuple[str, ...]:
         host_dev, _ = self.devices(slot)
         network = self.addresses(slot)[0]
+        allow = f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept'
+        drop = f'    iifname "{host_dev}" drop'
         return (
-            f"table ip {TABLE}_{slot} {{\n"
-            f"  chain input {{ type filter {INPUT_HOOK} priority -10; policy accept;\n"
-            f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept\n'
-            f'    iifname "{host_dev}" drop\n'
-            "  }\n"
-            "  chain forward { type filter hook forward priority -10; policy accept;\n"
-            f'    iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept\n'
-            f'    iifname "{host_dev}" drop\n'
-            f'    oifname "{host_dev}" ct state established,related accept\n'
-            f'    oifname "{host_dev}" drop\n'
-            "  }\n"
-            "  chain postrouting { type nat hook postrouting priority 100; policy accept;\n"
-            f"    ip saddr {network} ip daddr {self.primary} masquerade\n  }}\n"
-            "}\n"
+            f"table ip {TABLE}_{slot} {{",
+            "  chain input {",
+            "    type filter hook input priority -10; policy accept;",
+            allow,
+            drop,
+            "  }",
+            "  chain forward {",
+            "    type filter hook forward priority -10; policy accept;",
+            allow,
+            drop,
+            f'    oifname "{host_dev}" ct state established,related accept',
+            f'    oifname "{host_dev}" drop',
+            "  }",
+            "  chain postrouting {",
+            "    type nat hook postrouting priority 100; policy accept;",
+            f"    ip saddr {network} ip daddr {self.primary} masquerade",
+            "  }",
+            "}",
         )
 
     def setup_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
@@ -160,8 +177,8 @@ class TaskEgress:
     def verify_commands(self, name: str, slot: int) -> list[tuple[list[str], str]]:
         """The read-backs: the rules are really in place (checked by `verified`)."""
         return [
-            (["ip", "netns", "exec", name, "nft", "list", "ruleset"], ""),
-            (["nft", "list", "table", "ip", f"{TABLE}_{slot}"], ""),
+            (["ip", "netns", "exec", name, "nft", "--numeric-priority", "list", "ruleset"], ""),
+            (["nft", "--numeric-priority", "list", "table", "ip", f"{TABLE}_{slot}"], ""),
             (["cat", FORWARD_FILE], ""),
         ]
 
@@ -200,49 +217,25 @@ class TaskEgress:
         code_in, inside = self.run(inside_argv, "")
         code_host, host = self.run(host_argv, "")
         code_fwd, forward = self.run(forward_argv, "")
-        allowed = f"ip daddr {self.primary} tcp dport {self.port} accept"
         return (
             code_in == 0
             and code_host == 0
             and code_fwd == 0
             and forward.strip() == FORWARD_ON
-            and inside.count(INSIDE_POLICY) >= 3  # noqa: PLR2004 (input, forward, output)
-            and ACCEPT_POLICY not in inside
-            and allowed in inside
-            and allowed in host
-            and self.input_chain_drops(host, slot)  # the veth cannot reach the node's listeners
+            and self.same_rules(inside, self._inside_policy())
+            and self.same_rules(host, self._host_policy(slot))
         )
 
-    def input_chain_drops(self, host: str, slot: int) -> bool:
-        """True when the ACTIVE host table's input chain has the hook and EXACTLY the allow, then the drop.
+    @staticmethod
+    def same_rules(listing: str, expected: tuple[str, ...]) -> bool:
+        """Compare complete nft statements, including table boundaries, hooks and rule order.
 
-        The whole effective rule sequence of the input chain is compared, so an earlier terminal
-        verdict (an accept, a jump, a stray rule) that could make the drop unreachable fails it.
-        An allow or drop in the forward chain says nothing about what the veth can reach.
+        Numeric priorities make the listing independent of priority aliases. Only indentation
+        and blank lines vary between the submitted policy and the supported listing format.
+        A change inside a quoted interface name or across rule lines remains significant.
         """
-        start = host.find("chain input")
-        if start < 0:
-            return False
-        # The table metadata (everything before the first chain) must name the expected active
-        # table: a dormant table lists its hook and rules, but nft does not evaluate them.
-        meta = " ".join(host[: host.find("chain ")].replace("{", " ").replace("}", " ").split())
-        if not meta.startswith(f"table ip {TABLE}_{slot}") or "dormant" in meta.replace(",", " ").split():
-            return False
-        end = host.find("chain ", start + len("chain input"))
-        chain = host[start : end if end >= 0 else len(host)]
-        lines = [
-            " ".join(line.replace("{", " ").replace("}", " ").split()) for line in chain.splitlines()
-        ]
-        lines = [line for line in lines if line]
-        header = next((i for i, line in enumerate(lines) if "policy" in line), -1)
-        if header < 0 or INPUT_HOOK not in " ".join(lines[: header + 1]):
-            return False
-        host_dev = self.devices(slot)[0]
-        expected = [
-            f'iifname "{host_dev}" ip daddr {self.primary} tcp dport {self.port} accept',
-            f'iifname "{host_dev}" drop',
-        ]
-        return lines[header + 1 :] == expected
+        actual = (raw.strip(" \t") for raw in listing.split("\n"))
+        return [line for line in actual if line] == [line.lstrip(" ") for line in expected]
 
     def drop(self, name: str) -> None:
         """Remove the namespace's rules, namespace and veth; the slot is free again."""

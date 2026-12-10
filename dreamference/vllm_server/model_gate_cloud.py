@@ -652,23 +652,19 @@ class CloudTasks:
 
     @classmethod
     def write_job(cls, folder: Path, job: dict[str, Any]) -> None:
-        """Writes the job file (0600, never replacing); on failure removes the replay marker."""
+        """Publish once by linking the private file. Only a failed publication releases the marker."""
         final = folder / (job["task_id"] + ".json")
         temp = folder / (job["task_id"] + ".tmp")
-        linked = False
         try:
             descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                     handle.write(json.dumps(job))
                 os.link(temp, final)  # never replaces: a task id is used once
-                linked = True  # the link is the publication: the runner may take the job now
             finally:
-                try:
+                # Cleanup cannot undo a successful link or mask a failed publication.
+                with contextlib.suppress(OSError):
                     temp.unlink(missing_ok=True)
-                except OSError:
-                    if not linked:
-                        raise
         except OSError:
             # nothing was spooled: the marker must not turn the honest retry away
             (folder / (job["task_id"] + ".seen")).unlink(missing_ok=True)
