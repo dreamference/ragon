@@ -410,13 +410,6 @@ async fn start_for(
         let _ = rx.wait_for(|stopped| *stopped).await;
     };
     let mut tasks = Vec::new();
-    if expected_name.is_some() {
-        use sha2::{Digest, Sha256};
-        let leaf = store.as_ref().map(|cert| format!("{:x}", Sha256::digest(cert.leaf())));
-        let receipt = serde_json::json!({ "pid": std::process::id(), "name": settings.name, "leaf": leaf });
-        crate::auth::write_private(&home.join(STORE).join("launchd-ready.json"), &receipt.to_string())
-            .map_err(|error| format!("could not record launch agent readiness: {error}"))?;
-    }
     let watch = store.map(|store| store.watch(RELOAD_EVERY));
     {
         let stopped = stopped.clone();

@@ -598,6 +598,9 @@ pub async fn run_cli_with_runner_gate(
         },
         Some("devices") => devices(&state),
         Some("ask") => ask_command(&args[1..], &state).await,
+        Some("public") if cfg!(target_os = "macos") && words.as_slice() == ["public", "status"] => {
+            public_status(&environment.home)
+        }
         Some("public") if words.get(1) == Some(&"serve") => {
             public_agent_command(&words[2..], |name, port| async move {
                 match crate::public_wiring::start_agent(&environment.home, name, port).await {
@@ -633,6 +636,14 @@ pub async fn run_cli_with_runner_gate(
             2
         }
     }
+}
+
+fn public_status(home: &Path) -> i32 {
+    std::process::Command::new(home.join(".local/bin/ragon-admin"))
+        .args(["web", "public", "status"])
+        .status()
+        .map_or_else(|error| { eprintln!("Cannot read public page status: {error}"); 1 },
+                     |status| status.code().unwrap_or(1))
 }
 
 /// Dispatches the foreground launch agent to the public listener alone.
