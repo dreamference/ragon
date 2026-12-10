@@ -15,10 +15,13 @@ is created with its final mode (never written wide and narrowed after) and an ex
 folder with a wider mode, another owner or a symlink in its place is refused.
 """
 
+import fcntl
 import json
 import os
 import re
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final
 
@@ -31,6 +34,8 @@ STATE: Final[str] = "state.json"
 ACCOUNT: Final[str] = "account.key"
 CHALLENGES: Final[str] = "acme-challenge"
 NAMES: Final[str] = "names.json"
+NAMES_LOCK: Final[str] = "names.lock"
+PENDING: Final[str] = "acme-pending"
 PARENT: Final[str] = ".."
 MAX_NAME: Final[int] = 253
 MAX_LABEL: Final[int] = 63
@@ -226,6 +231,35 @@ class PublicWebStore:
                 json.dumps({"project": project, "own": own}, indent=2, sort_keys=True) + "\n"
             ).encode(),
         )
+
+    @contextmanager
+    def names_lock(self) -> Iterator[None]:
+        """Holds the names record's lock (across processes) for one read-modify-write of it."""
+        path = self.root / NAMES_LOCK
+        self._private_dir(path.parent)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, FILE_MODE)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)  # closing releases the lock
+
+    # -- hosts being issued their first certificate -----------------------------------------------
+
+    def pending_folder(self) -> Path:
+        """Where a marker per host being issued its first certificate sits; port 80 reads it."""
+        return self.root / PENDING
+
+    def mark_pending(self, name: str) -> None:
+        """Lets port 80 answer the challenge (only) for `name` while its certificate is asked for."""
+        if not valid_name(name):
+            raise PublicRouteError(f"not a usable public name: {name!r}")
+        self._write(self.pending_folder() / name, b"")
+
+    def unmark_pending(self, name: str) -> None:
+        """Ends `mark_pending`; safe to call when nothing is marked."""
+        if valid_name(name):
+            (self.pending_folder() / name).unlink(missing_ok=True)
 
     # -- challenges -------------------------------------------------------------------------------
 

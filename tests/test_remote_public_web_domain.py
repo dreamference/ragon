@@ -3,11 +3,16 @@
 Stand-in resolver, stand-in authority (`tests/public_web_acme_standin.py`), no socket, no real name.
 """
 
+import contextlib
+import ipaddress
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from dreamference.remote import remote_public_web_domain as domain
 from dreamference.remote.remote_public_acme_error import AcmeError
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
@@ -23,9 +28,12 @@ from tests.public_web_acme_standin import BASE, StandInAuthority
 
 PROJECT = "alice.example.org"
 OWN = "chat.example.net"
-BOX = "8.8.4.4"
-BOX6 = "2606:4700:4700::1111"
-OTHER = "8.8.8.8"
+# Documentation ranges (RFC 5737, RFC 3849): synthetic, never a real resolver or host.
+BOX = "192.0.2.44"
+BOX6 = "2001:db8::1111"
+OTHER6 = "2001:db8::1001"
+OTHER = "192.0.2.88"
+STAND_IN_PUBLIC = (ipaddress.ip_network("192.0.2.0/24"), ipaddress.ip_network("2001:db8::/32"))
 # Built from parts: this file carries no literal private address.
 PRIVATE = ".".join(["10", "0", "0", "5"])
 LOOPBACK = ".".join(["127", "0", "0", "1"])
@@ -65,14 +73,34 @@ class Rig:
         return self.dns[name]
 
     def fetch(self, name: str, token: str) -> str | None:
-        """The box's port-80 route: the node's challenge file, for a name the node serves."""
-        if name not in self.dns or not TOKEN.fullmatch(token):
+        """The box's port-80 route: the challenge file for a served or pending host, else 404 (None)."""
+        marked = (self.store.pending_folder() / name).is_file()
+        served = name in {s.name for s in self.names.served()}
+        if name not in self.dns or not (marked or served) or not TOKEN.fullmatch(token):
             return None
         path = self.store.challenge_folder() / token
         return path.read_text() if path.is_file() else None
 
+    def issue(self, name: str) -> None:
+        """First issuance of a name the way the code under test does it: marked pending meanwhile."""
+        self.store.mark_pending(name)
+        try:
+            self.certificate.obtain(name)
+        finally:
+            self.store.unmark_pending(name)
+
     def requests(self) -> int:
         return len(self.authority.log)
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_public_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolates the global-address test: documentation ranges count as public, the rest is real."""
+
+    def stand_in(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        return any(address in net for net in STAND_IN_PUBLIC) or address.is_global
+
+    monkeypatch.setattr(domain, "is_public_address", stand_in)
 
 
 @pytest.fixture
@@ -121,7 +149,7 @@ def test_every_address_must_be_the_boxs_and_a_mapped_ipv6_is_its_ipv4(rig: Rig) 
     rig.box = [BOX, BOX6]
     rig.dns[OWN] = [BOX, BOX6, f"::ffff:{BOX}"]
     assert check_resolution(OWN, rig.box, rig.resolve) == {BOX, BOX6}
-    rig.dns[OWN] = [BOX, "2606:4700:4700::1001"]
+    rig.dns[OWN] = [BOX, OTHER6]
     with pytest.raises(DomainRefusedError):
         check_resolution(OWN, rig.box, rig.resolve)
 
@@ -210,7 +238,115 @@ def test_only_the_name_is_looked_up_and_nothing_goes_to_the_project(rig: Rig) ->
     rig.dns[OWN] = [BOX]
     rig.store.save_names(None, None)
     with pytest.raises(AcmeError, match="HTTP-01"):
-        rig.certificate.obtain(OWN)
+        rig.issue(OWN)
+
+
+# -- first issuance through host dispatch ------------------------------------------------------
+
+
+def test_the_first_issuance_goes_through_host_dispatch_and_leaves_no_marker(rig: Rig) -> None:
+    seen: list[bool] = []
+    original = rig.fetch
+
+    def watching(name: str, token: str) -> str | None:
+        answer = original(name, token)
+        seen.append(answer is not None)
+        assert [s.name for s in rig.names.served()] == [], (
+            "not served yet: only the marker opens it"
+        )
+        return answer
+
+    rig.authority.fetch = watching
+    assert rig.names.add_own_domain(OWN) == OWN
+    assert seen and all(seen)
+    assert not list(rig.store.pending_folder().iterdir())
+    assert (rig.store.pending_folder() / OWN).exists() is False
+
+
+def test_without_the_marker_dispatch_hides_the_new_host_and_issuance_fails(rig: Rig) -> None:
+    rig.store.mark_pending = lambda name: None  # type: ignore[method-assign]
+    with pytest.raises(AcmeError):
+        rig.names.add_own_domain(OWN)
+    assert rig.store.names()["own"] is None
+
+
+@pytest.mark.parametrize("stage", ["refused", "stuck", "wrong-name"])
+def test_the_marker_is_removed_on_every_failed_exit(rig: Rig, stage: str) -> None:
+    rig.authority.knobs.stay_pending = stage == "stuck"
+    if stage == "wrong-name":
+        rig.authority.knobs.cert_name = PROJECT
+    if stage == "refused":
+        rig.certificate.obtain = lambda *a, **k: (_ for _ in ()).throw(OSError("boom"))  # type: ignore[method-assign]
+    with pytest.raises((AcmeError, OSError)):
+        rig.names.add_own_domain(OWN)
+    assert not list(rig.store.pending_folder().iterdir())
+
+
+def test_a_marker_only_ever_names_a_valid_host(rig: Rig) -> None:
+    with pytest.raises(PublicRouteError):
+        rig.store.mark_pending("../evil")
+    rig.store.unmark_pending("../evil")  # never builds a path from it
+
+
+# -- the names record under overlapping updates -------------------------------------------------
+
+
+def test_a_project_name_set_during_issuance_is_not_lost(rig: Rig) -> None:
+    rig.issue(PROJECT)  # direct: its own issuance is not under test here
+    original = rig.fetch
+
+    def concurrent(name: str, token: str) -> str | None:
+        if name == OWN and rig.store.names()["project"] is None:
+            rig.names.set_project_name(PROJECT)  # another process succeeds mid-exchange
+        return original(name, token)
+
+    rig.authority.fetch = concurrent
+    rig.names.add_own_domain(OWN)
+    assert rig.store.names() == {"project": PROJECT, "own": OWN}
+
+
+def test_a_name_that_became_the_project_during_issuance_is_refused(rig: Rig) -> None:
+    rig.issue(OWN)
+    original = rig.fetch
+
+    def concurrent(name: str, token: str) -> str | None:
+        rig.store.save_names(OWN, None)
+        return original(name, token)
+
+    rig.authority.fetch = concurrent
+    with pytest.raises(DomainRefusedError, match="already served as the project"):
+        rig.names.add_own_domain(OWN)
+    assert rig.store.names() == {"project": OWN, "own": None}
+
+
+def _set_project_ignoring_refusal(rig: Rig) -> None:
+    with contextlib.suppress(DomainRefusedError):
+        rig.names.set_project_name(PROJECT)
+
+
+def _own_domain_back_and_forth(rig: Rig) -> None:
+    rig.names.remove_own_domain()
+    with rig.store.names_lock():
+        rig.store.save_names(rig.store.names()["project"], OWN)
+
+
+def test_overlapping_updates_from_threads_all_land(rig: Rig) -> None:
+    rig.issue(PROJECT)
+    rig.names.add_own_domain(OWN)
+
+    def repeat(step: Callable[[Rig], None]) -> None:
+        for _ in range(20):
+            step(rig)
+
+    threads = [
+        threading.Thread(target=repeat, args=(step,))
+        for step in (_set_project_ignoring_refusal, _own_domain_back_and_forth)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert rig.store.names()["project"] == PROJECT, "a locked update never loses the other's field"
 
 
 # -- the certificate ----------------------------------------------------------------------------
@@ -244,7 +380,7 @@ def test_a_name_with_no_installed_certificate_is_never_listed(rig: Rig) -> None:
 
 
 def test_the_project_name_and_the_own_domain_are_served_together(rig: Rig) -> None:
-    rig.certificate.obtain(PROJECT)
+    rig.issue(PROJECT)
     rig.names.set_project_name(PROJECT)
     rig.names.add_own_domain(OWN)
     served = rig.names.served()
@@ -262,7 +398,7 @@ def test_at_most_one_own_domain_and_never_the_project_name_again(rig: Rig) -> No
     with pytest.raises(DomainRefusedError, match="already your own"):
         rig.names.add_own_domain("other.example.net")
     assert [s.name for s in rig.names.served()] == [OWN]
-    rig.certificate.obtain(PROJECT)
+    rig.issue(PROJECT)
     rig.names.set_project_name(PROJECT)
     with pytest.raises(DomainRefusedError, match="project's name"):
         rig.names.add_own_domain(PROJECT)
@@ -291,7 +427,7 @@ def test_an_odd_names_record_reads_as_no_names(rig: Rig) -> None:
 
 
 def test_each_name_is_renewed_on_its_own_and_a_name_moved_away_is_not_renewed(rig: Rig) -> None:
-    rig.certificate.obtain(PROJECT)
+    rig.issue(PROJECT)
     rig.names.set_project_name(PROJECT)
     rig.names.add_own_domain(OWN)
     assert rig.names.renew() == {PROJECT: "kept", OWN: "kept"}
