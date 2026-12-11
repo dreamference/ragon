@@ -1609,3 +1609,197 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
 }
+
+// ---- BR-8: tasks from a phone bridge use the clean browser, and the phone answers the browser's approvals ----
+
+const BROWSER_ASK: &str = "mcpServer/elicitation/request";
+
+/// What the browser server's `Elicitor` sends for a submit on an origin (`requestedSchema` as the
+/// browser crate builds it: deny first, then once, this turn, this thread, always).
+fn browser_ask(server: &str) -> Value {
+    json!({
+        "serverName": server,
+        "mode": "form",
+        "message": "Submit the form on https://shop.example? (Order: 1 item)",
+        "requestedSchema": {
+            "type": "object",
+            "properties": { "decision": {
+                "type": "string", "title": "Decision",
+                "enum": ["deny", "once", "turn", "thread", "always"],
+                "enumNames": ["Deny", "Allow once", "This turn", "This thread", "Always"],
+                "default": "deny"
+            } },
+            "required": ["decision"]
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_browser_submit_is_asked_on_the_phone_and_a_denial_declines_it() {
+    let mut rig = rig("bx8-deny", default_script(), false, |_| {});
+    let (id, options, text) = open_approval(&mut rig, BROWSER_ASK, browser_ask("ragon_browser")).await;
+    // The question reaches the phone with the browser's own words; "Always" is not offered there.
+    assert!(text.contains("Submit the form on https://shop.example"), "{text}");
+    assert_eq!(options, vec!["Allow once", "This turn", "This thread", "Deny"]);
+    // Nothing was answered by the bridge itself.
+    settle().await;
+    assert!(rig.log.responses.lock().unwrap().is_empty());
+    // The last option is the refusal: the browser is told to decline and the action stops.
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id.clone(), choice: 3 }).unwrap();
+    assert_eq!(next_settled(&mut rig.telegram).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Declined.".into() });
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(55), json!({ "action": "decline" }))]);
+}
+
+#[tokio::test]
+async fn a_browser_approval_answered_on_the_phone_is_one_of_the_offered_choices() {
+    let mut rig = rig("bx8-once", default_script(), false, |_| {});
+    let (id, _, _) = open_approval(&mut rig, BROWSER_ASK, browser_ask("ragon_browser")).await;
+    rig.inbound.send(Inbound::Answer { chat: "telegram:8".into(), approval: id.clone(), choice: 0 }).unwrap();
+    settle().await;
+    assert!(rig.log.responses.lock().unwrap().is_empty(), "another chat cannot answer it");
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id.clone(), choice: 0 }).unwrap();
+    next_settled(&mut rig.telegram).await;
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(55), json!({ "action": "accept", "content": { "decision": "once" } }))]);
+    // A choice past the list is nothing.
+    rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice: 9 }).unwrap();
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn phone_handoff_offers_only_the_current_step_and_cancel() {
+    for (wire, label) in [("go", "Go"), ("done", "Done")] {
+        for (choice, result) in [
+            (0, json!({"action": "accept", "content": {"decision": wire}})),
+            (1, json!({"action": "decline"})),
+        ] {
+            let mut rig = rig(&format!("handoff-{wire}-{choice}"), default_script(), false, |_| {});
+            let mut params = browser_ask("ragon_browser");
+            params["requestedSchema"]["properties"]["decision"] = json!({
+                "type": "string", "enum": ["cancel", wire], "default": "cancel",
+                "enumNames": ["Cancel", label],
+            });
+            let (id, options, _) = open_approval(&mut rig, BROWSER_ASK, params).await;
+            assert_eq!(options, [label, "Cancel"]);
+            rig.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: id, choice }).unwrap();
+            next_settled(&mut rig.telegram).await;
+            assert_eq!(*rig.log.responses.lock().unwrap(), [(json!(55), result)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn mixed_or_oversized_browser_forms_decline_without_opening_a_phone_approval() {
+    let mut rig = rig("invalid-forms", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "start")).unwrap();
+    settle().await;
+    for (i, (default, values, message)) in [
+        ("cancel", json!(["cancel", "go", "done"]), "sign in".into()),
+        ("cancel", json!(["deny", "go"]), "sign in".into()),
+        ("cancel", json!(["cancel", "once"]), "sign in".into()),
+        ("deny", json!(["deny", "go"]), "sign in".into()),
+        ("deny", json!(["deny", "once", "once"]), "submit".into()),
+        ("deny", json!(["deny", "once", "turn", "thread", "always", "always"]), "submit".into()),
+        ("deny", json!(["deny", "once"]), "x".repeat(8193)),
+    ].into_iter().enumerate() {
+        let mut params = browser_ask("ragon_browser");
+        params["requestedSchema"]["properties"]["decision"] = json!({"enum": values, "default": default});
+        params["threadId"] = json!("th1");
+        params["message"] = json!(message);
+        rig.events.send(json!({"id": i, "method": BROWSER_ASK, "params": params})).unwrap();
+        assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+        assert_eq!(rig.log.responses.lock().unwrap()[i], (json!(i), json!({"action": "decline"})));
+    }
+}
+
+#[tokio::test]
+async fn overflow_declines_the_extra_browser_question_without_showing_another_card() {
+    let mut rig = rig("browser-question-limit", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "start")).unwrap();
+    settle().await;
+    let mut params = browser_ask("ragon_browser");
+    params["threadId"] = json!("th1");
+    for id in 0..33 {
+        rig.events.send(json!({"id": id, "method": BROWSER_ASK, "params": params})).unwrap();
+    }
+    settle().await;
+    let mut shown = 0;
+    while let Ok(event) = rig.telegram.try_recv() {
+        if matches!(event, Outbound::Approval { .. }) { shown += 1; }
+    }
+    assert_eq!(shown, 32);
+    assert_eq!(*rig.log.responses.lock().unwrap(), [(json!(32), json!({"action": "decline"}))]);
+}
+
+#[tokio::test]
+async fn silence_declines_a_browser_approval_and_the_bridge_never_approves_by_itself() {
+    let mut rig = rig("bx8-silence", default_script(), false, |config| config.approval_timeout = Duration::from_millis(300));
+    let (id, _, _) = open_approval(&mut rig, BROWSER_ASK, browser_ask("ragon_browser")).await;
+    assert_eq!(
+        next_settled(&mut rig.telegram).await,
+        Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: "Declined: no answer in time.".into() }
+    );
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(55), json!({ "action": "decline" }))]);
+}
+
+#[tokio::test]
+async fn a_malformed_browser_approval_is_declined_and_other_servers_are_left_alone() {
+    let mut rig = rig("bx8-odd", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "do something")).unwrap();
+    settle().await;
+    // No schema: declined at once, the phone is told in one line, no approval is opened.
+    rig.events.send(json!({ "id": 61, "method": BROWSER_ASK, "params": { "threadId": "th1", "serverName": "ragon_browser", "message": "x" } })).unwrap();
+    settle().await;
+    assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(61), json!({ "action": "decline" }))]);
+    // Another server's elicitation is not the bridge's to answer; a thread it is not answering neither.
+    let mut other = browser_ask("somebody_else");
+    other["threadId"] = json!("th1");
+    rig.events.send(json!({ "id": 62, "method": BROWSER_ASK, "params": other })).unwrap();
+    let mut elsewhere = browser_ask("ragon_browser");
+    elsewhere["threadId"] = json!("someone-else");
+    rig.events.send(json!({ "id": 63, "method": BROWSER_ASK, "params": elsewhere })).unwrap();
+    settle().await;
+    assert_eq!(rig.log.responses.lock().unwrap().len(), 1);
+    // A schema offering only "always" offers the phone nothing but Deny.
+    let mut only_always = browser_ask("ragon_browser");
+    only_always["threadId"] = json!("th1");
+    only_always["requestedSchema"]["properties"]["decision"]["enum"] = json!(["deny", "always"]);
+    rig.events.send(json!({ "id": 64, "method": BROWSER_ASK, "params": only_always })).unwrap();
+    loop {
+        if let Outbound::Approval { options, .. } = next(&mut rig.telegram).await {
+            assert_eq!(options, vec!["Deny"]);
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_thread_is_marked_for_the_clean_browser_while_its_turn_runs_and_no_mark_means_no_turn() {
+    let mut running = rig("bx8-mark", default_script(), false, |_| {});
+    let marks = running.dir.join("bridge-marks");
+    running.inbound.send(text(CHAT, "buy it")).unwrap();
+    settle().await;
+    // The mark was there before the turn started and is there while it runs.
+    assert!(ragon_airgapped::bridge_thread_in(&marks, &["th1"]));
+    assert!(running.log.methods().contains(&"turn/start".to_string()));
+    running.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    settle().await;
+    assert!(!ragon_airgapped::bridge_thread_in(&marks, &["th1"]), "the mark goes with the turn");
+
+    // Where the mark cannot be written (a file stands where its folder should be) nothing starts.
+    let mut blocked = rig("bx8-nomark", default_script(), false, |config| {
+        let blocker = std::env::temp_dir().join(format!("ragon-chat-bx8-blocker-{}", std::process::id()));
+        std::fs::write(&blocker, b"x").unwrap();
+        config.bridge_marks = Some(blocker.join("marks"));
+    });
+    blocked.inbound.send(text(CHAT, "buy it")).unwrap();
+    settle().await;
+    assert!(!blocked.log.methods().contains(&"turn/start".to_string()));
+    let mut said = String::new();
+    while let Ok(out) = blocked.telegram.try_recv() {
+        if let Outbound::Notice { text, .. } = out {
+            said = text;
+        }
+    }
+    assert!(said.contains("nothing was started"), "{said}");
+}

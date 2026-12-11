@@ -30,6 +30,9 @@ pub struct Situation {
     pub screen: bool,
     /// `/airgapped on`.
     pub airgapped: bool,
+    /// The task came from a phone bridge (BR-8): the clean browser on this machine, and every
+    /// gated action asked on the phone. Never the user's own browser.
+    pub bridge: bool,
     /// The `browser` key of `policy.toml`.
     pub setting: BrowserSetting,
 }
@@ -39,6 +42,7 @@ impl Situation {
     pub fn from_env(
         var: impl Fn(&str) -> Option<OsString>,
         airgapped: bool,
+        bridge: bool,
         setting: BrowserSetting,
     ) -> Self {
         let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
@@ -46,6 +50,7 @@ impl Situation {
             attended: set(crate::turn::CHANNEL_ENV),
             screen: crate::attach::session_has_screen(&var),
             airgapped,
+            bridge,
             setting,
         }
     }
@@ -206,6 +211,11 @@ pub fn choose_runtime(
     } else {
         Mode::Headless
     };
+    // A task from a phone bridge never gets the user's own browser, whatever the setting says;
+    // the person at the screen is not the person who sent the task (BR-8).
+    if situation.bridge {
+        return clean(seams, client_mode, Some(fallback_notice("task from a phone bridge")));
+    }
     if situation.airgapped {
         return clean(seams, client_mode, Some(fallback_notice("airgapped")));
     }
@@ -307,7 +317,11 @@ impl LazyBrowserRuntime {
             Chosen {
                 runtime: (self.seams.clean)(codex_home, mode)?,
                 kind: Kind::Clean,
-                notice: Some(fallback_notice("airgapped")),
+                notice: Some(fallback_notice(if situation.bridge {
+                    "task from a phone bridge"
+                } else {
+                    "airgapped"
+                })),
             }
         } else if self.kind == Some(Kind::Clean) {
             // Locked: a clean browser that was closed is started again, without a new line.
@@ -343,7 +357,10 @@ impl LazyBrowserRuntime {
     /// since: the only reason the choice changes mid-session (§5.1). The next [`Self::runtime`]
     /// then starts the clean browser.
     pub fn airgap_forces_switch(&mut self) -> bool {
-        if self.kind == Some(Kind::Attached) && (self.situation)(self.thread.as_deref()).airgapped {
+        if self.kind == Some(Kind::Attached) && {
+            let now = (self.situation)(self.thread.as_deref());
+            now.airgapped || now.bridge
+        } {
             self.switch_to_clean = true;
             return true;
         }
@@ -420,6 +437,7 @@ mod tests {
             attended: true,
             screen: true,
             airgapped: false,
+            bridge: false,
             setting: BrowserSetting::User,
         }
     }
@@ -451,10 +469,62 @@ mod tests {
     }
 
     #[test]
+    fn a_task_from_a_phone_bridge_gets_the_clean_browser_whatever_the_setting() {
+        for setting in [BrowserSetting::User, BrowserSetting::Clean] {
+            for screen in [true, false] {
+                let (chosen, log) = choose(
+                    Situation {
+                        bridge: true,
+                        screen,
+                        setting,
+                        ..client()
+                    },
+                    never(),
+                );
+                let chosen = chosen.unwrap();
+                assert_eq!(chosen.kind, Kind::Clean);
+                assert_eq!(log.lock().unwrap().attaches, 0, "the user's browser is never tried");
+                if setting == BrowserSetting::User {
+                    assert!(chosen.notice.unwrap().contains("phone bridge"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_bridge_task_moves_a_session_off_the_users_browser_and_it_stays_off() {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let bridge = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&bridge);
+        let mut lazy = LazyBrowserRuntime::new(
+            move |_| Situation {
+                bridge: *live.lock().unwrap(),
+                ..client()
+            },
+            seams(&log, Box::new(|_| Ok(()))),
+        );
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Attached));
+        assert!(!lazy.airgap_forces_switch());
+        *bridge.lock().unwrap() = true;
+        assert!(lazy.airgap_forces_switch());
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert!(lazy.take_notice().unwrap().contains("phone bridge"));
+        // The mark going away does not hand the user's browser back to the same session.
+        *bridge.lock().unwrap() = false;
+        assert!(!lazy.airgap_forces_switch());
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert_eq!(log.lock().unwrap().attaches, 1);
+    }
+
+    #[test]
     fn airgapped_uses_the_clean_browser_with_its_notice() {
         let (chosen, _) = choose(
             Situation {
                 airgapped: true,
+                bridge: false,
                 ..client()
             },
             never(),
@@ -613,6 +683,7 @@ mod tests {
         let mut lazy = LazyBrowserRuntime::new(
             move |_| Situation {
                 airgapped: *live.lock().unwrap(),
+                bridge: false,
                 ..client()
             },
             seams(&log, Box::new(|_| Ok(()))),
@@ -646,10 +717,74 @@ mod tests {
         };
         let channel = crate::turn::CHANNEL_ENV;
         let unattended =
-            Situation::from_env(env(&[("DISPLAY", ":0")]), false, BrowserSetting::User);
+            Situation::from_env(env(&[("DISPLAY", ":0")]), false, false, BrowserSetting::User);
         assert!(!unattended.attended && unattended.screen);
-        let headless = Situation::from_env(env(&[]), false, BrowserSetting::User);
+        let headless = Situation::from_env(env(&[]), false, false, BrowserSetting::User);
         assert!(!headless.screen);
         let _ = channel;
+    }
+
+    /// The production wiring of the bridge mark: `real_choice_in` reads the marks folder and both
+    /// thread ids, with no process-environment change.
+    fn bridge_runtime(
+        marks: Option<std::path::PathBuf>,
+        env_thread: Option<&'static str>,
+        log: &Arc<Mutex<Log>>,
+    ) -> LazyBrowserRuntime {
+        let var = move |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                n if n == crate::turn::CHANNEL_ENV => Some("1".into()),
+                "DISPLAY" => Some(":0".into()),
+                "CODEX_THREAD_ID" => env_thread.map(Into::into),
+                _ => None,
+            }
+        };
+        crate::read_tools::real_choice_in(
+            Path::new("/nonexistent-home"),
+            Path::new("/nonexistent-requirements.toml"),
+            marks,
+            var,
+            |_| ragon_airgapped::Level::Off,
+            seams(log, Box::new(|_| Ok(()))),
+        )
+    }
+
+    #[test]
+    fn a_marked_phone_bridge_thread_gets_the_clean_browser_and_never_tries_the_users() {
+        let marks = tempfile::tempdir().unwrap();
+        ragon_airgapped::mark_bridge_thread_in(marks.path(), "th1").unwrap();
+        let path = || Some(marks.path().to_path_buf());
+        // The thread id the call carries.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(path(), None, &log);
+        lazy.set_thread(Some("th1"));
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert!(lazy.take_notice().unwrap().contains("phone bridge"));
+        let (attaches, cleans) = {
+            let log = log.lock().unwrap();
+            (log.attaches, log.clean.len())
+        };
+        assert_eq!((attaches, cleans), (0, 1));
+        // The thread id the process was started with.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(path(), Some("th1"), &log);
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert_eq!(log.lock().unwrap().attaches, 0);
+        // An unmarked thread still gets the user's browser.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(path(), Some("th2"), &log);
+        lazy.set_thread(Some("th3"));
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Attached));
+        assert_eq!(log.lock().unwrap().attaches, 1);
+        // With no folder to read the marks from, nothing shows the thread is not a bridge's.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(None, None, &log);
+        lazy.set_thread(Some("th2"));
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert_eq!(log.lock().unwrap().attaches, 0);
     }
 }

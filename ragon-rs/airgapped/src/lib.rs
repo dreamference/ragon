@@ -731,6 +731,81 @@ pub fn sealed_in(dir: &Path, pid: u32) -> bool {
         .any(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| text.trim() == own))
 }
 
+/// Where the messenger bridge marks the threads it answers for (BR-8). Beside the seals, in the
+/// runtime directory, so a command the sandbox runs cannot write or remove a mark.
+pub const BRIDGE_DIR: &str = "ragon-bridge-threads";
+
+/// The runtime directory's mark folder; where there is no runtime directory (macOS), the Ragon
+/// home's, which only tightens less well there but is read the same way.
+fn bridge_dir() -> Option<PathBuf> {
+    runtime_dir().or_else(codex_home)
+}
+
+/// The folder [`bridge_thread`] reads its marks from, for a reader that is given the folder.
+pub fn bridge_marks_dir() -> Option<PathBuf> {
+    bridge_dir()
+}
+
+/// Whether `id` may name a bridge mark: a thread id, letters, digits, `-` and `_`.
+fn bridge_name(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Marks `thread` as one a phone bridge answers. A mark only ever tightens what the browser may
+/// do (the clean browser, every approval on the phone), so a mark nobody removed is harmless.
+pub fn mark_bridge_thread(thread: &str) -> std::io::Result<()> {
+    let dir = bridge_dir().ok_or_else(|| std::io::Error::other("no folder for the bridge marks"))?;
+    mark_bridge_thread_in(&dir, thread)
+}
+
+/// [`mark_bridge_thread`] in `dir`.
+pub fn mark_bridge_thread_in(dir: &Path, thread: &str) -> std::io::Result<()> {
+    if !bridge_name(thread) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a thread id"));
+    }
+    std::fs::create_dir_all(dir)?;
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("invalid bridge mark directory"));
+    }
+    // Place the entry directly in the trusted runtime root. An intermediate mark folder
+    // could be exchanged between inspection and creation. Presence is the entire mark.
+    let path = dir.join(format!("{BRIDGE_DIR}-{thread}"));
+    match std::fs::File::create_new(&path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&path)?.is_file() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes the mark when the bridge's turn is over.
+pub fn unmark_bridge_thread(thread: &str) {
+    if let Some(dir) = bridge_dir() {
+        unmark_bridge_thread_in(&dir, thread);
+    }
+}
+
+/// [`unmark_bridge_thread`] in `dir`.
+pub fn unmark_bridge_thread_in(dir: &Path, thread: &str) {
+    if bridge_name(thread) && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_file(dir.join(format!("{BRIDGE_DIR}-{thread}")));
+    }
+}
+
+/// Whether any of `ids` is a thread a phone bridge answers.
+pub fn bridge_thread(ids: &[&str]) -> bool {
+    bridge_dir().is_some_and(|dir| bridge_thread_in(&dir, ids))
+}
+
+/// [`bridge_thread`] for the marks in `dir`.
+pub fn bridge_thread_in(dir: &Path, ids: &[&str]) -> bool {
+    ids.iter().filter(|id| bridge_name(id)).any(|id| {
+        std::fs::symlink_metadata(dir.join(format!("{BRIDGE_DIR}-{id}"))).map_or_else(
+            |e| e.kind() != std::io::ErrorKind::NotFound || dir.join(BRIDGE_DIR).join(id).is_file(),
+            |_| true,
+        )
+    })
+}
+
 /// Whether `id` may name a seal: ids are UUIDs, as for [`session_file`].
 fn seal_file_name(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -1007,6 +1082,46 @@ pub fn host_sockets_in(root: &Path, runtime: Option<&Path>) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bridge_mark_is_set_read_and_removed_and_refuses_odd_ids() {
+        let dir = std::env::temp_dir().join(format!("ragon-bridge-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!bridge_thread_in(&dir, &["th-1"]));
+        mark_bridge_thread_in(&dir, "th-1").unwrap();
+        assert!(bridge_thread_in(&dir, &["other", "th-1"]));
+        assert!(!bridge_thread_in(&dir, &["th-2"]));
+        for odd in ["", "../x", "a/b", "a b", &"x".repeat(65)] {
+            assert!(mark_bridge_thread_in(&dir, odd).is_err(), "{odd:?}");
+            assert!(!bridge_thread_in(&dir, &[odd]));
+        }
+        #[cfg(unix)]
+        {
+            let protected = dir.join(format!("{BRIDGE_DIR}-other-file"));
+            std::fs::write(&protected, b"preserve").unwrap();
+            std::os::unix::fs::symlink(&protected, dir.join(format!("{BRIDGE_DIR}-linked"))).unwrap();
+            assert!(mark_bridge_thread_in(&dir, "linked").is_err());
+            assert_eq!(std::fs::read(&protected).unwrap(), b"preserve");
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            assert!(mark_bridge_thread_in(&alias, "elsewhere").is_err());
+            assert!(!dir.join(format!("{BRIDGE_DIR}-elsewhere")).exists());
+            unmark_bridge_thread_in(&alias, "other-file");
+            assert!(protected.exists());
+            let legacy = dir.join(BRIDGE_DIR);
+            std::fs::create_dir(&legacy).unwrap();
+            std::fs::File::create_new(legacy.join("old")).unwrap();
+            assert!(bridge_thread_in(&dir, &["old"]));
+            std::fs::remove_dir_all(&legacy).unwrap();
+            std::os::unix::fs::symlink(&dir, &legacy).unwrap();
+            mark_bridge_thread_in(&dir, "new").unwrap();
+            assert!(!dir.join("new").exists());
+            assert!(bridge_thread_in(&dir, &["new"]));
+        }
+        unmark_bridge_thread_in(&dir, "th-1");
+        assert!(!bridge_thread_in(&dir, &["th-1"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn config(path: &str, text: &str) -> (PathBuf, String) {

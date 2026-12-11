@@ -2622,17 +2622,48 @@ impl Drop for BrowserSession {
 
 /// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
 fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
+    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| codex_home.to_path_buf());
+    real_choice_in(
+        codex_home,
+        requirements,
+        ragon_airgapped::bridge_marks_dir(),
+        |name| std::env::var_os(name),
+        crate::origins::resolve_airgap_level,
+        Seams::real(&user_home),
+    )
+}
+
+/// [`real_choice`] with its inputs given: the folder of phone-bridge marks (`None`: none can be
+/// read, so the thread is never a bridge thread), the environment, the `/airgapped` reader and
+/// the browser seams. Production passes the real ones; tests pass stand-ins.
+pub(crate) fn real_choice_in(
+    codex_home: &Path,
+    requirements: &Path,
+    marks: Option<PathBuf>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + 'static,
+    airgap: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + 'static,
+    seams: Seams,
+) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
-    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
     LazyBrowserRuntime::new(
         move |thread_id| {
             let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+            let airgapped = airgap(thread_id) == ragon_airgapped::Level::On;
+            let env_thread = var("CODEX_THREAD_ID")
+                .and_then(|value| value.into_string().ok())
+                .unwrap_or_default();
+            let ids: Vec<&str> = thread_id
+                .filter(|id| !id.is_empty())
+                .into_iter()
+                .chain(Some(env_thread.as_str()).filter(|id| !id.is_empty()))
+                .collect();
+            // No folder to read the marks from: the thread cannot be shown not to be a bridge's, so it
+            // gets the clean browser.
+            let bridge = marks.as_deref().is_none_or(|dir| ragon_airgapped::bridge_thread_in(dir, &ids));
+            Situation::from_env(&var, airgapped, bridge, setting)
         },
-        Seams::real(&user_home),
+        seams,
     )
 }
 
@@ -7962,6 +7993,7 @@ mod tests {
                 attended: true,
                 screen: true,
                 airgapped: false,
+                bridge: false,
                 setting: crate::policy::BrowserSetting::User,
             },
             seams,
@@ -8030,6 +8062,7 @@ mod tests {
                     attended: true,
                     screen: true,
                     airgapped: *live.lock().unwrap(),
+                    bridge: false,
                     setting: crate::policy::BrowserSetting::User,
                 }
             },
@@ -8077,6 +8110,7 @@ mod tests {
                 attended: true,
                 screen: false,
                 airgapped: false,
+                bridge: false,
                 setting: crate::policy::BrowserSetting::User,
             },
             Seams {
