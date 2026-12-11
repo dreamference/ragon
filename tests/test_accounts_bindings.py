@@ -116,7 +116,9 @@ def test_bindings_wechat_is_a_chat_kind_with_its_own_codes(oauth, world):
     right = {"code": made["code"], "chat_kind": "wechat", "chat_identity": ident}
     status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)
     assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
-    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)[0] == 400, "a code works once"
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, right)[0] == 400, (
+        "a code works once"
+    )
 
 
 def test_bindings_a_code_is_for_its_chat_kind_and_expires(oauth, store, world):
