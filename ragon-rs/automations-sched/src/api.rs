@@ -1415,7 +1415,7 @@ impl Api {
         if (self.airgapped)() {
             return held();
         }
-        let Ok(inputs) = self.store.report_inputs(after) else {
+        let Ok(inputs) = self.store.report_inputs(after, &self.machine) else {
             // Parser errors can contain private text from the store.
             return error(503, "automation report inputs could not be verified");
         };
@@ -1425,13 +1425,6 @@ impl Api {
         let mut reports = Vec::new();
         let mut report_bytes = 0;
         for record in runs {
-            let finished = matches!(record.state, RunState::Done | RunState::Failed | RunState::TimedOut | RunState::NeedsApproval | RunState::Skipped);
-            if !finished {
-                continue;
-            }
-            if record.automation_id == "night-shift" || record.night_task_id.is_some() {
-                continue;
-            }
             if !record.report_eligible {
                 latest = latest.max(Self::stamp(&record));
                 continue;
@@ -1439,7 +1432,6 @@ impl Api {
             let Some((file, sidecar)) = inputs.automations.get(&record.automation_id) else { continue };
             if sidecar.is_night()
                 || sidecar.node.as_deref().is_some_and(|node| node != self.machine)
-                || record.machine.as_deref().is_some_and(|machine| machine != self.machine)
             {
                 continue;
             }

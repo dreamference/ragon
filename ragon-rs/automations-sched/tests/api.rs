@@ -1045,3 +1045,21 @@ fn oversized_terminal_write_preserves_the_previous_record_and_removes_its_temp()
     assert_eq!(std::fs::read_dir(rig.store.runs_dir(id)).unwrap().count(), 1);
     assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"], json!([]));
 }
+
+#[test]
+fn deleted_and_foreign_runs_do_not_block_local_reports() {
+    let rig = rig();
+    for id in ["deleted", "foreign", "local"] {
+        call(&rig, "POST", "/api/automations", &[], standalone(id));
+        let mut record = finished(&format!("run-{id}"), id, NOW, true);
+        if id == "foreign" { record.machine = Some("box-b".to_owned()); }
+        rig.store.save_run(&record).unwrap();
+    }
+    std::fs::remove_file(rig.store.automation_toml_path("deleted")).unwrap();
+    std::fs::write(rig.store.sidecar_toml_path("foreign"), "notify = [").unwrap();
+    let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(response.status, 200);
+    let reports = response.body["reports"].as_array().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0]["run_id"], "run-local");
+}

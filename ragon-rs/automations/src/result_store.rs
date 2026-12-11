@@ -9,7 +9,7 @@ use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 
 use crate::{
-    AutomationError, AutomationFile, AutomationStore, Result, RunRecord, Sidecar,
+    AutomationError, AutomationFile, AutomationStore, Result, RunRecord, RunState, Sidecar,
     validate_automation_id,
 };
 
@@ -157,11 +157,16 @@ impl Scan {
         home: &Dir,
         sidecars: &Dir,
         id: &str,
-    ) -> Result<(AutomationFile, Sidecar)> {
-        let dir = home
-            .open_dir_nofollow("automations")?
-            .open_dir_nofollow(id)?;
-        let bytes = self.read(&dir, Path::new("automation.toml"), CONFIG_BYTES)?;
+    ) -> Result<Option<(AutomationFile, Sidecar)>> {
+        let definition = home
+            .open_dir_nofollow("automations")
+            .and_then(|root| root.open_dir_nofollow(id))
+            .and_then(|dir| self.read(&dir, Path::new("automation.toml"), CONFIG_BYTES));
+        let bytes = match definition {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
         let text = |e: std::str::Utf8Error| AutomationError::TomlParse(e.to_string());
         let file = AutomationFile::parse(std::str::from_utf8(&bytes).map_err(text)?)?;
         if file.id != id {
@@ -174,13 +179,13 @@ impl Scan {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Sidecar::default(),
             Err(e) => return Err(e.into()),
         };
-        Ok((file, sidecar))
+        Ok(Some((file, sidecar)))
     }
 }
 
 impl AutomationStore {
     /// Reads the report history and its notification settings. A failed scan yields no batch.
-    pub fn report_inputs(&self, after: i64) -> Result<ReportInputs> {
+    pub fn report_inputs(&self, after: i64, machine: &str) -> Result<ReportInputs> {
         let mut result = ReportInputs {
             runs: Vec::new(),
             automations: BTreeMap::new(),
@@ -217,6 +222,7 @@ impl AutomationStore {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e.into()),
             };
+            let mut policy_checked = false;
             for entry in runs.entries()? {
                 scan.count_entry()?;
                 let entry = entry?;
@@ -235,6 +241,20 @@ impl AutomationStore {
                     .or(record.started_at_ms)
                     .unwrap_or(record.scheduled_at_ms);
                 if stamp <= after
+                    || record.automation_id == "night-shift"
+                    || record.night_task_id.is_some()
+                    || record
+                        .machine
+                        .as_deref()
+                        .is_some_and(|owner| owner != machine)
+                    || !matches!(
+                        record.state,
+                        RunState::Done
+                            | RunState::Failed
+                            | RunState::TimedOut
+                            | RunState::NeedsApproval
+                            | RunState::Skipped
+                    )
                     || !crate::engine::run_record_matches(
                         &record,
                         &id,
@@ -243,10 +263,11 @@ impl AutomationStore {
                 {
                     continue;
                 }
-                if record.report_eligible && !result.automations.contains_key(&id) {
-                    result
-                        .automations
-                        .insert(id.clone(), scan.policy(&home, &dir, &id)?);
+                if record.report_eligible && !policy_checked {
+                    if let Some(policy) = scan.policy(&home, &dir, &id)? {
+                        result.automations.insert(id.clone(), policy);
+                    }
+                    policy_checked = true;
                 }
                 result.runs.push(record);
             }
