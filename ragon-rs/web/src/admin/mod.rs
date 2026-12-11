@@ -587,7 +587,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     let rest = path.strip_prefix("/api/admin/").unwrap_or_default().to_string();
     let peer: Option<IpAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
     let interface = head.extensions.get::<Interface>().map(|interface| interface.0);
-    let reach = classify(peer, interface, server.through_proxy(&head.headers));
+    let reach = if head.extensions.get::<crate::public::FromPublic>().is_some() { Reach::Public } else { classify(peer, interface, server.through_proxy(&head.headers)) };
     // The live log's WebSocket carries no Authorization header (a browser cannot set one): its
     // single-use ticket is the credential, checked in `jobs::log_socket`.
     if head.method == Method::GET {

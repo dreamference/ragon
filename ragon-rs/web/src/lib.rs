@@ -15,6 +15,7 @@
 
 pub mod admin;
 pub mod anonymity;
+pub mod apps_connect;
 pub mod app_server;
 pub mod ask;
 pub mod ask_client;
@@ -34,7 +35,11 @@ pub mod night_phone;
 pub mod limits;
 pub mod ocr;
 pub mod policy;
+pub mod public;
 pub mod prompts;
+pub mod public_limits;
+pub mod public_session;
+pub mod public_signin;
 pub mod qr;
 pub mod relay;
 pub mod repo_limits;
