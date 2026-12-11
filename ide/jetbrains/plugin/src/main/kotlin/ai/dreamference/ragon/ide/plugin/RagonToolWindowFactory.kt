@@ -47,6 +47,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     /** The editor-context chip (spec §4.1): on by default; off sends the plain text and reads nothing from the editor. */
     private val contextChip = JBCheckBox("Editor context", service.composer.enabled)
 
+    private val chipText = ai.dreamference.ragon.ide.ContextChip.newLabel()
+    private val refresh = javax.swing.Timer(2000) { refreshChip() }
+    private var readingChip = false
+
     init {
         val top = JPanel(BorderLayout())
         val line = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -56,6 +60,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         line.add(install)
         top.add(line, BorderLayout.NORTH)
         top.add(help, BorderLayout.CENTER)
+        top.add(chipText, BorderLayout.SOUTH)
         add(top, BorderLayout.NORTH)
         add(JBScrollPane(log), BorderLayout.CENTER)
         val composer = JPanel(BorderLayout())
@@ -63,7 +68,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         composer.add(input, BorderLayout.CENTER)
         composer.add(send, BorderLayout.EAST)
         add(composer, BorderLayout.SOUTH)
-        contextChip.addActionListener { service.composer.enabled = contextChip.isSelected }
+        contextChip.addActionListener { service.composer.enabled = contextChip.isSelected; refreshChip() }
         val submit = {
             val text = input.text
             if (text.isNotBlank()) {
@@ -79,9 +84,27 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         install.addActionListener { link?.let(BrowserUtil::browse) }
         service.addObserver(this)
         render(service.state)
+        refresh.start()
+        refreshChip()
     }
 
-    fun dispose() = service.removeObserver(this)
+    private fun refreshChip() {
+        if (!contextChip.isSelected) { chipText.text = "off: messages go as plain text"; return }
+        if (readingChip) return
+        readingChip = true
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val chip = runCatching { service.chip() }.getOrNull()
+            ui {
+                readingChip = false
+                if (refresh.isRunning && contextChip.isSelected && chip?.enabled == true) chipText.text = chip.text
+            }
+        }
+    }
+
+    fun dispose() {
+        refresh.stop()
+        service.removeObserver(this)
+    }
 
     override fun stateChanged(state: RagonState) = ui { render(state) }
 

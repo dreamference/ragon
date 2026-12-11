@@ -72,6 +72,8 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     val composer = ai.dreamference.ragon.ide.ComposerContext()
 
+    fun chip() = ai.dreamference.ragon.ide.ContextChip.capture(composer.enabled) { ContextCollector.collect(project) }
+
     fun submit(text: String): Map<String, Any?>? {
         val s = controller.currentSession()
         if (s == null || controller.state !is RagonState.Ready) return mapOf("__ragonFailed" to "ragon app-server is not ready")
