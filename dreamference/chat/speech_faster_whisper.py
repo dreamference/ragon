@@ -1,10 +1,14 @@
 """faster-whisper on the CPU as the speech model of a macOS node (NODE_SIDECARS SC8)."""
 
 import tempfile
+import threading
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.chat.speech_unavailable import SpeechUnavailable
 
+MAX_TRANSCRIPT_CHARS: Final[int] = 1024 * 1024
+MAX_SEGMENTS: Final[int] = 8192
 MODEL: Final[str] = "Systran/faster-whisper-small"
 
 
@@ -13,6 +17,7 @@ class FasterWhisper:
 
     def __init__(self, model: str = MODEL, model_dir: str | None = None) -> None:
         """Remembers the model name and where it is kept; nothing is loaded yet."""
+        self._init_lock = threading.Lock()
         self.model_name = model
         self.model_dir = model_dir
         self._model: Any | None = None
@@ -30,21 +35,52 @@ class FasterWhisper:
         Raises:
             SpeechUnavailable: faster-whisper is not in the runtime, or the model is absent.
         """
-        if self._model is None:
-            try:
-                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-            except ImportError as exc:
-                raise SpeechUnavailable(
-                    "faster-whisper is not installed in the node runtime"
-                ) from exc
-            try:
-                self._model = WhisperModel(
-                    self.model_name, device="cpu", compute_type="int8", download_root=self.model_dir
-                )
-            except Exception as exc:  # the library raises its own types for a missing model
-                raise SpeechUnavailable(f"the speech model could not be loaded: {exc}") from exc
+        with self._init_lock:
+            if self._model is None:
+                self._load_local()
+            model = self._model
+            assert model is not None
         with tempfile.NamedTemporaryFile(suffix=".audio") as handle:
             handle.write(audio)
             handle.flush()
-            segments, _ = self._model.transcribe(handle.name)
-            return " ".join(segment.text.strip() for segment in segments).strip()
+            segments, _ = model.transcribe(handle.name)
+            parts = []
+            remaining = MAX_TRANSCRIPT_CHARS
+            for index, segment in enumerate(segments):
+                remaining -= len(segment.text) + int(index > 0)
+                if remaining < 0 or index >= MAX_SEGMENTS:
+                    raise SpeechUnavailable("transcript exceeds the output limit")
+                parts.append(segment.text.strip())
+            return " ".join(parts).strip()
+
+    def _load_local(self) -> None:
+        try:
+            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise SpeechUnavailable("faster-whisper is not installed in the node runtime") from exc
+        if not self.model_dir or not Path(self.model_dir).is_absolute():
+            raise SpeechUnavailable("local speech weights are unavailable")
+        root = Path(self.model_dir).resolve()
+        model_path = root
+        # Older installations pass the per-node Hugging Face cache. Resolve its
+        # snapshot offline; the inference library only ever sees a directory.
+        if not (root / "model.bin").is_file():
+            try:
+                from huggingface_hub import try_to_load_from_cache  # type: ignore[import-not-found]
+
+                cached = try_to_load_from_cache(self.model_name, "model.bin", cache_dir=str(root))
+            except (ImportError, OSError, ValueError):
+                cached = None
+            if not isinstance(cached, str):
+                raise SpeechUnavailable("local speech weights are unavailable")
+            model_path = Path(cached).parent
+        for name in ("model.bin", "config.json", "tokenizer.json"):
+            asset = model_path / name
+            if not asset.is_file() or not asset.resolve().is_relative_to(root):
+                raise SpeechUnavailable("local speech weights or tokenizer are unavailable")
+        try:
+            self._model = WhisperModel(
+                str(model_path), device="cpu", compute_type="int8", local_files_only=True
+            )
+        except Exception as exc:
+            raise SpeechUnavailable("the local speech model could not be loaded") from exc
