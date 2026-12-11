@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { binName, writeBin } from "../../../desktop/electron/e2e/node-bin";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
 import { FakeWebview, FakeWebviewView, registered, reset, Uri, window as editorWindow } from "../test/mocks/vscode";
 import type { Watch } from "./account";
@@ -627,7 +628,7 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-proc-"));
     try {
       const pidFile = path.join(tmpDir, "child.pid");
-      const standInBin = path.join(tmpDir, "ragon-standin");
+      const standInBin = path.join(tmpDir, binName("ragon-standin"));
       const script = [
         `#!${process.execPath}`,
         'if (process.argv[2] === "--version") { console.log("ragon 0.9.10"); process.exit(0) }',
@@ -644,8 +645,7 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
         "});",
         "setInterval(() => {}, 1000);",
       ].join("\n");
-      fs.writeFileSync(standInBin, script, { mode: 0o755 });
-      fs.chmodSync(standInBin, 0o755);
+      writeBin(standInBin, script);
 
       const codexDir = path.join(tmpDir, "codex-home");
       fs.mkdirSync(codexDir, { recursive: true });
@@ -712,8 +712,8 @@ test.each([
   const warning = vi.spyOn(editorWindow, "showWarningMessage");
   try {
     const executable = (name: string, version: string) => {
-      const file = path.join(dir, name);
-      fs.writeFileSync(file, `#!${process.execPath}\nconsole.log(${JSON.stringify(version)})\n`, { mode: 0o700 });
+      const file = path.join(dir, binName(name));
+      writeBin(file, `#!${process.execPath}\nconsole.log(${JSON.stringify(version)})\n`);
       return file;
     };
     executable("ragon", onPath);
