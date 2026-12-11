@@ -5,6 +5,7 @@ seam, and a stand-in kernel keeps what the commands "applied" so the read-back c
 """
 
 import json
+import multiprocessing
 import re
 import sys
 from pathlib import Path
@@ -675,3 +676,65 @@ def test_unreadable_table_identity_keeps_the_reservation(output):
     node.run = kernel
     node.drop("ragon-task-a")
     assert not node.slots and not kernel.owned
+
+
+def _contend_for_slot(peer):
+    """Run a separate worker against the kernel stand-in served by the parent process."""
+
+    def run(argv, stdin=""):
+        peer.send(("command", argv, stdin))
+        return peer.recv()
+
+    with peer:
+        contender = TaskEgress(PRIMARY, PORT, run)
+        peer.send(("result", contender.make("ragon-task-b"), contender.slots))
+
+
+def _assert_reservation_refuses_process(kernel):
+    context = multiprocessing.get_context("spawn")
+    local, peer = context.Pipe()
+    worker = context.Process(target=_contend_for_slot, args=(peer,))
+    worker.start()
+    peer.close()
+    try:
+        assert local.poll(10)
+        kind, argv, stdin = local.recv()
+        assert (kind, argv) == ("command", ["nft", "create", "table", "ip", "ragon_task_0"])
+        result = kernel(argv, stdin)
+        assert result == (1, "exists")
+        local.send(result)
+        assert local.poll(10)
+        assert local.recv() == ("result", False, {})
+    finally:
+        local.close()
+        worker.join(timeout=10)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(timeout=10)
+        assert worker.exitcode == 0
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["normal-drop", "failed-setup"])
+def test_separate_process_can_only_reuse_the_slot_after_confirmed_cleanup(partial):
+    first, kernel = egress()
+    if partial:
+        kernel.fail_on = "ip addr add"
+        kernel.stuck.add("ip link delete rth0")
+        assert not first.make("ragon-task-a")
+        kernel.stuck.clear()
+        kernel.fail_on = None
+    else:
+        assert first.make("ragon-task-a")
+    observed = []
+
+    def dropping(argv, stdin=""):
+        if argv == ["ip", "netns", "delete", "ragon-task-a"]:
+            assert kernel.owned == {"table:ragon_task_0", "netns:ragon-task-a"}
+            _assert_reservation_refuses_process(kernel)
+            observed.append(True)
+        return kernel(argv, stdin)
+
+    first.run = dropping
+    first.drop("ragon-task-a")
+    assert observed == [True] and not kernel.owned and not first.slots
+    assert egress(kernel)[0].make("ragon-task-b")
