@@ -399,3 +399,35 @@ async fn a_typed_yes_on_discord_never_answers_a_plain_command_approval() {
     pause(300).await;
     assert!(asked.responses.lock().unwrap().is_empty(), "typed yes answered a Discord approval");
 }
+
+#[tokio::test]
+async fn a_free_text_question_is_answered_on_telegram_and_declined_closed_on_discord() {
+    for (chat, discord) in [("telegram:7", false), ("discord:7", true)] {
+        let base = ok_script();
+        let script: Reply = Arc::new(move |method| if method == "configRequirements/read" { Ok(json!({ "requirements": null })) } else { base(method) });
+        let identity = chat.to_string();
+        let mut rig = rig(if discord { "free-dc" } else { "free-tg" }, Some("account-one"), &[(identity.as_str(), "account-one", "initial-key", chat)], script, |_| {});
+        rig.inbound.send(text(chat, "make me a check")).unwrap();
+        pause(300).await;
+        let asked = rig.link("initial-key").expect("the asking link");
+        asked.emit.as_ref().unwrap()(json!({ "id": 42, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "turnId": "tu1", "questions": [{ "id": "q2", "header": "", "question": "Name?", "options": null }] } }));
+        pause(300).await;
+        let outs = if discord { all(&mut rig.discord) } else { all(&mut rig.telegram) };
+        let carded = outs.iter().any(|o| matches!(o, Outbound::Approval { .. }));
+        let noticed = outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text.contains("at a computer")));
+        assert_eq!(carded, !discord, "an approval card on {chat}");
+        assert_eq!(noticed, discord, "the notice on {chat}");
+        if discord {
+            let answers = asked.responses.lock().unwrap().clone();
+            assert_eq!(answers, vec![(json!(42), json!({ "answers": {} }))], "closed answer at once");
+        }
+        rig.inbound.send(text(chat, "Ragon notes")).unwrap();
+        pause(400).await;
+        let answers = asked.responses.lock().unwrap().clone();
+        let n = answers.iter().filter(|(id, _)| id == &json!(42)).count();
+        assert_eq!(n, 1, "exactly one response to the question on {chat}: {answers:?}");
+        if !discord {
+            assert_ne!(answers[0].1, json!({ "answers": {} }), "telegram: the typed text is the answer");
+        }
+    }
+}
