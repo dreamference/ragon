@@ -35,6 +35,10 @@ pub struct Situation {
 }
 
 impl Situation {
+    pub(crate) fn allows_user_browser(self) -> bool {
+        self.attended && self.screen && !self.airgapped && self.setting == BrowserSetting::User
+    }
+
     /// Reads the live session: the turn channel, the screen and the setting in `policy.toml`.
     pub fn from_env(
         var: impl Fn(&str) -> Option<OsString>,

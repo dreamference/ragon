@@ -36,6 +36,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_MAX_CHARS: usize = 32_000;
 const SNAPSHOT_MAX_CHARS: usize = 32_000;
 const MAX_ELEMENTS: usize = 500;
+const MAX_READ_ORIGINS: usize = 64;
 
 pub const UNSUPPORTED: &str = "is not available on the extension route; nothing was sent";
 pub const LINK_GONE: &str = "the link to your Firefox ended; no tool will use another browser in this conversation. Run `ragon browser pair` and start a new conversation";
@@ -68,12 +69,13 @@ impl ExtTransport for ExtensionLink {
 struct ThreadState {
     scope_open: bool,
     tabs: Vec<u64>,
+    tab_origins: HashMap<u64, String>,
     active: Option<usize>,
     /// The origin of the active tab's last page that the gate let through.
     approved_origin: Option<String>,
     /// Ref -> (kind, secret) of the active tab's last snapshot.
     refs: HashMap<String, (String, bool)>,
-    /// Origins whose page text this thread has read since its last carry-over answer.
+    /// Internet origins whose content this thread has received.
     read_origins: BTreeSet<String>,
     lost: bool,
 }
@@ -164,7 +166,9 @@ fn parse_snapshot(result: &Value) -> Option<Snap> {
     let title = result.get("title").and_then(Value::as_str).unwrap_or("").to_owned();
     let text = result.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
     let mut elements = Vec::new();
-    for e in result.get("elements")?.as_array()?.iter().take(MAX_ELEMENTS) {
+    let listed = result.get("elements")?.as_array()?;
+    if listed.len() > MAX_ELEMENTS { return None; }
+    for e in listed {
         let r = e.get("ref")?.as_str()?;
         if !valid_ref(r) {
             return None;
@@ -224,6 +228,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             if event.get("event").and_then(Value::as_str) == Some("window_closed") && event.get("thread").and_then(Value::as_str).is_none_or(|t| t == thread) {
                 st.scope_open = false;
                 st.tabs.clear();
+                st.tab_origins.clear();
                 st.active = None;
                 st.forget_page();
             }
@@ -331,7 +336,14 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             st.approved_origin = Some(origin.clone());
         }
         st.refs = snap.elements.iter().map(|(r, k, _, s)| (r.clone(), (k.clone(), *s))).collect();
-        st.read_origins.insert(origin);
+        if matches!(target, crate::origins::ValidatedUrl::Internet { .. }) {
+            if !st.read_origins.contains(&origin) && st.read_origins.len() >= MAX_READ_ORIGINS {
+                st.forget_page();
+                return Err(ToolOutput::error("too many page origins in this conversation; nothing was read"));
+            }
+            st.read_origins.insert(origin.clone());
+        }
+        st.tab_origins.insert(tab, origin);
         Ok(snap)
     }
 
@@ -370,6 +382,15 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         }
         if let Err(denied) = gate.check_navigation(&target, call) {
             return denied;
+        }
+        if let crate::origins::ValidatedUrl::Internet { url, origin } = &target
+            && url::Url::parse(url).is_ok_and(|url| url.query().is_some())
+            && let Err(denied) = Self::authorize_carry_over(st, origin, call)
+        {
+            return denied;
+        }
+        if call.is_cancelled() || !call.is_turn_live() {
+            return ToolOutput::error("browser call cancelled");
         }
         let url = target.as_str().to_owned();
         let step = if !st.scope_open {
@@ -504,14 +525,26 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     st.lost = true;
                     return ToolOutput::error(LINK_GONE);
                 }
-                let listed = answer.result.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
+                let Some(listed) = answer.result.get("tabs").and_then(Value::as_array).filter(|tabs| tabs.len() <= MAX_AGENT_TABS) else {
+                    return ToolOutput::error("invalid tab list; metadata withheld");
+                };
                 let mut body = String::new();
                 for (i, id) in st.tabs.iter().enumerate() {
-                    let entry = listed.iter().find(|t| t.get("id").and_then(Value::as_u64) == Some(*id));
-                    let title = entry.and_then(|t| t.get("title")).and_then(Value::as_str).unwrap_or("");
-                    let url = entry.and_then(|t| t.get("url")).and_then(Value::as_str).unwrap_or("(no address)");
                     let mark = if st.active == Some(i) { "*" } else { " " };
-                    body.push_str(&format!("{mark} {i}: {title} ({url})\n"));
+                    let mut entries = listed.iter().filter(|t| t.get("id").and_then(Value::as_u64) == Some(*id));
+                    let metadata = entries.next().and_then(|entry| {
+                        if entries.next().is_some() { return None; }
+                        let url = entry.get("url")?.as_str().filter(|url| url_allowed(url))?;
+                        let target = validate_navigation_url(url).ok()?;
+                        if st.tab_origins.get(id)?.as_str() != target.frame_origin() || gate.check_navigation(&target, call).is_err() {
+                            return None;
+                        }
+                        Some((entry.get("title")?.as_str()?, url))
+                    });
+                    match metadata {
+                        Some((title, url)) => body.push_str(&format!("{mark} {i}: {title} ({url})\n")),
+                        None => body.push_str(&format!("{mark} {i}: metadata withheld\n")),
+                    }
                 }
                 ToolOutput::ok(frame_untrusted_page("about:blank", &cap(&body, SNAPSHOT_MAX_CHARS)))
             }
@@ -533,6 +566,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                     return e;
                 }
                 st.tabs.remove(i);
+                st.tab_origins.remove(&tab);
                 st.active = match st.active {
                     Some(a) if a == i => st.tabs.len().checked_sub(1),
                     Some(a) if a > i => Some(a - 1),
@@ -556,6 +590,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         }
         st.scope_open = false;
         st.tabs.clear();
+        st.tab_origins.clear();
         st.active = None;
         st.forget_page();
         ToolOutput::ok("the agent's window is closed")
@@ -571,9 +606,12 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let Some(here) = st.approved_origin.clone() else {
             return Err(ToolOutput::error(STALE));
         };
-        let sources: Vec<String> = st.read_origins.iter().filter(|o| **o != here).cloned().collect();
-        for source in sources {
-            let Some(prompt) = ApprovalPrompt::carry_over(&source, &here) else {
+        Self::authorize_carry_over(st, &here, call)
+    }
+
+    fn authorize_carry_over<W: Write>(st: &ThreadState, here: &str, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        for source in st.read_origins.iter().filter(|origin| origin.as_str() != here) {
+            let Some(prompt) = ApprovalPrompt::carry_over(source, here) else {
                 return Err(ToolOutput::error("not sent: the origins could not be named"));
             };
             let outcome = call.authorize(&prompt);
@@ -581,8 +619,6 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
                 return Err(ToolOutput::denied(outcome));
             }
         }
-        st.read_origins.clear();
-        st.read_origins.insert(here);
         Ok(())
     }
 

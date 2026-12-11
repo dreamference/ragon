@@ -2620,18 +2620,19 @@ impl Drop for BrowserSession {
     }
 }
 
-/// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
+/// Read the same eligibility inputs for the extension route and the native chooser.
+pub(crate) fn session_situation(home: &Path, requirements: &Path, thread: Option<&str>) -> Situation {
+    let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
+    let airgapped = crate::origins::resolve_airgap_level(thread) == ragon_airgapped::Level::On;
+    Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+}
+
 fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
     LazyBrowserRuntime::new(
-        move |thread_id| {
-            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
-        },
+        move |thread| session_situation(&home, &requirements, thread),
         Seams::real(&user_home),
     )
 }

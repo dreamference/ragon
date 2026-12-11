@@ -24,6 +24,8 @@ use serde_json::Value;
 /// How long `ragon browser pair` waits for the extension before it gives up.
 pub const PAIR_WAIT: Duration = Duration::from_secs(300);
 
+const MAX_CONVERSATIONS: usize = 256;
+
 /// The first-run message of the extension route, shown by `ragon browser pair` above the code.
 /// The code itself is added by the command and appears nowhere else.
 pub const FIRST_RUN: &str = "\
@@ -139,6 +141,7 @@ pub fn pair_with(home: &Path, wait: Duration, out: &mut impl Write, err: &mut im
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Extension(u64),
+    Ineligible,
     Other,
 }
 
@@ -155,7 +158,7 @@ pub struct ExtensionRoute {
     current: Mutex<Option<Current>>,
     generation: Mutex<u64>,
     timing: Option<(Duration, Duration)>,
-    airgapped: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
+    situation: Box<dyn Fn(Option<&str>) -> crate::choice::Situation + Send + Sync>,
 }
 
 fn real_airgap(thread: Option<&str>) -> bool {
@@ -168,13 +171,16 @@ fn is_browser_tool(name: &str) -> bool {
 
 impl ExtensionRoute {
     pub fn new(home: std::path::PathBuf) -> Self {
-        Self { home, picks: Mutex::new(HashMap::new()), current: Mutex::new(None), generation: Mutex::new(0), timing: None, airgapped: Box::new(real_airgap) }
-    }
-
-    #[cfg(test)]
-    pub fn with_airgap(mut self, reader: impl Fn(Option<&str>) -> bool + Send + Sync + 'static) -> Self {
-        self.airgapped = Box::new(reader);
-        self
+        let source = home.clone();
+        let requirements = system_requirements_file();
+        Self {
+            home,
+            picks: Mutex::new(HashMap::new()),
+            current: Mutex::new(None),
+            generation: Mutex::new(0),
+            timing: None,
+            situation: Box::new(move |thread| crate::read_tools::session_situation(&source, &requirements, thread)),
+        }
     }
 
     #[cfg(test)]
@@ -183,14 +189,14 @@ impl ExtensionRoute {
         self
     }
 
-    fn fresh(&self, client: BrokerClient) -> (u64, Arc<ExtensionDispatcher<BrokerClient>>) {
+    fn fresh(&self, client: BrokerClient) -> Option<(u64, Arc<ExtensionDispatcher<BrokerClient>>)> {
         let mut dispatcher = ExtensionDispatcher::new(client, real_airgap);
         if let Some((settle, poll)) = self.timing {
             dispatcher.set_timing(settle, poll);
         }
         let mut generation = self.generation.lock().unwrap_or_else(|p| p.into_inner());
-        *generation += 1;
-        (*generation, Arc::new(dispatcher))
+        *generation = generation.checked_add(1)?;
+        Some((*generation, Arc::new(dispatcher)))
     }
 
     pub fn dispatch<G: NavigationGate, W: Write>(&self, gate: &G, name: &str, arguments: &Value, call: &Call<'_, W>) -> Option<ToolOutput> {
@@ -201,9 +207,16 @@ impl ExtensionRoute {
         let mut picks = self.picks.lock().unwrap_or_else(|p| p.into_inner());
         let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
         let first_call = !picks.contains_key(&thread);
-        if first_call && (self.airgapped)(Some(&thread)) {
-            // `/airgapped on` uses the clean browser (§5.1): never the user's own
-            picks.insert(thread.clone(), Pick::Other);
+        if first_call && picks.len() >= MAX_CONVERSATIONS {
+            return Some(ToolOutput::error("too many browser conversations; start a new server"));
+        }
+        if !(self.situation)(Some(&thread)).allows_user_browser() {
+            // A change of policy also retires a previously selected extension for this thread.
+            if matches!(picks.get(&thread), Some(Pick::Extension(_) | Pick::Ineligible)) {
+                picks.insert(thread, Pick::Ineligible);
+                return Some(ToolOutput::error("this conversation can no longer use the paired browser"));
+            }
+            picks.insert(thread, Pick::Other);
             return None;
         }
         let pick = match picks.get(&thread).copied() {
@@ -212,7 +225,7 @@ impl ExtensionRoute {
                 Ok(client) => {
                     let alive = current.as_ref().is_some_and(|c| c.dispatcher.is_open());
                     if !alive {
-                        let (generation, dispatcher) = self.fresh(client);
+                        let Some((generation, dispatcher)) = self.fresh(client) else { return Some(ToolOutput::error(LINK_GONE)) };
                         *current = Some(Current { generation, dispatcher });
                     }
                     let generation = current.as_ref().map_or(0, |c| c.generation);
@@ -231,6 +244,7 @@ impl ExtensionRoute {
         };
         let dispatcher = match pick {
             Pick::Other => return None,
+            Pick::Ineligible => return Some(ToolOutput::error("this conversation can no longer use the paired browser")),
             Pick::Extension(generation) => match current.as_ref() {
                 Some(c) if c.generation == generation && c.dispatcher.is_open() => Arc::clone(&c.dispatcher),
                 _ => return Some(ToolOutput::error(LINK_GONE)),
@@ -254,6 +268,24 @@ mod tests {
     use crate::ext_tools::tests::{ALLOW, Env, TestGate, is_error, page, run_call, text_of, Fake};
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn test_route(home: &Path, attended: bool, screen: bool, airgapped: bool) -> ExtensionRoute {
+        let mut route = ExtensionRoute::new(home.to_owned());
+        let root = home.to_owned();
+        route.situation = Box::new(move |_| {
+            let setting = crate::policy::MutationPolicy::load(&root, &root.join("requirements.toml")).browser();
+            crate::choice::Situation::from_env(
+                |name| match name {
+                    crate::turn::CHANNEL_ENV if attended => Some("turn".into()),
+                    "DISPLAY" if screen => Some("display".into()),
+                    "SSH_TTY" if !screen => Some("tty".into()),
+                    _ => None,
+                },
+                airgapped, setting,
+            )
+        });
+        route
+    }
 
     #[derive(Clone, Default)]
     struct Buf(Arc<Mutex<Vec<u8>>>);
@@ -313,6 +345,7 @@ mod tests {
         assert!(o.text().is_empty());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn no_extension_in_time_ends_with_an_error_and_no_socket() {
         let home = tempfile::tempdir().unwrap();
@@ -324,6 +357,7 @@ mod tests {
     }
 
     /// The whole route over a real loopback link: pair, paste, tool call, link ends.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_paired_extension_serves_tool_calls_and_the_route_ends_with_the_link() {
         let home = tempfile::tempdir().unwrap();
@@ -360,7 +394,7 @@ mod tests {
         });
 
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_timing(Duration::ZERO, Duration::from_millis(1));
+        let route = test_route(home.path(), true, true, false).with_timing(Duration::ZERO, Duration::from_millis(1));
         let gate = TestGate::default();
         let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route"));
         let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| json!({}), dispatch);
@@ -391,11 +425,12 @@ mod tests {
         assert!(!err.text().contains(&token));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_conversation_keeps_the_browser_it_began_with() {
         let home = tempfile::tempdir().unwrap();
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_timing(Duration::ZERO, Duration::from_millis(1));
+        let route = test_route(home.path(), true, true, false).with_timing(Duration::ZERO, Duration::from_millis(1));
         let gate = TestGate::default();
         let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route"));
         // thr-a starts before anyone paired
@@ -417,6 +452,106 @@ mod tests {
         served.join().unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paired_broker_refuses_unattended_selection() {
+        assert_no_selection(false, true, "user");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paired_broker_refuses_headless_selection() {
+        assert_no_selection(true, false, "user");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paired_broker_refuses_managed_clean_selection() {
+        assert_no_selection(true, true, "clean");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_no_selection(attended: bool, screen: bool, managed: &str) {
+        let home = tempfile::tempdir().unwrap();
+        let broker = Broker::bind(home.path()).unwrap();
+        let fake = Fake::default();
+        let log = fake.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let served = std::thread::spawn(move || {
+            let mut link = fake;
+            broker.serve(&mut link, &|| done.load(Ordering::SeqCst)).unwrap();
+        });
+        let env = Env::new();
+        let gate = TestGate::default();
+        let policy = crate::policy::managed_policy_path(&home.path().join("requirements.toml"));
+        std::fs::write(&policy, format!("browser = '{managed}'")).unwrap();
+        let route = test_route(home.path(), attended, screen, false);
+        let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| panic!("unexpected approval"),
+            |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
+        assert_eq!(text_of(&r), "other route");
+        assert!(route.current.lock().unwrap().is_none(), "must not select or connect to a broker");
+        assert!(log.log().is_empty());
+        stop.store(true, Ordering::SeqCst);
+        served.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exhausted_route_capacity_cannot_select_or_dispatch() {
+        let home = tempfile::tempdir().unwrap();
+        let _broker = Broker::bind(home.path()).unwrap();
+        let env = Env::new();
+        let gate = TestGate::default();
+        let route = test_route(home.path(), true, true, false);
+        let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap();
+        for i in 0..MAX_CONVERSATIONS {
+            route.picks.lock().unwrap().insert(format!("thread-{i}"), Pick::Other);
+        }
+        let (out, _) = run_call(&env, "new-thread", "browser_snapshot", json!({}), |_| panic!(), dispatch);
+        assert!(is_error(&out));
+        assert_eq!(route.picks.lock().unwrap().len(), MAX_CONVERSATIONS);
+        assert!(route.current.lock().unwrap().is_none());
+        route.picks.lock().unwrap().clear();
+        *route.generation.lock().unwrap() = u64::MAX;
+        let (out, _) = run_call(&env, "new-thread", "browser_snapshot", json!({}), |_| panic!(), dispatch);
+        assert!(is_error(&out));
+        assert!(route.current.lock().unwrap().is_none());
+        assert!(route.picks.lock().unwrap().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tightening_the_policy_retires_an_existing_extension_selection() {
+        let home = tempfile::tempdir().unwrap();
+        let broker = Broker::bind(home.path()).unwrap();
+        let fake = Fake::default();
+        let log = fake.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let served = std::thread::spawn(move || {
+            let mut link = fake;
+            broker.serve(&mut link, &|| done.load(Ordering::SeqCst)).unwrap();
+        });
+        let env = Env::new();
+        let route = test_route(home.path(), true, true, false).with_timing(Duration::ZERO, Duration::ZERO);
+        let gate = TestGate::default();
+        let dispatch = |n: &str, a: &Value, c: &Call<'_, std::os::unix::net::UnixStream>| route.dispatch(&gate, n, a, c).unwrap();
+        let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| panic!(), dispatch);
+        assert!(!is_error(&r));
+        log.clear_log();
+        let policy = crate::policy::managed_policy_path(&home.path().join("requirements.toml"));
+        for setting in ["clean", "user"] {
+            std::fs::write(&policy, format!("browser = '{setting}'")).unwrap();
+            let (r, _) = run_call(&env, "thr-1", "browser_snapshot", json!({}), |_| panic!(), dispatch);
+            assert!(is_error(&r));
+            assert!(log.log().is_empty());
+        }
+        stop.store(true, Ordering::SeqCst);
+        served.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn under_airgapped_a_new_conversation_is_left_to_the_clean_browser() {
         let home = tempfile::tempdir().unwrap();
@@ -430,7 +565,7 @@ mod tests {
             broker.serve(&mut f, &|| s2.load(Ordering::SeqCst)).unwrap();
         });
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf()).with_airgap(|_| true);
+        let route = test_route(home.path(), true, true, true);
         let gate = TestGate::default();
         let (r, _) = run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), |_| json!({}), |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
         assert_eq!(text_of(&r), "other route");
@@ -446,6 +581,7 @@ mod tests {
         assert_eq!(crate::mcp::run_cli(&["nonsense".into()]), 2);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_unsafe_socket_is_an_error_not_a_fallback() {
         use std::os::unix::fs::PermissionsExt;
@@ -453,7 +589,7 @@ mod tests {
         let _b = Broker::bind(home.path()).unwrap();
         std::fs::set_permissions(crate::ext_broker::broker_dir(home.path()), std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = Env::new();
-        let route = ExtensionRoute::new(home.path().to_path_buf());
+        let route = test_route(home.path(), true, true, false);
         let gate = TestGate::default();
         let (r, _) = run_call(&env, "thr-1", "browser_snapshot", json!({}), |_| json!({}), |n, a, c| route.dispatch(&gate, n, a, c).unwrap_or_else(|| ToolOutput::error("other route")));
         assert!(is_error(&r) && text_of(&r).contains("not used"), "{}", text_of(&r));
