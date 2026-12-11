@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 
 import pytest
 
@@ -40,13 +42,16 @@ def failed_start(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
     monkeypatch.setattr(
-        "dreamference.admin.runner.subprocess.run",
-        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout=""),
+        "dreamference.admin.start_failure.docker_events",
+        lambda argv, **kw: "",
     )
 
-    def make(text, state="failed"):
+    def make(text, state="failed", inputs=None):
         record = AdminJobs.create(
-            "11111111-1111-4111-8111-111111111111", "server.start", {}, {"id": "a", "username": "a"}
+            "11111111-1111-4111-8111-111111111111",
+            "server.start",
+            inputs or {},
+            {"id": "a", "username": "a"},
         )
         (AdminJobs.job_dir(record["id"]) / "log.txt").write_text(text)
         record.update(state=state)
@@ -117,10 +122,8 @@ def test_a_bare_busy_device_message_is_not_a_gpu_cause():
 def test_an_oom_event_names_memory_when_the_log_names_no_cause(failed_start, monkeypatch):
     failed_start("exit 1")
     monkeypatch.setattr(
-        "dreamference.admin.runner.subprocess.run",
-        lambda argv, **kw: subprocess.CompletedProcess(
-            argv, 0, stdout="dreamference-vllm-9123 oom\n"
-        ),
+        "dreamference.admin.start_failure.docker_events",
+        lambda argv, **kw: "dreamference-vllm-9123 oom\n",
     )
     assert _logs()["failure"] == "memory"
 
@@ -173,3 +176,52 @@ def test_start_server_without_the_retry_inputs_changes_nothing(monkeypatch):
     assert seen["plan_recipe"]["max_model_len"] != 8192
     assert "speculative_config" in seen["plan_recipe"]
     assert seen["launch"]["max_model_len"] is None and seen["launch"]["no_draft"] is False
+
+
+def test_failed_context_survives_an_unavailable_events_probe(failed_start, monkeypatch):
+    def offline(*args, **kwargs):
+        raise subprocess.TimeoutExpired("docker", 5)
+
+    failed_start("out of memory", inputs={"maxContext": 8192})
+    monkeypatch.setattr(start_failure, "docker_events", offline)
+    assert _logs() == {"failure": "memory", "failed_context": 8192}
+
+
+def test_read_only_the_log_tail_at_the_descriptor(failed_start, monkeypatch):
+    limit = start_failure.TAIL_BYTES
+    text = "port is already allocated" + " " * limit + "out of memory"
+    failed_start(text)
+    reads = []
+    pread = os.pread
+
+    def track(fd, size, offset):
+        reads.append((size, offset))
+        return pread(fd, size, offset)
+
+    monkeypatch.setattr(os, "pread", track)
+    assert _logs()["failure"] == "memory"
+    assert reads == [(limit, len(text) - limit)]
+
+
+def test_skip_a_replaced_log(failed_start, tmp_path):
+    record = failed_start("")
+    log = AdminJobs.job_dir(record["id"]) / "log.txt"
+    target = tmp_path / "outside"
+    target.write_text("out of memory")
+    log.unlink()
+    log.symlink_to(target)
+    assert "failure" not in _logs()
+
+
+def test_default_start_uses_the_effective_engine_plan(failed_start):
+    failed_start(
+        "Not enough memory to start ragon-serve.\n"
+        "   Plan: 8 GB (ragon-serve's plan: 1 sessions x 8,192 tokens, batch 1)"
+    )
+    assert _logs()["failed_context"] == 8192
+
+
+def test_event_probe_discards_oversized_output():
+    command = [sys.executable, "-c", f"print('a' * {start_failure.TAIL_BYTES})"]
+    with pytest.raises(ValueError, match="exceeded"):
+        start_failure.docker_events(command, timeout=5)
