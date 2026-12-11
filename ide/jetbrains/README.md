@@ -1,0 +1,44 @@
+# Ragon for JetBrains IDEs (skeleton, row IX4a)
+
+The JetBrains plugin of `specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md` (§14, rows IX4a to IX4d). This row
+is the skeleton: the tool window, finding and starting `ragon app-server`, the `initialize` handshake,
+and the policy filter. The editor context and diagnostics (IX4b), diffs, approvals and apply (IX4c)
+and packaging and the marketplace upload (IX4d) come after it. The plugin adds no protocol and no
+network code: it speaks to `ragon app-server` on this machine, as the VS Code extension does.
+
+| Module | What | Needs an IDE? |
+|---|---|---|
+| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes) | no, plain TestNG |
+| `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
+
+The plug-in carries no policy code (spec §7). It starts `ragon ide-bridge --stdio` (Rust,
+`ragon-rs/web/src/ide_bridge.rs`), which starts `ragon app-server` and runs `ragon-rs/web/policy.json`
+through the same `Policy` as `ragon web` on every message both ways; a refused message is never forwarded
+and comes back as a line with `__ragonFailed`. There is no fallback: a `ragon` without that command makes
+the child exit and the window says it is not connected. The conformance cases
+`ragon-rs/web/vectors/outgoing.json` and `account.json` run through the bridge's own stdin-to-child path in
+the Rust tests (`cargo test -p ragon-web-server ide_bridge`, in the export). The shared context vectors
+(IX4b) will be read from `ide/vscode/test/vectors/context.json`.
+
+## Build and test
+
+Needs JDK 21. From `ide/jetbrains/`:
+
+```
+./gradlew :core:test            # no IDE: finder, session and start logic against a stand-in bridge
+./gradlew build                 # also compiles the plugin against the IDE (downloaded once)
+./gradlew :plugin:buildPlugin   # plugin/build/distributions/plugin-<version>.zip
+```
+
+The core's tests read the repository's `ragon-rs/web/` files, so they run from a checkout.
+
+## Dependencies and licences
+
+Nothing is added to the shipped plugin beyond the IDE's own libraries: the core has no runtime
+dependency (its JSON reader is its own, so it cannot clash with what an IDE bundles) and the Kotlin
+standard library is the IDE's. Build tooling: Gradle (Apache-2.0), the Kotlin Gradle plugin and
+compiler (Apache-2.0), the IntelliJ Platform Gradle Plugin (Apache-2.0). The build downloads the
+IntelliJ IDEA 2025.3 distribution (the `idea` artifact, which the vendor ships as one product since
+2025.3) as the compile-time API only; none of it is copied into the plugin or redistributed.
+Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-2.0); no JUnit
+(EPL-2.0) is declared, though Gradle's own test runner uses it internally.
