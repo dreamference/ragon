@@ -6,6 +6,9 @@ cfg=/etc/haproxy/haproxy.cfg
 drop=/etc/ssh/sshd_config.d/ragon-tunnel.conf
 keys=/etc/ssh/ragon-public-authorized_keys
 user=ragon-tunnel
+rsyslog=/etc/rsyslog.d/48-ragon-relay-haproxy.conf
+logrotate=/etc/logrotate.d/ragon-relay-haproxy
+logfile=/var/log/ragon-relay-haproxy.log
 exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
@@ -38,6 +41,9 @@ if [ -d "$state/original" ]; then
     sshd -t
     systemctl reload ssh 2>/dev/null || systemctl reload sshd
     restore keys "$keys"
+    restore rsyslog "$rsyslog"
+    restore logrotate "$logrotate"
+    rm -f "$logfile" "$logfile".*
     for port in 80 443; do
         if [ -f "$state/ufw-$port" ]; then
             rules=$(LC_ALL=C ufw show added)
@@ -62,6 +68,16 @@ if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
     else
         dnf remove -y -q haproxy
     fi
+fi
+if [ -f "$state/rsyslog-package" ] && command -v rsyslogd >/dev/null; then
+    systemctl disable --now rsyslog
+    if command -v apt-get >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get purge -y -q rsyslog
+    else
+        dnf remove -y -q rsyslog
+    fi
+elif command -v rsyslogd >/dev/null; then
+    systemctl restart rsyslog
 fi
 rm -rf "$state"
 echo ragon-public-route-removed

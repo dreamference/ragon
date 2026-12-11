@@ -1151,23 +1151,54 @@ class DreamferenceCLIController:
 
     @classmethod
     def _web_public(cls, args: argparse.Namespace) -> int:
-        """`ragon-admin web public status|renew` (PUBLIC_WEB PW-53).
+        """`ragon-admin web public status|renew|schedule-renewal|setup|remove` (PUBLIC_WEB PW-11, PW-53).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
 
         Returns:
-            int: The exit code; 2 without a subcommand.
+            int: The exit code; 2 without a subcommand; 1 when setup/remove has no box named and
+            none is remembered (nothing is sent).
         """
+        command = getattr(args, "public_command", None)
+        if command in (_ARG_SETUP, _ARG_REMOVE):
+            return cls._web_public_route(args, command)
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
 
         admin = PublicWebAdmin()
-        command = getattr(args, "public_command", None)
         actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
         if command not in actions:
-            print("usage: ragon-admin web public {status,renew,schedule-renewal}")
+            print("usage: ragon-admin web public {status,renew,schedule-renewal,setup,remove}")
             return 2
         return actions[command]()
+
+    @classmethod
+    def _web_public_route(cls, args: argparse.Namespace, command: str) -> int:
+        """The box half of `ragon-admin web public setup|remove` (PUBLIC_WEB PW-11).
+
+        Args:
+            args (argparse.Namespace): The parsed arguments.
+            command (str): "setup" or "remove".
+
+        Returns:
+            int: The exit code; 1 when no box is named and none is remembered.
+        """
+        from dreamference.remote.remote_public_route import RemotePublicRoute
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        remembered = RemoteSettings.read() or {}
+        box = args.box_name or remembered.get("dns_name")
+        if not box:
+            print("❌ Name the box with --box, or run `ragon-admin remote setup` first.")
+            return 1
+        ssh_to = args.ssh_to or (
+            remembered.get("ssh") if box == remembered.get("dns_name") else None
+        )
+        if command == _ARG_REMOVE:
+            return RemotePublicRoute.remove_command(box, ssh_to=ssh_to, yes=args.yes)
+        return RemotePublicRoute.setup_command(
+            box, args.public_name, ssh_to=ssh_to, box_log=not args.no_box_log, yes=args.yes
+        )
 
     @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
@@ -3225,6 +3256,36 @@ class DreamferenceCLIController:
         web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
         web_public_subparsers.add_parser(
             "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
+        )
+        web_public_setup_parser = web_public_subparsers.add_parser(
+            "setup", help="Set up the box's second route for the public name (the box half)"
+        )
+        web_public_remove_parser = web_public_subparsers.add_parser(
+            "remove", help="Take the box's second route off again"
+        )
+        for public_parser in (web_public_setup_parser, web_public_remove_parser):
+            public_parser.add_argument(
+                "--box",
+                dest="box_name",
+                metavar="NAME",
+                default=None,
+                help="The box's DNS name (default: the box of `ragon-admin remote setup`)",
+            )
+            public_parser.add_argument(
+                "--ssh",
+                dest="ssh_to",
+                metavar="DESTINATION",
+                default=None,
+                help="Your SSH Host alias for the box, when `ssh <name>` itself does not log in",
+            )
+            public_parser.add_argument("--yes", action="store_true", help="Do not ask")
+        web_public_setup_parser.add_argument(
+            "public_name", help="The public page's DNS name (it must differ from the box's own)"
+        )
+        web_public_setup_parser.add_argument(
+            "--no-box-log",
+            action="store_true",
+            help="The box keeps no connection log (by default haproxy's log is kept 7 days)",
         )
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.

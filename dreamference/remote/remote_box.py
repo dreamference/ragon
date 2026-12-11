@@ -342,7 +342,10 @@ class RemoteBox:
                 # A rerun (a redeploy, or `setup` after `--box-only`) finds haproxy installed by the
                 # first run; it must stay recorded as ours, or `remove` would leave the package behind.
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'ours=$(grep -x \'haproxy=installed\' "$manifest" 2>/dev/null || true); : > "$manifest"',
+                "ours=$(grep -x 'haproxy=installed' \"$manifest\" 2>/dev/null || true); "
+                "kept=$(grep -E '^(public_firewall=.*|rsyslog=installed)$' \"$manifest\" "
+                '2>/dev/null || true); : > "$manifest"',
+                '[ -z "$kept" ] || echo "$kept" >> "$manifest"',
                 'if [ -n "$ours" ] && command -v haproxy >/dev/null; then echo \'haproxy=installed\' >> "$manifest"',
                 "elif command -v haproxy >/dev/null; then echo 'haproxy=present' >> \"$manifest\"; else",
                 f"  {install_haproxy}",
@@ -489,22 +492,47 @@ class RemoteBox:
             bool: True when the box reported itself ready.
         """
         destination = ssh_to or dns_name
+        from dreamference.remote.remote_public_record import RemotePublicRecord
+        from dreamference.remote.remote_public_route import RemotePublicRoute
         from dreamference.remote.remote_tunnel import RemoteTunnel
 
         binary = cls.relay_binary(arch)
         if binary is None:
             return False
+        # A box that has the public route (PUBLIC_WEB PW1) keeps it through a redeploy: its
+        # configuration and the tunnel account's line carry the second route, not the control
+        # plane's alone. Without a remembered route nothing differs from the released files.
+        route = RemotePublicRecord.for_box(dns_name)
+        route_secret = RemotePublicRoute.read_route_secret() if route else None
+        if route and route_secret is None:
+            # The box's route must carry the secret the node's listener requires: a fresh one
+            # would cut the route off, and none would let any local process forge the header.
+            LOG.error(
+                "❌ The public route's secret is missing or unreadable on this node; "
+                "run `ragon-admin web public setup` again. Nothing was sent."
+            )
+            return False
+        haproxy_config = (
+            RemotePublicRoute.haproxy_config(
+                dns_name, route.public_name, route.box_log, route_secret
+            )
+            if route
+            else cls.haproxy_config(dns_name)
+        )
+        authorized_line = (
+            RemotePublicRoute.authorized_line(tunnel_public_key)
+            if route
+            else RemoteTunnel.authorized_line(tunnel_public_key)
+        )
         archive = cls.stage(
             {
                 "netbird-relay": binary,
                 "relay.crt": relay_certificate.read_bytes(),
                 "relay.key": relay_key.read_bytes(),
                 "relay.env": f"NB_AUTH_SECRET={secret}\n".encode(),
-                "haproxy.cfg": cls.haproxy_config(dns_name).encode(),
+                "haproxy.cfg": haproxy_config.encode(),
                 RELAY_UNIT: cls.relay_unit(dns_name).encode(),
-                "authorized_keys": (
-                    RemoteTunnel.authorized_line(tunnel_public_key) + "\n"
-                ).encode(),
+                "authorized_keys": (authorized_line + "\n").encode(),
                 "sshd-tunnel.conf": cls.sshd_drop_in().encode(),
             }
         )
