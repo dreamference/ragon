@@ -336,6 +336,12 @@ _SIDECAR_SECRET_PREFIXES: Final[tuple[str, ...]] = (
 )
 NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
+        "chat.group.allow",
+        "chat.group.disallow",
+        "chat.group.list",
+        "chat.group.member-add",
+        "chat.group.member-remove",
+        "chat.group.member-list",
         "host.root-helper.install",
         "host.root-helper.remove",
         "admin.key.list",
