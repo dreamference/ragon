@@ -58,6 +58,7 @@ SINGLE_FILE_CONTAINER_SCRIPTS: Final[frozenset[str]] = frozenset(
         "dreamference/vllm_server/diffusion_openai_service.py",  # bind-mounted entrypoint
         "dreamference/vllm_server/model_gate_placement.py",  # staged beside the gate's service, stdlib only
         "dreamference/vllm_server/model_gate_relay.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_router.py",  # staged beside the gate's service, stdlib only
     }
 )
 
