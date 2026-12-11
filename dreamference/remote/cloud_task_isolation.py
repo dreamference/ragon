@@ -31,7 +31,7 @@ class Isolation:
         self.root = Path(root)
         self.make_namespace = make_namespace
         self.drop_namespace = drop_namespace
-        self.live: set[str] = set()
+        self.live: dict[str, tuple[Space, os.stat_result]] = {}
 
     def prepare_root(self) -> bool:
         """Make the root when missing and check it is a real folder this user owns, not shared."""
@@ -47,28 +47,42 @@ class Isolation:
 
     def create(self, task_id: str) -> Space | None:
         """A fresh space for the task; None for a bad id, an id in use, or a namespace that failed."""
-        if not isinstance(task_id, str) or not ID_RE.match(task_id) or task_id in self.live:
+        if not isinstance(task_id, str) or not ID_RE.fullmatch(task_id) or task_id in self.live:
             return None
         if not self.prepare_root():
             return None
         folder = self.root / task_id
         try:
             folder.mkdir(mode=0o700)  # never exist_ok: a task id is used once
+            identity = folder.lstat()
+        except OSError:
+            return None
+        try:
             work, home = folder / "work", folder / "home"
             work.mkdir(mode=0o700)
             home.mkdir(mode=0o700)
         except OSError:
-            shutil.rmtree(folder, ignore_errors=True)
+            self.remove_owned_folder(folder, identity)
             return None
         space = Space(task_id, folder, work, home, "ragon-task-" + task_id)
         if not self.make_namespace(space.netns):
-            shutil.rmtree(folder, ignore_errors=True)
+            self.remove_owned_folder(folder, identity)
             return None
-        self.live.add(task_id)
+        self.live[task_id] = space, identity
         return space
+
+    @staticmethod
+    def remove_owned_folder(folder: Path, identity: os.stat_result) -> None:
+        """Remove a task directory only while its filesystem identity still matches."""
+        with contextlib.suppress(FileNotFoundError):
+            if os.path.samestat(folder.lstat(), identity):
+                shutil.rmtree(folder)
 
     def release(self, space: Space) -> None:
         """Remove the space's folders and its namespace."""
+        record = self.live.get(space.task_id)
+        if record is None or record[0] is not space:
+            return
+        del self.live[space.task_id]
         self.drop_namespace(space.netns)
-        shutil.rmtree(space.root, ignore_errors=True)
-        self.live.discard(space.task_id)
+        self.remove_owned_folder(self.root / space.task_id, record[1])
