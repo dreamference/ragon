@@ -6152,11 +6152,13 @@ mod tests {
         );
         assert!(prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
         assert_eq!(typed["result"]["isError"], false, "{typed}");
-        let (_, prompts) = call_with_answers(
+        let note = ref_of(&rd, &ad, &channel, "textbox \"Note\"");
+        let (typed, prompts) = call_with_answers(
             &rd, &ad, &channel, "turn-1", "browser_type",
             json!({"ref": note, "text": "more", "element": "Note"}),
             |_| "once",
         );
+        assert_eq!(typed["result"]["isError"], false, "{typed}");
         assert!(!prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
     }
 
