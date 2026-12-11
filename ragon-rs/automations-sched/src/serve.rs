@@ -105,7 +105,7 @@ pub fn start_with_runner(
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> (Handle, Arc<crate::api::Api>) {
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
-    (scheduler.start_with_runner_path(runner_beside_launcher(ragon), model_host, None), api)
+    (scheduler.start_with_runner_path(runner_beside_launcher(ragon), model_host), api)
 }
 
 /// Management is connected to the store. Scheduled and manual dispatch wait for startup.
@@ -119,10 +119,9 @@ pub struct PreparedScheduler {
 
 impl PreparedScheduler {
     /// Starts ticking with the sibling runner path already checked by the caller.
-    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>, engine_sessions: Option<usize>) -> Handle {
+    pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>) -> Handle {
         let machine = HostMachine::new(&self.home, &self.codex_home)
             .with_model_host(model_host)
-            .with_engine_sessions(engine_sessions)
             .with_runner(vec![runner.into_os_string()]);
         self.start(machine)
     }
