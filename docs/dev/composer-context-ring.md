@@ -36,8 +36,8 @@ the safe side; no ring rather than a guessed limit.
   separate web code exists.
 - The server has no token-count route, so the draft, image and effort figures stay estimates; the
   tooltip now says so (`ESTIMATE_NOTE`).
-- The sidebar-foot status popover's Context line carries a "Next prompt" estimate (history plus the
-  effort reserve; no draft, which lives in the composer): `nextPromptDetail`.
+- Opening the sidebar status popover shows the composer's settled estimate, including history,
+  draft, images and the effort reserve.
 
 ## Not done here (later box rows)
 
