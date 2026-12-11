@@ -633,6 +633,9 @@ pub fn bridge_only_path(path: &str) -> bool {
     matches!(path, "/api/airgapped" | "/api/chat/settings" | "/api/sync/notices" | BRIDGE_CONVERSATION) || path.starts_with("/api/night/")
 }
 
+/// The header a phone bridge sets on an automation write once the owner has answered YES.
+pub const PHONE_CONFIRMED: &str = "x-ragon-phone-confirmed";
+
 fn valid_bridge_automation_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
@@ -641,11 +644,12 @@ fn valid_bridge_automation_id(id: &str) -> bool {
 
 /// The `/api/automations` calls a phone bridge's `/auto` commands and report polling make
 /// (AUTOMATIONS §3.3, §4.7): `list`/`show`, `reports`, `pause`/`resume` (`PATCH <id>`) and `run`
-/// (`POST <id>/run`), never `POST /api/automations`, `DELETE /api/automations/<id>`, `/runs`, or
+/// (`POST <id>/run`), plus `POST /api/automations`, a full `PATCH <id>` and `DELETE <id>` that the
+/// caller check lets through only with the owner's YES ([`PHONE_CONFIRMED`]); never `/runs` or
 /// non-`GET` `/reports`.
 fn bridge_automations_route(method: &Method, path: &str) -> bool {
     if path == "/api/automations" {
-        return method == Method::GET;
+        return matches!(*method, Method::GET | Method::POST);
     }
     let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
     let parts: Vec<&str> = rest.split('/').collect();
@@ -654,7 +658,7 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
     }
     match (method, parts.as_slice()) {
         (&Method::GET, ["index" | "reports"]) => true,
-        (&Method::PATCH, [id]) => valid_bridge_automation_id(id),
+        (&Method::PATCH | &Method::DELETE, [id]) => valid_bridge_automation_id(id),
         (&Method::POST, [id, "run"]) => valid_bridge_automation_id(id),
         (&Method::PATCH, ["owners", segment, "entries", id]) => {
             crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
@@ -1357,7 +1361,7 @@ async fn automations_route(
     }
     let served_account = server.served_account();
     let caller = if server.owner_session(&headers) {
-        crate::automations::Caller::owner_session(served_account)
+        crate::automations::Caller::owner_session(served_account).with_bridge_session(server.bridge_session(&headers))
     } else if let Some(device) = auth::device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)) {
         match device.scope {
             auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
@@ -1369,7 +1373,8 @@ async fn automations_route(
         && let Some(identity) = server.verify_served(token).await
         && identity.is_binding()
     {
-        crate::automations::Caller::bridge_binding(identity.user_id)
+        let confirmed = headers.get(PHONE_CONFIRMED).and_then(|v| v.to_str().ok()) == Some("yes");
+        crate::automations::Caller::bridge_binding_confirmed(identity.user_id, served_account, confirmed)
     } else {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "authentication required" }));
     };

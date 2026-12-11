@@ -3,6 +3,7 @@
 //! the runs it starts (`ragon automations run-one <run id>`, §4.4).
 
 use std::ffi::OsString;
+use std::sync::Arc;
 use std::io::Read as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ragon_automations::{AutomationFile, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
+use crate::engine::{Machine, PlaceOutcome, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -48,6 +49,17 @@ pub fn runner_is_executable(path: &Path) -> bool {
     true
 }
 
+/// The account's home directory: `HOME`, else `USERPROFILE` (Windows has no `HOME`). Empty values
+/// count as unset.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+/// [`home_dir`] over given values, so it is testable without touching the environment.
+pub fn home_dir_from(home: Option<OsString>, userprofile: Option<OsString>) -> Option<PathBuf> {
+    [home, userprofile].into_iter().flatten().find(|value| !value.is_empty()).map(PathBuf::from)
+}
+
 /// This machine's name for the sidecar's `node` (§4.3): `RAGON_AUTOMATIONS_NODE`, else the node id
 /// file `~/.config/dreamference/node-id`, else `local`.
 pub fn machine_name(home: &Path) -> String {
@@ -73,7 +85,7 @@ pub fn lock_held(path: &Path) -> Option<bool> {
     let meta = std::fs::metadata(path).ok()?;
     let (dev, inode) = (meta.dev(), meta.ino());
     let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
-    let locks = std::fs::read_to_string("/proc/locks").ok()?;
+    let locks = read_bounded(std::fs::File::open("/proc/locks").ok()?, 1024 * 1024)?;
     Some(locks.lines().any(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
@@ -81,9 +93,67 @@ pub fn lock_held(path: &Path) -> Option<bool> {
     }))
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS has no `/proc/locks`: `lsof -t -- <file>` lists the processes that hold the file open
+/// (the keeper of a `lockf` or `flock` keeps it open for as long as the lock lives), and opening
+/// nothing, it never takes the lock. A missing file or a missing `lsof` is "cannot tell".
+#[cfg(target_os = "macos")]
+pub fn lock_held(path: &Path) -> Option<bool> {
+    std::fs::metadata(path).ok()?;
+    probe_lock(Command::new("lsof").args(["-t", "--"]).arg(path))
+}
+
+/// Cap the probe pipe while it is being read, including when a child never closes it after overflow.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn probe_lock(command: &mut Command) -> Option<bool> {
+    let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let output = child.stdout.take().and_then(|pipe| read_bounded(pipe, 64 * 1024));
+    if output.is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    lsof_lock_state(status.code(), &output?)
+}
+
+/// Windows has no lock probe that does not take the lock (a share-mode open would, for an
+/// instant, refuse a real holder): the lock is never read there, and the machine's own holds are a
+/// machine row.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn lock_held(_path: &Path) -> Option<bool> {
     None
+}
+
+/// What `lsof -t -- <file>` says: a process id on stdout is a holder, exit 1 with nothing is "no
+/// process has it open"; any other exit (lsof missing, refused) cannot tell.
+pub fn lsof_lock_state(exit_code: Option<i32>, stdout: &str) -> Option<bool> {
+    let holders = stdout.lines().any(|line| !line.trim().is_empty() && line.trim().bytes().all(|b| b.is_ascii_digit()));
+    match exit_code {
+        Some(0) if holders => Some(true),
+        Some(1) if stdout.trim().is_empty() => Some(false),
+        _ => None,
+    }
+}
+
+/// The GPU lock files of a machine: `~/.ragon-gpu.lock`, and on a Mac also the older
+/// `~/ragon-gpu.lock` that the Mac boxes' bench scripts take with `lockf` (`mac-hold`).
+pub fn gpu_lock_files(home: &Path, mac: bool) -> Vec<PathBuf> {
+    let mut files = vec![home.join(".ragon-gpu.lock")];
+    if mac {
+        files.push(home.join("ragon-gpu.lock"));
+    }
+    files
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn gpu_lock_reason(path: &Path, probe: impl FnOnce(&Path) -> Option<bool>) -> Option<&'static str> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(_) => match probe(path) {
+            Some(true) => Some("the GPU lock is held"),
+            Some(false) => None,
+            None => Some("the GPU lock state is unknown"),
+        },
+        Err(_) => Some("the GPU lock state is unknown"),
+    }
 }
 
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
@@ -96,8 +166,11 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
             return Some(holder.trim().to_string());
         }
     }
-    if lock_held(&home.join(".ragon-gpu.lock")) == Some(true) {
-        return Some("the GPU lock is held".to_string());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for path in gpu_lock_files(home, cfg!(target_os = "macos")) {
+        if let Some(reason) = gpu_lock_reason(&path, lock_held) {
+            return Some(reason.to_owned());
+        }
     }
     let mut cmd = Command::new("systemctl");
     cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
@@ -115,6 +188,19 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
+    let Some(url) = model_url(host, port, "/health") else {
+        return false;
+    };
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .and_then(|client| client.get(url).send())
+        .is_ok_and(|response| response.status().as_u16() < 500)
+}
+
+fn model_url(host: &str, port: u16, path: &str) -> Option<reqwest::Url> {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -124,20 +210,22 @@ pub fn model_answers(host: &str, port: u16) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Ok(mut url) = reqwest::Url::parse(&base) else {
-        return false;
-    };
-    url.set_path("/health");
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    url.set_path(path);
     url.set_query(None);
     url.set_fragment(None);
+    Some(url)
+}
 
-    reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(3))
-        .build()
-        .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+/// Reads at most `limit` bytes of `body` as UTF-8 text, chunked or not (the limit counts the decoded
+/// bytes the reader yields). `None` when the body is longer than `limit`, not text, or unreadable.
+pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    body.take((limit as u64).saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > limit {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 struct Child_ {
@@ -161,6 +249,14 @@ pub struct HostMachine {
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
     children: Vec<Child_>,
+    /// The primary's placement decision for node-placed runs. Without one such a run is never started here.
+    primary: Option<Arc<dyn Primary>>,
+}
+
+/// The primary's decision for a node-placed run (AU-1). An implementation that cannot reach the
+/// primary, or cannot authenticate its answer, must return [`PlaceOutcome::Unreachable`].
+pub trait Primary: Send + Sync {
+    fn place(&self, file: &AutomationFile, sidecar: &Sidecar, run_id: &str) -> PlaceOutcome;
 }
 
 impl HostMachine {
@@ -178,7 +274,26 @@ impl HostMachine {
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
+            primary: None,
         }
+    }
+
+    /// Connects the primary that decides where node-placed runs go.
+    #[must_use]
+    pub fn with_primary(mut self, primary: Arc<dyn Primary>) -> Self {
+        self.primary = Some(primary);
+        self
+    }
+
+    pub fn for_service(home: &Path, codex_home: &Path, model_host: Option<String>) -> Self {
+        let machine = Self::new(home, codex_home).with_model_host(model_host);
+        let port = reqwest::Url::parse(&machine.model_host).ok()
+            .filter(|url| url.host_str() == Some("localhost") || url.host_str()
+                .and_then(|host| host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback()))
+            .and_then(|url| url.port()).unwrap_or(machine.model_port);
+        let primary = crate::placing::ServicePrimary::new(home, codex_home, machine_name(home), port);
+        machine.with_primary(Arc::new(primary))
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -491,6 +606,13 @@ impl Machine for HostMachine {
         self.children.iter().any(|entry| entry.run_id == record.run_id)
     }
 
+    fn place(&self, file: &AutomationFile, sidecar: &Sidecar, run_id: &str) -> PlaceOutcome {
+        match &self.primary {
+            Some(primary) => primary.place(file, sidecar, run_id),
+            None => PlaceOutcome::Unreachable,
+        }
+    }
+
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         self.reap();
         if sidecar.is_night() {
@@ -531,7 +653,31 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn excessive_probe_output_is_unknown_and_an_existing_unknown_lock_defers_runs() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf '123\n'; printf '%070000d' 0"]);
+        assert_eq!(probe_lock(&mut command), None);
+        let lock = tempfile::NamedTempFile::new().unwrap();
+        assert!(gpu_lock_reason(lock.path(), |_| None).is_some());
+        assert!(gpu_lock_reason(lock.path(), |_| Some(false)).is_none());
+        let missing = lock.path().with_extension("absent");
+        assert!(gpu_lock_reason(&missing, |_| panic!("missing locks need no probe")).is_none());
+    }
 }

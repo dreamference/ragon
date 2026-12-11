@@ -212,6 +212,33 @@
         },
         "additionalProperties": false
       }
+    },
+    "automation_update": {
+      "type": "namespace",
+      "name": "codex_app",
+      "description": "Tools of the desktop app.",
+      "tools": [
+        {
+          "type": "function",
+          "name": "automation_update",
+          "description": "Create, update, view, or delete recurring automations.",
+          "deferLoading": true,
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "mode": {"type": "string", "enum": ["view", "create", "update", "delete"]},
+              "id": {"type": "string", "description": "The automation to view, update or delete."},
+              "name": {"type": "string"},
+              "rrule": {"type": "string", "description": "An RFC 5545 rule with FREQ=."},
+              "prompt": {"type": "string"},
+              "status": {"type": "string", "enum": ["ACTIVE", "PAUSED"]},
+              "cwds": {"type": "array", "items": {"type": "string"}, "maxItems": 1}
+            },
+            "required": ["mode"],
+            "additionalProperties": false
+          }
+        }
+      ]
     }
   },
   "monitorNotices": {

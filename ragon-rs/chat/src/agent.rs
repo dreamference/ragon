@@ -57,7 +57,7 @@ pub enum AgentCommand {
     /// A JSON call to one of `ragon web`'s own routes (Night Shift's): GET, or POST with a body.
     Web { path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
     /// A JSON call to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`).
-    WebRequest { method: String, path: String, body: Option<Value>, reply: oneshot::Sender<Result<Value, String>> },
+    WebRequest { method: String, path: String, body: Option<Value>, confirmed: bool, reply: oneshot::Sender<Result<Value, String>> },
 }
 
 /// The hub's side of the connection.
@@ -66,7 +66,47 @@ pub struct AgentHandle {
     tx: mpsc::UnboundedSender<AgentCommand>,
 }
 
+/// A local event and the command channel of the connection that received it.
+pub struct LinkEvent {
+    pub(crate) message: Value,
+    pub(crate) source: Option<AgentHandle>,
+}
+
+impl From<Value> for LinkEvent {
+    fn from(message: Value) -> Self {
+        Self { message, source: None }
+    }
+}
+
+/// Identifies a command channel without keeping a revoked connection alive.
+#[derive(Clone)]
+pub(crate) struct LinkId(mpsc::WeakUnboundedSender<AgentCommand>);
+
+impl LinkId {
+    pub(crate) fn matches(&self, handle: &AgentHandle) -> bool {
+        self.0.upgrade().is_some_and(|tx| tx.same_channel(&handle.tx))
+    }
+}
+
 impl AgentHandle {
+    pub(crate) fn same_link(&self, other: &AgentHandle) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
+
+    pub(crate) fn id(&self) -> LinkId {
+        LinkId(self.tx.downgrade())
+    }
+
+    /// Records the transport source outside the peer's JSON message.
+    pub fn event_sink(&self, events: mpsc::UnboundedSender<LinkEvent>) -> impl Fn(Value) + Send + Sync + use<> {
+        let source = self.tx.downgrade();
+        move |message| {
+            if let Some(tx) = source.upgrade() {
+                let _ = events.send(LinkEvent { message, source: Some(AgentHandle { tx }) });
+            }
+        }
+    }
+
     /// A handle and the receiving end the link (or a test's stand-in) serves.
     pub fn channel() -> (AgentHandle, mpsc::UnboundedReceiver<AgentCommand>) {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -107,9 +147,14 @@ impl AgentHandle {
 
     /// A JSON call to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`).
     pub async fn web_request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        self.web_request_confirmed(method, path, body, false).await
+    }
+
+    /// [`Self::web_request`] carrying the owner's YES (an automation write from the phone).
+    pub async fn web_request_confirmed(&self, method: &str, path: &str, body: Option<Value>, confirmed: bool) -> Result<Value, String> {
         let (reply, answer) = oneshot::channel();
         self.tx
-            .send(AgentCommand::WebRequest { method: method.to_string(), path: path.to_string(), body, reply })
+            .send(AgentCommand::WebRequest { method: method.to_string(), path: path.to_string(), body, confirmed, reply })
             .map_err(|_| "the bridge to ragon web has stopped".to_string())?;
         answer.await.map_err(|_| "the connection to ragon web was lost".to_string())?
     }
@@ -260,12 +305,12 @@ impl Session {
     }
 
     /// Reads frames until the call's answer arrives, keeping app-server messages for `events`.
-    async fn handshake_call(&mut self, message: Value, events: &mpsc::UnboundedSender<Value>) -> Result<Value, String> {
+    async fn handshake_call(&mut self, message: Value, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value, String> {
         let rx = self.call(message).await?;
         self.wait(rx, events).await
     }
 
-    async fn wait(&mut self, mut rx: oneshot::Receiver<Result<Value, String>>, events: &mpsc::UnboundedSender<Value>) -> Result<Value, String> {
+    async fn wait(&mut self, mut rx: oneshot::Receiver<Result<Value, String>>, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Value, String> {
         loop {
             if let Ok(result) = rx.try_recv() {
                 return result;
@@ -283,7 +328,7 @@ impl Session {
     }
 
     /// Handles one frame. Returns false when the agent's server went away.
-    fn dispatch(&mut self, text: &str, events: &mpsc::UnboundedSender<Value>) -> bool {
+    fn dispatch(&mut self, text: &str, events: &(dyn Fn(Value) + Send + Sync)) -> bool {
         match parse(text) {
             Frame::Answer(call, result) => {
                 // A refused work/send means its request will get no response: fail it now.
@@ -312,7 +357,7 @@ impl Session {
                         let _ = reply.send(result);
                     }
                 } else {
-                    let _ = events.send(message);
+                    events(message);
                 }
                 true
             }
@@ -332,7 +377,7 @@ impl Session {
     }
 }
 
-async fn connect(target: &WebTarget, events: &mpsc::UnboundedSender<Value>) -> Result<Session, String> {
+async fn connect(target: &WebTarget, events: &(dyn Fn(Value) + Send + Sync)) -> Result<Session, String> {
     let (socket, port, cookie) = open(target).await?;
     let mut session = Session { socket, port, cookie, next_call: 0, next_id: 0, calls: HashMap::new(), requests: HashMap::new(), acks: HashMap::new() };
     session.handshake_call(json!({ "type": "work/start" }), events).await?;
@@ -345,7 +390,13 @@ async fn connect(target: &WebTarget, events: &mpsc::UnboundedSender<Value>) -> R
 }
 
 /// Serves `commands` over `ragon web` until the hub drops its handle, reconnecting as needed.
-pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>) {
+pub async fn run_link(target: WebTarget, commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>) {
+    run_link_with(target, commands, move |message| {
+        let _ = events.send(message);
+    }).await;
+}
+
+pub(crate) async fn run_link_with(target: WebTarget, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: impl Fn(Value) + Send + Sync) {
     let mut backoff = Duration::from_secs(1);
     loop {
         let mut session = match connect(&target, &events).await {
@@ -356,7 +407,7 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                 let forbidden = target.key.is_some() && err == FORBIDDEN_ERROR;
                 let wait = if forbidden { FORBIDDEN_RETRY } else { backoff };
                 if forbidden {
-                    let _ = events.send(json!({ "method": FORBIDDEN_EVENT, "params": { "key": target.key } }));
+                    events(json!({ "method": FORBIDDEN_EVENT, "params": { "key": target.key } }));
                 } else {
                     eprintln!("ragon chat: could not reach ragon web ({err}); retrying in {}s", backoff.as_secs());
                 }
@@ -386,7 +437,7 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
             }
         };
         backoff = Duration::from_secs(1);
-        let _ = events.send(json!({ "method": CONNECTED }));
+        events(json!({ "method": CONNECTED }));
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -413,10 +464,10 @@ pub async fn run_link(target: WebTarget, mut commands: mpsc::UnboundedReceiver<A
                             let _ = reply.send(ragon_web_server::ask_client::web_json(port, &cookie, &path, body.as_ref()).await);
                         });
                     }
-                    Some(AgentCommand::WebRequest { method, path, body, reply }) => {
+                    Some(AgentCommand::WebRequest { method, path, body, confirmed, reply }) => {
                         let (port, cookie) = (session.port, session.cookie.clone());
                         tokio::spawn(async move {
-                            let _ = reply.send(ragon_web_server::ask_client::web_request(port, &cookie, &method, &path, body.as_ref()).await);
+                            let _ = reply.send(ragon_web_server::ask_client::web_request_confirmed(port, &cookie, &method, &path, body.as_ref(), confirmed).await);
                         });
                     }
                     Some(AgentCommand::MadeFile { thread, name, reply }) => {

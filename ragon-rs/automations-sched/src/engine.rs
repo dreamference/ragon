@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ragon_automations::{
-    AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Result, RunRecord, RunState, SchedulerState,
+    AutomationFile, AutomationKind, AutomationStatus, AutomationStore, LoadedAutomation, NightRole, Placement, Result, RunRecord, RunState, SchedulerState,
     Sidecar, due_between, local_date_iso, make_run_id, next_due_time, resolve_anchor_ms,
 };
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,24 @@ pub const REASON_STILL_RUNNING: &str = "the previous run is still running";
 pub const REASON_MISSED_WHILE_OFF: &str = "the machine or the scheduler was off at the due time";
 pub const REASON_INTERRUPTED: &str = "interrupted";
 pub const REASON_ALREADY_QUEUED_PREFIX: &str = "already queued on ";
+pub const REASON_PRIMARY_DOWN: &str = "the primary could not be reached to place the run";
+pub const REASON_COMPUTER_OFF: &str = "the computer was asleep or off at the due time";
+pub const REASON_PLACED_PREFIX: &str = "placed on ";
+/// A run is asked of the primary this often while it cannot be reached.
+pub const PLACE_RETRY_MS: i64 = 60_000;
+
+/// What the primary decided for a node-placed run (AU-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaceOutcome {
+    /// This machine runs it (standalone, or the primary chose this node).
+    Local,
+    /// The primary handed the run to this node; nothing more to do here.
+    Placed(String),
+    /// No node can take it (for instance none holds the repository): skipped with this reason.
+    Refused(String),
+    /// The primary could not be reached: the run waits, then is skipped. It never runs unchecked.
+    Unreachable,
+}
 
 /// What the scheduler needs to know about this machine, and the way to start a run.
 pub trait Machine {
@@ -59,6 +77,12 @@ pub trait Machine {
     /// Whether a run recorded in flight still has a live process (after a restart).
     fn run_alive(&self, _record: &RunRecord) -> bool {
         false
+    }
+    /// Where a node-placed run goes. The default fails closed: a machine that has no way to ask the
+    /// primary answers `Unreachable`, never `Local`. A machine with a primary overrides this and
+    /// asks it; it must never answer `Local` unless the primary said so.
+    fn place(&self, _file: &AutomationFile, _sidecar: &Sidecar, _run_id: &str) -> PlaceOutcome {
+        PlaceOutcome::Unreachable
     }
     /// Starts the run whose record is already written in state `starting`.
     ///
@@ -102,24 +126,61 @@ pub struct ManualRun {
 /// Requests from outside the loop (the API's `run`).
 #[derive(Default)]
 pub struct Control {
-    manual: Mutex<Vec<ManualRun>>,
+    /// A slot is reserved first and becomes visible to the loop only once it is committed.
+    manual: Mutex<Vec<(ManualRun, bool)>>,
 }
 
 impl Control {
     /// Asks for a run of the automation outside its schedule, under the run id the caller names.
     /// Returns `false` when a run of this automation is already waiting to be taken up.
     pub fn request_run(&self, automation_id: &str, run_id: &str) -> bool {
+        self.reserve_run(automation_id, run_id) && self.commit_run(automation_id, run_id)
+    }
+
+    /// Holds the one queue slot of the automation without letting the loop see it yet. `false`
+    /// when a run of this automation already holds or waits for the slot.
+    pub fn reserve_run(&self, automation_id: &str, run_id: &str) -> bool {
         let Ok(mut manual) = self.manual.lock() else { return false };
-        if manual.iter().any(|queued| queued.automation_id == automation_id) {
+        if manual.len() >= 256 || manual.iter().any(|(queued, _)| queued.automation_id == automation_id) {
             return false;
         }
-        manual.push(ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() });
+        manual.push((ManualRun { automation_id: automation_id.to_string(), run_id: run_id.to_string() }, false));
         true
     }
 
-    /// Takes the manual runs awaiting the scheduler's next tick.
+    /// Lets the loop take up a reserved run. `false` when this run holds no reservation.
+    pub fn commit_run(&self, automation_id: &str, run_id: &str) -> bool {
+        let Ok(mut manual) = self.manual.lock() else { return false };
+        match manual.iter_mut().find(|(queued, _)| queued.automation_id == automation_id && queued.run_id == run_id) {
+            Some(entry) => {
+                entry.1 = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Gives a reserved (or committed, not yet taken) slot back.
+    pub fn release_run(&self, automation_id: &str, run_id: &str) {
+        if let Ok(mut manual) = self.manual.lock() {
+            manual.retain(|(queued, _)| !(queued.automation_id == automation_id && queued.run_id == run_id));
+        }
+    }
+
+    /// Keep the slot invisible until the previous definition is restored. On a storage failure
+    /// retain it so a second handoff cannot use a partially restored definition.
+    pub fn rollback_run<E>(&self, id: &str, run: &str, restore: impl FnOnce() -> std::result::Result<(), E>) -> std::result::Result<(), E> {
+        restore()?;
+        self.release_run(id, run);
+        Ok(())
+    }
+
+    /// Takes the committed manual runs awaiting the scheduler's next tick.
     pub fn take_requested(&self) -> Vec<ManualRun> {
-        self.manual.lock().map(|mut manual| std::mem::take(&mut *manual)).unwrap_or_default()
+        let Ok(mut manual) = self.manual.lock() else { return Vec::new() };
+        let (ready, held): (Vec<_>, Vec<_>) = std::mem::take(&mut *manual).into_iter().partition(|(_, ready)| *ready);
+        *manual = held;
+        ready.into_iter().map(|(run, _)| run).collect()
     }
 }
 
@@ -127,6 +188,7 @@ impl Control {
 enum Wait {
     Slot,
     Model,
+    Primary,
 }
 
 /// A run that passed its due time and is not yet started: the FIFO queue of §4.5.
@@ -155,6 +217,8 @@ pub struct TickReport {
     pub started: Vec<String>,
     /// `(automation id, reason)` of every skip written.
     pub skipped: Vec<(String, String)>,
+    /// `(run id, node)` of every run the primary handed to another node.
+    pub placed: Vec<(String, String)>,
     /// Missed times recorded.
     pub missed: usize,
     /// Runs recorded `failed` because a restart interrupted them.
@@ -348,7 +412,7 @@ impl Scheduler {
             wake = wake.min(*due);
         }
         for pending in &self.queue {
-            wake = wake.min(if pending.wait == Wait::Model { pending.next_check_ms } else { now_ms + 5_000 });
+            wake = wake.min(if matches!(pending.wait, Wait::Model | Wait::Primary) { pending.next_check_ms } else { now_ms + 5_000 });
         }
         wake.max(now_ms + 1)
     }
@@ -383,6 +447,11 @@ impl Scheduler {
 
         for time in older {
             self.record_missed(&automation.id, *time, now_ms, report)?;
+        }
+        if late && automation.sidecar.placement == Some(Placement::Computer) {
+            // AU-1: a computer run happens only while the computer is awake; it is never caught up.
+            self.record_skip(automation, latest, now_ms, REASON_COMPUTER_OFF, None, report)?;
+            return Ok(());
         }
         let window_ms = self.catch_up_window_ms(automation, file, anchor_ms, latest);
         let catch_up_wanted = Self::catch_up_wanted(automation);
@@ -548,6 +617,37 @@ impl Scheduler {
             let Some(file) = automation.file.as_ref().filter(|_| automation.is_valid()) else { continue };
             if !pending.manual && file.status != AutomationStatus::Active {
                 continue;
+            }
+            if automation.sidecar.placement == Some(Placement::Node) && automation.sidecar.placed_from.is_none() && !automation.sidecar.is_night() {
+                if pending.wait == Wait::Primary && now_ms < pending.next_check_ms {
+                    keep.push(pending);
+                    continue;
+                }
+                let run_id = pending.run_id.get_or_insert_with(|| make_run_id(now_ms)).clone();
+                match machine.place(file, &automation.sidecar, &run_id) {
+                    PlaceOutcome::Local => {}
+                    PlaceOutcome::Placed(node) => {
+                        self.seen.insert((pending.automation_id.clone(), pending.scheduled_ms));
+                        report.placed.push((run_id, node));
+                        continue;
+                    }
+                    PlaceOutcome::Refused(reason) => {
+                        self.seen.remove(&(pending.automation_id.clone(), pending.scheduled_ms));
+                        self.record_skip(automation, pending.scheduled_ms, now_ms, &reason, pending.run_id.clone(), report)?;
+                        continue;
+                    }
+                    PlaceOutcome::Unreachable => {
+                        if file.kind == AutomationKind::Heartbeat || now_ms - pending.first_ms >= MODEL_WINDOW_MS {
+                            self.seen.remove(&(pending.automation_id.clone(), pending.scheduled_ms));
+                            self.record_skip(automation, pending.scheduled_ms, now_ms, REASON_PRIMARY_DOWN, pending.run_id.clone(), report)?;
+                        } else {
+                            pending.wait = Wait::Primary;
+                            pending.next_check_ms = now_ms + PLACE_RETRY_MS;
+                            keep.push(pending);
+                        }
+                        continue;
+                    }
+                }
             }
             match self.decide(machine, automation, file, &pending, now_ms) {
                 Decision::Start => self.start(machine, automation, file, &pending, now_ms, report)?,

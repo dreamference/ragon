@@ -214,6 +214,34 @@ pub enum RunMode {
     Local,
 }
 
+/// Where a run goes (AU-1): chosen by the user at creation, never defaulted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    /// Placed by the primary on a node that has the run's repository.
+    Node,
+    /// Runs only on the creating computer, only while it is awake.
+    Computer,
+}
+
+impl Placement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Node => "node",
+            Self::Computer => "computer",
+        }
+    }
+
+    /// Reads the answer to the creation question; anything but the two words is refused.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "node" => Some(Self::Node),
+            "computer" => Some(Self::Computer),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CatchUpPolicy {
@@ -256,6 +284,10 @@ pub struct Sidecar {
     pub catch_up_hours: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyPolicy>,
+    /// Send one counts-and-title line per finished run to the paired phone bridges (AU-2).
+    /// Off unless set to true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +304,12 @@ pub struct Sidecar {
     pub anchor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_queued: Option<String>,
+    /// The answer to the creation question (AU-1). Absent only on a file made before the question existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
+    /// Set only on a copy made on a node that took a placed run: the node that owns the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_from: Option<String>,
 }
 
 impl Sidecar {
@@ -303,8 +341,22 @@ impl Sidecar {
         self.notify.unwrap_or_default()
     }
 
+    pub fn effective_bridge(&self) -> bool {
+        self.bridge.unwrap_or(false)
+    }
+
     pub fn effective_max_minutes(&self) -> u32 {
         self.max_minutes.unwrap_or(DEFAULT_MAX_MINUTES)
+    }
+
+    /// The creation question's gate: a new automation must carry an explicit answer.
+    ///
+    /// # Errors
+    /// The refusal text when the answer is missing.
+    pub fn require_placement(&self) -> std::result::Result<Placement, String> {
+        self.placement.ok_or_else(|| {
+            "placement is required: choose `node` (placed by the primary) or `computer` (this computer, while awake)".to_string()
+        })
     }
 
     pub fn is_night(&self) -> bool {
