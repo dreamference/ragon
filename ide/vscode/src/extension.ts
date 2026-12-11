@@ -20,6 +20,7 @@ import {
 } from "./node";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { sessionCompatibility } from "./session";
+import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
@@ -387,6 +388,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       },
     },
   );
+  startContextSocket(context, vscode as unknown as IpcEditorApi);
 }
 
 export function deactivate(): void {

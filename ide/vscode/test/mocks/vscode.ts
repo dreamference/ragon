@@ -93,6 +93,7 @@ export const env = {
 };
 
 export const workspace = {
+  asRelativePath: (uri: { fsPath: string }) => uri.fsPath,
   get workspaceFolders(): { uri: Uri; name?: string; index?: number }[] | undefined {
     return registered.workspaceFolders;
   },

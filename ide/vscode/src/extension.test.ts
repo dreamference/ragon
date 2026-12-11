@@ -16,6 +16,7 @@ import {
   type ExtensionOptions,
 } from "./extension";
 import { HOST_ID_PREFIX } from "./node";
+import { ContextSocket } from "./ipc";
 import { STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
@@ -756,4 +757,18 @@ test("a stopped session cannot launch when its outstanding version probe returns
   resolveProbe({ level: "ok", message: null });
   await expect(start).rejects.toThrow("cancelled");
   expect(children).toHaveLength(0);
+});
+
+test("with a workspace folder open the context socket starts and is disposed with the context (I6)", async () => {
+  const start = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
+  const dispose = vi.spyOn(ContextSocket.prototype, "dispose");
+  try {
+    registered.workspaceFolders = [{ uri: new Uri("/w") }];
+    activate(context);
+    expect(start).toHaveBeenCalledOnce();
+    for (const sub of subscriptions) (sub as { dispose(): void }).dispose();
+    expect(dispose.mock.instances).toEqual(start.mock.instances);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
