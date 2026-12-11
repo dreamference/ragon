@@ -185,12 +185,12 @@ Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory g
 
 ## The plugin mirror (release build)
 
-`scripts/plugin_mirror.py build` runs in the release build's Package step when the repository
-variable `PLUGIN_CATALOGUE_URL` is set; it then also needs `PLUGIN_CATALOGUE_SHA256` (the digest of
+`scripts/plugin_mirror.py build` runs during packaging from 0.9.11. The build requires the repository
+variables `PLUGIN_CATALOGUE_URL`, `PLUGIN_CATALOGUE_SHA256` (the digest of
 the catalogue snapshot), `PLUGIN_CATALOGUE_DATE` (the snapshot's own date) and `PLUGIN_ALLOWED_HOSTS`
 (comma-separated host names; only https addresses on them are fetched, redirects included), or the
-step fails. A catalogue that does not hash to the pin stops the build; a plugin without a checked
-source digest, with a source that does not match it, a forbidden licence or an oversized source is
+step fails. A changed catalogue or pinned source stops the build. A plugin with no source digest,
+a forbidden licence or an oversized source is
 dropped and logged. Every body, the member count and the totals are bounded while streaming. The
 archive `plugins-mirror.tar.zst` holds `manifest.json` (pinned date, catalogue digest, a SHA-256 per
 file), a `catalogue.json` listing only the kept plugins by mirror-local path, and the sources. The
