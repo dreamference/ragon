@@ -694,3 +694,32 @@ def test_package_manager_called_through_env_is_confined_to_the_fake_box(tmp_path
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "calls").read_text() == "apt-get purge -y -q rsyslog\n"
     assert not (tmp_path / "bin/rsyslogd").exists()
+
+
+def test_debian_residual_configuration_is_purged_without_disabling_a_missing_unit(tmp_path):
+    query = shutil.which("dpkg-query")
+    if query is None:
+        pytest.skip("Debian inventory reader unavailable")
+    tools = _remove_tools(tmp_path, "apt-get")
+    # Use the system's read-only parser with a private database. The package manager is a stub.
+    (tools / "dpkg-query").write_text(f'#!/bin/sh\nexec "{query}" --admindir="$PATH/db" "$@"\n')
+    database = tools / "db"
+    database.mkdir()
+    (database / "status").write_text(
+        "Package: rsyslog\nStatus: deinstall ok config-files\n"
+        "Architecture: all\nVersion: 1\nDescription: fixture\n"
+    )
+    for daemon in ("haproxy", "rsyslogd"):
+        (tools / daemon).unlink()
+    residue = database / "config"
+    residue.touch()
+    (tools / "apt-get").write_text(
+        '#!/bin/sh\n[ "$*" = "purge -y -q rsyslog" ] && rm "$PATH/db/config"\n'
+    )
+    relay = tmp_path / "relay"
+    relay.mkdir()
+    (relay / "MANIFEST").write_text("public_only=yes\nrsyslog=installed\nhaproxy=installed\n")
+    done, _ = _run_remove(tmp_path)
+    assert done.returncode == 0 and PUBLIC_REMOVED_MARK in done.stdout, done.stderr
+    assert not relay.exists() and not residue.exists()
+    assert "disable" not in (tmp_path / "calls").read_text()
