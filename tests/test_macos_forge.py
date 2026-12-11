@@ -12,6 +12,7 @@ import io
 import os
 import plistlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import tarfile
@@ -224,9 +225,12 @@ def test_upstream_tests_run_the_sqlite_target_and_a_failure_fails(tmp_path: Path
 def test_sign_dry_run_signs_with_the_hardened_runtime_then_notarises(tmp_path: Path) -> None:
     plan = run([str(FORGE / "sign.sh"), str(tmp_path)], env={"DRY_RUN": "1"}).stdout
     lines = [line for line in plan.splitlines() if line.startswith("+")]
-    assert "--options runtime" in lines[0] and "--timestamp" in lines[0]
+    assert "forgejo.unsigned.sha256" in lines[0]
+    assert "--options runtime" in lines[1] and "--timestamp" in lines[1]
+    assert "--verify" in lines[2]
     assert "entitlements" not in plan
-    assert "ditto" in lines[2] and "notarize.sh" in lines[3]
+    assert "shasum -a 256" in lines[3]
+    assert "ditto" in lines[4] and "notarize.sh" in lines[5]
     refused = run(
         [str(FORGE / "sign.sh"), str(tmp_path)], env={"MAC_SIGN_IDENTITY": ""}, check=False
     )
@@ -409,3 +413,165 @@ def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
             run(["bash", "-n", "-c", step["run"]])
     for path in set(re.findall(r"scripts/macos/[\w/.]+\.(?:sh|pin)", WORKFLOW.read_text())):
         assert (ROOT / path).exists(), path
+
+
+# ---- red-team pass 2 fixes (D4, D14) ----------------------------------------------------------
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def forge_signing(tmp_path: Path) -> tuple[list[str], Path, dict[str, str]]:
+    """Run the signing script twice with tools that give each signature distinct bytes."""
+    tree = tmp_path / "tree"
+    shutil.copytree(FORGE, tree / "forge")
+    (tree / "notarize.sh").write_text('#!/usr/bin/env bash\nexit "${NOTARY_EXIT:-0}"\n')
+    (tree / "notarize.sh").chmod(0o755)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "codesign").write_text(
+        '#!/usr/bin/env bash\nfor last; do :; done\n[[ "$1" == "--verify" ]] || printf SIGNATURE >> "$last"\n'
+    )
+    (bin_dir / "ditto").write_text('#!/usr/bin/env bash\ncp "${@: -2:1}" "${@: -1}"\n')
+    for tool in bin_dir.iterdir():
+        tool.chmod(0o755)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "forgejo").write_bytes(b"unsigned-binary")
+    unsigned = _sha(out / "forgejo")
+    (out / "forgejo.sha256").write_text(f"{unsigned}  forgejo\n")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "MAC_SIGN_IDENTITY": "id",
+        "MAC_SIGN_KEYCHAIN": "kc",
+        "APPLE_TEAM_ID": "TEAM",
+    }
+    return [str(tree / "forge" / "sign.sh"), str(out)], out, env
+
+
+@pytest.mark.parametrize("first_notary_exit", [0, 9])
+def test_sign_retry_keeps_build_sum_and_refreshes_shipped_sum(
+    forge_signing: tuple[list[str], Path, dict[str, str]], first_notary_exit: int
+) -> None:
+    command, out, env = forge_signing
+    manifest = out / "forgejo.sha256"
+    build_sum = manifest.read_bytes()
+    first = run(command, env={**env, "NOTARY_EXIT": str(first_notary_exit)}, check=False)
+    assert first.returncode == first_notary_exit
+    first_sum = manifest.read_bytes()
+    assert first_sum == f"{_sha(out / 'forgejo')}  forgejo\n".encode() != build_sum
+    assert (out / "forgejo.unsigned.sha256").read_bytes() == build_sum
+
+    run(command, env=env)
+    assert (out / "forgejo.unsigned.sha256").read_bytes() == build_sum
+    assert manifest.read_bytes() == f"{_sha(out / 'forgejo')}  forgejo\n".encode() != first_sum
+    assert (out / "forgejo.zip").read_bytes() == (out / "forgejo").read_bytes()
+
+
+@pytest.mark.parametrize("name", ["forgejo.sha256", "forgejo.unsigned.sha256"])
+def test_sign_refuses_linked_checksums(
+    forge_signing: tuple[list[str], Path, dict[str, str]], name: str
+) -> None:
+    command, out, env = forge_signing
+    external = out.parent / "other-sum"
+    original = (out / "forgejo.sha256").read_bytes()
+    external.write_bytes(original)
+    target = out / name
+    target.unlink(missing_ok=True)
+    target.symlink_to(external)
+
+    assert run(command, env=env, check=False).returncode != 0
+    assert target.is_symlink() and external.read_bytes() == original
+    assert (out / "forgejo").read_bytes() == b"unsigned-binary"
+    assert not (out / "forgejo.zip").exists()
+
+
+def test_sign_refuses_linked_binary(forge_signing: tuple[list[str], Path, dict[str, str]]) -> None:
+    command, out, env = forge_signing
+    binary = out / "forgejo"
+    external = out.parent / "other-binary"
+    binary.rename(external)
+    binary.symlink_to(external)
+    assert run(command, env=env, check=False).returncode != 0
+    assert binary.is_symlink() and external.read_bytes() == b"unsigned-binary"
+    assert not (out / "forgejo.unsigned.sha256").exists()
+    assert not (out / "forgejo.zip").exists()
+
+
+@pytest.mark.parametrize("name", ["forgejo.sha256", "forgejo.unsigned.sha256"])
+def test_sign_refuses_checksum_directories(
+    forge_signing: tuple[list[str], Path, dict[str, str]], name: str
+) -> None:
+    command, out, env = forge_signing
+    target = out / name
+    target.unlink(missing_ok=True)
+    target.mkdir()
+    assert run(command, env=env, check=False).returncode != 0
+    assert target.is_dir() and not list(target.iterdir())
+    assert (out / "forgejo").read_bytes() == b"unsigned-binary"
+    assert not (out / "forgejo.zip").exists()
+
+
+@pytest.mark.parametrize(
+    "contents", [b"", b"0" * 64 + b"  forgejo\n", b"x" * 8192], ids=["empty", "stale", "oversized"]
+)
+def test_sign_refuses_invalid_build_sum(
+    forge_signing: tuple[list[str], Path, dict[str, str]], contents: bytes
+) -> None:
+    command, out, env = forge_signing
+    (out / "forgejo.sha256").write_bytes(contents)
+    assert run(command, env=env, check=False).returncode != 0
+    assert (out / "forgejo.sha256").read_bytes() == contents
+    assert (out / "forgejo").read_bytes() == b"unsigned-binary"
+    assert not (out / "forgejo.unsigned.sha256").exists()
+    assert not (out / "forgejo.zip").exists()
+
+
+def test_failed_signed_sum_verification_keeps_previous_manifest(
+    forge_signing: tuple[list[str], Path, dict[str, str]],
+) -> None:
+    command, out, env = forge_signing
+    manifest = out / "forgejo.sha256"
+    build_sum = manifest.read_bytes()
+    run(command, env=env)
+    previous = manifest.read_bytes()
+    previous_binary = (out / "forgejo").read_bytes()
+    previous_zip = (out / "forgejo.zip").read_bytes()
+
+    checksum_tool = out.parent / "bin" / "shasum"
+    checksum_tool.write_text(
+        '#!/usr/bin/env bash\n[[ "$3" != "-c" ]] || exit 12\nexec "$REAL_SHASUM" "$@"\n'
+    )
+    checksum_tool.chmod(0o755)
+    real_shasum = shutil.which("shasum")
+    assert real_shasum is not None
+    refused = run(command, env={**env, "REAL_SHASUM": real_shasum}, check=False)
+    assert refused.returncode == 12
+    assert manifest.read_bytes() == previous
+    assert (out / "forgejo").read_bytes() == previous_binary
+    assert (out / "forgejo.zip").read_bytes() == previous_zip
+    assert (out / "forgejo.unsigned.sha256").read_bytes() == build_sum
+    assert not list(out.glob(".forge-sign.*"))
+
+
+@pytest.mark.parametrize("bad", ["/opt/x/../../etc/y", "/..", "/a/../b", "/a/.."])
+def test_d14_the_installer_refuses_dotdot_segments(tmp_path: Path, bad: str) -> None:
+    for flag in ("--bin", "--data", "--backups", "--log"):
+        args = {
+            "--bin": "/b/forgejo",
+            "--data": "/d",
+            "--backups": "/k",
+            "--log": "/l",
+            flag: bad,
+        }
+        argv = [str(FORGE / "install_daemons.sh"), "--root", str(tmp_path), "--dry-run"]
+        for key, value in args.items():
+            argv += [key, value]
+        assert run(argv, check=False).returncode == 2, (flag, bad)
+
+
+def test_d14_a_dotted_name_is_still_accepted(tmp_path: Path) -> None:
+    done = install(tmp_path, "--dry-run", "--root", str(tmp_path))
+    assert done.returncode == 0
