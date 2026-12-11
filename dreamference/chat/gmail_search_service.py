@@ -1321,13 +1321,13 @@ class GmailSearchService:
         )
         try:
             with GoogleWorkspaceReader.opener(request, timeout=SEND_TIMEOUT_SECONDS) as response:
-                response.read(1_000_000)
-        except (urllib.error.URLError, OSError) as error:
+                GoogleWorkspaceReader.send_receipt(response)
+        except (urllib.error.URLError, OSError, ValueError) as error:
             code = getattr(error, "code", None)
             return {
                 "error": f"Gmail refused the mail (HTTP {code})."
                 if code
-                else "Gmail could not be reached."
+                else "Delivery is unknown. Check sent mail before retrying."
             }
         return {"sent": True, "to": recipients, "from": account["email"], "file": name}
 
@@ -1652,6 +1652,12 @@ class GmailSearchService:
             secret (Optional[str]): Required value of the shared-secret header. Taken from the
                 environment when not given.
         """
+        with cls._http_server(("0.0.0.0", port), secret) as server:
+            server.serve_forever()
+
+    @classmethod
+    def _http_server(cls, address: tuple[str, int], secret: str | None) -> ThreadingHTTPServer:
+        """Binds the HTTP service and returns it to its owner for shutdown."""
         expected = secret or os.environ.get("RAGON_GMAIL_SECRET", "")
 
         class Handler(BaseHTTPRequestHandler):
@@ -1835,9 +1841,17 @@ class GmailSearchService:
                     return
                 if not self._authorised():
                     return
-                length = int(self.headers.get("Content-Length", 0))
+                lengths = self.headers.get_all("Content-Length", [])
+                if (
+                    self.headers.get("Transfer-Encoding") is not None
+                    or len(lengths) != 1
+                    or re.fullmatch(r"[0-9]+", lengths[0]) is None
+                ):
+                    self._reply(400, {"error": "A single decimal Content-Length is required."})
+                    return
+                digits = lengths[0].lstrip("0") or "0"
                 cap = MAX_SEND_BYTES if path == SEND_PATH else MAX_UPLOAD_BYTES
-                if length > cap:
+                if len(digits) > len(str(cap)) or int(digits) > cap:
                     self._reply(413, {"error": "The file is too large."})
                     return
                 try:
@@ -1847,7 +1861,15 @@ class GmailSearchService:
                 if not isinstance(meta, dict):
                     self._reply(400, {"error": "The request carries no description."})
                     return
-                data = self.rfile.read(length)
+                length = int(digits)
+                try:
+                    self.connection.settimeout(30)
+                    data = self.rfile.read(length)
+                    if len(data) != length:
+                        raise ValueError("incomplete body")
+                except (OSError, ValueError):
+                    self._reply(400, {"error": "The file did not arrive in full."})
+                    return
                 self._reply(
                     200,
                     cls.send_file(meta, data) if path == SEND_PATH else cls.upload_file(meta, data),
@@ -1951,7 +1973,7 @@ class GmailSearchService:
             def log_message(self, *args: object) -> None:
                 """Silenced: request logs would record the user's search terms."""
 
-        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+        return ThreadingHTTPServer(address, Handler)
 
 
 if __name__ == "__main__":

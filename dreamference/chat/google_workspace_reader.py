@@ -20,6 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from http.client import HTTPException, HTTPResponse
 from typing import Any, Final
 
 DRIVE_SCOPE: Final[str] = "https://www.googleapis.com/auth/drive"
@@ -296,6 +297,25 @@ class GoogleWorkspaceReader:
         query = urllib.parse.urlencode({"mimeType": out_mime})
         return {"name": name, "type": out_mime, "url": f"{DRIVE_API}/files/{quoted}/export?{query}"}
 
+    @staticmethod
+    def send_receipt(response: HTTPResponse) -> dict[str, Any]:
+        """Reads one bounded Google acknowledgement containing the created item ID."""
+        limit = 1_000_000
+        try:
+            raw = response.read(limit + 1)
+        except HTTPException as error:
+            raise ValueError("incomplete acknowledgement") from error
+        if len(raw) > limit:
+            raise ValueError("oversized acknowledgement")
+        receipt = json.loads(raw)
+        if (
+            not isinstance(receipt, dict)
+            or not isinstance(receipt.get("id"), str)
+            or not receipt["id"]
+        ):
+            raise ValueError("missing item ID")
+        return receipt
+
     @classmethod
     def drive_upload(
         cls, accounts: list[Account], name: str, mime: str, data: bytes
@@ -338,13 +358,13 @@ class GoogleWorkspaceReader:
         )
         try:
             with cls.opener(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-                answer = json.loads(response.read(1_000_000))
+                answer = cls.send_receipt(response)
         except (urllib.error.URLError, OSError, ValueError) as error:
             code = getattr(error, "code", None)
             return {
                 "error": f"Drive refused the upload (HTTP {code})."
                 if code
-                else "Drive could not be reached."
+                else "Delivery is unknown. Check Drive before retrying."
             }
         return {
             "id": answer.get("id", ""),

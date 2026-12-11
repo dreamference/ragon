@@ -45,8 +45,8 @@ pub trait Backend {
         Err(http::DownloadError::Bad("downloads are not available here".into()))
     }
     /// `POST path` with a file's bytes and a one-line JSON description, authenticated (the send verbs).
-    fn post(&self, _path: &str, _meta: &str, _body: &[u8]) -> Result<(u16, String), String> {
-        Err("sending is not available here".into())
+    fn post(&self, _path: &str, _meta: &str, _body: &[u8]) -> Result<(u16, String), http::PostError> {
+        Err(http::PostError::Before("sending is not available here".into()))
     }
     /// Whether the send verbs may be offered; false when the launcher said no approval card is raised.
     fn sends_allowed(&self) -> bool {
@@ -90,9 +90,9 @@ impl Backend for Live {
         std::env::var(SEND_CARD_ENV).is_ok_and(|value| value.trim() == "1")
     }
 
-    fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), String> {
+    fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), http::PostError> {
         let secret = secret().ok_or_else(|| {
-            "Google has not been set up on this machine: connect an account with /apps.".to_string()
+            http::PostError::Before("connect an account with /apps".into())
         })?;
         http::post(SERVICE_ADDR, path, Some(&secret), meta, body, SAVE_TIMEOUT)
     }
@@ -154,21 +154,89 @@ pub fn serve(app: App) -> i32 {
 }
 
 /// The protocol loop: one JSON-RPC message per line in, one per line out.
-pub fn run(app: App, backend: &dyn Backend, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
+pub fn run(app: App, backend: &dyn Backend, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    const MAX_FRAME: u64 = 1024 * 1024;
+    let mut consent = SendConsent::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.by_ref().take(MAX_FRAME + 1).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if line.len() as u64 > MAX_FRAME {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "MCP message too large"));
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
             write_message(&mut output, &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}))?;
             continue;
         };
-        if let Some(reply) = handle(app, backend, &message) {
+        if let Some(reply) = consent.dispatch(app, backend, &message) {
             write_message(&mut output, &reply)?;
         }
     }
-    Ok(())
+}
+
+struct PendingSend {
+    prompt: u64,
+    request: Value,
+    started: std::time::Instant,
+}
+
+#[derive(Default)]
+struct SendConsent {
+    forms: bool,
+    serial: u64,
+    pending: Option<PendingSend>,
+}
+
+impl SendConsent {
+    fn dispatch(&mut self, app: App, backend: &dyn Backend, message: &Value) -> Option<Value> {
+        let method = message.get("method").and_then(Value::as_str);
+        if method.is_none() {
+            let pending = self.pending.as_ref()?;
+            if message["id"].as_u64() != Some(pending.prompt) {
+                return None;
+            }
+            let pending = self.pending.take()?;
+            let approved = message["jsonrpc"] == "2.0" && message.get("error").is_none()
+                && message["result"]["action"] == "accept"
+                && message["result"]["content"]["confirm"] == true
+                && pending.started.elapsed() < Duration::from_secs(300);
+            return handle(app, backend, &pending.request, self.forms, approved);
+        }
+        if method == Some("initialize") {
+            self.pending = None;
+            let elicitation = message.pointer("/params/capabilities/elicitation").and_then(Value::as_object);
+            self.forms = elicitation.is_some_and(|caps| caps.is_empty() || caps.get("form").is_some_and(Value::is_object));
+        }
+        if method == Some("notifications/cancelled") {
+            if self.pending.as_ref().is_some_and(|p| message["params"]["requestId"] == p.request["id"]) {
+                self.pending = None;
+            }
+            return None;
+        }
+        let name = message["params"]["name"].as_str().unwrap_or_default();
+        if method == Some("tools/call") && is_send(name) && self.forms && backend.sends_allowed() && !backend.air_gapped()
+            && matches!((app, name), (App::Gmail, "gmail_send_file") | (App::Drive, "drive_upload"))
+            && message.get("id").is_some() && self.pending.is_none()
+        {
+            self.serial = self.serial.checked_add(1)?;
+            self.pending = Some(PendingSend { prompt: self.serial, request: message.clone(), started: std::time::Instant::now() });
+            return Some(json!({
+                "jsonrpc": "2.0", "id": self.serial, "method": "elicitation/create", "params": {
+                    "_meta": {"codex_approval_kind": "mcp_tool_call", "codex_requires_user_input": true},
+                    "message": format!("Approve this single {name} call?\n{}", message["params"]["arguments"]),
+                    "requestedSchema": {"type": "object", "required": ["confirm"], "properties": {
+                        "confirm": {"type": "boolean", "title": "Send this file", "default": false}
+                    }}
+                }
+            }));
+        }
+        handle(app, backend, message, self.forms, false)
+    }
 }
 
 fn write_message(output: &mut impl Write, message: &Value) -> std::io::Result<()> {
@@ -177,7 +245,7 @@ fn write_message(output: &mut impl Write, message: &Value) -> std::io::Result<()
 }
 
 /// The reply to one message, or `None` for a notification.
-pub fn handle(app: App, backend: &dyn Backend, message: &Value) -> Option<Value> {
+fn handle(app: App, backend: &dyn Backend, message: &Value, forms: bool, approved: bool) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -190,13 +258,17 @@ pub fn handle(app: App, backend: &dyn Backend, message: &Value) -> Option<Value>
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let offered: Vec<Value> = tools(app).into_iter().filter(|tool| backend.sends_allowed() || !is_send(tool["name"].as_str().unwrap_or_default())).collect();
+            let offered: Vec<Value> = tools(app).into_iter().filter(|tool| (forms && backend.sends_allowed()) || !is_send(tool["name"].as_str().unwrap_or_default())).collect();
             Ok(json!({"tools": offered}))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            Ok(call(app, backend, name, &arguments))
+            if is_send(name) && !approved {
+                Ok(text_result("This send needs explicit approval for this call. Nothing was sent.".into(), true))
+            } else {
+                Ok(call(app, backend, name, &arguments))
+            }
         }
         _ => Err(json!({"code": -32601, "message": format!("method not found: {method}")})),
     };
@@ -364,7 +436,7 @@ fn limit_arg(arguments: &Value, default: u64, max: u64) -> u64 {
 }
 
 /// Runs one tool. Errors come back as tool results with `isError`, so the model reads them.
-pub fn call(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value {
+fn call(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value {
     if !tools(app).iter().any(|tool| tool["name"] == name) {
         return text_result(format!("Unknown tool {name} for {}.", app.name()), true);
     }
@@ -685,13 +757,15 @@ fn send(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value
     meta["type"] = json!(content_type(&file_name));
     let path = if sending { "/gmail/send" } else { "/drive/upload" };
     match backend.post(path, &meta.to_string(), &bytes) {
-        Err(error) => text_result(
-            format!("The Google service did not answer ({error}). Nothing was sent. Start it with: {}", crate::START_HINT),
-            true,
-        ),
+        Err(http::PostError::Before(error)) => text_result(format!("Nothing was sent ({error})."), true),
+        Err(http::PostError::Unknown(error)) => text_result(format!("Delivery is unknown ({error}). Check the account before retrying."), true),
         Ok((status, body)) => match serde_json::from_str::<Value>(&body) {
-            Err(_) => text_result(format!("The Google service answered HTTP {status} with something that is not JSON."), true),
+            Err(_) => text_result(format!("Delivery is unknown. The service returned an invalid reply (HTTP {status})."), true),
             Ok(answer) if status == 200 && answer.get("error").is_none() => {
+                let acknowledged = if sending { answer["sent"] == true } else { answer["id"].as_str().is_some_and(|id| !id.is_empty()) };
+                if !acknowledged {
+                    return text_result("Delivery is unknown. The service did not acknowledge the file.".into(), true);
+                }
                 text_result(format!("Sent through the user's own account.\n\n{}", wrap(app.key(), &answer)), false)
             }
             Ok(answer) => render(app, status, &answer),
@@ -925,9 +999,9 @@ mod tests {
         fn sends_allowed(&self) -> bool {
             !self.no_send
         }
-        fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), String> {
+        fn post(&self, path: &str, meta: &str, body: &[u8]) -> Result<(u16, String), http::PostError> {
             self.posted.borrow_mut().push((path.to_string(), meta.to_string(), body.len()));
-            self.answer.clone()
+            self.answer.clone().map_err(http::PostError::Unknown)
         }
         fn folder(&self) -> Option<PathBuf> {
             self.folder.clone()
@@ -1042,7 +1116,7 @@ mod tests {
     fn sender(tag: &str) -> (Stub, PathBuf) {
         let folder = work_folder(tag);
         std::fs::write(folder.join("letter.pdf"), b"%PDF").expect("file");
-        let mut stub = Stub::new(200, json!({"sent": true, "to": ["a@b.co"]}));
+        let mut stub = Stub::new(200, json!({"sent": true, "id": "test-item", "to": ["a@b.co"]}));
         stub.folder = Some(folder.clone());
         (stub, folder)
     }
@@ -1117,10 +1191,68 @@ mod tests {
     }
 
     #[test]
+    fn oversized_protocol_input_stops_before_dispatch() {
+        let (stub, _) = sender("oversized-input");
+        let input = vec![b' '; (1024 * 1024) + 1];
+        let error = run(App::Gmail, &stub, input.as_slice(), Vec::new()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_send_invalidates_its_approval() {
+        let (stub, _) = sender("cancel-send");
+        let mut session = SendConsent { forms: true, ..Default::default() };
+        let request = json!({"id":8,"method":"tools/call","params":{"name":"gmail_send_file","arguments":mail("letter.pdf")}});
+        let prompt = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        session.dispatch(App::Gmail, &stub, &json!({"method":"notifications/cancelled","params":{"requestId":8}}));
+        let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        assert!(session.dispatch(App::Gmail, &stub, &reply).is_none());
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn lost_acknowledgement_after_a_post_has_unknown_delivery() {
+        let (mut stub, _) = sender("lost-ack");
+        stub.answer = Err("lost acknowledgement".into());
+        let reply = call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"));
+        assert_eq!(stub.posted.borrow().len(), 1);
+        assert!(text(&reply).contains("Delivery is unknown"));
+        assert!(!text(&reply).contains("Nothing was sent"));
+    }
+
+    #[test]
+    fn both_verbs_require_a_fresh_positive_form_reply() {
+        for (app, name, args) in [(App::Gmail, "gmail_send_file", mail("letter.pdf")), (App::Drive, "drive_upload", json!({"file":"letter.pdf"}))] {
+            let (stub, _) = sender(name);
+            let mut session = SendConsent::default();
+            let request = json!({"id": 8, "method":"tools/call", "params":{"name":name, "arguments":args}});
+            assert_eq!(session.dispatch(app, &stub, &request).unwrap()["result"]["isError"], true);
+            session.dispatch(app, &stub, &json!({"id":0,"method":"initialize","params":{"capabilities":{"elicitation":{"form":{}}}}}));
+            for result in [json!({"action":"decline"}), json!({"action":"accept","content":{}}), json!({"action":"accept","content":{"confirm":false}})] {
+                let prompt = session.dispatch(app, &stub, &request).unwrap();
+                assert_eq!(prompt["method"], "elicitation/create");
+                let denied = session.dispatch(app, &stub, &json!({"jsonrpc":"2.0","id":prompt["id"],"result":result})).unwrap();
+                assert_eq!(denied["result"]["isError"], true);
+                assert!(stub.posted.borrow().is_empty());
+            }
+            let prompt = session.dispatch(app, &stub, &request).unwrap();
+            let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+            session.dispatch(app, &stub, &accept).unwrap();
+            assert!(session.dispatch(app, &stub, &accept).is_none());
+            assert_eq!(stub.posted.borrow().len(), 1);
+            let next = session.dispatch(app, &stub, &request).unwrap();
+            assert_ne!(prompt["id"], next["id"]);
+            assert!(session.dispatch(app, &stub, &accept).is_none());
+            assert_eq!(stub.posted.borrow().len(), 1);
+        }
+    }
+
+    #[test]
     fn without_an_approval_card_the_send_verbs_are_neither_offered_nor_run() {
         let (mut stub, _) = sender("send-nocard");
         stub.no_send = true;
-        let listed = handle(App::Gmail, &stub, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).expect("reply");
+        let listed = handle(App::Gmail, &stub, &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}), true, false).expect("reply");
         let names: Vec<&str> = listed["result"]["tools"].as_array().expect("tools").iter().filter_map(|tool| tool["name"].as_str()).collect();
         assert!(names.contains(&"gmail_search") && !names.contains(&"gmail_send_file"), "{names:?}");
         let refused = call(App::Gmail, &stub, "gmail_send_file", &mail("letter.pdf"));
@@ -1229,7 +1361,7 @@ mod tests {
         assert_eq!(replies.len(), 4);
         assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(replies[0]["result"]["serverInfo"]["name"], "ragon-gmail");
-        assert_eq!(replies[1]["result"]["tools"].as_array().map(Vec::len), Some(4));
+        assert_eq!(replies[1]["result"]["tools"].as_array().map(Vec::len), Some(3));
         assert_eq!(replies[2]["result"], json!({}));
         assert_eq!(replies[3]["error"]["code"], -32601);
     }
