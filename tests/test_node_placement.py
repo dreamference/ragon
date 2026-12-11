@@ -992,6 +992,101 @@ def test_a_changed_generation_root_aborts_publication(tmp_path, monkeypatch):
         assert len(list(root.iterdir())) == 1
 
 
+def test_legacy_reader_keeps_exact_trust_through_upgrade_and_removal(tmp_path):
+    gate = tmp_path / "gate"
+    root = gate / "placement"
+    root.mkdir(parents=True)
+    old = ca_pem(tmp_path)
+    flat = root / "b.pem"
+    flat.write_bytes(old)
+    entry = {
+        "node_id": "b",
+        "host": PRIVATE,
+        "port": 8000,
+        "ca_file": "/ragon-gate/placement/b.pem",
+        "key": KEY_HEX,
+    }
+    (gate / mgp.PLACEMENT_FILE).write_text(
+        json.dumps({"node_id": "a", "role": mgp.PRIMARY, "peers": [entry]})
+    )
+    reader = mgp.GatePlacement(str(gate))
+    held = reader.config().peers["b"].target
+    age(flat, mgp_grace() + 60)
+    rotated = ca_pem(tmp_path, "upgrade")
+    for _ in range(2):
+        NodePlacement.provision(
+            Provision("a", mgp.PRIMARY, others=[bad(tmp_path, ca_pem=rotated)]), gate
+        )
+    assert not flat.exists()
+    current = reader.config().peers["b"].target
+    assert NodePlacement.remove(gate)
+    assert reader.config() is None and not reader.unusable
+    for target, pem in ((held, old), (current, rotated)):
+        context = target.context()
+        assert context.get_ca_certs(binary_form=True) == [ssl.PEM_cert_to_DER_cert(pem.decode())]
+        assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+
+
+def test_oversized_accounts_reply_cannot_admit_or_cache_a_bearer(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    writer = Mock()
+    writer.drain = AsyncMock()
+
+    async def connect(*args):
+        reader = asyncio.StreamReader()
+        reader.feed_data(b'HTTP/1.1 200 OK\r\n\r\n{"name":"u","model":"m"}')
+        reader.feed_data(b" " * (1 << 20))
+        reader.feed_eof()
+        return reader, writer
+
+    monkeypatch.setattr(asyncio, "open_connection", connect)
+    gate = auth(tmp_path)
+    outcome = asyncio.run(gate.check_credential("sk-ragon-test", []))
+    assert outcome["status"] == 401 and outcome["user"] is None
+    assert not gate.cache
+    writer.close.assert_called_once()
+
+
+@pytest.mark.parametrize("reparse", [False, True])
+def test_windows_directory_sharing_holds_the_entry_and_refuses_redirection(monkeypatch, reparse):
+    import ctypes
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    kernel = Mock()
+    kernel.CreateFileW.return_value = 7
+    path = Mock()
+    path.lstat.return_value = SimpleNamespace(
+        st_mode=stat.S_IFDIR,
+        st_file_attributes=(stat.FILE_ATTRIBUTE_REPARSE_POINT if reparse else 0),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", Mock(return_value=kernel), raising=False)
+    monkeypatch.setattr(model_gate_io.sys, "platform", "win32")
+    if reparse:
+        with pytest.raises(OSError), model_gate_io.directory_fd(path):
+            pytest.fail("redirected state directory was accepted")
+    else:
+        with model_gate_io.directory_fd(path):
+            kernel.CloseHandle.assert_not_called()
+    _, _, share, _, disposition, flags, _ = kernel.CreateFileW.call_args.args
+    assert share == 3 and disposition == 3
+    assert flags & 0x00200000 and flags & 0x02000000
+    kernel.CloseHandle.assert_called_once_with(7)
+
+
+def test_scoped_dial_documentation_contains_no_literal_address():
+    import ipaddress
+
+    for word in mgp.GatePlacement.dial_addresses.__doc__.split():
+        token = word.strip(".,;()`")
+        try:
+            address = ipaddress.ip_address(token)
+        except ValueError:
+            continue
+        pytest.fail(f"example embeds an IPv{address.version} address")
+
+
 # -- a failed TLS handshake is a refusal, never a local serve (#161.1) ------------------------
 
 
