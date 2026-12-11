@@ -43,8 +43,7 @@
 //! - progress has no edit call, so a draft is dropped: one waiting message (the `useCallback`
 //!   reply, or "Working on it" with Answer) and then the answer.
 //!
-//! Not here: the `ragon chat kakao setup` and `pair` commands (the image-only sentence for setup and
-//! `/help` goes in with them), and the shared relay (KW14).
+//! The setup command displays the image-only notice before consent. Shared relay setup is in KW14.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -58,7 +57,8 @@ use crate::hooks::{self, Gate, Handler};
 use crate::attachments::Media;
 use crate::hub::{Inbound, Outbound};
 use crate::lines::{self, Lang, Line};
-use crate::store::{now_secs, private_dir, write_private};
+use crate::store::{now_secs, private_dir};
+use crate::private_file::{Directory, PrivateFile, MAX_BYTES};
 
 /// The adapter's name in a chat key (`kakao:<botUserKey>`).
 pub const ADAPTER: &str = "kakao";
@@ -114,6 +114,12 @@ fn valid_nonce(text: &str) -> bool {
     !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// KW-1: what `ragon chat kakao setup` prints before anything is paired: the image-only limit in
+/// English, Korean and Chinese, one line each.
+pub fn setup_notice() -> String {
+    [lines::Lang::En, lines::Lang::Ko, lines::Lang::Zh].iter().map(|lang| lines::render(&Line::ImagesOnly, *lang)).collect::<Vec<_>>().join("\n")
+}
+
 // -- the stored setup -------------------------------------------------------------------------
 
 /// `kakao.json`: the bot id, the consent, the paired keys.
@@ -147,7 +153,12 @@ impl KakaoConfig {
     /// The configuration, only when it is on, names a bot and records the consent: anything less is
     /// "not set up".
     pub fn load(dir: &Path) -> Option<KakaoConfig> {
-        let value: Value = std::fs::read_to_string(Self::path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok())?;
+        let directory = Directory::open(dir, false).ok()?;
+        Self::from_bytes(&directory.read("kakao.json", MAX_BYTES, false).ok()?)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Option<KakaoConfig> {
+        let value: Value = serde_json::from_slice(bytes).ok()?;
         if value.get("enabled") != Some(&Value::Bool(true)) {
             return None;
         }
@@ -169,9 +180,29 @@ impl KakaoConfig {
         })
     }
 
+    fn stage(&self, directory: Directory) -> std::io::Result<PrivateFile> {
+        let value = json!({ "enabled": true, "bot_id": self.bot_id, "consented": self.consented, "users": self.users, "callback_hosts": self.callback_hosts, "media_hosts": self.media_hosts, "public_host": self.public_host });
+        PrivateFile::write(directory, &serde_json::to_vec_pretty(&value)?)
+    }
+
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let text = json!({ "enabled": true, "bot_id": self.bot_id, "consented": self.consented, "users": self.users, "callback_hosts": self.callback_hosts, "media_hosts": self.media_hosts, "public_host": self.public_host });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        self.stage(Directory::open(dir, true)?)?.publish("kakao.json")
+    }
+
+    /// The setup can be repeated for the current bot. Never replace its settings or pairings.
+    pub(crate) fn install(&self, dir: &Path) -> std::io::Result<()> {
+        let directory = Directory::open(dir, true)?;
+        match directory.read("kakao.json", MAX_BYTES, false) {
+            Ok(bytes) if Self::from_bytes(&bytes).is_some_and(|previous| previous.bot_id == self.bot_id) => Ok(()),
+            Ok(_) => Err(std::io::Error::other("a different or invalid KakaoTalk setup already exists")),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if directory.exists(ADAPTER)? {
+                    return Err(std::io::Error::other("a prior KakaoTalk pairing directory still exists"));
+                }
+                self.stage(directory)?.install("kakao.json")
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub fn new(bot_id: &str) -> KakaoConfig {
@@ -319,7 +350,7 @@ struct Chat {
 struct State {
     chats: HashMap<String, Chat>,
     strangers: HashMap<String, Instant>,
-    seen: VecDeque<(String, Instant, bool, Vec<u8>)>,
+    seen: VecDeque<(Request, Instant, Vec<u8>)>,
     wrong_codes: u32,
     media: Live,
 }
@@ -469,6 +500,13 @@ impl Kakao {
     fn spawn_post(&self, user: String, url: reqwest::Url, body: Value, taken: Vec<Item>, minted: Vec<String>) {
         let shared = self.shared.clone();
         tokio::spawn(async move {
+            // The hub may finish after the local pairing or consent was withdrawn.
+            if !shared.is_paired(&user) {
+                let mut state = shared.lock();
+                state.media.revoke(&minted);
+                state.chats.remove(&user);
+                return;
+            }
             if !shared.post(url, &body).await && !taken.is_empty() {
                 let mut state = shared.lock();
                 // The page goes back as it was: its image URLs die and the next take mints new ones.
@@ -621,6 +659,9 @@ impl Shared {
             // Not a pairing attempt (or none is possible): a stranger like any other, once a day.
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
+        if request.media != Attached::None {
+            return say(Line::ImageFailed);
+        }
         if state.wrong_codes >= self.options.pairing_attempts {
             return None;
         }
@@ -635,26 +676,24 @@ impl Shared {
         if config.save(&self.dir).is_err() {
             return say(Line::Failed);
         }
-        say(Line::Paired)
+        // KW-1: the image-only limit is said before the user sends a file.
+        Some(reply(&[lines::render(&Line::Paired, lang), lines::render(&Line::ImagesOnly, lang)], &[]))
     }
 
     /// A request from a paired key.
     fn pass(self: &Arc<Self>, body: &[u8]) -> Option<Value> {
         let request = Request::parse(body)?;
         let callback = request.callback.as_deref().and_then(|text| self.accept_callback(text));
-        let dedup_key = format!("{}\u{1}{}\u{1}{}\u{1}{}", request.user, request.callback.as_deref().unwrap_or(""), request.block, request.utterance);
-        let dedup_key = format!("{dedup_key}\u{1}{}", request.media.as_ref().map_or("", |(_, url)| url.as_str()));
         let mut state = self.lock();
         let now = Instant::now();
-        let has_callback = request.callback.is_some();
         // A callback url is unique to its request, so the same one is a retry however late; without
         // one, only a repeat within the window is.
-        if let Some((_, _, _, reply)) = state.seen.iter().find(|(key, at, with_callback, _)| *key == dedup_key && (*with_callback || now.duration_since(*at) < self.options.duplicate_window)) {
+        if let Some((_, _, reply)) = state.seen.iter().find(|(key, at, _)| *key == request && (request.callback.is_some() || now.duration_since(*at) < self.options.duplicate_window)) {
             return serde_json::from_slice(reply).ok();
         }
         let value = self.route(&mut state, &request, callback);
         if let Ok(bytes) = serde_json::to_vec(&value) {
-            state.seen.push_back((dedup_key, now, has_callback, bytes));
+            state.seen.push_back((request, now, bytes));
             while state.seen.len() > SEEN {
                 state.seen.pop_front();
             }
@@ -680,21 +719,25 @@ impl Shared {
         if chat.callback.as_ref().is_some_and(|c| c.at.elapsed() >= window) {
             chat.callback = None;
         }
-        if let Some((kind, url)) = &request.media {
+        if request.media != Attached::None {
+            let say = |line: Line<'_>| reply(&[lines::render(&line, lang)], &[]);
+            // A media object that is null, incomplete or wrongly typed is refused before anything is
+            // consumed: a queued reply stays queued for its user.
+            let Attached::Some(kind, url) = &request.media else { return say(Line::ImageFailed) };
+            if kind != "image" {
+                return say(Line::ImagesOnly);
+            }
+            let Some(parsed) = self.accept_media(url) else { return say(Line::ImageFailed) };
             // Something is stored that its user has not read: this message fetches it and is not taken.
             if !chat.outbox.is_empty() {
                 return fetch(chat, lang, &mut minter);
             }
-            let say = |line: Line<'_>| reply(&[lines::render(&line, lang)], &[]);
-            if kind != "image" {
-                return say(Line::ImagesOnly);
-            }
-            let Some(url) = self.accept_media(url) else { return say(Line::ImageFailed) };
             if chat.fetching >= MAX_FETCHES {
                 return say(Line::ImageFailed);
             }
             chat.fetching += 1;
-            self.spawn_fetch(user, url, lang);
+            let caption = caption_of(&request.utterance, url);
+            self.spawn_fetch(user, parsed, caption, lang);
             return self.started(chat, callback, lang);
         }
         let text = request.utterance.trim();
@@ -751,10 +794,14 @@ impl Shared {
 
     /// Fetches an image off the handler's path, then hands it to the hub as an attachment; a failure
     /// is one fixed line through the callback or the Answer reply, and nothing reaches the hub.
-    fn spawn_fetch(self: &Arc<Self>, user: String, url: reqwest::Url, lang: Lang) {
+    fn spawn_fetch(self: &Arc<Self>, user: String, url: reqwest::Url, caption: String, lang: Lang) {
         let shared = self.clone();
         tokio::spawn(async move {
             let result = shared.download(url).await;
+            if !shared.is_paired(&user) {
+                shared.lock().chats.remove(&user);
+                return;
+            }
             let mut failed = None;
             {
                 let mut state = shared.lock();
@@ -762,7 +809,7 @@ impl Shared {
                 chat.fetching = chat.fetching.saturating_sub(1);
                 match result {
                     Ok(media) => {
-                        if shared.hub.send(Inbound::Media { chat: chat_key(&user), text: String::new(), attachments: vec![media], dropped: Vec::new() }).is_err() {
+                        if shared.hub.send(Inbound::Media { chat: chat_key(&user), text: caption, attachments: vec![media], dropped: Vec::new() }).is_err() {
                             failed = Some(Line::Failed);
                         }
                     }
@@ -994,13 +1041,47 @@ fn cut(text: &str, limit: usize) -> String {
 // -- the request ------------------------------------------------------------------------------
 
 /// The parts of a skill request the adapter reads.
+#[derive(PartialEq, Eq)]
 struct Request {
     user: String,
     utterance: String,
     callback: Option<String>,
     block: String,
     /// What the user attached: its kind and URL (`userRequest.params.media`).
-    media: Option<(String, String)>,
+    media: Attached,
+}
+
+/// What the request carries under `params.media`.
+#[derive(Debug, PartialEq, Eq)]
+enum Attached {
+    /// No media object at all.
+    None,
+    /// A media object with a string type and a string url.
+    Some(String, String),
+    /// A media object that is not that: refused, never taken for plain text.
+    Malformed,
+}
+
+impl Attached {
+    fn parse(params: Option<&Value>) -> Self {
+        let Some(params) = params else { return Self::None };
+        let Some(fields) = params.as_object() else { return Self::Malformed };
+        let Some(media) = fields.get("media") else { return Self::None };
+        match (media.get("type").and_then(Value::as_str), media.get("url").and_then(Value::as_str)) {
+            (Some(kind), Some(url)) if !url.is_empty() => Self::Some(kind.to_string(), url.to_string()),
+            _ => Self::Malformed,
+        }
+    }
+}
+
+/// The caption that goes with an image: the user's own words, bounded; none when the utterance only
+/// repeats the media URL.
+fn caption_of(utterance: &str, url: &str) -> String {
+    let text = utterance.trim();
+    if text.is_empty() || text == url.trim() {
+        return String::new();
+    }
+    text.chars().take(MAX_UTTERANCE).collect()
 }
 
 impl Request {
@@ -1013,7 +1094,7 @@ impl Request {
             utterance: text("/userRequest/utterance").unwrap_or_default(),
             callback: text("/userRequest/callbackUrl").filter(|url| !url.is_empty()),
             block: text("/userRequest/block/id").unwrap_or_default(),
-            media: text("/userRequest/params/media/type").zip(text("/userRequest/params/media/url")),
+            media: Attached::parse(value.pointer("/userRequest/params")),
         })
     }
 }

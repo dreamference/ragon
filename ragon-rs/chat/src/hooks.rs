@@ -104,12 +104,17 @@ impl HooksConfig {
         valid_secret(secret).then(|| Self { port, cert, key, name: None, secret: secret.to_string() })
     }
 
+    pub(crate) fn skill_url(&self) -> Option<String> {
+        Some(format!("https://{}{PATH_PREFIX}{}", self.name.as_ref()?, self.secret))
+    }
+
     /// The listener's configuration under `home`, or None unless everything is present and well
     /// formed: `hooks.json` with a port, the certificate and key files, and a path secret in a
     /// file that no other user can read. None means: open no socket.
     pub fn load(home: &Path) -> Option<Self> {
         let dir = folder(home);
-        let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(SETTINGS_FILE)).ok()?).ok()?;
+        let directory = crate::private_file::Directory::open(&dir, false).ok()?;
+        let settings: serde_json::Value = serde_json::from_slice(&directory.read(SETTINGS_FILE, 4096, false).ok()?).ok()?;
         if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
             return None;
         }
@@ -119,26 +124,11 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret_path = dir.join(SECRET_FILE);
-        if !private_file(&secret_path) {
-            return None;
-        }
-        let secret = fs::read_to_string(secret_path).ok()?;
+        let secret = String::from_utf8(directory.read(SECRET_FILE, SECRET_LEN + 2, true).ok()?).ok()?;
         let mut config = Self::new(port, cert, key, secret.trim())?;
         config.name = settings.get("name").and_then(serde_json::Value::as_str).map(str::to_ascii_lowercase).filter(|name| crate::kakao::valid_public_host(name));
         Some(config)
     }
-}
-
-#[cfg(unix)]
-fn private_file(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).map(|meta| meta.is_file() && meta.mode() & 0o077 == 0).unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn private_file(path: &Path) -> bool {
-    path.is_file()
 }
 
 fn valid_secret(secret: &str) -> bool {

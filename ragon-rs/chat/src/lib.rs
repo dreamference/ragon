@@ -23,6 +23,7 @@ pub mod lines;
 pub mod matrix;
 pub mod render;
 pub mod repo_notice;
+mod private_file;
 pub mod store;
 pub mod telegram;
 
