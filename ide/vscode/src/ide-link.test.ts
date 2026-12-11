@@ -20,7 +20,7 @@ function editor() {
   return {
     window: {
       activeTextEditor: {
-        document: { uri: doc, getText: () => "selected text" },
+        document: { uri: doc, offsetAt: (p: { line: number; character: number }) => p.line * 20 + p.character, getText: () => "selected text" },
         selection: range,
         selections: [range],
       },
@@ -35,7 +35,8 @@ function editor() {
     languages: { getDiagnostics: () => [] },
     workspace: {
       asRelativePath: (u: { fsPath: string }) => u.fsPath.replace(/^\/w\//, ""),
-      workspaceFolders: [{ uri: { fsPath: "/w" } }],
+      workspaceFolders: [{ uri: uri("/w") }],
+      getWorkspaceFolder: () => ({ uri: uri("/w") }),
     },
   };
 }

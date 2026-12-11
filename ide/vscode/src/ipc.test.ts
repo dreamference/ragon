@@ -8,7 +8,9 @@ import type { IdeContext } from "./context";
 import {
   ContextSocket,
   FrameDecoder,
+  MAX_CONNECTIONS,
   MAX_FRAME_BYTES,
+  MAX_OUTBOUND_BYTES,
   encodeFrame,
   handleMessage,
   startContextSocket,
@@ -207,6 +209,7 @@ describe("workspace root check (I6-f3)", () => {
   });
   it("refuses a parent or sibling of a root and a non-string root", () => {
     expect(workspaceRootAllowed("/w/..", ["/w"])).toBe(false);
+    expect(workspaceRootAllowed("/w", ["/w", "/w"])).toBe(false);
     expect(workspaceRootAllowed("/w2", ["/w"])).toBe(false);
     expect(workspaceRootAllowed(42, ["/w"])).toBe(false);
     expect(workspaceRootAllowed("", [""])).toBe(false);
@@ -251,6 +254,20 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
       c.once("connect", () => resolve(c));
       c.once("error", reject);
     });
+
+  it("writes no bytes for a reply larger than the outbound budget", async () => {
+    const file = tmpSock();
+    const s = new ContextSocket(file, () => context, { idleTimeoutMs: 200 });
+    sockets.push(s);
+    await s.start();
+    const peer = await connected(file);
+    let bytes = 0;
+    peer.on("data", data => { bytes += data.length; });
+    const done = closed(peer);
+    peer.write(encodeFrame(request("ide-context", "x".repeat(MAX_OUTBOUND_BYTES))));
+    await done;
+    expect(bytes).toBe(0);
+  });
 
   it("drops a peer that stays idle", async () => {
     const file = tmpSock();
@@ -338,7 +355,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     const subscriptions: { dispose(): unknown }[] = [];
     const api = { window: { tabGroups: { all: [] } }, languages: { getDiagnostics: () => [] } };
     expect(startContextSocket({ subscriptions }, api)).toBeNull();
-    expect(startContextSocket({ subscriptions }, { ...api, workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, workspaceFolders: [] } })).toBeNull();
+    expect(startContextSocket({ subscriptions }, { ...api, workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, getWorkspaceFolder: () => undefined, workspaceFolders: [] } })).toBeNull();
     expect(subscriptions).toHaveLength(0);
   });
 
@@ -348,7 +365,7 @@ describe("connection limits (I6-f2) and the editor lifecycle (I6-f1)", () => {
     const api = {
       window: { tabGroups: { all: [] } },
       languages: { getDiagnostics: () => [] },
-      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, workspaceFolders: [{ uri: { fsPath: "/w" } }] },
+      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, getWorkspaceFolder: () => undefined, workspaceFolders: [{ uri: { fsPath: "/w", toString: () => "file:///w" } }] },
     };
     const s = startContextSocket({ subscriptions }, api, { socketPath: file })!;
     expect(subscriptions).toHaveLength(1);
@@ -384,3 +401,141 @@ function askOnce(file: string, message: unknown): Promise<unknown> {
     client.write(encodeFrame(message));
   });
 }
+
+describe("red-team pass 2 fixes (D6, D7, D8)", () => {
+  const dirs: string[] = [];
+  const socks: ContextSocket[] = [];
+  const tmp = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "x-ide-"));
+    dirs.push(d);
+    return d;
+  };
+  afterEach(async () => {
+    for (const s of socks.splice(0)) await s.dispose();
+    for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+  });
+  const connect = (sp: string) =>
+    new Promise<net.Socket>((res, rej) => {
+      const c = net.createConnection(sp);
+      c.once("connect", () => res(c));
+      c.once("error", rej);
+    });
+  const req = (root: unknown, id = "r") => ({
+    type: "request", requestId: id, sourceClientId: "c", version: 0, method: "ide-context", params: { workspaceRoot: root },
+  });
+  async function serve(opts: ConstructorParameters<typeof ContextSocket>[2] = {}) {
+    const sp = path.join(tmp(), "ipc", "ipc.sock");
+    const s = new ContextSocket(sp, () => context, opts);
+    socks.push(s);
+    await s.start();
+    return sp;
+  }
+
+  it("D6: a 200 KB frame dribbled byte by byte decodes in linear time", () => {
+    const body = Buffer.from(JSON.stringify({ pad: "a".repeat(200_000) }));
+    const frame = Buffer.alloc(4 + body.length);
+    frame.writeUInt32LE(body.length, 0);
+    body.copy(frame, 4);
+    const decoder = new FrameDecoder();
+    const t0 = process.hrtime.bigint();
+    let out: unknown[] = [];
+    for (let i = 0; i < frame.length; i++) out = out.concat(decoder.push(frame.subarray(i, i + 1)));
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    expect(out).toHaveLength(1);
+    expect(ms).toBeLessThan(500);
+  });
+
+  it("D6: frames split anywhere, glued together and with a split header still decode in order", () => {
+    const a = encodeFrame({ n: 1 });
+    const b = encodeFrame({ n: 2 });
+    const all = Buffer.concat([a, b, encodeFrame({ n: 3 })]);
+    for (const cut of [1, 2, 3, 4, 5, a.length, a.length + 2, all.length - 1]) {
+      const d = new FrameDecoder();
+      expect([...d.push(all.subarray(0, cut)), ...d.push(all.subarray(cut))]).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+      expect(d.pending).toBe(0);
+    }
+    const oversize = Buffer.alloc(4);
+    oversize.writeUInt32LE(MAX_FRAME_BYTES + 1, 0);
+    const d = new FrameDecoder();
+    expect(d.push(oversize.subarray(0, 2))).toEqual([]);
+    expect(() => d.push(oversize.subarray(2))).toThrow();
+  });
+
+  it("D7: slow-drip peers do not keep every slot; a real client is answered", async () => {
+    const sp = await serve({ idleTimeoutMs: 300, frameDeadlineMs: 400 });
+    const hogs: net.Socket[] = [];
+    for (let i = 0; i < MAX_CONNECTIONS; i++) {
+      const h = await connect(sp);
+      h.on("error", () => undefined);
+      const header = Buffer.alloc(4);
+      header.writeUInt32LE(100_000, 0);
+      h.write(header);
+      hogs.push(h);
+    }
+    const timers = hogs.map((h) => setInterval(() => { if (!h.destroyed) h.write(Buffer.from([0x20])); }, 100));
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(hogs.filter((h) => !h.destroyed).length).toBe(0);
+    const c = await connect(sp);
+    c.on("error", () => undefined);
+    const answered = await new Promise<boolean>((res) => {
+      const t = setTimeout(() => res(false), 800);
+      c.once("data", () => { clearTimeout(t); res(true); });
+      c.write(encodeFrame(req("/w", "real")));
+    });
+    timers.forEach(clearInterval);
+    c.destroy();
+    expect(answered).toBe(true);
+  });
+
+  it("D7: a peer that completes each frame inside the deadline is not cut off", async () => {
+    const sp = await serve({ idleTimeoutMs: 2000, frameDeadlineMs: 300 });
+    const c = await connect(sp);
+    let answers = 0;
+    c.on("data", () => { answers++; });
+    for (let i = 0; i < 3; i++) {
+      const f = encodeFrame(req("/w", "r" + i));
+      c.write(f.subarray(0, 5));
+      await new Promise((r) => setTimeout(r, 100));
+      c.write(f.subarray(5));
+      await new Promise((r) => setTimeout(r, 400)); // longer than one deadline: each frame has its own clock
+    }
+    expect(answers).toBeGreaterThan(0);
+    expect(c.destroyed).toBe(false);
+    c.destroy();
+  });
+
+  it("D8: in a multi-root window a request for root A is answered with root A's files only", async () => {
+    const sp = path.join(tmp(), "ipc", "ipc.sock");
+    const uri = (p: string) => ({ fsPath: p, toString: () => `file://${p}` });
+    const sel = { start: pos(0, 0), end: pos(0, 1) };
+    const editorB = { document: { uri: uri("/w/b/secret.ts"), getText: () => "s" }, selection: sel, selections: [sel] };
+    const api = {
+      window: {
+        activeTextEditor: editorB,
+        tabGroups: { all: [{ tabs: [{ label: "secret.ts", input: { uri: uri("/w/b/secret.ts") } }, { label: "a.ts", input: { uri: uri("/w/a/a.ts") } }] }] },
+      },
+      languages: { getDiagnostics: () => [] },
+      workspace: { asRelativePath: (u: { fsPath: string }) => u.fsPath, getWorkspaceFolder: (u: { fsPath: string }) => ({ uri: uri(u.fsPath.startsWith("/w/a/") ? "/w/a" : "/w/b") }), workspaceFolders: [{ uri: uri("/w/a") }, { uri: uri("/w/b") }] },
+    };
+    const subscriptions: { dispose(): unknown }[] = [];
+    startContextSocket({ subscriptions }, api, { socketPath: sp });
+    for (let i = 0; i < 50 && !fs.existsSync(sp); i++) await new Promise((r) => setTimeout(r, 20));
+    const ask = async (root: string) => {
+      const c = await connect(sp);
+      const reply = await new Promise<any>((res) => {
+        const d = new FrameDecoder();
+        c.on("data", (b) => { const m = d.push(b); if (m.length) res(m[0]); });
+        c.write(encodeFrame(req(root)));
+      });
+      c.destroy();
+      return reply;
+    };
+    const a = await ask("/w/a");
+    expect(a.result.ideContext.activeFile).toBeNull();
+    expect(a.result.ideContext.openTabs).toEqual([{ label: "a.ts", path: "/w/a/a.ts" }]);
+    const b = await ask("/w/b");
+    expect(b.result.ideContext.activeFile.path).toBe("/w/b/secret.ts");
+    expect(b.result.ideContext.openTabs.map((t: { path: string }) => t.path)).toEqual(["/w/b/secret.ts"]);
+    subscriptions[0].dispose();
+  });
+});
