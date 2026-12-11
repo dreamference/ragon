@@ -133,7 +133,7 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
 }
 
 async fn serve(stand: &Stand) -> String {
-    let app = Router::new().fallback(ilink).with_state(stand.clone());
+    let app = Router::new().fallback(ilink).layer(axum::extract::DefaultBodyLimit::max(wechat_media::LIMIT + 1024)).with_state(stand.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -1151,4 +1151,33 @@ async fn help_says_what_this_messenger_takes_in_the_users_language() {
     until("the scope line", || rig.stand.sent_texts().iter().any(|t| t.contains("20 MB"))).await;
     rig.poll(batch("c2", vec![msg(2, USER, "/help 帮助", "ctx-2")])).await;
     until("the help in Chinese", || rig.stand.sent_texts().iter().any(|t| t.contains("20 MB 的图片"))).await;
+}
+
+#[tokio::test]
+async fn an_image_of_exactly_20_mb_makes_the_round_trip_and_one_more_block_is_refused() {
+    let mut rig = rig("image-limit", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    until("the context", || !rig.turn_starts().is_empty()).await;
+    let mut image = png();
+    image.resize(wechat_media::LIMIT, 0x5A);
+    let mut renderer = out_renderer(&rig);
+    renderer.render(Outbound::File { chat: chat(), name: "big.png".into(), bytes: image.clone() }).await;
+    let sent = rig.stand.calls_to("/ilink/bot/sendmessage");
+    let item = sent.last().unwrap().body["msg"]["item_list"][0].clone();
+    assert_eq!(item["type"].as_i64(), Some(2));
+    // `mid_size` is the sealed length, which is over the plaintext limit by the padding.
+    let mid = item["image_item"]["mid_size"].as_u64().unwrap();
+    assert_eq!(mid, wechat_media::padded_len(wechat_media::LIMIT) as u64);
+    assert!(mid > wechat_media::LIMIT as u64);
+    rig.poll(batch("c2", vec![media_msg(2, "ctx-2", vec![item.clone()])])).await;
+    until("it came back", || rig.uploads.lock().unwrap().len() == 1).await;
+    assert!(rig.uploads.lock().unwrap()[0].2 == image, "the same bytes");
+    // An image declaring more than the padded limit is refused unfetched; a file still by plain length.
+    let mut over = item;
+    over["image_item"]["mid_size"] = json!(mid + 16);
+    let before = rig.stand.calls_to("/c2c/download").len();
+    rig.poll(batch("c3", vec![media_msg(3, "ctx-3", vec![over])])).await;
+    until("the line", || rig.stand.sent_texts().iter().any(|t| t.contains("20 MB"))).await;
+    assert_eq!(rig.stand.calls_to("/c2c/download").len(), before);
+    assert_eq!(rig.uploads.lock().unwrap().len(), 1);
 }
