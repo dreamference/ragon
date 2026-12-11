@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     import numpy as np
     import numpy.typing as npt
 
+MAX_IMAGE_PIXELS: Final[int] = 16 * 1024 * 1024
 IMAGE_SIZE: Final[int] = 224
 DATA_URI_PREFIX: Final[str] = "data:"
 DATA_URI_SEPARATOR: Final[str] = ","
@@ -70,11 +71,12 @@ def preprocess_image(data: bytes) -> "npt.NDArray[np.float32]":
     from PIL import Image
 
     try:
-        image = (
-            Image.open(io.BytesIO(data))
-            .convert("RGB")
-            .resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BICUBIC)
-        )
+        with Image.open(io.BytesIO(data)) as source:
+            if source.width * source.height > MAX_IMAGE_PIXELS:
+                raise EmbedderError("image exceeds the decoded pixel budget")
+            image = source.convert("RGB").resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.BICUBIC)
+    except EmbedderError:
+        raise
     except Exception as error:
         raise EmbedderError("input is not a decodable image") from error
     array = np.asarray(image, dtype=np.float32) / 255.0

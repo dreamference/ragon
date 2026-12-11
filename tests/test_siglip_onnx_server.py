@@ -169,3 +169,104 @@ def test_load_pins_the_cpu_provider(monkeypatch):
 def test_data_uri_roundtrip():
     raw = png((9, 9, 9))
     assert decode_data_uri("data:image/jpeg;base64," + base64.b64encode(raw).decode()) == raw
+
+
+def test_invalid_encoding_is_a_client_error(server_url):
+    request = urllib.request.Request(f"{server_url}/embeddings", data=b"\xff")
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        urllib.request.urlopen(request, timeout=5)
+    assert caught.value.code == 400
+
+
+def test_pixel_budget_precedes_conversion_and_inference(monkeypatch):
+    from PIL import Image
+
+    from dreamference.chat import siglip_preprocess
+
+    monkeypatch.setattr(siglip_preprocess, "MAX_IMAGE_PIXELS", 100, raising=False)
+    data = png((7, 8, 9))
+    monkeypatch.setattr(Image.Image, "convert", lambda *_: pytest.fail("conversion reached"))
+    session = FakeSession(2)
+    backend = OnnxSiglipBackend(session, session, FakeTokenizer(), "test")
+    with serve(backend, port=0) as server:
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        uri = "data:image/png;base64," + base64.b64encode(data).decode()
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/embeddings",
+            data=json.dumps({"input": [uri], "modality": "image"}).encode(),
+        )
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=3)
+        thread.join(3)
+    assert caught.value.code == 400 and not session.feeds
+
+
+def test_busy_embedder_refuses_work_and_recovers(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    backend = StubSiglipBackend()
+    original = backend.embed_texts
+
+    def occupied(inputs):
+        started.set()
+        assert release.wait(5)
+        return original(inputs)
+
+    monkeypatch.setattr(backend, "embed_texts", occupied)
+    with serve(backend, port=0) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        addr = f"http://127.0.0.1:{server.server_port}"
+        request = urllib.request.Request(addr + "/embeddings", data=b'{"input":"one"}')
+        results = []
+
+        def post():
+            with urllib.request.urlopen(request, timeout=5) as response:
+                results.append(response.status)
+
+        first = threading.Thread(target=post)
+        first.start()
+        try:
+            assert started.wait(3)
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(addr + "/health", timeout=3)
+            assert caught.value.code == 503
+        finally:
+            release.set()
+            first.join(5)
+            server.shutdown()
+            worker.join(5)
+        assert results == [200]
+        worker = threading.Thread(target=server.handle_request)
+        worker.start()
+        with urllib.request.urlopen(addr + "/health", timeout=3) as healthy:
+            assert healthy.status == 200
+        worker.join(3)
+
+
+def test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch):
+    from dreamference.chat import siglip_onnx_server
+
+    monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
+    for headers, body, expected in [
+        ({}, b'{"input":"x"}', 413),
+        ({"Transfer-Encoding": "chunked"}, b"{}", 400),
+    ]:
+        request = urllib.request.Request(f"{server_url}/embeddings", data=body, headers=headers)
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(request, timeout=3)
+        assert caught.value.code == expected
+
+
+def test_idle_connection_expires(monkeypatch):
+    import socket
+
+    from dreamference.chat import sidecar_http_server
+
+    monkeypatch.setattr(sidecar_http_server, "READ_SECONDS", 0.1)
+    with serve(StubSiglipBackend(), port=0) as server:
+        worker = threading.Thread(target=server.handle_request)
+        worker.start()
+        with socket.create_connection(server.server_address, timeout=2) as idle:
+            assert idle.recv(1) == b""
+        worker.join(2)
