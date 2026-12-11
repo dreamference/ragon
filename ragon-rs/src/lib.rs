@@ -158,12 +158,13 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
+    "ide-bridge",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
-    "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
+    "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
     "uninstall", "doctor", "login", "logout", "sessions", "pair", "server",
 ];
 
@@ -590,6 +591,29 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "web"
     {
         std::process::exit(web::run_cli(&user_args[index + 1..]).await);
+    }
+    // `ide-bridge` is the policy between an editor plug-in and the user's app-server: it starts
+    // `ragon app-server` itself and vets every message with `policy.json` (web/src/ide_bridge.rs;
+    // specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §7). Nothing falls back to an unfiltered server.
+    if let Some(index) = subcommand
+        && user_args[index] == "ide-bridge"
+    {
+        let Some(codex_home) = codex_utils_home_dir::find_codex_home().ok().map(|home| home.as_path().to_path_buf()) else {
+            eprintln!("ragon ide-bridge: could not resolve CODEX_HOME");
+            std::process::exit(1);
+        };
+        let ragon = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("ragon ide-bridge: could not find this program: {err}");
+                std::process::exit(1);
+            }
+        };
+        let rest: Vec<String> = user_args[index + 1..].to_vec();
+        let status = tokio::task::spawn_blocking(move || ragon_web_server::ide_bridge::run_cli(&rest, &ragon, &codex_home))
+            .await
+            .unwrap_or(1);
+        std::process::exit(status);
     }
     // `chat` is the messenger bridge: Matrix and Telegram, through `ragon web` (chat.rs;
     // specs/DREAMFERENCE_RAGON_CHAT.md).

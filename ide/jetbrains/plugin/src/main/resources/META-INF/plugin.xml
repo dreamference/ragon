@@ -1,0 +1,18 @@
+<idea-plugin>
+  <!-- id, name, version, vendor and the build range come from plugin/build.gradle.kts -->
+  <description><![CDATA[
+    Ragon in the IDE: a tool window that talks to <code>ragon app-server</code> on this machine
+    (the same server the Ragon app and the VS Code extension use). The plugin adds no network code:
+    every message goes through Ragon's policy filter first, and what <code>/airgapped</code> refuses stays refused.
+  ]]></description>
+
+  <depends>com.intellij.modules.platform</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <toolWindow id="Ragon" anchor="right" secondary="false" icon="AllIcons.Toolwindows.ToolWindowMessages"
+                factoryClass="ai.dreamference.ragon.ide.plugin.RagonToolWindowFactory"/>
+    <applicationConfigurable parentId="tools" instance="ai.dreamference.ragon.ide.plugin.RagonConfigurable"
+                             id="ai.dreamference.ragon.settings" displayName="Ragon"/>
+    <applicationService serviceImplementation="ai.dreamference.ragon.ide.plugin.RagonSettings"/>
+  </extensions>
+</idea-plugin>

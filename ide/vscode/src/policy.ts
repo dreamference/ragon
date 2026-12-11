@@ -173,6 +173,10 @@ export class PolicyFilter {
     const hasId = "id" in value;
     if (method === undefined && !(hasId && ("result" in value || "error" in value))) return { protocolError: line };
     const place = threadPlace(value);
+    if ((place && !this.places.has(place.thread) && this.places.size >= 4096) ||
+        (method !== undefined && hasId && this.pending.size >= 256)) {
+      return { protocolError: "app-server state limit exceeded" };
+    }
     if (place) this.places.set(place.thread, place.cwd);
     if (method !== undefined && hasId) this.pending.add(JSON.stringify(value.id));
     if (method === "serverRequest/resolved" && !hasId && isObject(value.params) && "requestId" in value.params) {
