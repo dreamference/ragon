@@ -257,3 +257,77 @@ def test_rs4_damaged_feedback_is_never_overwritten(tmp_path, content):
     with pytest.raises(AccountsError):
         store.list({"role": "admin"})
     assert path.read_text() == content
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        None,
+        {},
+        {"primary": [], "secondaries": {}},
+        {"primary": "p", "secondaries": {"p": "home"}},
+        {"primary": "p", "secondaries": {"s": []}},
+    ],
+)
+def test_nested_damage_preserves_other_accounts(tmp_path, record):
+    import json
+
+    registry = SiteRegistry(tmp_path)
+    raw = json.dumps({"old": record}).encode()
+    registry.path.write_bytes(raw)
+    with pytest.raises(AccountsError):
+        registry.set_primary("new", "p")
+    assert registry.path.read_bytes() == raw
+
+
+def test_policy_lock_uses_portable_backend(tmp_path, monkeypatch):
+    from dreamference.config.file_lock import FileLock
+
+    calls = []
+    monkeypatch.setattr(FileLock, "lock", lambda stream: calls.append(stream.fileno()))
+    SiteRegistry(tmp_path).set_primary("acct", "primary")
+    assert len(calls) == 1
+
+
+def test_dangling_registry_link_is_not_first_use(tmp_path):
+    registry = SiteRegistry(tmp_path)
+    registry.path.symlink_to(tmp_path / "absent")
+    with pytest.raises(AccountsError):
+        registry.set_primary("acct", "node")
+    assert registry.path.is_symlink()
+
+
+def test_oversize_state_or_symlink_lock_cannot_change_registry(tmp_path, monkeypatch):
+    from dreamference.accounts import accounts_remote_io as policy
+
+    registry = SiteRegistry(tmp_path)
+    registry.set_primary("acct", "node")
+    original = registry.path.read_bytes()
+    monkeypatch.setattr(policy, "STATE_LIMIT", len(original) - 1)
+    with pytest.raises(AccountsError):
+        registry.set_primary("other", "new")
+    assert registry.path.read_bytes() == original
+    lock = registry.path.with_name(f".{registry.path.name}.lock")
+    lock.unlink()
+    lock.symlink_to(registry.path)
+    with pytest.raises((OSError, AccountsError)):
+        registry.set_primary("other", "new")
+    assert registry.path.read_bytes() == original
+
+
+def test_remote_policy_imports_without_posix_locking():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.modules['fcntl'] = None; "
+            "from dreamference.accounts.accounts_remote_io import exclusive",
+        ],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode()
