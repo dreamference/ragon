@@ -627,7 +627,9 @@ def test_a_prompt_exactly_at_the_byte_bound_is_still_accepted(tmp_path):
 def test_a_secondary_refuses_a_job_whose_prompt_is_over_the_byte_bound(tmp_path, case):
     job = {**valid_job(), "prompt": HOSTILE_PROMPTS[case]}
     (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')
-    assert CloudTasks(str(tmp_path)).spool(valid_job())  # control: the gate is on and takes a good job
+    assert CloudTasks(str(tmp_path)).spool(
+        valid_job()
+    )  # control: the gate is on and takes a good job
     assert not CloudTasks.job_ok(job)
     assert not CloudTasks(str(tmp_path)).spool({**job, "task_id": "task_y"})
     kept = {f.stem for f in (tmp_path / mgc.SPOOL_DIR).iterdir()}
