@@ -2,6 +2,11 @@
 
 import io
 import json
+import threading
+from email.message import Message
+from unittest.mock import Mock
+
+import pytest
 
 from dreamference.chat.gmail_search_service import GMAIL_SCOPE, GmailSearchService
 from dreamference.chat.google_workspace_reader import DRIVE_SCOPE, GoogleWorkspaceReader
@@ -71,38 +76,81 @@ def test_an_upload_goes_to_the_first_drive_account_and_refuses_without_one(monke
     assert "error" in GmailSearchService.upload_file({"name": "l.pdf"}, b"x")
 
 
-def _serve(monkeypatch):
-    import socket
-    import threading
-    import time
+@pytest.mark.parametrize("reply", [b'{"id":"ok"}' + b" " * 1_000_000, b"{}", b""])
+@pytest.mark.parametrize("send", [GmailSearchService.send_file, GmailSearchService.upload_file])
+def test_an_unconfirmed_connector_reply_reports_unknown_delivery(monkeypatch, reply, send):
+    connect(monkeypatch, [GMAIL_SCOPE, DRIVE_SCOPE])
+    opener = Mock(return_value=Response(reply))
+    monkeypatch.setattr(GoogleWorkspaceReader, "opener", opener)
+    assert "unknown" in send(MAIL, b"pdf")["error"].lower()
+    assert opener.call_count == 1
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    threading.Thread(
-        target=GmailSearchService.serve, kwargs={"port": port, "secret": "s3"}, daemon=True
-    ).start()
-    for _ in range(50):
+
+@pytest.fixture
+def service(monkeypatch):
+    sent = connect(monkeypatch, [GMAIL_SCOPE, DRIVE_SCOPE])
+    with GmailSearchService._http_server(("localhost", 0), "s3") as server:
+        server.daemon_threads = False
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            return port
-        except OSError:
-            time.sleep(0.1)
-    raise AssertionError("the service did not start")
+            yield server, sent
+        finally:
+            server.shutdown()
+            thread.join(5)
+            assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("path", ["/gmail/send", "/drive/upload"])
+@pytest.mark.parametrize(
+    ("lengths", "chunked", "status"),
+    [
+        ([], False, 400),
+        (["-1"], False, 400),
+        (["oops"], False, 400),
+        (["2", "2"], False, 400),
+        (["2"], True, 400),
+        (["9" * 100], False, 413),
+        (["3"], False, 400),
+    ],
+)
+def test_incomplete_or_ambiguous_file_never_reaches_a_connector(
+    service, lengths, chunked, status, path
+):
+    server, sent = service
+    handler = object.__new__(server.RequestHandlerClass)
+    handler.headers = Message()
+    for length in lengths:
+        handler.headers["Content-Length"] = length
+    if chunked:
+        handler.headers["Transfer-Encoding"] = "chunked"
+    handler.headers["X-Ragon-Gmail-Token"] = "s3"
+    handler.headers["X-Ragon-Meta"] = json.dumps(MAIL)
+    handler.rfile = io.BytesIO(b"ab")
+    handler.connection = Mock()
+    handler._reply = Mock()
+    handler._send(path)
+    assert handler._reply.call_args.args[0] == status
+    assert not sent
 
 
 def _post(port, path, headers, body=b"%PDF"):
     import http.client
 
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    connection.request("POST", path, body=body, headers={"Host": f"127.0.0.1:{port}", **headers})
-    response = connection.getresponse()
-    return response.status, json.loads(response.read() or b"{}")
+    try:
+        connection.request(
+            "POST", path, body=body, headers={"Host": f"127.0.0.1:{port}", **headers}
+        )
+        response = connection.getresponse()
+        return response.status, json.loads(response.read() or b"{}")
+    finally:
+        connection.close()
 
 
-def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(monkeypatch):
-    sent = connect(monkeypatch, [GMAIL_SCOPE, DRIVE_SCOPE])
-    port = _serve(monkeypatch)
+def test_the_http_routes_need_the_secret_and_refuse_a_browser_and_a_big_file(service):
+    server, sent = service
+    port = server.server_port
     meta = {"X-Ragon-Meta": json.dumps(MAIL)}
     assert _post(port, "/gmail/send", meta)[0] == 401
     assert _post(port, "/gmail/send", {**meta, "X-Ragon-Gmail-Token": "wrong"})[0] == 401
