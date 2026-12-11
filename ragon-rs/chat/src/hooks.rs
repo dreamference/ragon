@@ -90,6 +90,12 @@ impl HooksConfig {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
     }
 
+    /// The path the skill URL ends in (`/kakao/<secret>`), for `ragon chat kakao setup` to print once
+    /// on a terminal. The secret is never logged.
+    pub fn skill_path(&self) -> String {
+        format!("/kakao/{}", self.secret)
+    }
+
     /// The listener's configuration under `home`, or None unless everything is present and well
     /// formed: `hooks.json` with a port, the certificate and key files, and a path secret in a
     /// file that no other user can read. None means: open no socket.
@@ -111,6 +117,10 @@ impl HooksConfig {
 }
 
 pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+    read_regular(path, limit, private).ok()
+}
+
+pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -119,19 +129,20 @@ pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).ok()?;
-    let meta = file.metadata().ok()?;
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
     #[cfg(unix)]
     if private {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 { return None; }
+        if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
     }
     #[cfg(not(unix))]
     let _ = private;
-    if !meta.is_file() || meta.len() > limit as u64 { return None; }
+    if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() <= limit).then_some(bytes)
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit { return Err(io::Error::other("file too large")); }
+    Ok(bytes)
 }
 
 fn valid_secret(secret: &str) -> bool {

@@ -26,10 +26,11 @@
 //!   waiting is not forwarded, so a stray `yes` can never answer a request nobody has seen;
 //! - a duplicate request (Kakao retries) gets the same reply and reaches the hub once.
 //!
-//! Not here: images and files (KW8), the no-edit progress form (KW8), the `ragon chat kakao setup`
-//! and `pair` commands, and the shared relay (KW14).
+//! Not here: images and files (KW8), the no-edit progress form (KW8) and the shared relay (KW14).
+//! The `ragon chat kakao setup|pair|users|remove|off` commands are in `cli.rs` (KW7b).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -41,7 +42,6 @@ use crate::hooks::{self, Gate, Handler};
 use crate::hub::{Inbound, Outbound};
 use crate::lines::{self, Lang, Line};
 use crate::store::{now_secs, private_dir};
-use std::io::Write;
 
 /// The adapter's name in a chat key (`kakao:<botUserKey>`).
 pub const ADAPTER: &str = "kakao";
@@ -94,6 +94,10 @@ pub struct KakaoConfig {
     pub bot_id: String,
     /// When the user typed `yes` to the privacy warning (seconds since the epoch).
     pub consented: u64,
+    /// Unique to a completed setup. Older configurations have the empty identifier.
+    pub setup_id: String,
+    /// Changes when a recipient is removed, invalidating pending account redemptions.
+    pub pairing_revision: u64,
     /// Paired `botUserKey`s.
     pub users: BTreeSet<String>,
     /// Hosts a `callbackUrl` may name; empty means [`DEFAULT_CALLBACK_HOSTS`].
@@ -123,13 +127,15 @@ impl KakaoConfig {
         Some(KakaoConfig {
             bot_id,
             consented,
+            setup_id: match value.get("setup_id") { None => String::new(), Some(value) => value.as_str()?.into() },
+            pairing_revision: match value.get("pairing_revision") { None => 0, Some(value) => value.as_u64()? },
             users: strings("users").into_iter().filter(|key| valid_user_key(key)).collect(),
             callback_hosts: strings("callback_hosts"),
         })
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let text = json!({ "enabled": true, "bot_id": self.bot_id, "consented": self.consented, "users": self.users, "callback_hosts": self.callback_hosts });
+        let text = json!({ "enabled": true, "bot_id": self.bot_id, "consented": self.consented, "setup_id": self.setup_id, "pairing_revision": self.pairing_revision, "users": self.users, "callback_hosts": self.callback_hosts });
         let bytes = serde_json::to_vec_pretty(&text)?;
         if bytes.len() > MAX_CONFIG_BYTES {
             return Err(std::io::Error::other("Kakao configuration is too large"));
@@ -138,7 +144,7 @@ impl KakaoConfig {
     }
 
     pub fn new(bot_id: &str) -> KakaoConfig {
-        KakaoConfig { bot_id: bot_id.to_string(), consented: now_secs(), ..KakaoConfig::default() }
+        KakaoConfig { bot_id: bot_id.to_string(), consented: now_secs(), setup_id: ragon_web_server::auth::random_hex(16), ..KakaoConfig::default() }
     }
 }
 
@@ -153,24 +159,117 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Keep setup, removal and the final binding write ordered across bridge and CLI processes.
+pub(crate) fn file_lock(dir: &Path, name: &str) -> std::io::Result<std::fs::File> {
+    private_dir(dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(dir.join(name))?;
+    if !file.metadata()?.is_file() { return Err(std::io::Error::other("invalid lock file")); }
+    file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn setup_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    file_lock(dir, "kakao.lock")
+}
+
+pub(crate) fn already_removed(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 /// Where pending Kakao pairing codes live: their own folder, so no other messenger's code pairs a
 /// Kakao key.
 pub fn pairing_dir(dir: &Path) -> PathBuf {
     dir.join(ADAPTER)
 }
 
+/// Open a real directory and keep it pinned during a pairing-file operation on the node.
+struct PairingFolder {
+    #[cfg(target_os = "linux")]
+    handle: std::fs::File,
+    #[cfg(not(target_os = "linux"))]
+    path: PathBuf,
+}
+
+impl PairingFolder {
+    fn open(path: &Path, create: bool) -> std::io::Result<Self> {
+        if create {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(path) {
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                result => result?,
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let handle = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
+            Ok(Self { handle })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            if !path.symlink_metadata()?.is_dir() { return Err(std::io::Error::other("invalid pairing directory")); }
+            Ok(Self { path: path.into() })
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            PathBuf::from(format!("/proc/self/fd/{}", self.handle.as_raw_fd()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        { self.path.clone() }
+    }
+}
+
 pub fn issue_pairing_code(dir: &Path) -> std::io::Result<String> {
-    private_dir(dir)?;
-    private_dir(&pairing_dir(dir))?;
-    ragon_web_server::auth::issue_pairing_code(&pairing_dir(dir))
+    let _guard = setup_lock(dir)?;
+    if KakaoConfig::load(dir).is_none() { return Err(std::io::Error::other("Kakao is off")); }
+    let root = PairingFolder::open(&pairing_dir(dir), true)?;
+    let codes = PairingFolder::open(&root.path().join("pairing"), true)?;
+    let code = format!("{:08}", rand::random_range(0..100_000_000u32));
+    let name = ragon_web_server::auth::sha256_hex(&code);
+    let expiry = now_secs() + ragon_web_server::auth::PAIRING_LIFETIME.as_secs();
+    let mut temporary = tempfile::NamedTempFile::new_in(codes.path())?;
+    serde_json::to_writer(&mut temporary, &json!({"expires": expiry}))?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(codes.path().join(name))?;
+    Ok(code)
 }
 
 fn take_pairing_code(dir: &Path, code: &str) -> bool {
-    ragon_web_server::auth::take_pairing_code(&pairing_dir(dir), code)
+    if code.len() != 8 || !code.bytes().all(|c| c.is_ascii_digit()) { return false; }
+    let Ok(root) = PairingFolder::open(&pairing_dir(dir), false) else { return false; };
+    let Ok(codes) = PairingFolder::open(&root.path().join("pairing"), false) else { return false; };
+    let file = codes.path().join(ragon_web_server::auth::sha256_hex(code));
+    let Some(bytes) = hooks::read_file(&file, 1024, false) else { return false; };
+    if std::fs::remove_file(file).is_err() { return false; }
+    serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["expires"].as_u64()).is_some_and(|expiry| now_secs() <= expiry)
 }
 
-pub fn withdraw_pairing_codes(dir: &Path) {
-    ragon_web_server::auth::withdraw_pairing_codes(&pairing_dir(dir))
+pub fn withdraw_pairing_codes(dir: &Path) -> std::io::Result<()> {
+    match PairingFolder::open(&pairing_dir(dir), false) {
+        Ok(root) => already_removed(std::fs::remove_dir_all(root.path().join("pairing"))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 // -- options ----------------------------------------------------------------------------------
@@ -198,8 +297,8 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 
 /// Everything about the adapter that a test or `[chat]` setting may change.
 pub struct Options {
-    /// Chats pair to Ragon accounts: no Kakao key can pair yet (the `kakao` binding kind is not
-    /// built), so every key is a stranger.
+    /// Chats pair to Ragon accounts: a `/pair <code>` is redeemed at the primary (the `kakao`
+    /// binding kind) and a key is paired only while `bindings.json` holds its binding.
     pub accounts: bool,
     /// After this a waiting callback is spent on "Still working" (§5.4: 285 s).
     pub still_working_after: Duration,
@@ -213,6 +312,8 @@ pub struct Options {
     pub tick: Duration,
     /// Wrong pairing codes tolerated before `/pair` stops answering.
     pub pairing_attempts: u32,
+    /// How long a reply waits for the primary to redeem an account pairing code (the listener's deadline is 4 s).
+    pub pair_wait: Duration,
     pub callback_ok: CallbackPolicy,
     /// The client that posts callbacks; none builds [`client_builder`]'s. If that fails there is no
     /// client and no callback url is ever accepted: answers wait for Answer.
@@ -229,6 +330,7 @@ impl Options {
             duplicate_window: Duration::from_secs(10),
             tick: Duration::from_secs(1),
             pairing_attempts: 10,
+            pair_wait: Duration::from_secs(3),
             callback_ok: callback_policy(&config.callback_hosts),
             client: None,
         }
@@ -296,6 +398,7 @@ struct State {
     strangers: HashMap<String, Instant>,
     seen: VecDeque<Seen>,
     wrong_codes: u32,
+    pending_redemptions: u32,
 }
 
 struct Shared {
@@ -304,6 +407,7 @@ struct Shared {
     options: Options,
     hub: mpsc::Sender<Inbound>,
     consented: u64,
+    setup_id: String,
     posts: Arc<tokio::sync::Semaphore>,
     client: Option<reqwest::Client>,
     state: Mutex<State>,
@@ -333,7 +437,7 @@ struct Page {
 impl Kakao {
     pub fn new(dir: PathBuf, config: &KakaoConfig, hub: mpsc::Sender<Inbound>, mut options: Options) -> Kakao {
         let client = options.client.take().or_else(|| client_builder().build().ok());
-        Kakao { shared: Arc::new(Shared { dir, bot_id: config.bot_id.clone(), consented: config.consented, posts: Arc::new(tokio::sync::Semaphore::new(MAX_POSTS)), options, hub, client, state: Mutex::new(State::default()) }) }
+        Kakao { shared: Arc::new(Shared { dir, bot_id: config.bot_id.clone(), consented: config.consented, setup_id: config.setup_id.clone(), posts: Arc::new(tokio::sync::Semaphore::new(MAX_POSTS)), options, hub, client, state: Mutex::new(State::default()) }) }
     }
 
     /// The listener's handler: a skill request body in, a skill response (or nothing) out.
@@ -341,7 +445,7 @@ impl Kakao {
         let shared = self.shared.clone();
         Arc::new(move |body| {
             let shared = shared.clone();
-            Box::pin(async move { shared.handle(&body) })
+            Box::pin(async move { shared.handle(&body).await })
         })
     }
 
@@ -473,8 +577,21 @@ impl Shared {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn same_setup(&self, config: &KakaoConfig) -> bool {
+        config.bot_id == self.bot_id && config.consented == self.consented && config.setup_id == self.setup_id
+    }
+
     fn is_paired(&self, user: &str) -> bool {
-        !self.options.accounts && valid_user_key(user) && KakaoConfig::load(&self.dir).is_some_and(|config| config.bot_id == self.bot_id && config.consented == self.consented && config.users.contains(user))
+        if !valid_user_key(user) {
+            return false;
+        }
+        let Some(config) = KakaoConfig::load(&self.dir).filter(|config| self.same_setup(config)) else { return false };
+        if self.options.accounts {
+            // With accounts only a binding the primary minted counts, never `users` of kakao.json.
+            crate::bindings::Bindings::load(&self.dir).get(ADAPTER, user).is_some()
+        } else {
+            config.users.contains(user)
+        }
     }
 
     /// Recheck the live setup and forget cached and undelivered data for a revoked key.
@@ -505,11 +622,12 @@ impl Shared {
         matches!(client.post(url).json(body).send().await, Ok(response) if response.status().is_success())
     }
 
-    /// The listener's entry. Everything here is synchronous: it cannot wait on anything slow.
-    fn handle(&self, body: &[u8]) -> Option<Vec<u8>> {
+    /// The listener's entry. Nothing here waits on the hub; the one await is the account pairing's
+    /// redeem, bounded well inside the listener's deadline.
+    async fn handle(self: &Arc<Self>, body: &[u8]) -> Option<Vec<u8>> {
         if body.len() > hooks::MAX_BODY { return None; }
         let setup = KakaoConfig::load(&self.dir)?;
-        if setup.bot_id != self.bot_id || setup.consented != self.consented { return None; }
+        if !self.same_setup(&setup) { return None; }
         // KW-5: channel chatbots are one-to-one only. A group-shaped request is never passed on; to the
         // configured bot it gets one fixed line, to anyone else nothing.
         if crate::groups::body_is_group_shaped(body) {
@@ -522,6 +640,7 @@ impl Shared {
         let paired = |user: &str| self.authorized(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),
+            Gate::Pair if self.options.accounts => self.pair_account(body, setup).await,
             Gate::Pair => self.pair(body),
             Gate::Pass => self.pass(body),
         }?;
@@ -561,9 +680,11 @@ impl Shared {
         let lang = lines::pick(&request.utterance, None);
         let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
         let code = request.utterance.trim_start().strip_prefix("/pair")?;
+        let Ok(_guard) = setup_lock(&self.dir) else { return say(Line::Failed) };
+        let Some(mut config) = KakaoConfig::load(&self.dir).filter(|config| self.same_setup(config)) else { return say(Line::Failed) };
         let mut state = self.lock();
         if !(code.is_empty() || code.starts_with(char::is_whitespace)) || self.options.accounts {
-            // Not a pairing attempt (or none is possible): a stranger like any other, once a day.
+            // Not a pairing attempt: a stranger like any other, once a day.
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
         if state.wrong_codes >= self.options.pairing_attempts {
@@ -575,12 +696,57 @@ impl Shared {
             return say(Line::WrongCode);
         }
         state.wrong_codes = 0;
-        let Some(mut config) = KakaoConfig::load(&self.dir).filter(|config| config.bot_id == self.bot_id) else { return say(Line::Failed) };
         config.users.insert(request.user.clone());
         if config.save(&self.dir).is_err() {
             return say(Line::Failed);
         }
         say(Line::Paired)
+    }
+
+
+    /// `/pair <code>` on a node with accounts: the code is redeemed at the primary, which binds this
+    /// `botUserKey` to the code's user; the binding (and its key) is saved in `bindings.json`. The
+    /// redeem runs as its own task, so a slow primary costs this reply (a "try again" line) but never
+    /// strands a code that was redeemed. Wrong codes count like the local ones.
+    async fn pair_account(self: &Arc<Self>, body: &[u8], setup: KakaoConfig) -> Option<Value> {
+        let request = Request::parse(body)?;
+        let lang = lines::pick(&request.utterance, None);
+        let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
+        let code = request.utterance.trim_start().strip_prefix("/pair")?;
+        if !(code.is_empty() || code.starts_with(char::is_whitespace)) {
+            let mut state = self.lock();
+            return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        }
+        let code = code.trim().to_ascii_uppercase();
+        {
+            let mut state = self.lock();
+            if state.wrong_codes.saturating_add(state.pending_redemptions) >= self.options.pairing_attempts
+                || state.pending_redemptions >= 16 { return None; }
+            if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) {
+                state.wrong_codes = state.wrong_codes.saturating_add(1);
+                return say(Line::WrongCode);
+            }
+            state.pending_redemptions += 1;
+        }
+        let shared = self.clone();
+        let user = request.user;
+        let task = tokio::spawn(async move {
+            let home = crate::bindings::home_of(&shared.dir);
+            let result = crate::bindings::pair_kakao(&shared.dir, &home, &code, &user, &setup).await;
+            let mut state = shared.lock();
+            state.pending_redemptions -= 1;
+            match &result {
+                Ok(_) => state.wrong_codes = 0,
+                Err(crate::bindings::Refused::Invalid) => state.wrong_codes = state.wrong_codes.saturating_add(1),
+                _ => {}
+            }
+            result
+        });
+        match tokio::time::timeout(self.options.pair_wait, task).await {
+            Ok(Ok(Ok(_))) => say(Line::Paired),
+            Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
+            _ => say(Line::Failed),
+        }
     }
 
     /// A request from a paired key.
