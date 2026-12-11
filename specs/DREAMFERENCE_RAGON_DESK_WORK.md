@@ -506,3 +506,59 @@ Each row is one task-sized change with its test. **Routing** follows RBRB §5.1 
 ## 17. As built
 
 Empty until the gate run. Phase 6 records here: the gate result per file type, the upstream-skill runs of §13, the `view_image` rate of P0.1, the measured sizes of §4.1, and every departure from this spec.
+## 18. 0.9.11 (added 2026-12-07)
+
+### 18.1 Owner answers and rulings since the first version
+
+| # | Answer | What changes |
+|---|---|---|
+| Release | 0.9.11 has no date (ships when ready); if late, the date moves and desk work stays (owner Q1, Q3, 2026-12-07). | D5's 2026-12-18 is history. |
+| Licences | NumPy and ReportLab are allowed as an explicit exception, listed in the third-party notices (2026-12-07). | P0.3 and P1.1 to P1.4 proceed. |
+| Delete and overwrite | "Do what Codex does" (2026-12-07): no Ragon-specific ask before deleting or overwriting and no Codex patch; desk threads follow Codex's own approval and sandbox behaviour; undo (§7's snapshots) stays. | Replaces D4's "asks before deleting or overwriting"; P4.1g and P3.2 restated. |
+| Q5 | Windows clients: shipped and tested in 0.9.11. | Row DW1. |
+| Q6 | A node session: the task runs where the folder is; no client-folder sync in 0.9.11. | DK-2. |
+| Q9 | Sending a produced file through the user's own connector (mail, Drive): in 0.9.11, with an approval each time, after a hard security review. | Row DW2; replaces §14 Q6's default. |
+| Q10 | Snapshots: 2 GiB per folder, 30 days, files over 200 MiB not kept. | §14 Q7 confirmed. |
+| Q11 | The judge: the served model in a fresh session, calibrated once by the owner on 15 tasks. | §14 Q8 confirmed; owner step DW7. |
+| Q14 | The plain view for a folder that is not a code project: "Do what Codex does". | Row DW3 records upstream's behaviour at the pinned tag and the view follows it. |
+
+### 18.2 Requirements added
+
+- **DK-1. Windows.** The desk toolchain installs and runs on Windows x64 and Windows on Arm clients; the 60-task set runs on a Windows client with the same bar as Linux and macOS.
+- **DK-2. Where the folder is.** A desk task in a session that runs on a node works in a folder on that node; a client folder is never copied to a node. Choosing a client folder for a node session is refused with one sentence.
+- **DK-3. Sending a file.** A produced file is sent only through a connector the user has set up, only after an approval that names the file, the recipient or destination and the connector, every time; no "always". Under `/airgapped on` the send is refused with the air-gap sentence. The approval cannot be answered by the automatic reviewer.
+- **DK-4. The view.** Whether a folder opens in the plain view follows upstream's behaviour at the pinned tag, recorded with file and line evidence by DW3; until DW3 lands nothing switches automatically and the per-folder switch exists.
+- **DK-5. The office suite** comes, on first use with consent, from the official AppImage on Linux (coordinator default, owner may veto, question Q7) and the suite's official per-user installer on macOS and Windows (lead default, no answer in the 12-07 round, owner may veto, question Q8).
+- **DK-6. Scheduled desk tasks** are ordinary automations in their folder, with the same snapshots as a live task (owner answer Q12 of 2026-12-07).
+- **DK-7. Desk tasks from a phone bridge** run in the primary's chosen work folder; the result file is sent back through the bridge (owner answer Q13 of 2026-12-07).
+
+### 18.3 Platform table
+
+| | DGX Spark | Linux AMD | Windows AMD | Windows RTX | macOS |
+|---|---|---|---|---|---|
+| As a client (the user's machine) | Linux client: yes | Linux client: yes | Windows client: yes (DK-1) | Windows client: yes (DK-1) | yes |
+| As the node of a session | node folders (DK-2) | node folders | node folders | node folders, once its box exists | node folders |
+| Office suite route | AppImage | AppImage | per-user installer | per-user installer | per-user installer |
+
+### 18.4 Rows added
+
+| Row | What | Depends on | Size | Box | Model |
+|---|---|---|---|---|---|
+| DW1 | Windows: the packed runtime and the toolchain on x64 and Arm, the 60-task set on a Windows client | P1.1 to P1.4 | 2 | Windows AMD box; the Arm laptop when it exists | mid |
+| DW2 | Sending through the user's connector (DK-3) | P3.2 | 4 | none | mid, hard security review by the strongest |
+| DW3 | Upstream's view behaviour at the pinned tag, recorded with evidence; the view follows it (DK-4) | – | 0.5 | none | mid |
+| DW4 | The office suite on macOS and Windows (DK-5) | P1.1 | 2 | Mac build box, Windows AMD box | mid |
+| DW5 | Desk tasks as automations (DK-6) | AUTOMATIONS' unified stack | 1 | none | mid |
+| DW6 | Desk tasks from a phone bridge (DK-7) | DW2's file path, the bridges | 2 | DGX Spark primary | cheapest, Ragon row first |
+| DW7 | The owner grades 15 tasks for the judge's calibration | P6.3 | owner hour | – | – |
+
+**Acceptance.** DW1: the 60-task set's pass rate on Windows is reported beside Linux and macOS and meets 70 %. DW2: a test shows the send refused without an approval, refused at `/airgapped on`, and refused to the automatic reviewer; the security review's findings fixed or ruled out in writing. DW3: the record cites upstream's code by file and line; a test checks the view follows it. DW4: a first-use install on each platform renders the preview. DW5: a scheduled desk task produces its file and its undo snapshot. DW6: a stand-in bridge round-trips a request and the produced file. DW7: the calibration's agreement figure is recorded in §9's report.
+
+### 18.5 Open points (each with its default)
+
+| Question | Default |
+|---|---|
+| Q7 office suite on Linux | Coordinator default (owner may veto): The official AppImage in the user's home |
+| Q8 office suite on macOS and Windows | Lead default (no answer in the 12-07 round, owner may veto): the suite's official per-user installer |
+| Q12 scheduled desk tasks | ANSWERED: Yes, as automations |
+| Q13 desk tasks from a phone bridge | ANSWERED: Yes, the file sent back |

@@ -3,6 +3,7 @@
 //! the runs it starts (`ragon automations run-one <run id>`, §4.4).
 
 use std::ffi::OsString;
+use std::sync::Arc;
 use std::io::Read as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ragon_automations::{AutomationFile, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso};
 
-use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX};
+use crate::engine::{Machine, PlaceOutcome, REASON_ALREADY_QUEUED_PREFIX};
 
 /// `runner.lock`'s holder names this when a SWE-bench run holds it.
 const BENCHMARK_HOLDER: &str = "swe-bench";
@@ -161,6 +162,14 @@ pub struct HostMachine {
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
     children: Vec<Child_>,
+    /// The primary's placement decision for node-placed runs. Without one such a run is never started here.
+    primary: Option<Arc<dyn Primary>>,
+}
+
+/// The primary's decision for a node-placed run (AU-1). An implementation that cannot reach the
+/// primary, or cannot authenticate its answer, must return [`PlaceOutcome::Unreachable`].
+pub trait Primary: Send + Sync {
+    fn place(&self, file: &AutomationFile, sidecar: &Sidecar, run_id: &str) -> PlaceOutcome;
 }
 
 impl HostMachine {
@@ -178,7 +187,26 @@ impl HostMachine {
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
+            primary: None,
         }
+    }
+
+    /// Connects the primary that decides where node-placed runs go.
+    #[must_use]
+    pub fn with_primary(mut self, primary: Arc<dyn Primary>) -> Self {
+        self.primary = Some(primary);
+        self
+    }
+
+    pub fn for_service(home: &Path, codex_home: &Path, model_host: Option<String>) -> Self {
+        let machine = Self::new(home, codex_home).with_model_host(model_host);
+        let port = reqwest::Url::parse(&machine.model_host).ok()
+            .filter(|url| url.host_str() == Some("localhost") || url.host_str()
+                .and_then(|host| host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback()))
+            .and_then(|url| url.port()).unwrap_or(machine.model_port);
+        let primary = crate::placing::ServicePrimary::new(home, codex_home, machine_name(home), port);
+        machine.with_primary(Arc::new(primary))
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -489,6 +517,13 @@ impl Machine for HostMachine {
 
     fn run_alive(&self, record: &RunRecord) -> bool {
         self.children.iter().any(|entry| entry.run_id == record.run_id)
+    }
+
+    fn place(&self, file: &AutomationFile, sidecar: &Sidecar, run_id: &str) -> PlaceOutcome {
+        match &self.primary {
+            Some(primary) => primary.place(file, sidecar, run_id),
+            None => PlaceOutcome::Unreachable,
+        }
     }
 
     fn start(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {

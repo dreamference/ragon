@@ -461,7 +461,7 @@ Not in 0.9.11 (§12.3 cut): Ask (the app's Ask and `ragon web`) and the live pan
 **Not in the first version:**
 - the extension into the user's browser (route c) for browsers that cannot be attached;
 - the Windows client; Ask and `ragon web`; the live panel of a headless browser on a node;
-- browser use in unattended runs (read-only in the clean browser is version 1.0);
+- browser use in unattended runs (read-only in the clean browser was version 1.0; now in 0.9.11 by the owner's answer of 2026-12-07, §15);
 - reaching the client's own browser from a session that runs on a node;
 - desktop computer use (route d), and coordinate clicks;
 - uploads; developer mode, free-form scripts, full DevTools access; cookie and storage tools;
@@ -538,6 +538,8 @@ Ten live-internet tasks are run once by hand before the release as a smoke test 
 - **The desktop app's end-to-end suite:** the cards, the Settings choice and an approval card on a loopback page.
 
 ### 12.3 Does 12-18 hold? (G2: browser use is fourth and slips first)
+
+*Superseded for 0.9.11 by owner answer Q29 of 2026-12-07 (BR-6): below its bar the date moves and browser use is fixed; it never ships switched off. The checkpoints below are kept as history.*
 
 - **The order (G2).** 0.9.11's items rank: automations, the IDE extension, desk work, browser use. Browser use takes a lane only when the three ahead of it have what they need, and it gives a lane back first when one of them is short. Capacity is the one account (G3); there are no lanes of its own.
 - **The critical path, redone:** P0 → P1 → P2 → P7.4 (the gate run) → fixes. With a second lane taking P1.6 and P2.8 beside P1 and P2: 3 days + 5.5 days + 4.5 days + 0.5 day (joining the attach and its rules) + 2 days + 1 day = **16.5 days**, plus review on that path, about **18 calendar days**. Starting Monday 2026-11-30 that ends on **Friday 2026-12-18, with no slack**. The second lane carries about 17 days (P1.6, P2.8, P3, P4, P5, P6, the fixture and harness part of P7, P8).
@@ -624,3 +626,69 @@ B1 settled the earlier questions on the profile (now the clean browser, persiste
    - sign in once in the agent's window to a test account of your choice;
    - say whether the approval prompts and the carry-over prompt read plainly.
 3. No machine step needs root except the AppArmor profile for the clean browser, which `ragon-admin host setup` already installs. If Phase 0 finds the browser needs its own profile line, the job writes the script and names it for you to run on each node.
+## 15. 0.9.11 (added 2026-12-07)
+
+### 15.1 Owner answers and rulings since the first version
+
+| # | Answer | What changes |
+|---|---|---|
+| Release | 0.9.11 has no date; if late, the date moves and browser use stays (owner Q1, Q3, 2026-12-07). | §12.3's cut order no longer removes browser use from 0.9.11. |
+| BU1 | The Snap probe's partial document is accepted (2026-12-07). | The rows that waited on BU1 start. |
+| BU15 | The patch cap is raised by 14,340 bytes (2026-12-07). | BU15, BU27, BU37, BU38 proceed. |
+| macOS | Browser use on macOS in 0.9.11 runs **without confinement**, and the docs say so (2026-12-07). | BU22's macOS part and BU24, BU36 proceed on that basis. |
+| Extension route | **The browser extension for browsers that cannot be attached (Firefox, Safari) is in 0.9.11** (about 8 agent-days, a store listing per browser). | §13 Q1's "1.0" reversed. Rows BX1, BX2. |
+| Q24 | **Unattended runs (exec, Night Shift, automations): in 0.9.11**, the clean browser, read-only, every gated action denied, after a hard security review. | §13 Q3's default reversed. Row BX3. |
+| Q25 | **First visit to a site: reading is allowed; the agent asks only before actions** (submit, buy, send, delete, download). | §13 Q4's default ("ask per origin") reversed. Row BX4. |
+| Q26 | **A session on a node uses the client's own browser** through the remote-session route, a reverse channel with its own security review (about 6 agent-days). | §13 Q6's default and D3 reversed. Row BX5 with REMOTE_SESSIONS RS11. |
+
+### 15.2 Requirements added
+
+- **BR-1. Extension route.** In Firefox and Safari, a Ragon extension the user installs from the browser's store gives the same tools as the attach route (§4), with the same approvals enforced in the server, the same page-text-is-data rule (§8) and the same per-thread window or tab group separation; the extension talks only to the local `ragon` on loopback.
+- **BR-2. Unattended.** In an unattended run, the browser tools use the clean browser only, never the user's; every gated action is denied without asking; the run's report lists each denied action.
+- **BR-3. The default for a new site.** Reading pages of any site is allowed without a prompt; every gated action (submit, buy, send, delete, download) asks, on every site, unless the policy file allows that action for that origin. The carry-over question in the user's browser stays (§7.1). A test drives each gated action on a new origin and checks the prompt.
+- **BR-4. The reverse channel.** A node session's browser tools reach the client's own browser only through that client's live remote-session connection and only while it is attached; every approval is asked on the client; after the client detaches the tools fail with one sentence (REMOTE_SESSIONS RS-11).
+- **BR-5. macOS wording.** The docs and the first-run message on macOS say in one sentence that the browser runs without the sandbox confinement other platforms add.
+- **BR-6. Below the quality bar** the date moves (owner Q3; owner answer Q29 of 2026-12-07); §13 Q9's "off by default" does not apply: the owner chose to move the date and fix, never to ship browser use switched off.
+- **BR-7. No never-act list.** There is no built-in list of sites the agent never acts on (banking, government, health); the approvals decide on every site (owner answer Q32 of 2026-12-07). A test checks the shipped policy file carries no such list and that a gated action on such a site asks like on any other.
+- **BR-8. Tasks from a phone bridge** use the clean browser on the primary; every gated action is asked on the phone, never answered by the bridge itself (owner answer Q31 of 2026-12-07). A test drives a bridge stand-in through a submit and checks the question reaches the phone and a refusal stops the action.
+- **BR-9. BU20** (browser approvals kept away from the automatic reviewer and the full-access shortcut) is allowed; its bytes come from the release's patch-cap budget (owner answer Q28 of 2026-12-07; RELEASE_0911_PLAN §2.6).
+
+### 15.3 Platform table
+
+| | DGX Spark | Linux AMD | Windows AMD | Windows RTX | macOS |
+|---|---|---|---|---|---|
+| As a client: the user's browser (attach, Chromium-based) | Linux: yes | Linux: yes | Windows: yes (lead default, no answer in the 12-07 round, owner may veto, question Q30) | Windows: yes | yes, without confinement |
+| As a client: the extension route (Firefox, Safari) | Linux Firefox | Linux Firefox | Windows Firefox | Windows Firefox | Firefox, Safari |
+| As a node: the clean browser for unattended runs | yes | yes | yes | yes, once its box exists | yes |
+| As a node: the client's browser via the reverse channel | yes | yes | yes | yes | yes |
+
+### 15.4 Rows added
+
+| Row | What | Depends on | Size | Box | Model |
+|---|---|---|---|---|---|
+| BX1 | The Firefox extension (BR-1) and its store listing package | BU13 | 4 | Linux build host | mid, hard security review by the strongest |
+| BX2 | The Safari extension (BR-1), its app wrapper and listing package | BX1 | 4 | Mac build box | mid, hard security review |
+| BX3 | Unattended read-only browsing (BR-2) | BU13, the automations runner | 3 | none | mid, hard security review |
+| BX4 | The new-site default (BR-3) in the policy file and the server, with its tests | BU13 | 1 | none | strongest |
+| BX5 | The browser side of the reverse channel (BR-4) | REMOTE_SESSIONS RS2, BU12 | 3 | DGX Spark node and a client | strongest |
+| BX6 | macOS wording (BR-5) | – | 0.5 | none | cheapest |
+| BX8 | Browser use for bridge tasks (BR-8): the clean browser on the primary, approvals on the phone | BU13, the bridge hub's approval path | 2 | DGX Spark primary | mid, hard security review |
+| BX7 | Windows clients: Edge and Chrome attach on Windows x64 and the Arm laptop (lead default, no answer in the 12-07 round, owner may veto, question Q30) | BU13 | 3 | Windows AMD box; the Arm laptop when it exists | mid |
+
+**Acceptance.** BX1, BX2: the extension passes the attach route's tool suite and the injection suite in Firefox and Safari; the security review's findings are fixed or ruled out in writing. BX3: an automation that tries each gated action gets a denial for each, listed in its report, and never touches the user's browser. BX4: the gated-action test of BR-3 passes; reading a new site raises no prompt. BX5: RS11's acceptance passes. BX6: the docs build with the sentence. BX7: the tool suite passes on Windows x64 and, when it exists, the Arm laptop.
+
+### 15.5 Owner steps added
+
+- The store listings for Firefox and Safari (a developer account per store; Safari needs the Apple developer membership the Mac signing already uses).
+
+### 15.6 Open points (each with its default)
+
+| Question | Default |
+|---|---|
+| Q27 downloads | Coordinator default (owner may veto): `~/Downloads/Ragon/`, each asked |
+| Q28 BU20's patch | ANSWERED: allowed, its bytes from the release's patch-cap budget (BR-9) |
+| Q29 below the bar | ANSWERED: The date moves |
+| Q30 Windows clients | Lead default (no answer in the 12-07 round, owner may veto): tested on Windows x64 and the Arm laptop |
+| Q31 browser for bridge tasks | ANSWERED: The clean browser on the primary, gated actions asked on the phone |
+| Q32 sites never acted on | ANSWERED: No list; the approvals decide (BR-7) |
+| Q33 screenshots | Coordinator default (owner may veto): Only when the agent asks (as §13 Q8) |

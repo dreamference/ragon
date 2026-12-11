@@ -91,7 +91,7 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
 /// same store. `airgapped` says whether `/airgapped` is `on` (no notifications then, §4.10).
 pub fn start(codex_home: PathBuf, home: &Path, model_host: Option<String>, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> (Handle, Arc<crate::api::Api>) {
-    let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    let machine = HostMachine::for_service(home, &codex_home, model_host);
     let (scheduler, api) = prepare(codex_home, home.to_path_buf(), airgapped);
     (scheduler.start(machine), api)
 }
@@ -120,8 +120,7 @@ pub struct PreparedScheduler {
 impl PreparedScheduler {
     /// Starts ticking with the sibling runner path already checked by the caller.
     pub fn start_with_runner_path(self, runner: PathBuf, model_host: Option<String>) -> Handle {
-        let machine = HostMachine::new(&self.home, &self.codex_home)
-            .with_model_host(model_host)
+        let machine = HostMachine::for_service(&self.home, &self.codex_home, model_host)
             .with_runner(vec![runner.into_os_string()]);
         self.start(machine)
     }
@@ -159,7 +158,7 @@ pub async fn run_until_shutdown(codex_home: PathBuf, home: &Path, model_host: Op
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
-    let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    let machine = HostMachine::for_service(home, &codex_home, model_host);
     #[cfg(target_os = "linux")]
     machine.require_executable_runner()?;
     let handle = spawn(codex_home, settings, machine);

@@ -185,6 +185,30 @@ describe("Scheduled create/edit form & resolved permissions (§3.3, §5, §9)", 
     expect(formHtml).toContain("2026-06-01T09:00:00Z");
   });
 
+  it("asks where a new automation runs, with no answer chosen, and shows the stored answer when editing (AU-1)", () => {
+    const props = {
+      machine: "node-a",
+      projects: ["/work/app"],
+      defaultProject: "/work/app",
+      permissions: resolveAutomationPermissions({ config: { config: {} }, requirements: { requirements: {} }, airgappedOn: false }),
+      timezone: "UTC",
+      nowMs: Date.parse("2026-06-01T08:00:00Z"),
+      onCancel: noop,
+      onSaved: noop,
+      notice: noop,
+    };
+    const fresh = renderToStaticMarkup(createElement(AutomationForm, { ...props, editing: null }));
+    expect(fresh).toContain('aria-label="Where it runs"');
+    expect(fresh).toContain("A node (placed by the primary");
+    expect(fresh).toContain("This computer (only while it is awake)");
+    expect(fresh).not.toMatch(/<option value="(node|computer)" selected/);
+    const stored = renderToStaticMarkup(
+      createElement(AutomationForm, { ...props, editing: sampleAutomation({ id: "kept", sidecar: { placement: "computer" } }) }),
+    );
+    expect(stored).toMatch(/<option value="computer" selected/);
+    expect(stored).toMatch(/<select[^>]*disabled=""[^>]*aria-label="Where it runs"|aria-label="Where it runs"[^>]*disabled=""/);
+  });
+
   it("opens the create form automatically when openCreate is true (ragon://automations)", () => {
     const html = renderToStaticMarkup(
       createElement(ScheduledView, {

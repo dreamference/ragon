@@ -79,10 +79,24 @@
       "from": "2026-11-30",
       "to": "2026-12-06",
       "ragon_generated_tokens": 621902,
-      "other_generated_tokens": 72116002,
-      "rbrb_share": 0.0085,
+      "other_generated_tokens": 76256227,
+      "rbrb_share": 0.0081,
       "ragon_tasks": {"attempted": 19, "landed": 11},
-      "commits": {"ragon": 33, "all": 1555},
+      "commits": {"ragon": 33, "all": 1572},
+      "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
+      "method_version": 0,
+      "provisional": true,
+      "target_pct": 9.0
+    },
+    {
+      "week": "2026-W50",
+      "from": "2026-12-07",
+      "to": "2026-12-13",
+      "ragon_generated_tokens": 0,
+      "other_generated_tokens": 25223344,
+      "rbrb_share": 0.0,
+      "ragon_tasks": {"attempted": 0, "landed": 0},
+      "commits": {"ragon": 0, "all": 144},
       "notes": "Running week so far (provisional): generated tokens only, replaced by the final value when the week is closed.",
       "method_version": 0,
       "provisional": true,
@@ -115,10 +129,20 @@
       "ragon_reverted": 0,
       "ragon_commits": 33,
       "other_reverted": 0,
-      "other_commits": 1522,
+      "other_commits": 1539,
       "rework": null,
       "provisional": true,
       "band": "met"
+    },
+    {
+      "week": "2026-W50",
+      "ragon_reverted": 0,
+      "ragon_commits": 0,
+      "other_reverted": 0,
+      "other_commits": 144,
+      "rework": null,
+      "provisional": true,
+      "band": "undecided"
     }
   ]
 }
