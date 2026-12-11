@@ -12,9 +12,11 @@ name = "ragon_browser"
 path = "src/lib.rs"
 
 [dependencies]
+base64 = { workspace = true }
 ragon-airgapped = { path = "../airgapped" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 toml = { workspace = true }
 url = { workspace = true }
 
@@ -29,6 +31,10 @@ windows-sys = { version = "0.52", features = [
     "Win32_System_Com",
     "Win32_UI_Shell",
 ] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+ragon-chat = { path = "../chat" }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

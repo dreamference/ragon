@@ -1,6 +1,8 @@
 //! Chromium DevTools transport over two anonymous pipes. JSON frames end in a NUL byte.
 
+use crate::scope::{TargetScope, Verdict};
 use crate::snapshot::SnapshotQuery;
+use crate::websocket::WebSocket;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -14,12 +16,37 @@ const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 /// The DevTools connection to an owned Chromium process.
 pub struct DevToolsPipe {
+    link: Link,
+    next_id: u64,
+    failed: bool,
+    /// What may be sent, and about which targets (`BU13`).
+    scope: TargetScope,
+}
+
+/// What the commands travel over.
+enum Link {
+    /// Two anonymous pipes to an owned Chromium; frames end in a NUL byte.
+    Pipe(PipeLink),
+    /// The user's own browser, over its consented loopback WebSocket (`BU12`).
+    Socket(WebSocket),
+}
+
+struct PipeLink {
     reader: BufReader<PipeReader>,
     writer: PipeWriter,
     frame: Vec<u8>,
     discarding_frame: bool,
-    next_id: u64,
-    failed: bool,
+}
+
+impl PipeLink {
+    fn new(reader: PipeReader, writer: PipeWriter) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+            frame: Vec::new(),
+            discarding_frame: false,
+        }
+    }
 }
 
 impl DevToolsPipe {
@@ -45,18 +72,74 @@ impl DevToolsPipe {
         Ok((
             child,
             Self {
-                reader: BufReader::new(reader),
-                writer,
-                frame: Vec::new(),
-                discarding_frame: false,
+                link: Link::Pipe(PipeLink::new(reader, writer)),
                 next_id: 1,
                 failed: false,
+                scope: TargetScope::new(false),
             },
         ))
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_pipes(reader: PipeReader, writer: PipeWriter) -> io::Result<Self> {
+        set_nonblocking(writer.as_raw_fd())?;
+        set_nonblocking(reader.as_raw_fd())?;
+        Ok(Self {
+            link: Link::Pipe(PipeLink::new(reader, writer)),
+            next_id: 1,
+            failed: false,
+            scope: TargetScope::new(false),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scope_session_for_test(&mut self, session: &str, target: &str) {
+        self.scope.own_session(session, target);
+    }
+
+    /// Gives back the raw pipe ends, so a test can bridge them to a loopback WebSocket.
+    #[cfg(test)]
+    pub(crate) fn into_pipes(self) -> (PipeReader, PipeWriter) {
+        match self.link {
+            Link::Pipe(link) => (link.reader.into_inner(), link.writer),
+            Link::Socket(_) => panic!("not a pipe connection"),
+        }
+    }
+
+    /// A DevTools connection over an already open, validated WebSocket (an attached browser).
+    pub(crate) fn from_socket(socket: WebSocket) -> Self {
+        Self {
+            link: Link::Socket(socket),
+            next_id: 1,
+            failed: false,
+            scope: TargetScope::new(true),
+        }
+    }
+
+    /// Marks the connection as the user's own browser: browser-wide methods are refused, and
+    /// stay refused.
+    pub fn mark_attached(&mut self) {
+        self.scope.mark_attached();
+    }
+
+    /// How many targets the agent owns now.
+    pub fn owned_target_count(&self) -> usize {
+        self.scope.owned_count()
+    }
+
+    /// Whether `session_id` drives a target the agent owns.
+    pub fn owns_session(&self, session_id: &str) -> bool {
+        self.scope.owns_session(session_id)
+    }
+
+    /// The targets the agent owns now.
+    pub fn owned_targets(&self) -> Vec<String> {
+        self.scope.owned_targets()
+    }
+
     /// Sends a command and returns the ID to match with its reply. A flattened target command
-    /// carries its DevTools session ID on the message envelope.
+    /// carries its DevTools session ID on the message envelope. The method must be on the
+    /// allowlist and the target or session one the agent owns; otherwise nothing is written.
     pub fn send(
         &mut self,
         method: &str,
@@ -65,6 +148,17 @@ impl DevToolsPipe {
         deadline: Instant,
     ) -> io::Result<u64> {
         self.check_connection()?;
+        self.scope.check(method, &params, session_id)?;
+        self.write_command(method, params, session_id, deadline)
+    }
+
+    fn write_command(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        deadline: Instant,
+    ) -> io::Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -78,12 +172,19 @@ impl DevToolsPipe {
                 "DevTools command exceeds the pipe frame limit",
             ));
         }
-        frame.push(0);
-        if let Err(error) = write_frame(&mut self.writer, &frame, deadline) {
-            // A partial command cannot be removed from the pipe.
+        let sent = match &mut self.link {
+            Link::Pipe(link) => {
+                frame.push(0);
+                write_frame(&mut link.writer, &frame, deadline)
+            }
+            Link::Socket(socket) => socket.send_text(&frame, deadline),
+        };
+        if let Err(error) = sent {
+            // A partial command cannot be removed from the pipe or the socket.
             self.failed = true;
             return Err(error);
         }
+        self.scope.sent(id, method, &message["params"]);
         Ok(id)
     }
 
@@ -91,8 +192,42 @@ impl DevToolsPipe {
     /// An oversized frame fails the current read. The next read skips any remaining bytes
     /// through the frame's delimiter, then resumes reading messages.
     pub fn receive(&mut self, deadline: Instant) -> io::Result<Value> {
+        loop {
+            let message = self.receive_frame(deadline)?;
+            match self.scope.admit(&message) {
+                Verdict::Keep => return Ok(message),
+                Verdict::Drop => {}
+                Verdict::RefusePopup(target) => {
+                    // The pop-up is the agent's own, opened by one of its tabs, and over the
+                    // tab limit: close it rather than own a fourth tab. It is never owned.
+                    let _ = self.write_command(
+                        "Target.closeTarget",
+                        json!({"targetId": target}),
+                        None,
+                        deadline,
+                    );
+                }
+            }
+        }
+    }
+
+    fn receive_frame(&mut self, deadline: Instant) -> io::Result<Value> {
         self.check_connection()?;
-        match self.read_frame(deadline) {
+        let frame = match &mut self.link {
+            Link::Pipe(link) => link.read_frame(deadline),
+            Link::Socket(socket) => socket.receive(deadline).and_then(|bytes| {
+                bytes
+                    .map(|bytes| match serde_json::from_slice::<Value>(&bytes) {
+                        Ok(value) if value.is_object() => Ok(value),
+                        _ => Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Malformed DevTools message",
+                        )),
+                    })
+                    .transpose()
+            }),
+        };
+        match frame {
             Ok(Some(message)) => Ok(message),
             Ok(None) => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -159,7 +294,9 @@ impl DevToolsPipe {
         }
         Ok(())
     }
+}
 
+impl PipeLink {
     fn read_frame(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
         loop {
             let buffer = loop {
@@ -296,12 +433,10 @@ mod tests {
         set_nonblocking(writer.as_raw_fd()).unwrap();
         (
             DevToolsPipe {
-                reader: BufReader::new(reader),
-                writer,
-                frame: Vec::new(),
-                discarding_frame: false,
+                link: Link::Pipe(PipeLink::new(reader, writer)),
                 next_id: 1,
                 failed: false,
+                scope: TargetScope::open_for_framing_tests(),
             },
             browser_read,
             browser_write,
@@ -660,5 +795,182 @@ mod tests {
             client.receive(deadline()).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
+    }
+
+    /// A scoped transport (the real rules) and the browser's two pipe ends.
+    fn scoped(attached: bool) -> (DevToolsPipe, PipeReader, PipeWriter) {
+        let (browser_read, writer) = io::pipe().unwrap();
+        let (reader, browser_write) = io::pipe().unwrap();
+        let mut pipe = DevToolsPipe::from_pipes(reader, writer).unwrap();
+        if attached {
+            pipe.mark_attached();
+        }
+        (pipe, browser_read, browser_write)
+    }
+
+    fn reply(browser_write: &mut PipeWriter, message: Value) {
+        let mut frame = serde_json::to_vec(&message).unwrap();
+        frame.push(0);
+        browser_write.write_all(&frame).unwrap();
+    }
+
+    fn written_methods(pipe: DevToolsPipe, mut browser_read: PipeReader) -> Vec<String> {
+        use std::io::Read;
+        drop(pipe);
+        let mut bytes = Vec::new();
+        browser_read.read_to_end(&mut bytes).unwrap();
+        bytes
+            .split(|byte| *byte == 0)
+            .filter(|frame| !frame.is_empty())
+            .map(|frame| {
+                let message: Value = serde_json::from_slice(frame).unwrap();
+                message["method"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_command_writes_not_one_byte() {
+        let (mut pipe, browser_read, _browser_write) = scoped(true);
+        let deadline = deadline();
+        for (method, params, session) in [
+            ("Network.getCookies", json!({}), None),
+            ("Network.getAllCookies", json!({}), Some("S")),
+            ("Storage.getCookies", json!({}), None),
+            ("DOMStorage.getDOMStorageItems", json!({}), Some("S")),
+            ("IndexedDB.requestDatabaseNames", json!({}), Some("S")),
+            ("Target.getTargets", json!({}), None),
+            ("Target.setDiscoverTargets", json!({"discover": true}), None),
+            ("Target.setAutoAttach", json!({"autoAttach": true}), None),
+            (
+                "Runtime.evaluate",
+                json!({"expression": "document.cookie"}),
+                Some("S"),
+            ),
+            ("DOM.setFileInputFiles", json!({}), Some("S")),
+            ("Input.dispatchDragEvent", json!({}), Some("S")),
+            ("Browser.grantPermissions", json!({}), None),
+            ("Page.setDownloadBehavior", json!({}), Some("S")),
+            ("Browser.setDownloadBehavior", json!({}), None),
+            ("Browser.setPermission", json!({}), None),
+            ("Browser.close", json!({}), None),
+            (
+                "Target.attachToTarget",
+                json!({"targetId": "USER-TAB"}),
+                None,
+            ),
+            ("Target.closeTarget", json!({"targetId": "USER-TAB"}), None),
+            (
+                "Target.activateTarget",
+                json!({"targetId": "USER-TAB"}),
+                None,
+            ),
+            ("Page.enable", json!({}), Some("USER-SESSION")),
+        ] {
+            let error = pipe.send(method, params, session, deadline).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{method}");
+            assert!(
+                error.to_string().contains("refused before sending"),
+                "{method}"
+            );
+        }
+        assert!(written_methods(pipe, browser_read).is_empty());
+    }
+
+    #[test]
+    fn the_clean_browser_may_still_be_closed_and_hardened() {
+        let (mut pipe, browser_read, _browser_write) = scoped(false);
+        for method in [
+            "Browser.setDownloadBehavior",
+            "Browser.setPermission",
+            "Browser.close",
+        ] {
+            pipe.send(method, json!({}), None, deadline()).unwrap();
+        }
+        assert_eq!(written_methods(pipe, browser_read).len(), 3);
+    }
+
+    #[test]
+    fn only_a_created_and_attached_target_can_be_driven() {
+        let (mut pipe, browser_read, mut browser_write) = scoped(true);
+        let create = pipe
+            .send(
+                "Target.createTarget",
+                json!({"url": "about:blank", "newWindow": true}),
+                None,
+                deadline(),
+            )
+            .unwrap();
+        reply(
+            &mut browser_write,
+            json!({"id": create, "result": {"targetId": "T1"}}),
+        );
+        pipe.receive(deadline()).unwrap();
+        let attach = pipe
+            .send(
+                "Target.attachToTarget",
+                json!({"targetId": "T1", "flatten": true}),
+                None,
+                deadline(),
+            )
+            .unwrap();
+        reply(
+            &mut browser_write,
+            json!({"id": attach, "result": {"sessionId": "S1"}}),
+        );
+        pipe.receive(deadline()).unwrap();
+        pipe.send("Page.enable", json!({}), Some("S1"), deadline())
+            .unwrap();
+        assert!(
+            pipe.send("Page.enable", json!({}), Some("S2"), deadline())
+                .is_err()
+        );
+        assert_eq!(
+            written_methods(pipe, browser_read),
+            [
+                "Target.createTarget",
+                "Target.attachToTarget",
+                "Page.enable"
+            ]
+        );
+    }
+
+    #[test]
+    fn events_of_other_sessions_and_targets_never_reach_the_caller() {
+        let (mut pipe, _browser_read, mut browser_write) = scoped(true);
+        pipe.scope.own("T1");
+        pipe.scope_session_for_test("S1", "T1");
+        for event in [
+            json!({"method": "Page.frameNavigated", "sessionId": "USER", "params": {}}),
+            json!({"method": "Target.targetCreated", "params": {"targetInfo": {"targetId": "U1", "type": "page"}}}),
+            json!({"method": "Network.requestWillBeSent", "params": {}}),
+            json!({"method": "Page.loadEventFired", "sessionId": "S1", "params": {}}),
+        ] {
+            reply(&mut browser_write, event);
+        }
+        let first = pipe.receive(deadline()).unwrap();
+        assert_eq!(first["sessionId"], "S1");
+    }
+
+    #[test]
+    fn a_popup_over_the_tab_limit_is_closed_on_the_wire_and_never_returned() {
+        let (mut pipe, browser_read, mut browser_write) = scoped(true);
+        for target in ["T1", "T2", "T3"] {
+            pipe.scope.own(target);
+        }
+        pipe.scope_session_for_test("S1", "T1");
+        reply(
+            &mut browser_write,
+            json!({"method": "Target.targetCreated", "params": {"targetInfo": {
+                "targetId": "P1", "type": "page", "openerId": "T1"}}}),
+        );
+        reply(
+            &mut browser_write,
+            json!({"method": "Page.loadEventFired", "sessionId": "S1", "params": {}}),
+        );
+        let event = pipe.receive(deadline()).unwrap();
+        assert_eq!(event["method"], "Page.loadEventFired");
+        assert_eq!(pipe.owned_target_count(), 3);
+        assert_eq!(written_methods(pipe, browser_read), ["Target.closeTarget"]);
     }
 }

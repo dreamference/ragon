@@ -23,7 +23,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client with a display uses a visible window. Nodes use headless Chromium.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
     Headed,
     Headless,
@@ -35,6 +35,7 @@ pub struct CleanBrowser {
     child: Option<Child>,
     pipe: Option<DevToolsPipe>,
     profile: Profile,
+    mode: Mode,
 }
 
 impl CleanBrowser {
@@ -68,13 +69,15 @@ impl CleanBrowser {
                 "--profile-directory=Default",
                 "--no-first-run",
                 "--no-default-browser-check",
+                // A page's request for a permission is denied without a prompt (§6.2, `BU18`).
+                "--deny-permission-prompts",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         // Linux Chromium can start a Crashpad helper in a separate session.
         #[cfg(target_os = "linux")]
-        command.arg("--disable-crashpad-for-testing");
+        command.arg("--disable-breakpad");
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -111,6 +114,7 @@ impl CleanBrowser {
             child: Some(child),
             pipe: Some(pipe),
             profile,
+            mode,
         };
         browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
             io::Error::new(error.kind(), format!(
@@ -118,6 +122,11 @@ impl CleanBrowser {
             ))
         })?;
         Ok(browser)
+    }
+
+    /// Returns whether this clean browser was started headed or headless.
+    pub const fn mode(&self) -> Mode {
+        self.mode
     }
 
     /// Accesses the transport while this handle owns the process.
@@ -464,7 +473,7 @@ fn profile_in_use() -> io::Error {
     )
 }
 
-fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
+pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
     let path = std::path::absolute(path)?;
     let mut directory = File::from(open("/", DIRECTORY, FileMode::empty())?);
     require_trusted_directory(&directory.metadata()?)?;
@@ -569,7 +578,7 @@ fn write_preferences(dir: &File, preferences: &Value) -> io::Result<()> {
     Ok(())
 }
 
-fn owned_dir(
+pub(crate) fn owned_dir(
     parent: &File,
     name: &str,
     create: bool,
@@ -671,7 +680,7 @@ for arg in "$@"; do
         --remote-debugging-pipe) debugging_pipe=true ;;
         --headless) headless=true ;;
         --profile-directory=Default) default_profile=true ;;
-        --enable-automation|--disable-crashpad-for-testing|--no-first-run|--no-default-browser-check|about:blank) ;;
+        --enable-automation|--disable-breakpad|--no-first-run|--no-default-browser-check|--deny-permission-prompts|about:blank) ;;
         *) exit 20 ;;
     esac
 done
