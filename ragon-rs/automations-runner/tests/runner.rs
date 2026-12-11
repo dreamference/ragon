@@ -816,6 +816,8 @@ fn failed_terminal_write_is_local_and_surfaces_the_failure() {
     assert_eq!(record.state, RunState::Failed);
     assert!(record.error.as_deref().unwrap().contains("cannot save the run result"));
     assert!(!record.report_eligible);
+    // Repair the injected store fault before reopening, as on a restart after disk repair.
+    std::fs::remove_dir(&host.0).unwrap();
     let restarted = AutomationStore::new(&fx.codex_home);
     assert!(restarted.list_runs(Some(&auto.id), None).unwrap().is_empty());
 }
