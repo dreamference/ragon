@@ -71,7 +71,10 @@ def test_group_allow_warning_explains_who_can_read(disclosure):
 
 
 def test_groups_page_does_not_claim_every_provider_can_read_group_messages():
-    assert "Each messenger's own vendor can also read" not in _flat(GROUPS)
+    blanket_claim = (
+        r"\b(?:each|every) messenger's (?:own )?(?:vendor|provider) can (?:also )?read\b"
+    )
+    assert not re.search(blanket_claim, _flat(GROUPS), re.IGNORECASE)
 
 
 def test_group_allow_explains_who_can_start_tasks_with_and_without_a_folder():
