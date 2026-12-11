@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -53,7 +54,9 @@ pub const KIND_ANSWER: u8 = 2;
 pub const KIND_REFUSE: u8 = 3;
 const MAX_FRAME: usize = MAX_BODY + 1024;
 const MAX_PENDING: usize = 64;
-const MAX_CONNECTIONS: usize = 256;
+pub const MAX_CONNECTIONS: usize = 256;
+/// How long the websocket upgrade may take after the TLS handshake.
+pub const UPGRADE_WAIT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(100);
 
@@ -127,6 +130,8 @@ pub struct Registry {
     path: Option<PathBuf>,
     entries: HashMap<String, Entry>,
     dirty: bool,
+    /// Set by the final write: nothing is issued or counted after it.
+    closed: bool,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -193,6 +198,9 @@ impl Registry {
 
     /// SR-6: a new random name and its token. None when the table is full.
     pub fn register(&mut self, now: u64) -> Option<(String, String)> {
+        if self.closed {
+            return None;
+        }
         if self.entries.len() >= MAX_NAMES {
             return None;
         }
@@ -217,13 +225,13 @@ impl Registry {
 
     /// Frees a name (opt-out, or silence).
     pub fn release(&mut self, name: &str) -> bool {
-        let gone = self.entries.remove(name).is_some();
+        let gone = !self.closed && self.entries.remove(name).is_some();
         self.dirty |= gone;
         gone
     }
 
     pub fn touch(&mut self, name: &str, now: u64) {
-        if let Some(entry) = self.entries.get_mut(name) {
+        if !self.closed && let Some(entry) = self.entries.get_mut(name) {
             entry.last_seen = now;
             self.dirty = true;
         }
@@ -231,6 +239,9 @@ impl Registry {
 
     /// Counts one request: its size and whether it was refused. Never takes the content.
     pub fn record(&mut self, name: &str, bytes: usize, refused: bool, now: u64) {
+        if self.closed {
+            return;
+        }
         let Some(entry) = self.entries.get_mut(name) else { return };
         entry.last_seen = now;
         let day = entry.days.entry(now / 86_400).or_default();
@@ -254,6 +265,9 @@ impl Registry {
 
     /// SR-5: names silent for 30 days (and not connected) are released. Returns how many.
     pub fn release_silent(&mut self, now: u64, connected: &dyn Fn(&str) -> bool) -> usize {
+        if self.closed {
+            return 0;
+        }
         let before = self.entries.len();
         self.entries.retain(|name, e| connected(name) || now.saturating_sub(e.last_seen) < KEEP_SECONDS);
         let gone = before - self.entries.len();
@@ -263,10 +277,21 @@ impl Registry {
 
     /// Writes the table (0600, atomically) when it changed.
     pub fn flush(&mut self) -> io::Result<()> {
-        let Some(path) = self.path.clone() else { return Ok(()) };
-        if !self.dirty {
+        if self.closed || !self.dirty {
             return Ok(());
         }
+        self.write()
+    }
+
+    /// The final write of a stop: closes the table to further changes, then writes it whether or not
+    /// it looks changed, and reports a failure.
+    pub fn finish(&mut self) -> io::Result<()> {
+        self.closed = true;
+        self.write()
+    }
+
+    fn write(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.clone() else { return Ok(()) };
         let mut names = serde_json::Map::new();
         for (name, e) in &self.entries {
             let days: serde_json::Map<String, Value> = e
@@ -313,6 +338,23 @@ pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
 }
 
 // -- limits (SR-5) -------------------------------------------------------------------------------
+
+/// What a registration is counted against: an IPv4 address as it is, an IPv6 address by its /64 (one
+/// subscriber usually holds a whole /64, so counting single addresses would give it unlimited names).
+/// An IPv4-mapped IPv6 address counts as the IPv4 address.
+pub fn source_key(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(_) => address,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut octets = v6.octets();
+                octets[8..].fill(0);
+                IpAddr::V6(std::net::Ipv6Addr::from(octets))
+            }
+        },
+    }
+}
 
 /// A sliding one-window counter per key.
 #[derive(Debug, Default)]
@@ -411,6 +453,8 @@ struct Shared {
     per_name: Mutex<Window<String>>,
     per_source: Mutex<Window<IpAddr>>,
     generation: AtomicU64,
+    /// Every accepted connection's task: a stop cancels and joins them before the final write.
+    connections: Mutex<Option<JoinSet<()>>>,
 }
 
 impl Shared {
@@ -422,7 +466,23 @@ impl Shared {
             per_name: Mutex::new(Window::new()),
             per_source: Mutex::new(Window::new()),
             generation: AtomicU64::new(1),
+            connections: Mutex::new(Some(JoinSet::new())),
         }
+    }
+
+    fn spawn_connection(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
+        if let Ok(mut connections) = self.connections.lock() && let Some(set) = connections.as_mut() {
+            while set.try_join_next().is_some() {}
+            set.spawn(work);
+        }
+    }
+
+    /// Close admission before taking the tasks, including when a listener races with Drop.
+    fn take_connections(&self) -> JoinSet<()> {
+        self.connections.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default()
     }
 
     /// The registered name a TLS server name (SNI) calls: exactly one label under the domain.
@@ -466,6 +526,20 @@ impl Relay {
         self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.flush()
     }
 
+    /// A stop: ends the background tasks and every connection, closes the table to further changes and writes it for the
+    /// last time. A failed write is returned, never dropped (the service then exits non-zero).
+    pub async fn shutdown(mut self) -> io::Result<()> {
+        for task in &self.tasks {
+            task.abort();
+        }
+        // Keep ownership across each await so cancelling shutdown still runs Drop on every task.
+        for task in &mut self.tasks {
+            let _ = task.await;
+        }
+        self.shared.take_connections().shutdown().await;
+        self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.finish()
+    }
+
     /// Releases the names silent for 30 days; `now` is a parameter for tests.
     pub fn release_silent(&self, now: u64) -> usize {
         let tunnels = self.shared.tunnels.lock().map(|t| t.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
@@ -478,7 +552,13 @@ impl Drop for Relay {
         for task in &self.tasks {
             task.abort();
         }
-        let _ = self.flush();
+        drop(self.shared.take_connections());
+        // Drop cannot join. Flush and close under the writers' lock so a task already
+        // running cannot change the snapshot after we release it.
+        if let Ok(mut registry) = self.shared.registry.lock() {
+            let _ = registry.flush();
+            registry.closed = true;
+        }
     }
 }
 
@@ -499,16 +579,20 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
     let tunnel = TcpListener::bind(config.tunnel_listen).await?;
     let (public_address, tunnel_address) = (public.local_addr()?, tunnel.local_addr()?);
     let shared = Arc::new(Shared::new(config.domain.to_ascii_lowercase(), registry));
-    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    // Two pools: tunnels held open for hours cannot starve Kakao's requests, and a flood of requests
+    // cannot keep a node from dialling in.
+    let public_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let tunnel_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = Vec::new();
     {
-        let (shared, tls, permits) = (shared.clone(), tls.clone(), permits.clone());
+        let (shared, tls, permits) = (shared.clone(), tls.clone(), public_permits);
         tasks.push(tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = public.accept().await else { continue };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                 let (shared, tls) = (shared.clone(), tls.clone());
-                tokio::spawn(async move {
+                let owner = shared.clone();
+                owner.spawn_connection(async move {
                     let _permit = permit;
                     let _ = tokio::time::timeout(DEADLINE, public_connection(stream, tls, shared)).await;
                 });
@@ -516,13 +600,14 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
         }));
     }
     {
-        let (shared, tls, permits) = (shared.clone(), tls, permits);
+        let (shared, tls, permits) = (shared.clone(), tls, tunnel_permits);
         tasks.push(tokio::spawn(async move {
             loop {
                 let Ok((stream, peer)) = tunnel.accept().await else { continue };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
                 let (shared, tls) = (shared.clone(), tls.clone());
-                tokio::spawn(async move {
+                let owner = shared.clone();
+                owner.spawn_connection(async move {
                     let _permit = permit;
                     tunnel_connection(stream, peer.ip(), tls, shared).await;
                 });
@@ -644,12 +729,31 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
             }
         }
     };
-    let Ok(mut socket) = tokio_tungstenite::accept_hdr_async_with_config(tls, callback, Some(socket_config())).await else { return };
+    // The upgrade has its own deadline: a client that finished TLS and then stalls must not keep one of
+    // the connection permits for good (the TLS step above has its 10 s; so does this one).
+    let upgrade = tokio_tungstenite::accept_hdr_async_with_config(tls, callback, Some(socket_config()));
+    let Ok(Ok(mut socket)) = tokio::time::timeout(UPGRADE_WAIT, upgrade).await else { return };
     let Some(route) = route.lock().ok().and_then(|r| r.clone()) else { return };
     match route {
         Route::Register => {
+            let source = source_key(source);
             let allowed = shared.per_source.lock().is_ok_and(|mut w| w.allow(&source, Instant::now(), REGISTER_PER_HOUR, Duration::from_secs(3600), 10_000));
-            let issued = if allowed { shared.registry.lock().ok().and_then(|mut r| r.register(now_secs())) } else { None };
+            // A new name is written to the table at once (not at the next 30 s tick), and none is issued
+            // unless the write worked: a stop or a crash right after must not leave a node holding a token
+            // for a name the relay forgot.
+            let issued = if allowed {
+                shared.registry.lock().ok().and_then(|mut r| {
+                    let (name, token) = r.register(now_secs())?;
+                    if r.flush().is_ok() {
+                        Some((name, token))
+                    } else {
+                        r.release(&name);
+                        None
+                    }
+                })
+            } else {
+                None
+            };
             let text = match issued {
                 Some((name, token)) => json!({"name": name, "token": token}).to_string(),
                 None => json!({"error": "refused"}).to_string(),
@@ -658,14 +762,12 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
             let _ = socket.close(None).await;
         }
         Route::Release(name) => {
-            let tell = if let Ok(mut registry) = shared.registry.lock() { registry.release(&name) } else { false };
+            // Revoke in memory immediately. Acknowledge only a revocation that survives restart.
+            let released = shared.registry.lock().is_ok_and(|mut registry| registry.release(&name) && registry.flush().is_ok());
             if let Ok(mut tunnels) = shared.tunnels.lock() {
                 tunnels.remove(&name);
             }
-            if let Ok(mut registry) = shared.registry.lock() {
-                let _ = registry.flush();
-            }
-            let _ = socket.send(Message::text(json!({"released": tell}).to_string())).await;
+            let _ = socket.send(Message::text(json!({"released": released}).to_string())).await;
             let _ = socket.close(None).await;
         }
         Route::Tunnel(name) => serve_tunnel(socket, name, shared, MAX_PENDING).await,
