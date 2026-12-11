@@ -10206,6 +10206,7 @@ version = "0.1.0"
 name = "ragon-apps"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ragon-airgapped",
  "ragon-node-locator",
  "serde_json",

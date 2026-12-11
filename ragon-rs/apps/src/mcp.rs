@@ -190,7 +190,12 @@ struct SendConsent {
     forms: bool,
     serial: u64,
     pending: Option<PendingSend>,
+    /// How long a prompt may stay unanswered; `None` is [`APPROVAL_TTL`] (a test sets it).
+    ttl: Option<Duration>,
 }
+
+/// An approval prompt that is answered later than this is a refusal, and the next send replaces it.
+const APPROVAL_TTL: Duration = Duration::from_secs(300);
 
 impl SendConsent {
     fn dispatch(&mut self, app: App, backend: &dyn Backend, message: &Value) -> Option<Value> {
@@ -204,7 +209,7 @@ impl SendConsent {
             let approved = message["jsonrpc"] == "2.0" && message.get("error").is_none()
                 && message["result"]["action"] == "accept"
                 && message["result"]["content"]["confirm"] == true
-                && pending.started.elapsed() < Duration::from_secs(300);
+                && pending.started.elapsed() < self.ttl.unwrap_or(APPROVAL_TTL);
             return handle(app, backend, &pending.request, self.forms, approved);
         }
         if method == Some("initialize") {
@@ -217,6 +222,10 @@ impl SendConsent {
                 self.pending = None;
             }
             return None;
+        }
+        // An unanswered prompt expires: it no longer blocks the next send (its late reply is refused).
+        if self.pending.as_ref().is_some_and(|p| p.started.elapsed() >= self.ttl.unwrap_or(APPROVAL_TTL)) {
+            self.pending = None;
         }
         let name = message["params"]["name"].as_str().unwrap_or_default();
         if method == Some("tools/call") && is_send(name) && self.forms && backend.sends_allowed() && !backend.air_gapped()
@@ -655,6 +664,12 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8], project_docs: &[String]) -
 /// Finds the one file a send verb may read: a plain name (no folder, no path, no hidden file) of a
 /// regular file that, once links are resolved, still sits directly in the working folder.
 pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
+    sendable_file_between(folder, name, cap, &|_| {})
+}
+
+/// [`sendable_file`] with a hook that runs after the checks on the name and before the open (a
+/// test swaps the name there, as a process writing in the folder could).
+fn sendable_file_between(folder: &Path, name: &str, cap: usize, between: &dyn Fn(&Path)) -> Result<(String, Vec<u8>), String> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0', '\r', '\n'])
@@ -671,17 +686,22 @@ pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, V
     if resolved.parent() != Some(folder) {
         return Err(format!("{name} is not inside the working folder."));
     }
+    between(&target);
     // One open, then every check on the open file: nothing swapped in after the checks is read.
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc_nofollow());
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(&resolved).map_err(|error| format!("{name} cannot be read: {error}"))?;
     let opened = file.metadata().map_err(|error| format!("{name} cannot be read: {error}"))?;
-    if !opened.is_file() || opened.len() as usize > cap {
+    // The open file must be the very file the name showed (also where O_NOFOLLOW does not exist).
+    if !opened.is_file() || !same_file(&meta, &opened) {
+        return Err(format!("{name} changed while it was being read; nothing was sent."));
+    }
+    if opened.len() as usize > cap {
         return Err(format!("{name} is not a plain file of at most {} MiB.", cap / (1024 * 1024)));
     }
     let mut bytes = Vec::new();
@@ -694,14 +714,18 @@ pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, V
     Ok((name.to_string(), bytes))
 }
 
-/// `O_NOFOLLOW` (the value differs by platform; no libc dependency for one constant).
-#[cfg(target_os = "linux")]
-fn libc_nofollow() -> i32 {
-    0o400000
-}
-#[cfg(all(unix, not(target_os = "linux")))]
-fn libc_nofollow() -> i32 {
-    0x100
+/// Whether two metadata records are one file: device and inode on unix; elsewhere the length and
+/// the modification time (anything else is not the same file, so the send is refused).
+fn same_file(before: &std::fs::Metadata, opened: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        before.dev() == opened.dev() && before.ino() == opened.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        before.len() == opened.len() && matches!((before.modified(), opened.modified()), (Ok(a), Ok(b)) if a == b)
+    }
 }
 
 /// The content type for a file name, from its extension; anything else is plain bytes.
@@ -755,6 +779,9 @@ fn send(app: App, backend: &dyn Backend, name: &str, arguments: &Value) -> Value
     };
     meta["name"] = json!(file_name);
     meta["type"] = json!(content_type(&file_name));
+    if http::encode(&meta.to_string()).len() > http::MAX_META_BYTES {
+        return text_result("Nothing was sent (the message text is too long for one request; shorten it).".into(), true);
+    }
     let path = if sending { "/gmail/send" } else { "/drive/upload" };
     match backend.post(path, &meta.to_string(), &bytes) {
         Err(http::PostError::Before(error)) => text_result(format!("Nothing was sent ({error})."), true),
@@ -1209,6 +1236,92 @@ mod tests {
         let reply = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
         assert!(session.dispatch(App::Gmail, &stub, &reply).is_none());
         assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_unanswered_approval_expires_and_a_late_accept_posts_nothing() {
+        let (stub, _) = sender("expiry");
+        let request = json!({"id": 8, "method":"tools/call", "params":{"name":"gmail_send_file", "arguments":mail("letter.pdf")}});
+        let mut session = SendConsent { forms: true, ttl: Some(Duration::ZERO), ..Default::default() };
+        let prompt = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        let late = session.dispatch(App::Gmail, &stub, &accept).unwrap();
+        assert_eq!(late["result"]["isError"], true);
+        assert!(stub.posted.borrow().is_empty());
+        // Within the time the same accept sends exactly once.
+        let mut session = SendConsent { forms: true, ..Default::default() };
+        let prompt = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        let accept = json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        assert_eq!(session.dispatch(App::Gmail, &stub, &accept).unwrap()["result"]["isError"], false);
+        assert_eq!(stub.posted.borrow().len(), 1);
+    }
+
+    #[test]
+    fn an_expired_prompt_is_replaced_by_the_next_send_and_the_old_reply_is_dead() {
+        let (stub, _) = sender("expiry-replace");
+        let request = json!({"id": 8, "method":"tools/call", "params":{"name":"gmail_send_file", "arguments":mail("letter.pdf")}});
+        let mut session = SendConsent { forms: true, ..Default::default() };
+        let first = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        // A second send while the first is still live is not prompted.
+        assert_eq!(session.dispatch(App::Gmail, &stub, &request).unwrap()["result"]["isError"], true);
+        session.pending.as_mut().unwrap().started -= Duration::from_secs(301);
+        let second = session.dispatch(App::Gmail, &stub, &request).unwrap();
+        assert_eq!(second["method"], "elicitation/create");
+        assert_ne!(first["id"], second["id"]);
+        let old = json!({"jsonrpc":"2.0","id":first["id"],"result":{"action":"accept","content":{"confirm":true}}});
+        assert!(session.dispatch(App::Gmail, &stub, &old).is_none());
+        assert!(stub.posted.borrow().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_refuses_a_link_and_a_swap_between_check_and_open() {
+        use std::os::unix::fs::symlink;
+        let (_, folder) = sender("swap");
+        let outside = work_folder("swap-outside");
+        std::fs::write(outside.join("secret.txt"), b"secret").expect("secret");
+        // The no-follow flag is the platform's own: a link opened with it is refused.
+        let mut options = std::fs::OpenOptions::new();
+        std::os::unix::fs::OpenOptionsExt::custom_flags(options.read(true), libc::O_NOFOLLOW);
+        symlink(outside.join("secret.txt"), folder.join("l.txt")).expect("link");
+        assert!(options.open(folder.join("l.txt")).is_err());
+        // The name is swapped for a link after the checks: nothing of the target is returned.
+        let swap = |target: &Path| {
+            std::fs::remove_file(target).expect("remove");
+            symlink(outside.join("secret.txt"), target).expect("swap");
+        };
+        let refused = sendable_file_between(&folder, "letter.pdf", 1 << 20, &swap);
+        assert!(refused.is_err(), "{refused:?}");
+        // A different regular file swapped in (same name, new inode) is refused by identity.
+        std::fs::write(folder.join("b.pdf"), b"one").expect("b");
+        let swap_file = |target: &Path| {
+            let keep = std::fs::File::open(target).expect("keep");
+            std::fs::remove_file(target).expect("remove");
+            std::fs::write(target, b"other").expect("write");
+            std::mem::forget(keep);
+        };
+        let refused = sendable_file_between(&folder, "b.pdf", 1 << 20, &swap_file);
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(sendable_file(&folder, "b.pdf", 1 << 20).is_ok());
+    }
+
+    #[test]
+    fn a_description_too_long_for_one_header_is_refused_before_anything_is_posted() {
+        let (stub, _) = sender("long-meta");
+        let mut long = mail("letter.pdf");
+        long["body"] = json!("ж".repeat(20_000));
+        let refused = call(App::Gmail, &stub, "gmail_send_file", &long);
+        assert_eq!(refused["isError"], true);
+        assert!(text(&refused).contains("Nothing was sent"), "{}", text(&refused));
+        assert!(stub.posted.borrow().is_empty());
+        let mut short = mail("letter.pdf");
+        short["body"] = json!("ж".repeat(1_000));
+        assert_eq!(call(App::Gmail, &stub, "gmail_send_file", &short)["isError"], false);
+        assert_eq!(stub.posted.borrow().len(), 1);
+        // The transport refuses it too, before it connects anywhere.
+        let meta = json!({"body": "ж".repeat(20_000)}).to_string();
+        let error = http::post("127.0.0.1:1", "/gmail/send", None, &meta, b"x", Duration::from_millis(50)).unwrap_err();
+        assert!(matches!(error, http::PostError::Before(ref m) if m.contains("too long")), "{error:?}");
     }
 
     #[test]
