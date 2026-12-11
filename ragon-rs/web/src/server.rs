@@ -1357,7 +1357,7 @@ async fn automations_route(
     }
     let served_account = server.served_account();
     let caller = if server.owner_session(&headers) {
-        crate::automations::Caller::owner_session(served_account)
+        crate::automations::Caller::owner_session(served_account).with_bridge_session(server.bridge_session(&headers))
     } else if let Some(device) = auth::device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)) {
         match device.scope {
             auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),

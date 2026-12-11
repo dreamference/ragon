@@ -1091,8 +1091,9 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
 }
 
 /// AU-2: the desktop report view (`?desktop=1`, final message and error) is derived from the
-/// authenticated caller, never from the query. A bridge binding and a watch device get the
-/// redacted line (or nothing, with the bridge switch off) whatever they ask for.
+/// authenticated caller, never from the query. Only the desktop's owner session gets it: a bridge
+/// binding, a watch device, a control-device cookie (the Signal bridge's credential without or
+/// beside an account binding) and a `bridge=1` session get the redacted line (or nothing, with the bridge switch off) whatever they ask for.
 #[tokio::test]
 async fn the_desktop_report_view_follows_the_caller_not_the_query() {
     let scratch = scratch("desktop-view");
@@ -1163,21 +1164,44 @@ async fn the_desktop_report_view_follows_the_caller_not_the_query() {
     let uri = "/api/automations/reports?after=0&desktop=1";
     let reports = |body: &Value| body["reports"].as_array().cloned().unwrap_or_default();
 
-    // Bridge switch off: neither the bridge nor the watch device is told anything; the desktop is.
+    // Sign in the desktop's owner session and a `bridge=1` session (`ragon chat`).
+    let sign_in = |bridge: &str| {
+        let code = auth::issue_login_code(&server.config.state_dir).unwrap();
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/login?code={code}&bridge={bridge}"))
+            .header(header::HOST, PRIMARY_HOST)
+            .body(Body::empty())
+            .unwrap();
+        let server = &server;
+        async move {
+            let (_, headers, _) = call_router(server, req).await;
+            headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
+        }
+    };
+    let owner = sign_in("0").await;
+    let bridge_session = sign_in("1").await;
+
+    // Bridge switch off: nobody but the desktop session is told anything, a control-device cookie
+    // (the Signal bridge's fallback credential) included.
     let (s, _, body) = call_router(&server, bridge_req(uri)).await;
     assert_eq!((s, reports(&body).len()), (StatusCode::OK, 0), "{body}");
-    let (_, _, body) = call_router(&server, authed_req("GET", uri, &watch, None)).await;
-    assert!(reports(&body).is_empty(), "{body}");
-    let (_, _, body) = call_router(&server, authed_req("GET", uri, &ctl, None)).await;
+    for (label, cookie) in [("watch", &watch), ("control device", &ctl), ("bridge session", &bridge_session)] {
+        let (_, _, body) = call_router(&server, authed_req("GET", uri, cookie, None)).await;
+        assert!(reports(&body).is_empty(), "{label}: {body}");
+    }
+    let (_, _, body) = call_router(&server, authed_req("GET", uri, &owner, None)).await;
     assert_eq!(reports(&body)[0]["final_message"], "SECRET-BODY", "{body}");
 
-    // Bridge switch on: the bridge and the watch device get the redacted line even with desktop=1.
+    // Bridge switch on: every other credential gets the redacted line even with desktop=1.
     let patch = json!({ "sidecar": { "bridge": true } });
     let (s, _, body) = call_router(&server, authed_req("PATCH", "/api/automations/daily", &ctl, Some(patch))).await;
     assert!(s.is_success(), "{body}");
     for (label, request) in [
         ("bridge", bridge_req(uri)),
         ("watch", authed_req("GET", uri, &watch, None)),
+        ("control device", authed_req("GET", uri, &ctl, None)),
+        ("bridge session", authed_req("GET", uri, &bridge_session, None)),
     ] {
         let (_, _, body) = call_router(&server, request).await;
         let text = body.to_string();
@@ -1185,6 +1209,6 @@ async fn the_desktop_report_view_follows_the_caller_not_the_query() {
         assert!(!text.contains("SECRET-BODY") && !text.contains("SECRET-ERR"), "{label}: {text}");
         assert!(reports(&body)[0].get("final_message").is_none(), "{label}: {text}");
     }
-    let (_, _, body) = call_router(&server, authed_req("GET", uri, &ctl, None)).await;
+    let (_, _, body) = call_router(&server, authed_req("GET", uri, &owner, None)).await;
     assert_eq!(reports(&body)[0]["final_message"], "SECRET-BODY", "{body}");
 }

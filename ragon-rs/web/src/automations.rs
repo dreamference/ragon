@@ -50,6 +50,8 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct Caller {
     kind: CallerKind,
     served_account: Option<String>,
+    /// The owner session was signed in with `bridge=1` (`ragon chat`): a phone bridge, not the desktop.
+    bridge_session: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +67,7 @@ impl Caller {
         Self {
             kind: CallerKind::OwnerSession,
             served_account,
+            bridge_session: false,
         }
     }
 
@@ -72,6 +75,7 @@ impl Caller {
         Self {
             kind: CallerKind::ControlDevice { device_id },
             served_account,
+            bridge_session: false,
         }
     }
 
@@ -79,21 +83,31 @@ impl Caller {
         Self {
             kind: CallerKind::WatchDevice { device_id },
             served_account,
+            bridge_session: false,
         }
     }
 
     pub fn bridge_binding(user_id: String) -> Self {
         Self {
             served_account: Some(user_id.clone()),
+            bridge_session: false,
             kind: CallerKind::BridgeBinding { user_id },
         }
     }
 
-    /// Only the desktop app's own credentials (the owner session or a control device) may ask for
-    /// the full desktop report view; a bridge binding or a watch device gets the redacted one,
-    /// whatever its query says (AU-2).
+    /// Marks an owner session that was signed in as a phone bridge (`bridge=1`).
+    pub fn with_bridge_session(mut self, bridge: bool) -> Self {
+        self.bridge_session = bridge;
+        self
+    }
+
+    /// Only an authenticated desktop (owner) session may ask for the full desktop report view.
+    /// A paired-device cookie is no proof of the desktop: the Signal bridge sends one when it has
+    /// no account binding or falls back to it, and paired devices default to control scope. So a
+    /// control device, a watch device, a bridge binding and a `bridge=1` session all get the
+    /// redacted view, whatever the query says (AU-2). Fail closed.
     fn may_view_desktop_reports(&self) -> bool {
-        matches!(self.kind, CallerKind::OwnerSession | CallerKind::ControlDevice { .. })
+        matches!(self.kind, CallerKind::OwnerSession) && !self.bridge_session
     }
 
     /// The query as the scheduler may see it: `desktop` is dropped for a caller that may not use it,
