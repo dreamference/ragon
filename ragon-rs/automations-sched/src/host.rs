@@ -217,7 +217,32 @@ pub fn engine_session_total(host: &str, port: u16) -> Option<usize> {
     if !response.status().is_success() {
         return None;
     }
-    parse_session_total(&response.text().ok()?)
+    parse_session_total(&read_bounded(response, MAX_METRICS_BYTES)?)
+}
+
+/// The most of a `/metrics` body that is read (the gauge sits in the first lines); a larger body is
+/// "unknown", never buffered whole on a machine that shares its RAM with the model.
+pub const MAX_METRICS_BYTES: usize = 256 * 1024;
+
+/// Reads at most `limit` bytes of `body` as UTF-8 text, chunked or not (the limit counts the decoded
+/// bytes the reader yields). `None` when the body is longer than `limit`, not text, or unreadable.
+pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    body.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > limit {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// The session pool the scheduler caps its runs by: the operator's own whole positive number
+/// (`operator`, the text of `RAGON_AUTOMATIONS_SESSION_POOL`) wins, else the engine's `engine_total`
+/// when known and positive. Pure: nothing here reads or writes the process environment.
+pub fn resolve_session_pool(operator: Option<&str>, engine_total: Option<usize>) -> Option<usize> {
+    operator
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|pool| *pool > 0)
+        .or(engine_total.filter(|total| *total > 0))
 }
 
 struct Child_ {
@@ -240,6 +265,8 @@ pub struct HostMachine {
     /// Optional explicit path to `ragon` (Night Shift template queue writer).
     ragon_bin: Option<PathBuf>,
     codex_home: PathBuf,
+    /// The engine's session slots, handed in as data (never through the process environment).
+    engine_sessions: Option<usize>,
     children: Vec<Child_>,
 }
 
@@ -257,8 +284,25 @@ impl HostMachine {
             night_admin: None,
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
+            engine_sessions: None,
             children: Vec::new(),
         }
+    }
+
+    /// Gives the machine the engine's session slots; the operator's variable still wins.
+    pub fn with_engine_sessions(mut self, total: Option<usize>) -> Self {
+        self.engine_sessions = total;
+        self
+    }
+
+    /// The session pool the run cap is taken from: see [`resolve_session_pool`].
+    pub fn session_pool(&self) -> Option<usize> {
+        self.session_pool_with(std::env::var("RAGON_AUTOMATIONS_SESSION_POOL").ok().as_deref())
+    }
+
+    /// [`Self::session_pool`] with the operator's text passed in (tests need no environment).
+    pub fn session_pool_with(&self, operator: Option<&str>) -> Option<usize> {
+        resolve_session_pool(operator, self.engine_sessions)
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -611,7 +655,14 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
 }

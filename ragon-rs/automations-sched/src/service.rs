@@ -213,7 +213,12 @@ pub fn windows_service_commands(spec: &ServiceSpec) -> Result<Vec<Vec<String>>, 
     if lowered == "localsystem" || lowered == "system" || lowered.ends_with("\\system") {
         return Err("the scheduler service must not run as SYSTEM".to_string());
     }
-    let mut command_line = vec![windows_quote(&spec.program)];
+    let mut command_line = vec![
+        windows_quote(&spec.program),
+        "--service".to_owned(),
+        windows_quote(&spec.home),
+        windows_quote(&spec.codex_home),
+    ];
     command_line.extend(spec.args.iter().map(|arg| windows_quote(arg)));
     let list = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect::<Vec<_>>();
     let name = WINDOWS_SERVICE_NAME;
@@ -232,14 +237,25 @@ pub fn windows_service_commands(spec: &ServiceSpec) -> Result<Vec<Vec<String>>, 
     ])
 }
 
-/// One systemd word: `%` and `$` doubled so systemd does not expand them, and double-quoted when
-/// it holds whitespace, a quote or a backslash. A control character cannot be quoted safely and is
-/// refused, so a path can never add a line to the unit.
+/// One `ExecStart=` word: `%` and `$` doubled so systemd does not expand them, and double-quoted
+/// when it holds whitespace, a quote or a backslash. A control character cannot be quoted safely
+/// and is refused, so a path can never add a line to the unit.
 fn systemd_word(text: &str) -> Result<String, String> {
+    systemd_quoted(text, true)
+}
+
+/// One `Environment=` assignment word: `%` is doubled (specifiers expand there) but `$` is left
+/// alone, since a dollar in an `Environment=` value is literal, not a variable reference.
+fn systemd_env_word(text: &str) -> Result<String, String> {
+    systemd_quoted(text, false)
+}
+
+fn systemd_quoted(text: &str, exec_line: bool) -> Result<String, String> {
     if text.is_empty() || text.chars().any(char::is_control) {
         return Err("a systemd unit cannot hold an empty or control-character value".to_string());
     }
-    let text = text.replace('%', "%%").replace('$', "$$");
+    let text = text.replace('%', "%%");
+    let text = if exec_line { text.replace('$', "$$") } else { text };
     if text.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\') {
         Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
     } else {
@@ -255,8 +271,8 @@ pub fn systemd_user_unit(spec: &ServiceSpec) -> Result<String, String> {
     for arg in &spec.args {
         exec.push(systemd_word(arg)?);
     }
-    let codex_home = systemd_word(&format!("CODEX_HOME={}", spec.codex_home))?;
-    let home = systemd_word(&format!("HOME={}", spec.home))?;
+    let codex_home = systemd_env_word(&format!("CODEX_HOME={}", spec.codex_home))?;
+    let home = systemd_env_word(&format!("HOME={}", spec.home))?;
     Ok(format!(
         "[Unit]\nDescription=Ragon automations scheduler\nAfter=network.target\n\n[Service]\nType=simple\nExecStart={}\nEnvironment={codex_home}\nEnvironment={home}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
         exec.join(" ")

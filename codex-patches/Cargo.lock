@@ -10234,6 +10234,8 @@ dependencies = [
  "iana-time-zone",
  "libc",
  "ragon-automations",
+ "ragon-safegit",
+ "ragon-supervisor",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

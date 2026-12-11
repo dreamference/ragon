@@ -17,7 +17,7 @@ fn a_held_lock_is_seen_without_taking_it() {
     assert_eq!(host::lock_held(&path), Some(false));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn only_one_scheduler_holds_a_store() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -432,3 +432,60 @@ fn an_engine_that_answers_gives_its_total_and_one_that_does_not_gives_none() {
     assert_eq!(host::engine_session_total("127.0.0.1", port), None, "nothing listens any more");
 }
 
+
+#[test]
+fn an_oversized_metrics_body_is_unknown_whether_sized_or_chunked() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for chunked in [false, true] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            // The gauge comes first, so an unbounded read would parse it.
+            let mut body = String::from("ragon:sessions 12\n");
+            body.push_str(&"#".repeat(host::MAX_METRICS_BYTES + 4096));
+            let sent = if chunked {
+                write!(stream, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").and_then(|()| {
+                    for part in body.as_bytes().chunks(8192) {
+                        write!(stream, "{:x}\r\n", part.len())?;
+                        stream.write_all(part)?;
+                        write!(stream, "\r\n")?;
+                    }
+                    write!(stream, "0\r\n\r\n")
+                })
+            } else {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            };
+            let _ = sent; // the client may hang up once it has read enough
+        }
+    });
+    assert_eq!(host::engine_session_total("127.0.0.1", port), None, "a sized oversized body");
+    assert_eq!(host::engine_session_total("127.0.0.1", port), None, "a chunked oversized body");
+    server.join().unwrap();
+}
+
+#[test]
+fn a_bounded_read_keeps_a_body_at_the_limit_and_refuses_one_past_it() {
+    assert_eq!(host::read_bounded(&b"abcd"[..], 4).as_deref(), Some("abcd"));
+    assert_eq!(host::read_bounded(&b"abcde"[..], 4), None);
+    assert_eq!(host::read_bounded(&[0xff, 0xfe][..], 4), None, "not text");
+}
+
+#[test]
+fn the_session_pool_is_resolved_as_data_and_the_operators_number_wins() {
+    assert_eq!(host::resolve_session_pool(None, Some(12)), Some(12));
+    assert_eq!(host::resolve_session_pool(Some("8"), Some(12)), Some(8));
+    assert_eq!(host::resolve_session_pool(Some(" 8 "), Some(12)), Some(8));
+    assert_eq!(host::resolve_session_pool(Some("junk"), Some(12)), Some(12));
+    assert_eq!(host::resolve_session_pool(Some("0"), Some(12)), Some(12));
+    assert_eq!(host::resolve_session_pool(Some("0"), None), None);
+    assert_eq!(host::resolve_session_pool(None, None), None);
+    assert_eq!(host::resolve_session_pool(None, Some(0)), None);
+    let dir = tempfile::tempdir().unwrap();
+    let machine = host::HostMachine::new(dir.path(), dir.path()).with_engine_sessions(Some(12));
+    assert_eq!(machine.session_pool_with(None), Some(12));
+    assert_eq!(machine.session_pool_with(Some("5")), Some(5), "the override needs no environment write");
+    assert_eq!(host::HostMachine::new(dir.path(), dir.path()).session_pool_with(None), None);
+}
