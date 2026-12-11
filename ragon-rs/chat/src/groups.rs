@@ -48,6 +48,12 @@ pub struct Group {
     pub name: String,
     /// The named members' stable user ids.
     pub members: BTreeSet<String>,
+    /// The one folder or repository the group's tasks run in (GR-6). None: answers only for
+    /// everyone, the owner included (question Q118).
+    pub folder: Option<String>,
+    /// Thread created while this folder binding was active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// The one line an unknown group gets, once (GR-1).
@@ -109,6 +115,8 @@ impl PendingAudit {
     fn valid(&self) -> bool {
         valid_chat(&self.chat) && match self.change.as_str() {
             "allow" | "disallow" => self.user.is_empty(),
+            "folder-set" => valid_folder(&self.user),
+            "folder-clear" => self.user.is_empty(),
             "member-add" | "member-remove" => valid_id(&self.user),
             _ => false,
         }
@@ -136,6 +144,17 @@ impl PendingAudit {
 
 fn path(dir: &Path) -> PathBuf {
     dir.join("groups.json")
+}
+
+/// A folder the owner binds a group to: an absolute path with no `..` step, no control character
+/// and no line break, so a name cannot be made to point outside what the owner typed.
+pub fn valid_folder(folder: &str) -> bool {
+    let path = Path::new(folder);
+    !folder.is_empty()
+        && folder.len() <= 1024
+        && path.is_absolute()
+        && !folder.chars().any(char::is_control)
+        && !path.components().any(|part| matches!(part, std::path::Component::ParentDir))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -175,7 +194,7 @@ impl Groups {
         }
         let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
         if groups.allowed.iter().any(|(chat, group)| {
-            !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id))
+            !valid_chat(chat) || !valid_name(&group.name) || group.folder.as_deref().is_some_and(|p| !valid_folder(p)) || group.thread.as_deref().is_some_and(|id| !valid_id(id) || group.folder.is_none()) || group.members.iter().any(|id| !valid_id(id))
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
             || groups.pending.as_ref().is_some_and(|record| !record.valid())
         {
@@ -262,13 +281,42 @@ impl Groups {
         self.allowed.get(chat)
     }
 
+    /// The folder the group's tasks run in (GR-6); None means answers only for everyone.
+    pub fn folder(&self, chat: &str) -> Option<&str> {
+        self.allowed.get(chat).and_then(|group| group.folder.as_deref())
+    }
+
+    /// The role of `sender` for a task: a member's, and only in a group that has a folder (GR-6,
+    /// Q118). Anyone else, or a group with no folder, is answers only.
+    pub fn task_role(&self, chat: &str, sender: &str, owner: bool) -> Role {
+        match (self.role(chat, sender, owner), self.folder(chat)) {
+            (Role::Member, Some(_)) => Role::Member,
+            _ => Role::AnswersOnly,
+        }
+    }
+
+    fn set_folder(&mut self, chat: &str, folder: Option<&str>) -> bool {
+        let folder = folder.map(str::trim);
+        if folder.is_some_and(|folder| !valid_folder(folder)) {
+            return false;
+        }
+        match self.allowed.get_mut(chat) {
+            Some(group) if group.folder.as_deref() != folder => {
+                group.folder = folder.map(str::to_string);
+                group.thread = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Allows a group (its name is for the thread list); false when it already was.
     fn allow(&mut self, chat: &str, name: &str) -> bool {
         if !valid_chat(chat) || !valid_name(name) || self.allowed.contains_key(chat) {
             return false;
         }
         self.told.remove(chat);
-        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new() });
+        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new(), folder: None, thread: None });
         true
     }
 
@@ -303,6 +351,23 @@ impl Groups {
     }
 }
 
+/// The folder a group's thread was started in, kept beside the groups (`group-threads.json`): a
+/// thread runs where it began, so a group whose folder changed starts a new thread instead of
+/// carrying the old folder's tools into the new binding (GR-6).
+pub fn bound_thread(dir: &Path, chat: &str, folder: &str, thread: &str) -> bool {
+    Groups::load(dir).allowed.get(chat).is_some_and(|g| g.folder.as_deref() == Some(folder) && g.thread.as_deref() == Some(thread))
+}
+
+/// Records the new thread only while the requested folder is still bound.
+pub fn bind_thread(dir: &Path, chat: &str, folder: &str, thread: &str) -> io::Result<()> {
+    Groups::locked(dir, |groups| {
+        let group = groups.allowed.get_mut(chat).ok_or_else(invalid_store)?;
+        if group.folder.as_deref() != Some(folder) || !valid_id(thread) { return Err(invalid_store()); }
+        group.thread = Some(thread.to_owned());
+        groups.save(dir)
+    })
+}
+
 /// A change the owner makes to the groups (`group allow`, `group members add`, the Admin UI).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -310,6 +375,10 @@ pub enum Change<'a> {
     Disallow { chat: &'a str },
     AddMember { chat: &'a str, user: &'a str },
     RemoveMember { chat: &'a str, user: &'a str },
+    /// Binds the group to one folder or repository on the nodes (GR-6).
+    SetFolder { chat: &'a str, folder: &'a str },
+    /// Takes the folder away: answers only for everyone again.
+    ClearFolder { chat: &'a str },
 }
 
 impl Groups {
@@ -326,6 +395,8 @@ impl Groups {
                 Change::Disallow { chat } => (groups.disallow(chat), "disallow", chat, ""),
                 Change::AddMember { chat, user } => (groups.add_member(chat, user), "member-add", chat, user.trim()),
                 Change::RemoveMember { chat, user } => (groups.remove_member(chat, user), "member-remove", chat, user.trim()),
+                Change::SetFolder { chat, folder } => (groups.set_folder(chat, Some(folder)), "folder-set", chat, folder.trim()),
+                Change::ClearFolder { chat } => (groups.set_folder(chat, None), "folder-clear", chat, ""),
             };
             if done {
                 let log = PendingAudit::log(dir)?;
@@ -423,6 +494,24 @@ mod tests {
     }
 
     #[test]
+    fn a_task_needs_a_member_and_a_folder() {
+        let mut groups = Groups::default();
+        assert!(groups.allow("telegram:-1", "Team"));
+        assert!(groups.add_member("telegram:-1", "7"));
+        assert_eq!(groups.task_role("telegram:-1", "7", true), Role::AnswersOnly, "no folder: answers only, the owner too");
+        for bad in ["", "relative/dir", "/srv/../etc", "/srv/a\nb", "/srv/a\u{7}"] {
+            assert!(!groups.set_folder("telegram:-1", Some(bad)), "{bad:?}");
+        }
+        assert!(groups.set_folder("telegram:-1", Some("/srv/project")));
+        assert!(!groups.set_folder("telegram:-1", Some("/srv/project")));
+        assert_eq!(groups.task_role("telegram:-1", "7", false), Role::Member);
+        assert_eq!(groups.task_role("telegram:-1", "8", false), Role::AnswersOnly);
+        assert_eq!(groups.task_role("telegram:-2", "7", true), Role::AnswersOnly);
+        assert!(groups.set_folder("telegram:-1", None));
+        assert_eq!(groups.task_role("telegram:-1", "7", true), Role::AnswersOnly);
+    }
+
+    #[test]
     fn every_change_is_one_log_line_with_ids_and_no_text() {
         let dir = std::env::temp_dir().join(format!("ragon-groups-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -430,10 +519,14 @@ mod tests {
         assert!(!Groups::apply(&dir, &Change::Allow { chat: "matrix:!a", name: "Room" }).unwrap());
         assert!(Groups::apply(&dir, &Change::AddMember { chat: "matrix:!a", user: "@u:node" }).unwrap());
         assert!(Groups::apply(&dir, &Change::RemoveMember { chat: "matrix:!a", user: "@u:node" }).unwrap());
+        assert!(Groups::apply(&dir, &Change::SetFolder { chat: "matrix:!a", folder: "/srv/p" }).unwrap());
+        assert!(!Groups::apply(&dir, &Change::SetFolder { chat: "matrix:!a", folder: "/srv/../p" }).unwrap());
+        assert_eq!(Groups::load(&dir).folder("matrix:!a"), Some("/srv/p"));
+        assert!(Groups::apply(&dir, &Change::ClearFolder { chat: "matrix:!a" }).unwrap());
         assert!(Groups::apply(&dir, &Change::Disallow { chat: "matrix:!a" }).unwrap());
         let log = std::fs::read_to_string(dir.join("group-admin.log")).unwrap();
         let changes: Vec<String> = log.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["change"].as_str().unwrap().to_string()).collect();
-        assert_eq!(changes, ["allow", "member-add", "member-remove", "disallow"]);
+        assert_eq!(changes, ["allow", "member-add", "member-remove", "folder-set", "folder-clear", "disallow"]);
         assert!(log.contains("@u:node") && !log.contains("Room"));
         assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
         let _ = std::fs::remove_dir_all(&dir);
