@@ -10,117 +10,103 @@
 //! The purge rewrites the file; an `after` that is no longer a line start only skips to the next
 //! one, so a stale cursor never returns a half record.
 
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use crate::message_log_files::{LogDir, MAX_LINE};
 use serde_json::{Value, json};
 
 /// How long a record is kept (KW-6); the same number as the writer's `msglog::KEEP_SECS`.
 pub const KEEP_SECS: u64 = 30 * 24 * 3600;
 pub const DEFAULT_PAGE: usize = 100;
 pub const MAX_PAGE: usize = 200;
-/// The longest line read; a longer one is skipped (the writer cuts a text at 8000 characters).
-const LINE_CAP: usize = 256 * 1024;
+/// Maximum file bytes scanned for one page, including expired and malformed lines.
+const SCAN_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The bridge writes short field names on disk. The page uses the public field names.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Record {
+    #[serde(rename(deserialize = "t"))]
+    pub time: u64,
+    #[serde(rename(deserialize = "dir"))]
+    pub direction: String,
+    pub chat: String,
+    pub sender: String,
+    pub text: String,
+}
+
+pub const ID_BYTES: usize = 1024;
+pub const TEXT_CHARS: usize = 8_000;
+
+impl Record {
+    pub fn retained(line: &[u8], now: u64) -> Option<Self> {
+        let row: Self = serde_json::from_slice(line).ok()?;
+        (now.saturating_sub(row.time) <= KEEP_SECS && row.time <= 8_640_000_000_000
+            && matches!(row.direction.as_str(), "in" | "out")
+            && row.chat.len() <= ID_BYTES && row.sender.len() <= ID_BYTES
+            && row.text.chars().count() <= TEXT_CHARS).then_some(row)
+    }
+}
 
 /// The log file of a chat directory.
 pub fn path(chat_dir: &Path) -> std::path::PathBuf {
-    chat_dir.join("message-log.jsonl")
+    chat_dir.join(crate::message_log_files::NAME)
 }
 
 /// One page: `{ "records": [...], "next": <offset or null>, "keepDays": 30 }`.
 pub fn page(chat_dir: &Path, now: u64, after: u64, limit: usize) -> std::io::Result<Value> {
-    let limit = limit.clamp(1, MAX_PAGE);
-    let file = match std::fs::File::open(path(chat_dir)) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(json!({ "records": [], "next": null, "keepDays": 30 })),
-        Err(err) => return Err(err),
-    };
-    let length = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
-    let mut offset = after.min(length);
-    reader.seek(SeekFrom::Start(offset))?;
-    // A cursor inside a line (the file was rewritten): skip to the next line start.
-    if offset > 0 {
-        reader.seek(SeekFrom::Start(offset - 1))?;
-        let mut previous = [0u8; 1];
-        std::io::Read::read_exact(&mut reader, &mut previous)?;
-        if previous[0] != b'\n' {
-            let mut skipped = Vec::new();
-            let read = reader.read_line_capped(&mut skipped)?;
-            offset += read as u64;
-        }
-    }
-    let mut records = Vec::new();
-    let mut line = Vec::new();
-    let mut next = None;
-    loop {
-        line.clear();
-        let read = reader.read_line_capped(&mut line)?;
-        if read == 0 {
-            break;
-        }
-        if line.last() != Some(&b'\n') {
-            // A write in flight: not a record yet.
-            break;
-        }
-        offset += read as u64;
-        if records.len() == limit {
-            next = Some(offset - read as u64);
-            break;
-        }
-        if line.len() > LINE_CAP {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else { continue };
-        let Some(time) = value.get("t").and_then(Value::as_u64) else { continue };
-        if now.saturating_sub(time) > KEEP_SECS {
-            continue;
-        }
-        let field = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
-        let (Some(direction), Some(chat), Some(sender), Some(text)) = (field("dir"), field("chat"), field("sender"), field("text")) else { continue };
-        records.push(json!({ "time": time, "direction": direction, "chat": chat, "sender": sender, "text": text }));
-    }
+    let (records, next) = records(chat_dir, now, after, limit)?;
     Ok(json!({ "records": records, "next": next, "keepDays": 30 }))
 }
 
-/// Reads up to a newline, keeping at most one `LINE_CAP` + 1 of it in memory.
-trait TakeUntil {
-    fn read_line_capped(&mut self, into: &mut Vec<u8>) -> std::io::Result<usize>;
-}
-
-impl<R: BufRead> TakeUntil for R {
-    fn read_line_capped(&mut self, into: &mut Vec<u8>) -> std::io::Result<usize> {
-        let mut total = 0;
-        loop {
-            let (done, used) = {
-                let available = self.fill_buf()?;
-                if available.is_empty() {
-                    return Ok(total);
-                }
-                match available.iter().position(|byte| *byte == b'\n') {
-                    Some(at) => {
-                        if into.len() <= LINE_CAP {
-                            into.extend_from_slice(&available[..=at]);
-                        } else {
-                            into.push(b'\n');
-                        }
-                        (true, at + 1)
-                    }
-                    None => {
-                        if into.len() <= LINE_CAP {
-                            into.extend_from_slice(available);
-                        }
-                        (false, available.len())
-                    }
-                }
-            };
-            self.consume(used);
-            total += used;
-            if done {
-                return Ok(total);
-            }
+pub fn records(chat_dir: &Path, now: u64, after: u64, limit: usize) -> std::io::Result<(Vec<Record>, Option<u64>)> {
+    let limit = limit.clamp(1, MAX_PAGE);
+    let file = match LogDir::open(chat_dir).and_then(|dir| dir.read()) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), None)),
+        Err(err) => return Err(err),
+    };
+    let length = file.metadata()?.len();
+    let mut offset = after.min(length);
+    let mut reader = BufReader::new(file);
+    reader.seek(SeekFrom::Start(offset.saturating_sub(1)))?;
+    if offset > 0 {
+        let mut previous = [0];
+        reader.read_exact(&mut previous)?;
+        if previous[0] != b'\n' {
+            let count = bounded_line(&mut reader, length - offset, &mut Vec::new())?;
+            offset += count as u64;
         }
     }
+    let start = offset;
+    let mut records = Vec::new();
+    let mut line = Vec::new();
+    let mut next = None;
+    while offset < length {
+        if records.len() == limit || offset - start >= SCAN_BYTES - MAX_LINE as u64 {
+            next = Some(offset);
+            break;
+        }
+        let read = bounded_line(&mut reader, length - offset, &mut line)?;
+        if read == 0 || !line.ends_with(b"\n") {
+            break;
+        }
+        offset += read as u64;
+        if let Some(record) = Record::retained(&line, now) {
+            records.push(record);
+        }
+    }
+    Ok((records, next))
+}
+
+/// A malformed oversized line refuses the entire page, even without a newline.
+fn bounded_line(reader: &mut impl BufRead, remaining: u64, line: &mut Vec<u8>) -> std::io::Result<usize> {
+    line.clear();
+    let read = reader.take(remaining.min(MAX_LINE as u64 + 1)).read_until(b'\n', line)?;
+    if read > MAX_LINE {
+        return Err(std::io::Error::other("oversized message log record"));
+    }
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -130,8 +116,15 @@ mod tests {
     fn dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-msglog-page-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::auth::private_dir(&dir).unwrap();
         dir
+    }
+
+    fn write_log(dir: &Path, bytes: impl AsRef<[u8]>) {
+        use std::io::Write;
+        let mut file = LogDir::open(dir).unwrap().append().unwrap();
+        file.set_len(0).unwrap();
+        file.write_all(bytes.as_ref()).unwrap();
     }
 
     fn line(time: u64, text: &str) -> String {
@@ -147,7 +140,7 @@ mod tests {
             body.push_str(&line(now - 100 + n, &format!("m{n}")));
         }
         body.push_str("not json\n");
-        std::fs::write(path(&d), body).unwrap();
+        write_log(&d, body);
         let first = page(&d, now, 0, 2).unwrap();
         let texts = |page: &Value| page["records"].as_array().unwrap().iter().map(|r| r["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(texts(&first), ["m0", "m1"]);
@@ -164,7 +157,7 @@ mod tests {
         let now = 1_000_000;
         let mut body = line(now, "whole");
         body.push_str("{\"t\":1000000,\"dir\":\"in\",\"chat\":\"wechat:u\",\"se");
-        std::fs::write(path(&d), &body).unwrap();
+        write_log(&d, &body);
         let got = page(&d, now, 0, 10).unwrap();
         assert_eq!(got["records"].as_array().unwrap().len(), 1);
         // A cursor in the middle of the first line skips to the next line start.
@@ -175,15 +168,26 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_line_is_skipped_without_being_held() {
+    fn oversized_lines_refuse_the_whole_page_even_without_a_newline() {
         let d = dir("huge");
-        let now = 1_000_000;
-        let mut body = line(now, &"x".repeat(LINE_CAP * 2));
-        body.push_str(&line(now, "after"));
-        std::fs::write(path(&d), body).unwrap();
-        let got = page(&d, now, 0, 10).unwrap();
-        let records = got["records"].as_array().unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["text"], "after");
+        let body = line(100, "first") + &"x".repeat(MAX_LINE + 5);
+        for ending in ["", "\n"] {
+            write_log(&d, body.clone() + ending);
+            assert!(page(&d, 100, 0, 10).is_err());
+            assert!(page(&d, 100, line(100, "first").len() as u64 + 1, 10).is_err());
+        }
+    }
+
+    #[test]
+    fn expired_records_cannot_force_an_unbounded_scan() {
+        let d = dir("scan");
+        let old = line(1, &"x".repeat(4096));
+        let body = old.repeat(SCAN_BYTES as usize / old.len() + 1) + &line(KEEP_SECS + 2, "fresh");
+        write_log(&d, body);
+        let first = page(&d, KEEP_SECS + 2, 0, 10).unwrap();
+        assert_eq!(first["records"], json!([]));
+        let next = first["next"].as_u64().unwrap();
+        assert!(next <= SCAN_BYTES);
+        assert_eq!(page(&d, KEEP_SECS + 2, next, 10).unwrap()["records"][0]["text"], "fresh");
     }
 }

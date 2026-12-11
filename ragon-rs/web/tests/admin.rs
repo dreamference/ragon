@@ -2099,14 +2099,21 @@ async fn a53_cert_list_binds_selected_node_uuid_merges_primary_keys_and_parks_ce
 #[tokio::test]
 async fn kw6_the_message_log_route_answers_an_admin_only_and_pages_the_log() {
     let env = env("kw6-log", true, &[]).await;
+    let home = env.server.config.codex_home.clone();
+    let config = home.join(".config/dreamference");
+    ragon_web_server::auth::private_dir(&config).unwrap();
+    let role = config.join("node-advertise.json");
+    ragon_web_server::admin::runtime::install(&env.server, &home);
+    ragon_web_server::auth::write_private(&role, r#"{"auth":"primary"}"#).unwrap();
     let chat = env.server.config.codex_home.join("chat");
-    std::fs::create_dir_all(&chat).unwrap();
+    ragon_web_server::auth::private_dir(&chat).unwrap();
     let now = env.server.admin.clock.now();
     let mut body = String::new();
     for (t, text) in [(1, "expired"), (now, "one"), (now, "two"), (now, "three")] {
         body.push_str(&format!("{}\n", json!({ "t": t, "dir": "in", "chat": "wechat:u", "sender": "u", "text": text })));
     }
-    std::fs::write(chat.join("message-log.jsonl"), body).unwrap();
+    let mut file = ragon_web_server::message_log_files::LogDir::open(&chat).unwrap().append().unwrap();
+    std::io::Write::write_all(&mut file, body.as_bytes()).unwrap();
     // An admin reads a page and follows the cursor; the expired record is never returned.
     let (status, text) = send(&env, &Spec::get("messageLog?limit=2")).await;
     assert_eq!(status, StatusCode::OK);
@@ -2123,9 +2130,28 @@ async fn kw6_the_message_log_route_answers_an_admin_only_and_pages_the_log() {
     let (status, body) = send(&env, &anonymous).await;
     assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
     // A bad query is refused, not guessed at.
-    for query in ["messageLog?limit=0", "messageLog?limit=9999", "messageLog?after=x", "messageLog?other=1"] {
+    for query in ["messageLog?limit=0", "messageLog?limit=9999", "messageLog?after=x", "messageLog?other=1", "messageLog?limit=1&limit=2", "messageLog?after=9007199254740992"] {
         assert_eq!(send(&env, &Spec::get(query)).await.0, StatusCode::BAD_REQUEST, "{query}");
     }
+    for settings in [r#"{"auth":"user","primary":"another-node"}"#, "{}", "{"] {
+        std::fs::write(&role, settings).unwrap();
+        let (status, body) = send(&env, &Spec::get("messageLog")).await;
+        assert_eq!((status, body.as_str()), (StatusCode::NOT_FOUND, NOT_FOUND));
+    }
+    let oversized = format!(r#"{{"auth":"primary","padding":"{}"}}"#, "x".repeat(65536));
+    std::fs::write(&role, oversized).unwrap();
+    assert_eq!(send(&env, &Spec::get("messageLog")).await.0, StatusCode::NOT_FOUND);
+    #[cfg(unix)]
+    {
+        let other = config.join("elsewhere");
+        ragon_web_server::auth::write_private(&other, r#"{"auth":"primary"}"#).unwrap();
+        std::fs::remove_file(&role).unwrap();
+        std::os::unix::fs::symlink(other, &role).unwrap();
+        assert_eq!(send(&env, &Spec::get("messageLog")).await.0, StatusCode::NOT_FOUND);
+    }
+    std::fs::remove_file(&role).unwrap();
+    assert_eq!(send(&env, &Spec::get("messageLog")).await.0, StatusCode::NOT_FOUND);
+    ragon_web_server::auth::write_private(&role, r#"{"auth":"primary"}"#).unwrap();
     // A demoted admin loses it on the next request.
     env.users.lock().unwrap().insert(ANA.into(), profile("u1", "former-admin", "user"));
     assert_eq!(send(&env, &Spec::get("messageLog")).await.0, StatusCode::NOT_FOUND);

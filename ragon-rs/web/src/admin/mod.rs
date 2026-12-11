@@ -756,19 +756,26 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
 /// admin reaches it (`admit` ran); a malformed query is a 400 and a log that cannot be read is a 500
 /// with no detail, never a partial answer.
 async fn message_log_page(server: &Arc<Server>, uri: &axum::http::Uri) -> Response {
-    let query = match Query::<std::collections::HashMap<String, String>>::try_from_uri(uri) {
-        Ok(Query(pairs)) => pairs,
-        Err(_) => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
-    };
-    if query.keys().any(|key| key != "after" && key != "limit") {
+    if !server.admin.parts().fleet.serves_primary() { return not_found(); }
+    if uri.query().is_some_and(|query| query.len() > 128) {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let after = match query.get("after").map(|value| value.parse::<u64>()) {
-        None => 0,
-        Some(Ok(value)) => value,
-        Some(Err(_)) => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    let query = match Query::<Vec<(String, String)>>::try_from_uri(uri) {
+        Ok(Query(pairs)) if pairs.len() <= 2 => pairs,
+        _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
     };
-    let limit = match query.get("limit").map(|value| value.parse::<usize>()) {
+    let mut values = std::collections::HashMap::new();
+    for (key, value) in query {
+        if !matches!(key.as_str(), "after" | "limit") || values.insert(key, value).is_some() {
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    }
+    let after = match values.get("after").map(|value| value.parse::<u64>()) {
+        None => 0,
+        Some(Ok(value)) if value <= (1 << 53) - 1 => value,
+        _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
+    };
+    let limit = match values.get("limit").map(|value| value.parse::<usize>()) {
         None => message_log::DEFAULT_PAGE,
         Some(Ok(value)) if (1..=message_log::MAX_PAGE).contains(&value) => value,
         _ => return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({})),
