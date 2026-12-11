@@ -433,8 +433,15 @@ impl Service {
                 self.accounts.dummy_grant(password).await;
                 // Counted like a wrong password (PW-44), except a request refused only because the
                 // same name is being checked right now: it was not a guess.
-                if why != Why::InFlight {
-                    lock(&self.limiter).record_failure(addr, name, self.now());
+                let mut limiter = lock(&self.limiter);
+                match why {
+                    Why::Barred | Why::PasswordPolicy => {
+                        limiter.record_known_failure(addr, name, self.now());
+                    }
+                    Why::InFlight => (),
+                    _ => {
+                        limiter.record_failure(addr, name, self.now());
+                    }
                 }
                 return (Reply::failure(401, None), why);
             }
@@ -466,14 +473,14 @@ impl Service {
                 (Reply { status: 200, body: body.to_string(), set_cookie: Some(session_cookie(&id)), retry_after: None }, Why::Signed)
             }
             Grant::Denied => {
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                lock(&self.limiter).record_known_failure(addr, name, self.now());
                 (Reply::failure(401, None), Why::WrongPassword)
             }
             // The primary did not answer. Counted like a wrong password, though it was no guess:
             // not counting it would tell a name that exists (no failures) from one that does not
             // (failures) during every outage (PW-44).
             Grant::Unavailable => {
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                lock(&self.limiter).record_known_failure(addr, name, self.now());
                 (Reply::failure(401, None), Why::Unavailable)
             }
         }
@@ -668,7 +675,7 @@ async fn change_password(
         return resp;
     }
     if !svc.accounts.change_password(&view.account, &old, &new).await {
-        lock(&svc.limiter).record_failure(addr, &view.account, svc.now());
+        lock(&svc.limiter).record_known_failure(addr, &view.account, svc.now());
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "wrong_password" }));
     }
     lock(&svc.limiter).record_success(addr, &view.account, svc.now());

@@ -480,6 +480,22 @@ async fn barred_short_unknown_wrong_and_unanswered_attempts_reach_the_address_li
 }
 
 #[tokio::test]
+async fn confirmed_account_failures_double_after_a_long_absence() {
+    let limits = public_limits::Config { pair_failures: 1, account_failures: 1, ..Default::default() };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let addr = IpAddr::from([192, 0, 2, 1]);
+    for _ in 0..2 {
+        let (reply, why) = r.svc.signin(addr, "member", "incorrect password").await;
+        assert_eq!((reply.status, why), (401, Why::WrongPassword));
+        r.advance(500_000);
+    }
+    let (reply, why) = r.svc.signin(addr, "member", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let json: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert!(json["notice"].as_str().unwrap().contains("locked out 30 minutes"));
+}
+
+#[tokio::test]
 async fn an_account_locks_after_its_failures_answers_like_a_wrong_password_and_the_owner_is_told() {
     let r = rig();
     let app = r.app();
