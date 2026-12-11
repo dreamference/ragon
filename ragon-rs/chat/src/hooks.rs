@@ -101,7 +101,7 @@ impl HooksConfig {
     /// file that no other user can read. None means: open no socket.
     pub fn load(home: &Path) -> Option<Self> {
         let dir = folder(home);
-        let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(SETTINGS_FILE)).ok()?).ok()?;
+        let settings: serde_json::Value = serde_json::from_slice(&read_file(&dir.join(SETTINGS_FILE), 4096, false)?).ok()?;
         if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
             return None;
         }
@@ -111,24 +111,38 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret_path = dir.join(SECRET_FILE);
-        if !private_file(&secret_path) {
-            return None;
-        }
-        let secret = fs::read_to_string(secret_path).ok()?;
-        Self::new(port, cert, key, secret.trim())
+        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
+        Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())
     }
 }
 
-#[cfg(unix)]
-fn private_file(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).map(|meta| meta.is_file() && meta.mode() & 0o077 == 0).unwrap_or(false)
+pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+    read_regular(path, limit, private).ok()
 }
 
-#[cfg(not(unix))]
-fn private_file(path: &Path) -> bool {
-    path.is_file()
+pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit { return Err(io::Error::other("file too large")); }
+    Ok(bytes)
 }
 
 fn valid_secret(secret: &str) -> bool {
@@ -158,11 +172,12 @@ fn stamp(cert: &Path, key: &Path) -> Stamp {
 }
 
 fn load_certified_key(cert: &Path, key: &Path) -> Option<Arc<CertifiedKey>> {
-    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert).ok()?.collect::<Result<_, _>>().ok()?;
+    let pem = read_file(cert, 256 * 1024, false)?;
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem).collect::<Result<_, _>>().ok()?;
     if chain.is_empty() {
         return None;
     }
-    let key = PrivateKeyDer::from_pem_file(key).ok()?;
+    let key = PrivateKeyDer::from_pem_slice(&read_file(key, 64 * 1024, false)?).ok()?;
     let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).ok()?;
     Some(Arc::new(CertifiedKey::new(chain, signing)))
 }
