@@ -49,6 +49,8 @@ export interface AutomationSidecar {
   window_end?: string | null;
   test?: string | null;
   best_of?: number | null;
+  placement?: "node" | "computer" | null;
+  placed_from?: string | null;
 }
 
 export interface AutomationView {

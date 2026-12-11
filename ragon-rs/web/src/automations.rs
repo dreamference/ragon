@@ -1225,7 +1225,7 @@ pub(crate) fn valid_automation_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        && !matches!(id, "runs" | "reports")
+        && !matches!(id, "runs" | "reports" | "placed")
 }
 
 pub(crate) fn valid_owner_segment(segment: &str) -> bool {

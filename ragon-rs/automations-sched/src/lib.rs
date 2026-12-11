@@ -9,6 +9,7 @@
 pub mod api;
 pub mod engine;
 pub mod host;
+pub mod placing;
 pub mod serve;
 pub mod service;
 
