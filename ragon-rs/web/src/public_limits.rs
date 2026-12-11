@@ -54,7 +54,8 @@ pub fn public_body() -> &'static str {
 }
 
 /// The numbers of §8; `Default` is the table of the spec.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub window_secs: u64,
     pub pair_failures: u32,

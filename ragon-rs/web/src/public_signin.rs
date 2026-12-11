@@ -61,12 +61,17 @@ use serde_json::json;
 use crate::auth::cookies;
 use crate::auth::same_secret;
 use crate::public::ClientAddr;
+use crate::public_journal::Journal;
 use crate::public_limits::Decision;
 use crate::public_limits::Limiter;
 use crate::public_limits::NAME_CHARS;
 use crate::public_limits::Reason;
 use crate::public_limits::name_key;
 use crate::public_limits::pad_remaining_ms;
+use crate::public_log::AccessLog;
+use crate::public_log::NoLog;
+use crate::public_log::request_line;
+use crate::public_log::signin_line;
 use crate::public_limits::public_body;
 use crate::public_session::NewSession;
 use crate::public_session::Store;
@@ -114,6 +119,8 @@ pub struct Standing {
     /// Changes whenever the account's password changes or the account is reset, on any node
     /// listener: a session made under another epoch is ended.
     pub epoch: u64,
+    /// Local deny generation, independent of password changes on the primary.
+    pub deny_generation: u64,
 }
 
 /// The primary's account store as the listener needs it. The live one is a later row.
@@ -168,7 +175,8 @@ pub fn system_clock() -> Arc<dyn Fn() -> u64 + Send + Sync> {
     Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub floor_ms: u64,
     pub min_password_chars: usize,
@@ -206,6 +214,8 @@ pub enum Why {
     WrongPassword,
     Unavailable,
     StoreFull,
+    /// The refresh token could not be journaled (PW-30): the session was not opened.
+    Journal,
 }
 
 /// An answer, built in one place.
@@ -307,6 +317,8 @@ pub struct Service {
     cfg: Config,
     in_flight: Arc<Mutex<BTreeSet<String>>>,
     revoke_not_before: Mutex<u64>,
+    journal: Option<Arc<dyn Journal>>,
+    log: Arc<dyn AccessLog>,
 }
 
 impl Service {
@@ -319,6 +331,22 @@ impl Service {
         clock: Arc<dyn Fn() -> u64 + Send + Sync>,
         timing: Arc<dyn Timing>,
     ) -> Result<Arc<Service>, String> {
+        Self::with_parts(accounts, limits, sessions, cfg, clock, timing, None, Arc::new(NoLog))
+    }
+
+    /// As [`Service::new`], with the revocation journal (PW-30: a restart revokes the tokens of the
+    /// sessions it ended) and the access log (PW-47). The wiring always passes both.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_parts(
+        accounts: Arc<dyn Accounts>,
+        limits: crate::public_limits::Config,
+        sessions: crate::public_session::Config,
+        cfg: Config,
+        clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+        timing: Arc<dyn Timing>,
+        journal: Option<Arc<dyn Journal>>,
+        log: Arc<dyn AccessLog>,
+    ) -> Result<Arc<Service>, String> {
         Ok(Arc::new(Service {
             accounts,
             limiter: Mutex::new(Limiter::new(limits)?),
@@ -328,7 +356,35 @@ impl Service {
             cfg: cfg.validated()?,
             in_flight: Arc::new(Mutex::new(BTreeSet::new())),
             revoke_not_before: Mutex::new(0),
+            journal,
+            log,
         }))
+    }
+
+    /// Queues the refresh token of every session a previous run of the node left unrevoked
+    /// (sessions are in memory only, so none of them is live): call once at start, before the
+    /// listener opens. The queue then retries them like any other.
+    pub fn recover_journal(&self) -> usize {
+        let Some(journal) = &self.journal else { return 0 };
+        let owed: Vec<Tokens> = journal.owed().into_iter().map(|o| Tokens { access: String::new(), refresh: o.refresh }).collect();
+        let n = owed.len();
+        lock(&self.store).requeue(owed);
+        n
+    }
+
+    /// One line of the access log (PW-47).
+    pub fn log_line(&self, line: &str) {
+        self.log.write(self.now(), line);
+    }
+
+    /// A line for an admin action taken through the control files (PW-47).
+    pub fn log_admin(&self, action: &str, account: &str, detail: &str) {
+        self.log_line(&crate::public_log::admin_line(self.now(), action, account, detail));
+    }
+
+    /// A refused request of the session layer, for the log.
+    pub fn log_refusal(&self, addr: Option<IpAddr>, route: &str, status: u16, account: Option<&str>, reason: &str) {
+        self.log_line(&request_line(self.now(), addr, route, status, account, reason));
     }
 
     /// The limiter, for the listener's other counters (connections, sockets, turns, uploads).
@@ -355,8 +411,11 @@ impl Service {
         let mut batch = Batch { store: &self.store, held: lock(&self.store).take_revocations().into_iter().map(|t| (t, false)).collect() };
         for i in 0..batch.held.len() {
             let tokens = batch.held[i].0.clone();
-            if self.accounts.revoke(tokens).await {
+            if self.accounts.revoke(tokens.clone()).await {
                 batch.held[i].1 = true;
+                if let Some(j) = &self.journal {
+                    j.done(&tokens.refresh);
+                }
             } else {
                 *lock(&self.revoke_not_before) = self.now().saturating_add(REVOKE_RETRY_SECS);
                 break;
@@ -380,6 +439,12 @@ impl Service {
         n
     }
 
+    pub async fn end_before_deny(&self, account: &str, generation: u64) -> usize {
+        let n = lock(&self.store).end_before_deny(account, generation);
+        self.flush_revocations().await;
+        n
+    }
+
     /// `ragon-admin web public unlock <user>`.
     pub fn unlock(&self, account: &str) -> bool {
         lock(&self.limiter).unlock(account)
@@ -389,6 +454,7 @@ impl Service {
     pub async fn signin(&self, addr: IpAddr, name: &str, password: &str) -> (Reply, Why) {
         let started = self.timing.now_ms();
         let (reply, why) = self.signin_unpadded(addr, name, password).await;
+        self.log_line(&signin_line(self.now(), addr, name, why));
         let pad = pad_remaining_ms(self.timing.now_ms().saturating_sub(started), self.cfg.floor_ms);
         if pad > 0 {
             self.timing.sleep_ms(pad).await;
@@ -439,10 +505,24 @@ impl Service {
 
         match self.accounts.grant(&key, password).await {
             Grant::Granted(g) => {
-                let made = lock(&self.store).create(
-                    NewSession { account: key.clone(), role: g.role.clone(), tokens: g.tokens, epoch: standing.epoch, must_change: g.must_change },
-                    self.now(),
-                );
+                let refresh = g.tokens.refresh.clone();
+                let made = {
+                    let mut store = lock(&self.store);
+                    // The grant may have been in flight through a deny, allow, or password reset.
+                    // Check under the store lock so the sweep cannot run between this check and insertion.
+                    if let Some(j) = &self.journal && !j.add(&key, &refresh) {
+                        store.requeue(vec![g.tokens]);
+                        return (Reply::failure(401, None), Why::Journal);
+                    }
+                    if self.accounts.standing(&key) != Some(standing) {
+                        store.requeue(vec![g.tokens]);
+                        return (Reply::failure(401, None), Why::Barred);
+                    }
+                    store.create(NewSession {
+                        account: key.clone(), role: g.role.clone(), tokens: g.tokens,
+                        epoch: standing.epoch, deny_generation: standing.deny_generation, must_change: g.must_change,
+                    }, self.now())
+                };
                 let Ok((id, view)) = made else {
                     // The tokens were queued for revocation by the store.
                     return (Reply::failure(401, None), Why::StoreFull);
@@ -481,7 +561,7 @@ impl Service {
         }
         let view = match found {
             Some(v) => match self.accounts.standing(&v.account) {
-                Some(s) if !s.barred && s.epoch == v.epoch => Some(v),
+                Some(s) if !s.barred && s.epoch == v.epoch && s.deny_generation == v.deny_generation => Some(v),
                 _ => {
                     lock(&self.store).end(&v.key);
                     lock(&self.limiter).end_session(&v.key);
@@ -505,7 +585,48 @@ impl Service {
 #[derive(Clone, Debug)]
 pub struct PublicSession(pub View);
 
+/// One accepted connection's place in the limiter's counts (PW-46): taken when the connection is
+/// accepted, given back when its last handle drops, however it ends.
+pub struct ConnGuard {
+    service: Arc<Service>,
+    addr: IpAddr,
+    authenticated: std::sync::atomic::AtomicBool,
+}
+
+impl ConnGuard {
+    /// The limiter's `conn_open` has said yes for `addr`; the guard returns the place at drop.
+    pub fn new(service: Arc<Service>, addr: IpAddr) -> ConnGuard {
+        ConnGuard { service, addr, authenticated: std::sync::atomic::AtomicBool::new(false) }
+    }
+
+    /// A request on this connection carried a live session: it stops counting against the global
+    /// cap of unauthenticated connections (once).
+    pub fn authenticated(&self) {
+        if !self.authenticated.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            lock(&self.service.limiter).conn_authenticated();
+        }
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        let was = self.authenticated.load(std::sync::atomic::Ordering::SeqCst);
+        lock(&self.service.limiter).conn_close(self.addr, was);
+    }
+}
+
+/// The connect info of the counted listener: the client the PROXY header named and the
+/// connection's guard.
+#[derive(Clone)]
+pub struct Conn {
+    pub client: std::net::SocketAddr,
+    pub guard: Arc<ConnGuard>,
+}
+
 fn client_addr(request: &Request) -> Option<IpAddr> {
+    if let Some(ConnectInfo(c)) = request.extensions().get::<ConnectInfo<Conn>>() {
+        return Some(c.client.ip());
+    }
     request.extensions().get::<ConnectInfo<ClientAddr>>().map(|ConnectInfo(ClientAddr(a))| a.ip())
 }
 
@@ -568,14 +689,26 @@ async fn session_layer(State(svc): State<Arc<Service>>, mut request: Request, ne
         .flat_map(|h| cookies(Some(h), SESSION_COOKIE).map(str::to_string).collect::<Vec<_>>())
         .collect();
     // No session, no answer but 401 and no body: nothing is learned before sign-in (PW-34).
-    let Some(view) = svc.session_for(&ids).await else { return bare(StatusCode::UNAUTHORIZED) };
+    let Some(view) = svc.session_for(&ids).await else {
+        // A person opening the address in a browser gets the sign-in page; nothing else is told.
+        if request.method() == Method::GET && request.uri().path() == "/" {
+            let mut r = bare(StatusCode::SEE_OTHER);
+            r.headers_mut().insert(header::LOCATION, HeaderValue::from_static("/signin"));
+            return r;
+        }
+        return bare(StatusCode::UNAUTHORIZED);
+    };
 
-    if view.must_change && !MUST_CHANGE_PATHS.contains(&request.uri().path()) {
+    let addr = client_addr(&request);
+    let route = request.uri().path().to_string();
+    if view.must_change && !MUST_CHANGE_PATHS.contains(&route.as_str()) {
+        svc.log_refusal(addr, &route, 403, Some(&view.account), "password_change_required");
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "password_change_required" }));
     }
     let upgrade = request.headers().contains_key(header::UPGRADE);
     let changes_state = !matches!(*request.method(), Method::GET | Method::HEAD);
     if (changes_state || upgrade) && !csrf_presented(request.headers(), &view.csrf, upgrade) {
+        svc.log_refusal(addr, &route, 403, Some(&view.account), "csrf");
         return bare(StatusCode::FORBIDDEN);
     }
     let allowed = {
@@ -583,7 +716,11 @@ async fn session_layer(State(svc): State<Arc<Service>>, mut request: Request, ne
         lock(&svc.limiter).api_request(&view.key, now)
     };
     if !allowed {
+        svc.log_refusal(addr, &route, 429, Some(&view.account), "api_rate");
         return bare(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if let Some(ConnectInfo(c)) = request.extensions().get::<ConnectInfo<Conn>>() {
+        c.guard.authenticated();
     }
     request.extensions_mut().insert(PublicSession(view));
     next.run(request).await
@@ -660,18 +797,75 @@ async fn change_password(
     r
 }
 
+/// A page or script of the sign-in and sessions pages: fixed bytes, never cached, same origin only.
+fn asset(content_type: &'static str, body: &'static str) -> Response {
+    let mut r = Response::new(Body::from(body));
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn signin_page() -> Response {
+    asset("text/html; charset=utf-8", crate::assets::PUBLIC_SIGNIN_HTML)
+}
+async fn signin_js() -> Response {
+    asset("text/javascript; charset=utf-8", crate::assets::PUBLIC_SIGNIN_JS)
+}
+async fn public_css() -> Response {
+    asset("text/css; charset=utf-8", crate::assets::PUBLIC_CSS)
+}
+async fn sessions_page() -> Response {
+    asset("text/html; charset=utf-8", crate::assets::PUBLIC_SESSIONS_HTML)
+}
+async fn sessions_js() -> Response {
+    asset("text/javascript; charset=utf-8", crate::assets::PUBLIC_SESSIONS_JS)
+}
+
+/// Enforce the configured limit on the bytes received, including requests without Content-Length.
+async fn body_size(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
+    let (limit, seconds) = {
+        let limiter = svc.limiter();
+        (limiter.config().body_max, limiter.config().body_secs)
+    };
+    let addr = client_addr(&request);
+    let (parts, body) = request.into_parts();
+    let declared = parts.headers.get(axum::http::header::CONTENT_LENGTH);
+    if declared.is_none_or(|h| h.to_str().ok().and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n <= limit)) {
+        let read = axum::body::to_bytes(body, usize::try_from(limit).unwrap_or(usize::MAX));
+        match tokio::time::timeout(std::time::Duration::from_secs(seconds), read).await {
+            Ok(Ok(bytes)) => return next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await,
+            Err(_) => {
+                svc.log_refusal(addr, parts.uri.path(), 408, None, "body_timeout");
+                return bare(StatusCode::REQUEST_TIMEOUT);
+            }
+            Ok(Err(_)) => {}
+        }
+    }
+    svc.log_refusal(addr, parts.uri.path(), 413, None, "body_too_large");
+    bare(StatusCode::PAYLOAD_TOO_LARGE)
+}
+
 /// The inner router of `public::public_router`: `POST /auth/login` is open, everything else needs a
 /// session, and `protected` (the pages and the API, later rows) is reached only through one.
 pub fn router(service: Arc<Service>, protected: Router) -> Router {
-    let open = Router::new().route("/auth/login", any(login)).with_state(service.clone());
+    let open = Router::new()
+        .route("/auth/login", any(login))
+        .route("/signin", get(signin_page))
+        .route("/signin.js", get(signin_js))
+        .route("/signin.css", get(public_css))
+        .layer(axum::middleware::from_fn_with_state(service.clone(), body_size))
+        .with_state(service.clone());
     let session = Router::new()
         .route("/auth/csrf", get(csrf_value))
         .route("/auth/logout", post(logout))
         .route("/auth/sessions", get(list_sessions))
         .route("/auth/sessions/{handle}", delete(end_session))
         .route("/auth/password", post(change_password))
+        .route("/settings/sessions", get(sessions_page))
+        .route("/settings/sessions.js", get(sessions_js))
         .with_state(service.clone())
         .merge(protected)
+        .layer(axum::middleware::from_fn_with_state(service.clone(), body_size))
         .layer(axum::middleware::from_fn_with_state(service, session_layer));
     open.merge(session)
 }

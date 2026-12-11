@@ -100,7 +100,7 @@ impl StandIn {
 
 impl Accounts for StandIn {
     fn standing(&self, account: &str) -> Option<Standing> {
-        self.inner.lock().unwrap().accounts.get(account).map(|a| Standing { barred: a.barred, epoch: a.epoch })
+        self.inner.lock().unwrap().accounts.get(account).map(|a| Standing { barred: a.barred, epoch: a.epoch, deny_generation: 0 })
     }
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
         Box::pin(async move {
@@ -578,7 +578,10 @@ async fn without_a_session_every_route_is_401_with_no_body() {
     let app = r.app();
     for path in ["/", "/thing", "/healthz", "/images/x", "/forge/", "/api/transcribe", "/auth/csrf", "/auth/sessions", "/ragon/v1/users", "/nonexistent/deep/path"] {
         let got = send(&app, Request::get(path).body(Body::empty()).unwrap()).await;
-        assert_eq!((got.status, got.body.as_str()), (401, ""), "{path}");
+        // The one exception: the address itself sends a browser to the sign-in page, the same
+        // empty answer for everyone (the page is `/signin`, served without a session).
+        let expected = if path == "/" { 303 } else { 401 };
+        assert_eq!((got.status, got.body.as_str()), (expected, ""), "{path}");
         let got = send(&app, Request::post(path).body(Body::empty()).unwrap()).await;
         assert_eq!((got.status, got.body.as_str()), (401, ""), "POST {path}");
     }

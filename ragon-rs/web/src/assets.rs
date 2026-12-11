@@ -11,6 +11,11 @@ pub const ACCOUNT_JS: &str = include_str!("../static/account.js");
 pub const LOGIN_FAILED_HTML: &str = include_str!("../static/login-failed.html");
 pub const LOGIN_HTML: &str = include_str!("../static/login.html");
 pub const LOGIN_JS: &str = include_str!("../static/login.js");
+pub const PUBLIC_SIGNIN_HTML: &str = include_str!("../static/public-signin.html");
+pub const PUBLIC_SIGNIN_JS: &str = include_str!("../static/public-signin.js");
+pub const PUBLIC_CSS: &str = include_str!("../static/public.css");
+pub const PUBLIC_SESSIONS_HTML: &str = include_str!("../static/public-sessions.html");
+pub const PUBLIC_SESSIONS_JS: &str = include_str!("../static/public-sessions.js");
 const PAIR_HTML: &str = include_str!("../static/pair.html");
 const PLACEHOLDER_HTML: &str = include_str!("../static/placeholder.html");
 

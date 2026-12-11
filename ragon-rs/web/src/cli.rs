@@ -43,7 +43,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <register|remove> | serve [--lan] [--port N] | ask [--port N] <question> | public deny|allow|unlock <user> | public denied";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -580,6 +580,12 @@ pub async fn run_cli_with_runner_gate(
         },
         Some("devices") => devices(&state),
         Some("ask") => ask_command(&args[1..], &state).await,
+        Some("public") => crate::public_control::run_cli(
+            &args[1..],
+            &crate::public_wiring::state_dir_for(&public_state_root(&environment)),
+            &mut std::io::stdout(),
+            &mut std::io::stderr(),
+        ),
         Some("revoke") => match words.get(1) {
             Some(which) => revoke(&state, which),
             None => {
@@ -618,6 +624,12 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
     std::iter::once(format!("https://localhost:{port}/"))
         .chain(names.iter().filter(|name| name.parse::<std::net::IpAddr>().is_err()).map(|name| format!("https://{name}:{port}/")))
         .collect()
+}
+
+/// The state directory the public listener's files live under: `~/.local/state/dreamference`
+/// (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-47).
+fn public_state_root(environment: &Environment) -> PathBuf {
+    environment.home.join(".local/state/dreamference")
 }
 
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
@@ -726,7 +738,19 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             runner_gate,
         )
     };
+    // The public listener (PW6/PW7): only when `web-public.toml` enables it; any failure keeps it
+    // closed and leaves the LAN listeners as they are.
+    let public = match crate::public_wiring::start(&environment.home, &public_state_root(environment)).await {
+        Ok(started) => started,
+        Err(why) => {
+            eprintln!("The public listener is not started: {why}");
+            None
+        }
+    };
     let result = server::serve_with(server, listeners, tls, shutdown).await;
+    if let Some((runtime, running)) = public {
+        running.stop(&runtime).await;
+    }
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
@@ -1223,6 +1247,63 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let urls = serde_json::from_str::<Value>(&text).unwrap()["urls"].clone();
         assert_eq!(urls, json!(["http://127.0.0.1:0/"]), "{text}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn the_public_commands_edit_the_control_files_and_refuse_bad_names() {
+        let home = scratch("public-commands");
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let control = home.join(".local/state/dreamference/web-public/control");
+        assert_eq!(run_cli(&words(&["public", "deny", "Account-A"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "deny-v1 1\naccount-a\t1\tblocked\n");
+        assert_eq!(run_cli(&words(&["public", "unlock", "account-a"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_dir(control.join("unlock")).unwrap().count(), 1);
+        assert_eq!(run_cli(&words(&["public", "allow", "account-a"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "deny-v1 1\naccount-a\t1\tallowed\n");
+        assert_eq!(run_cli(&words(&["public", "deny"]), environment.clone()).await, 2);
+        assert_eq!(run_cli(&words(&["public", "deny", "two words"]), environment.clone()).await, 1);
+        assert_eq!(run_cli(&words(&["public", "frobnicate", "account-a"]), environment).await, 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn an_enabled_public_page_that_cannot_open_leaves_the_lan_server_running() {
+        let home = scratch("public-closed");
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let config = crate::public_config::path_for(&home);
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "enabled = true\nname = \"chat.example.org\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let file = server_file(&environment.state_dir());
+        let args = ["serve".to_string(), "--port".to_string(), "0".to_string()];
+        let serve = run_cli(&args, environment);
+        let written = async {
+            while !file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::select! {
+            code = serve => panic!("the server stopped with {code}"),
+            () = written => {}
+            () = tokio::time::sleep(Duration::from_secs(20)) => panic!("no server file"),
+        }
+        assert!(!home.join(".local/state/dreamference/web-public").exists(), "a closed public listener leaves no state");
         let _ = std::fs::remove_dir_all(&home);
     }
 

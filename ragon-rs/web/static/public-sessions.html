@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Internet sessions</title>
+<link rel="stylesheet" href="/signin.css">
+</head>
+<body>
+<main>
+<h1>Settings, Devices: internet sessions</h1>
+<p>Where you are signed in from the internet. End any you do not recognise; a session also ends after 12 hours without use and after 14 days.</p>
+<p id="message" role="status"></p>
+<table>
+<thead><tr><th>Started</th><th>Last used</th><th></th><th></th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<p><button id="sign-out" type="button">Sign out here</button></p>
+</main>
+<script src="/settings/sessions.js"></script>
+</body>
+</html>
