@@ -58,7 +58,8 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
        ragon node remote join --bundle-file <file>\n\
     On the node, on the same LAN: ragon-admin remote code\n\
-       ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store)";
+       ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
+       ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)";
 
 /// What the node sends: everything a client needs to join, and nothing that is an address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -521,7 +522,7 @@ pub fn one_certificate(text: &[u8]) -> Result<String, String> {
 /// Writes the checked `certificate` to a new private folder in the temporary directory, readable
 /// (0644) for `install`; the folder is new (never one that already exists), so nobody else's file
 /// is copied. The caller removes the folder.
-fn stage(certificate: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn stage(certificate: &str) -> Result<(PathBuf, PathBuf), String> {
     static STAGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let serial = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::temp_dir().join(format!("ragon-trust-ca-{}-{serial}", std::process::id()));
@@ -625,7 +626,7 @@ pub const NOTHING_PINNED: i32 = 3;
 /// exit code (0, or `NOTHING_PINNED`) and the lines to print.
 fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
     if os_name() != "linux" {
-        return Ok((0, vec!["Only Linux keeps the primary's CA in the system store.".to_string()]));
+        return trust_user_store(remove);
     }
     let store = system_store().ok_or("this Linux has neither update-ca-certificates nor update-ca-trust")?;
     // The pin is looked up under the active account's primary id; a pin taken through a secondary
@@ -668,6 +669,56 @@ fn trust_ca(remove: bool) -> Result<(i32, Vec<String>), String> {
         None => "✅ The primaries' CAs are out of the system store.".to_string(),
     };
     Ok((0, vec![done]))
+}
+
+/// Windows and macOS: the primary's pinned CA in the current user's own store, read back after the
+/// import (RS8). `--remove` leaves the store alone: taking a root out of a user store is the
+/// user's own step in the system's tool, and nothing here guesses at it.
+fn trust_user_store(remove: bool) -> Result<(i32, Vec<String>), String> {
+    let home = crate::auth::local::ragon_home().ok_or("no home folder")?;
+    let user_home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("no home folder")?;
+    let primary = pinned_primary(&home).map(|(id, _)| id);
+    trust_user_store_for(std::env::consts::OS, remove, &home, &user_home, primary.as_deref(), &mut crate::remote_attach::run_command)
+}
+
+/// [`trust_user_store`] with the system, the homes, the signed-in primary and the certificate tool
+/// given, so the Windows and macOS rules run in the Linux suite.
+fn trust_user_store_for(
+    os: &str,
+    remove: bool,
+    ragon_home: &Path,
+    user_home: &Path,
+    primary: Option<&str>,
+    run: &mut dyn FnMut(&[String]) -> crate::remote_attach::CommandResult,
+) -> Result<(i32, Vec<String>), String> {
+    use crate::remote_attach::{Host, ensure_user_store_trust, load_pin};
+    if remove {
+        let store = match Host::parse(os).map_err(|why| why.to_string())? {
+            Host::MacOs => "Keychain Access in the login keychain",
+            Host::Windows => "certmgr.msc in Current User > Trusted Root Certification Authorities",
+            Host::Linux => return Err("Use the system trust store on Linux.".into()),
+        };
+        return Ok((1, vec![format!("Manual removal required. In {store}, verify the primary CA fingerprint and remove that certificate.")]));
+    }
+    let Some(id) = primary else {
+        return Ok((NOTHING_PINNED, vec!["No CA is pinned for the primary you signed in to yet: `ragon login` pins it, then run this again.".to_string()]));
+    };
+    let host = Host::parse(os).map_err(|refusal| refusal.to_string())?;
+    let pin = load_pin(host, ragon_home, id).map_err(|refusal| refusal.to_string())?;
+    let added = ensure_user_store_trust(os, user_home, &pin, run).map_err(|refusal| refusal.to_string())?;
+    Ok((0, vec![if added { format!("The CA of the primary {id} was added to your trust store.") } else { format!("The CA of the primary {id} is already in your trust store.") }]))
+}
+
+/// `ragon node remote attach-check <address>`: every check of an attach, then one dial that sends
+/// the sign-in only after the node proved itself under the pinned CA.
+async fn attach_check(address: &str) -> Result<String, crate::remote_attach::Refusal> {
+    use crate::remote_attach::{Refusal, prepare, probe};
+    let home = crate::auth::local::ragon_home().ok_or(Refusal::NoBearer)?;
+    let (id, _) = pinned_primary(&home).ok_or(Refusal::NotPinned("the primary".to_string()))?;
+    let bearer = crate::auth::current_bearer();
+    let plan = prepare(std::env::consts::OS, &home, &id, address, bearer.as_deref(), None)?;
+    probe(&plan, bearer.as_deref().unwrap_or_default()).await?;
+    Ok(format!("✅ {} accepted a session connection for the primary {id}.", plan.target.host))
 }
 
 /// `sudo` unless this process is root.
@@ -774,6 +825,8 @@ pub enum Request {
     Join { code: String, node: Option<String> },
     BundleFile(PathBuf),
     TrustCa { remove: bool },
+    /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
+    AttachCheck { address: String },
     Usage,
 }
 
@@ -787,6 +840,12 @@ impl Request {
                 if let [flag, file] = rest.as_slice() {
                     if flag == "--bundle-file" && !file.is_empty() { return Request::BundleFile(PathBuf::from(file)); }
                 }
+            }
+            Some("attach-check") => {
+                return match rest.as_slice() {
+                    [address] if !address.starts_with('-') => Request::AttachCheck { address: address.clone() },
+                    _ => Request::Usage,
+                };
             }
             Some("trust-ca") => {
                 return match rest.as_slice() {
@@ -848,6 +907,18 @@ pub async fn run_cli(args: &[String]) -> i32 {
     let request = Request::from_args(args);
     match &request {
         Request::Join { .. } | Request::BundleFile(_) => (),
+        Request::AttachCheck { address } => {
+            return match attach_check(address).await {
+                Ok(line) => {
+                    println!("{line}");
+                    0
+                }
+                Err(refusal) => {
+                    eprintln!("❌ {refusal}");
+                    1
+                }
+            };
+        }
         Request::TrustCa { remove } => {
             return match trust_ca(*remove) {
                 Ok((code, lines)) => {
@@ -1792,6 +1863,64 @@ mod tests {
             std::fs::remove_dir_all(folder).unwrap();
         }
         steps.len()
+    }
+
+    #[test]
+    fn attach_check_takes_exactly_one_address() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<String>>();
+        assert_eq!(Request::from_args(&args(&["attach-check", "wss://h:8000/"])), Request::AttachCheck { address: "wss://h:8000/".into() });
+        for bad in [&["attach-check"][..], &["attach-check", "--x"], &["attach-check", "a", "b"]] {
+            assert_eq!(Request::from_args(&args(bad)), Request::Usage, "{bad:?}");
+        }
+        // An empty address reaches the parser of the address, which refuses it.
+        assert_eq!(Request::from_args(&args(&["attach-check", ""])), Request::AttachCheck { address: String::new() });
+    }
+
+    fn pinned_ca(home: &Path, id: &str) -> crate::remote_attach::Pin {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let path = crate::auth::pin::path(home, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, cert.pem()).unwrap();
+        crate::remote_attach::load_pin(crate::remote_attach::Host::Linux, home, id).unwrap()
+    }
+
+    #[test]
+    fn trust_ca_on_windows_and_macos_fills_the_users_store_or_says_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin = pinned_ca(dir.path(), "p1");
+        let user = Path::new("/Users/x");
+        // Nothing pinned for a primary: the installer's "step still to take" code, nothing run.
+        let mut never = |_: &[String]| -> crate::remote_attach::CommandResult { panic!("nothing may run") };
+        assert_eq!(trust_user_store_for("macos", false, dir.path(), user, None, &mut never).unwrap().0, NOTHING_PINNED);
+        for (os, utility) in [("macos", "Keychain Access"), ("windows", "certmgr.msc")] {
+            let (code, lines) = trust_user_store_for(os, true, dir.path(), user, Some("p1"), &mut never).unwrap();
+            assert_ne!(code, 0);
+            assert!(lines.join(" ").contains(utility));
+        }
+        // No pin file for that id, or an unknown system: errors, nothing run.
+        assert!(trust_user_store_for("macos", false, dir.path(), user, Some("nope"), &mut never).unwrap_err().contains("No certificate is pinned"));
+        assert!(trust_user_store_for("plan9", false, dir.path(), user, Some("p1"), &mut never).is_err());
+        // The tool refuses.
+        let mut refuses = |_: &[String]| -> crate::remote_attach::CommandResult { Ok((false, String::new())) };
+        assert!(trust_user_store_for("windows", false, dir.path(), user, Some("p1"), &mut refuses).is_err());
+        // The tool exits 0 but the store never shows the certificate.
+        let mut silent = |_: &[String]| -> crate::remote_attach::CommandResult { Ok((true, String::new())) };
+        assert!(trust_user_store_for("windows", false, dir.path(), user, Some("p1"), &mut silent).unwrap_err().contains("not in your trust store"));
+        // It works: the listing shows the hash once the import ran.
+        let imported = std::cell::Cell::new(false);
+        let mut works = |argv: &[String]| -> crate::remote_attach::CommandResult {
+            if argv.iter().any(|a| a == "find-certificate") {
+                return Ok((true, if imported.get() { format!("SHA-256 hash: {}\n", pin.fingerprint.to_uppercase()) } else { String::new() }));
+            }
+            imported.set(true);
+            Ok((true, String::new()))
+        };
+        let (code, lines) = trust_user_store_for("macos", false, dir.path(), user, Some("p1"), &mut works).unwrap();
+        assert_eq!(code, 0);
+        assert!(lines[0].contains("was added"));
     }
 
     #[test]
