@@ -93,6 +93,12 @@ on:
         description: "Also build the Mac desktop app (.dmg, Apple silicon and Intel; preview, unsigned). Needs build_clients, whose macOS ragon it bundles"
         type: boolean
         default: true
+      build_ide_extension:
+        # Off by default until the remaining IDE extension rows land on main, so a release cut
+        # before then does not ship or publish the stub extension on Open VSX.
+        description: "Also build the VS Code family editor extension (.vsix) and upload to Open VSX on a published release"
+        type: boolean
+        default: false
 
 # Read-only by default; only the job that publishes the release may write (security review).
 # Every action is pinned to a commit, with its tag in a comment, so a moved tag cannot
@@ -179,6 +185,7 @@ jobs:
       build_clients: ${{ inputs.build_clients }}
       macos_runner: ${{ inputs.macos_runner }}
       build_mac_preview: ${{ inputs.build_mac_preview }}
+      build_ide_extension: ${{ inputs.build_ide_extension }}
       # The macOS binaries and the dmgs signed and notarised with the Developer ID once the Apple
       # secrets are in the release environment; unsigned as before while they are not
       # (docs/dev/macos-signing.md).
@@ -216,8 +223,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
-          pattern: '!release-note-row-*'
+          pattern: '!{release-note-row-*,plugins-mirror-egress}'
           merge-multiple: true
+      - name: Require release plugin mirror
+        if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
+        run: test -s artifacts/plugins-mirror.tar.zst
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
       # here, before anything is signed.
@@ -367,3 +377,20 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+
+  # The editor extension on Open VSX (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11, Q4): the
+  # .vsix this release now carries, uploaded from this run's artifact once the release is published.
+  # Never for a draft or a pre-release: a version on the registry cannot be replaced. Without the
+  # OVSX_PAT secret it warns and uploads nothing; the .vsix is on the release either way.
+  open-vsx:
+    needs: [release]
+    if: ${{ inputs.build_ide_extension && !failure() && !cancelled() && needs.release.result == 'success' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ide-extension.yml
+    with:
+      version: ${{ inputs.version }}
+      publish: true
+    secrets:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}

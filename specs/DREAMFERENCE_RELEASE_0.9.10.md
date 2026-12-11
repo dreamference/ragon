@@ -39,5 +39,6 @@ All speed and memory figures below are **measured 6 December 2026; final figures
 - **Image input on Mac, Windows on AMD and Linux on AMD:** in 0.9.10, Metal and HIP nodes serve text requests (and structured JSON on HIP) and refuse image attachments with an HTTP 400 error. Image input on Apple silicon arrives in the 0.9.11 release.
 - **Apple silicon speed vs Splash:** on M5 Max and M5 Pro, greedy prompt reading, single-stream short writing and four-stream writing are slower than Splash 1.7.4 today; every measured row is published in the documentation speed table (`docs/nodes/mac.md` and `docs/speed-mac.json`).
 - **Unsigned macOS and Windows desktop packages:** the macOS `.dmg` and Windows 11 installer remain unsigned in 0.9.10 (`xattr -cr /Applications/Ragon.app` on macOS; Smart App Control off on Windows 11 systems).
+- **No egress audit on a Mac node:** in 0.9.10 the network audit exists for Linux nodes (strace) and Windows nodes only; the Mac node installer skips it and says so. A macOS audit is planned for 0.9.11. The Mac engine package is ad hoc signed, not notarised by Apple; the installer checks it against the release's signed checksums.
 
 ---

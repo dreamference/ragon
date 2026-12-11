@@ -13,6 +13,19 @@ Unset the variable when the machine is offline: a job waiting for a self-hosted 
 day. The x86-64 macOS client and the dmg jobs (mac-preview.yml, which opens a window) stay on
 GitHub's runners.
 
+## The launcher's tests on macOS
+
+`launcher-macos.yml` runs `cargo test --release -p ragon-launcher -p ragon-supervisor` in the Codex export on GitHub's hosted `macos-15` for every pull request that touches `ragon-rs/` or `codex-patches/` (and on main). It never uses the self-hosted Mac (see below). A hosted macOS minute costs ten times a Linux one and the export's first build is long, so the job runs only while the repository variable `LAUNCHER_MACOS_CI` is `true`; unset it to stop the spend.
+
+## The launcher's tests on a project Mac, nightly
+
+While `LAUNCHER_MACOS_CI` stays off, the same command runs every night on a project Mac (the 128 GB Mac Studio), so a macOS compile or test break is known the next morning. Two scripts in `scripts/qa/`:
+
+- `mac_nightly_launcher.sh` runs on the Mac, as a user, with no sudo. It updates a clean clone (`~/work/mac-nightly/clone`) to `origin/main`, makes the Codex export with the builder's `prepare_source` and `fetch_rusty_v8` (a user-level Python 3.12 venv, because the system Python is 3.9), then runs `cargo test --release -p ragon-launcher -p ragon-supervisor` as `launcher-macos.yml` does, niced, with six cargo jobs and a three-hour limit. The build tree is the export under `~/.cache/dreamference/ragon-codex`, never `codex/`; its target directory is kept, so a night after the first is incremental. It skips itself (exit 3) while a previous run lives, or while `mac-hold` refuses a shared hold because a timing hold owns the CPU; it takes a shared hold itself, which `mac-hold` drops at the limit. Its last line is `MAC-NIGHTLY-RESULT status=pass|fail|skip commit=… log=… detail=…`; the full log is `~/work/mac-nightly/logs/run-<UTC stamp>.log` on the Mac.
+- `mac_nightly_launcher_drive.sh` runs on the node from the user timer `ragon-mac-nightly-launcher.timer` (04:00 UTC, retried at 06:30 UTC; a result under 12 hours old ends the second slot). It copies the first script to the Mac, runs it over ssh, and writes one line to the coordinator's inbox: `mac-nightly-launcher: PASS <commit> (<n> tests, <m> min)` or `FAIL <commit> <first failing test or compile error>; log <host>:<path>, tail <path>`. A skip is reported only after the second slot.
+
+The timer and its service are a user unit on the node, and the monitor check sits beside `monitor.toml`; neither is in the repository (the unit runs a copy of the two scripts kept in the node's `~/.local/share/dreamference/`). A PASS writes `~/.local/state/dreamference/mac-nightly-launcher/last-pass`. The monitor component `mac-nightly-launcher` (a `cmd` check, `checks/mac-nightly-launcher.sh` next to `monitor.toml`) goes red when that file is older than 36 hours or missing, so a failure that persists, or a Mac that stays unreachable, turns the monitor red within a day and a half. To stop the nightly, disable the timer and remove the component.
+
 ## Never from a pull request
 
 The repository is public, and a fork's pull request runs the workflow as the fork wrote it. None

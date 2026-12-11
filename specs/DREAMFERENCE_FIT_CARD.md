@@ -11,7 +11,7 @@ Every figure below carries a tag: **[M]** measured (on the project's machines, w
 
 Two small features answer the question every visitor asks first, `will it run on my machine, and how fast?`:
 
-- **Part A, the fit check (before install).** One command that needs nothing installed reads the chip, the memory, the GPU, the OS version and the free disk, and answers in a few seconds: the tier (**full**, **entry** or **client only**) with the reason in one plain sentence, the expected reading and writing speed and the number of conversations from a table shipped with the release (each number marked measured or estimated), and what to do next. The same check is the installer's first step and, as a static table, a section of the website. It never downloads the model and never loads anything heavy.
+- **Part A, the fit check (before install).** One command that needs nothing installed reads the chip, the memory, the GPU, the OS version and the free disk, and answers in a few seconds: the tier (**full**, **entry**, **warning** on a 32 GB or 48 GB Mac, or **client only**) with the reason in one plain sentence, the expected reading and writing speed and the number of conversations from a table shipped with the release (each number marked measured or estimated), and what to do next. The same check is the installer's first step and, as a static table, a section of the website. It never downloads the model and never loads anything heavy.
 - **Part B, the speed card (after install).** `ragon card` (and `ragon-admin card` on a GB10, which calls it), and a button in the app's Admin mode, run a 60-second test on the real model server through the normal gate and produce a small card with that machine's own numbers: a text card and an image card, saved locally, with a copy button. Nothing is uploaded; the user posts it if they want to.
 
 Both obey the standing product rules: **no telemetry** (everything is computed on the machine, nothing is sent anywhere); **no other product named** in public or product text except Codex (a comparison says "a general local runner"); **20 languages** for every user-facing string on the site and in Admin mode; **tests never touch the real machine**.
@@ -40,7 +40,7 @@ Each has a recommended default (first). The questions file of the job that wrote
 
 | # | Question | Default | Alternatives |
 |---|---|---|---|
-| **FC1** | 48 GB Macs (under study): what does the fit check say? | **client only**, with the sentence "48 GB is under study; today the model does not fit with room for a conversation" and no speed | entry with "estimated, 1 conversation, about 64K context" once the memory fixes (R0) land |
+| **FC1** | 48 GB Macs (under study): what does the fit check say? | on Macs, the warning tier of §3.1 since 2026-12-08 (lead default, owner may veto, question Q135); before that: **client only**, with the sentence "48 GB is under study; today the model does not fit with room for a conversation" and no speed | entry with "estimated, 1 conversation, about 64K context" once the memory fixes (R0) land |
 | **FC2** | Apple chips with enough memory but no measured row (M3, M4 families; M1/M2 until the Apple8 fix lands) | **client only today**, sentence "not yet checked on this chip generation"; the release table moves a family to full/entry when a measured row exists | full/entry by memory with speed "not measured yet" (risk: the M2 gave wrong text before its fix) |
 | **FC3** | The image card's format | **PNG 1200×630** (the common link-preview size), rendered in Rust (`resvg`, no network, no system fonts: the font is embedded), plus the SVG it was drawn from | SVG only (most sites do not accept it); PNG only from the app (no image from the command) |
 | **FC4** | Comparison line ("x times a general local runner") on the card and in the fit check | **fit check and website only, never on the card** (the card is the machine's own numbers only) | also on the card, with the date and "measured by us on the same chip family" |
@@ -56,9 +56,10 @@ A machine's tier is decided by three facts, in this order. The first that fails 
 1. **A supported engine for the chip family.** The node engine runs on: the NVIDIA GB10 (Linux, CUDA); the AMD `Ryzen AI Max+ 395` / `gfx1151` (Windows 11 and Linux); Apple silicon with a measured row (today the M5 family) on **the newest macOS** the Metal engine needs (Metal 4 / MSL 4.0; macOS 26 or later; the check names the version from the release table, not from code). Anything else is a **client** of a node.
 2. **Memory.** Nominal unified memory, rounded as in §3.3:
    - **128 GB: full.** The model, the drafter and the paged KV pool with room for many conversations [M].
-   - **64 GB: entry.** The same per-conversation speed as the 128 GB machine of the same chip, fewer conversations (§4).
-   - **48 GB: under study** (FC1; today client only). The estimate: about 2 conversations at 65K after the memory fixes; not viable before them [E] (internal estimate of 2026-11-30, the Metal paged-KV estimate).
-   - **32 GB and below: client only.** The model's fixed part alone (25-28 GiB on Metal today) exceeds the GPU working set [M].
+   - **64 GB: entry.** The same per-conversation speed as the 128 GB machine of the same chip, fewer conversations (§4). On a 64 GB Mac the default is two conversations of 131,072 tokens each, dropping to one by itself when apps hold memory (owner ruling of 2026-12-08, in force after that night's run).
+   - **48 GB: under study** (FC1; today client only, except on a Mac, where a 48 GB Mac gets the warning tier of 32 GB Macs below until FC1 gives it a row of its own: lead default, owner may veto, question Q135). The estimate: about 2 conversations at 65K after the memory fixes; not viable before them [E] (internal estimate of 2026-11-30, the Metal paged-KV estimate).
+   - **32 GB on a Mac: a node with a clear warning** (owner ruling of 2026-12-08 on the Mac memory guard of 0.9.10: the start reserve equals the request reserve, and the request guard stays active). The model's fixed part alone (25-28 GiB on Metal today) leaves almost no room [M], so the card says so and the guard may stop a request to protect the Mac.
+   - **32 GB on other machines, and below 32 GB everywhere: client only.**
    - Sizes between the steps (96 GB) take the step below (64 GB: entry).
 3. **Free disk.** The release table's `disk_needed_gb` (model, drafter, engine and headroom). Less than that is not a different tier: the answer stays the tier and the "what to do next" line says how much to free.
 
@@ -70,7 +71,8 @@ Each answer is one plain sentence, from a fixed list (translated with the site's
 
 - full: "This Mac (Apple M5 Max, 128 GB, macOS 26.2) runs Ragon as a full node."
 - entry: "This machine (AMD Ryzen AI Max+ 395, 64 GB, Windows 11) runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once."
-- client, memory: "32 GB is not enough to hold the model with room to work; this machine can use Ragon as a client of a node."
+- warning, memory (a 32 GB Mac): "This Mac (Apple M5 Pro, 32 GB, macOS 26.2) can run Ragon as a node, but the model leaves almost no room: expect one short conversation, close large apps, and Ragon may stop a request to keep the Mac responsive. Using it as a client of a larger node is faster."
+- client, memory: "24 GB is not enough to hold the model with room to work; this machine can use Ragon as a client of a node."
 - client, OS: "The Mac engine needs macOS 26 or later; this Mac has macOS 15.1. After an update it runs Ragon as an entry node."
 - client, chip: "Ragon's model server does not run on this chip yet; this machine can use Ragon as a client of a node."
 - client, chip generation: "Ragon has not yet been checked on this chip generation (Apple M4); for now it can use Ragon as a client of a node." (FC2)
@@ -98,7 +100,7 @@ The table lives in the repository as `release/fit-table.json` (schema in §5) an
 |---|---|---|---|---|---|---|---|---|
 | NVIDIA GB10 | 128 GB | Linux | full | about 2,190 [M] | 65-70 [M] | [?] | 10 (paged KV, 32 GiB pool, the 10-conversation mix) [M] | GB10 speed lanes 2026-11-21; paged fair test 2026-11-30 |
 | Apple M5 Max | 128 GB | macOS 26+ | full | 934 [M] | 80.6 [M] | 2.4 s [M] | 14 at 65K [E] (computed from the server's plan) | Mac comparison table 2026-11-30 |
-| Apple M5 Pro | 64 GB | macOS 26+ | entry | 434 [M] | 45.6 [M] | [?] | 4 at 65K [E] | Metal speed on the 64 GB mini 2026-11 |
+| Apple M5 Pro | 64 GB | macOS 26+ | entry | 434 [M] | 45.6 [M] | [?] | 2 at 131,072 by default, 1 when apps hold memory (owner ruling of 2026-12-08) | Metal speed on the 64 GB mini 2026-11 |
 | AMD Ryzen AI Max+ 395 | 128 GB | Windows 11 | full | 508 [M] | 38 without drafter [M]; with drafter [?] | 3.8 s [M] | [?] (4 streams measured: 34 tok/s total) | Windows comparison table 2026-11-30 |
 | AMD Ryzen AI Max+ 395 | 128 GB | Linux | full | 333-337 [M] (agent-long run) | within 1 % of Windows [M] | [?] | [?] | 1.0 speed bars plan 2026-11-23 |
 | AMD Ryzen AI Max+ 395 | 64 GB | Windows 11 / Linux | entry | as the 128 GB row [E] (same chip) | as the 128 GB row [E] | as the 128 GB row [E] | 2 [E] | the entry-node plan |
@@ -133,7 +135,7 @@ Where a comparison shows a loss on a row the product cares about (the second tur
   "rules": {
     "nominal_sizes_gb": [16, 24, 32, 36, 48, 64, 96, 128, 192, 256],
     "below_fraction": 0.85,
-    "tiers": [{"min_gb": 128, "tier": "full"}, {"min_gb": 64, "tier": "entry"}, {"min_gb": 0, "tier": "client"}],
+    "tiers": [{"min_gb": 128, "tier": "full"}, {"min_gb": 64, "tier": "entry"}, {"min_gb": 32, "tier": "warning", "os": "macos"}, {"min_gb": 0, "tier": "client"}],
     "disk_needed_gb": 0
   },
   "families": [
@@ -222,7 +224,7 @@ A "client only" answer names the next step as installing the client and, where a
 `install.sh` and `install.ps1` run the same check as their first step (the fit script is shipped beside them and the installer sources the same functions; one copy of the logic per shell):
 
 - The answer is printed as the first step line (`step done "fit: full node (Apple M5 Max, 128 GB)"`).
-- `--role node` on a machine the check calls client only stops with the reason sentence before anything is installed (host safety before install). `--force-role node` is **not** added: a machine that cannot hold the model must not get a node.
+- `--role node` on a machine the check calls client only stops with the reason sentence before anything is installed (host safety before install). On a warning-tier Mac it shows the warning sentence and installs the node after the user's yes; unattended (`--yes`) it installs and prints the warning. `--force-role node` is **not** added: a machine that cannot hold the model must not get a node.
 - With no `--role`, the default role stays what it is today (a GB10 gets the node) until the Mac and Windows node installs ship; then the default becomes the tier's (full or entry: node; client: client).
 - Disk short: a warning step with the amount to free; a node install stops before the model download, not after.
 
@@ -274,7 +276,7 @@ Exactly these fields, nothing else:
 | Field | Example | From |
 |---|---|---|
 | Product name | Ragon | fixed |
-| Tagline | Frontier AI on hardware you own | fixed, translated |
+| Tagline | Frontier AI on hardware you own. Fully compatible with Claude and OpenAI. | fixed, translated |
 | Chip | Apple M5 Max, 40-core GPU | the fit check's facts |
 | Memory | 128 GB | nominal (§3.3) |
 | OS | macOS 26.2 | name and version, no build string |
@@ -319,7 +321,7 @@ All tests run on stand-ins; none reads the real machine's hardware or talks to a
 | Part | Test | Stand-in | Where it runs |
 |---|---|---|---|
 | Table | schema; every [M] cell has its measurement file; every [E] names an [M] base and a known rule; no host name or address in the measurement files; the rules block's tiers agree with §3 | the JSON | pytest, any dev box (Linux) and CI |
-| `fit.sh` | one fixture directory per family and OS listed here: GB10 (Linux), AMD `gfx1151` Linux with a carve-out, M5 Max 128 on macOS 26, M5 Pro 64, M4 Pro 24 on macOS 15 (client: OS and chip generation), M2 Ultra 128 (client until the fix), an x86 Linux laptop 32 GB, a 96 GB machine (entry by rounding), disk short; each asserts tier, reason key, expectations, `--json` | `RAGON_FIT_FIXTURES` | pytest under `sh` and `dash` on Linux; the macOS fixtures also under `/bin/sh` on the macOS CI runner (`mac-preview.yml`) |
+| `fit.sh` | one fixture directory per family and OS listed here: GB10 (Linux), AMD `gfx1151` Linux with a carve-out, M5 Max 128 on macOS 26, M5 Pro 64, an M5 Pro 32 and a 48 GB Mac (warning tier), M4 Pro 24 on macOS 15 (client: OS and chip generation), M2 Ultra 128 (client until the fix), an x86 Linux laptop 32 GB, a 96 GB machine (entry by rounding), disk short; each asserts tier, reason key, expectations, `--json` | `RAGON_FIT_FIXTURES` | pytest under `sh` and `dash` on Linux; the macOS fixtures also under `/bin/sh` on the macOS CI runner (`mac-preview.yml`) |
 | `fit.ps1` | the same families for Windows: AMD 128 with a 96 GB carve-out (reports 32 GB), AMD 64, an NVIDIA PC, an Arm laptop; text read on Linux as `tests/test_install_ps1.py` does, and run under Windows PowerShell 5.1 in `windows.yml` with the fixtures | `RAGON_FIT_FIXTURES` | pytest on Linux; `windows.yml` on GitHub's Windows runner |
 | No network | the scripts contain no network command (§6.1); `fit.sh` runs in `unshare -rn` (no interfaces) and still answers | none | pytest on Linux |
 | No identifiers | fixtures plant a host name, user name, serial, MAC, IP and path; none appears in any output | fixtures | pytest; cargo test |

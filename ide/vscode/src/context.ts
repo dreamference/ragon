@@ -10,8 +10,11 @@
  * tests need no editor.
  */
 
+import * as nodePath from "node:path";
+
 export const MAX_SELECTION_CHARS = 40_000;
 export const MAX_OPEN_TABS = 100;
+export const MAX_SELECTION_RANGES = 256;
 export const MAX_OPEN_TABS_BYTES = 20_000;
 export const MAX_DIAGNOSTIC_LINES = 50;
 export const MAX_DIAGNOSTIC_CHARS = 8_000;
@@ -65,7 +68,7 @@ function emptyRange(range: Range): boolean {
 }
 
 /** The first `max` characters (code points, as Codex counts them), or null when the text fits. */
-function truncateChars(text: string, max: number): string | null {
+export function truncateChars(text: string, max: number): string | null {
   let count = 0;
   for (let index = 0; index < text.length; ) {
     if (count === max) return text.slice(0, index);
@@ -167,7 +170,7 @@ interface DiagnosticLike {
   range: Range;
 }
 interface EditorLike {
-  document: { uri: UriLike; getText(range?: Range): string };
+  document: { uri: UriLike; getText(range?: Range): string; offsetAt(position: Position): number };
   selection: Range;
   selections: readonly Range[];
 }
@@ -180,7 +183,11 @@ export interface EditorApi {
     tabGroups: { all: readonly { tabs: readonly { label: string; input?: unknown }[] }[] };
   };
   languages: { getDiagnostics(uri: UriLike): readonly DiagnosticLike[] };
-  workspace: { asRelativePath(uri: UriLike, includeWorkspaceFolder?: boolean): string };
+  workspace: {
+    asRelativePath(uri: UriLike, includeWorkspaceFolder?: boolean): string;
+    workspaceFolders?: readonly { uri: UriLike }[];
+    getWorkspaceFolder(uri: UriLike): { uri: UriLike } | undefined;
+  };
 }
 
 const SEVERITY: Record<number, Severity | undefined> = { 0: "error", 1: "warning" };
@@ -190,13 +197,42 @@ function tabUri(input: unknown): UriLike | null {
   return uri && typeof uri.fsPath === "string" ? uri : null;
 }
 
+/** True when `file` is `root` or lies under it, compared as resolved paths. */
+export function pathInside(file: unknown, root: string): boolean {
+  if (typeof file !== "string" || file === "" || root === "") return false;
+  const base = nodePath.resolve(root);
+  const target = nodePath.resolve(file);
+  return target === base || target.startsWith(base.endsWith(nodePath.sep) ? base : base + nodePath.sep);
+}
+
 /** Reads the editor and builds Codex's data model, plus the diagnostics of N1. */
-export function collectContext(api: EditorApi): IdeContext {
+export function collectContext(api: EditorApi): IdeContext;
+export function collectContext(api: EditorApi, root: string, diagnostics?: boolean): IdeContext | null;
+export function collectContext(api: EditorApi, root?: string, includeDiagnostics = true): IdeContext | null {
   const relative = (uri: UriLike) => api.workspace.asRelativePath(uri, false);
-  const editor = api.window.activeTextEditor;
+  let folderId: string | undefined;
+  if (root !== undefined) {
+    // The TUI supplies a filesystem path. It cannot disambiguate URI schemes or authorities.
+    const wanted = nodePath.resolve(root);
+    const matches = api.workspace.workspaceFolders?.filter(f => nodePath.resolve(f.uri.fsPath) === wanted);
+    if (matches?.length !== 1) return null;
+    folderId = matches[0].uri.toString();
+  }
+  const inRoot = (uri: UriLike) => root === undefined ||
+    (pathInside(uri.fsPath, root) && api.workspace.getWorkspaceFolder(uri)?.uri.toString() === folderId);
+  const editor = api.window.activeTextEditor && inRoot(api.window.activeTextEditor.document.uri) ? api.window.activeTextEditor : undefined;
   let activeFile: ActiveFile | null = null;
   if (editor) {
     const path = relative(editor.document.uri);
+    if (root !== undefined) {
+      // Bound the read before asking the document to materialize the selection. Two UTF-16
+      // units per code point allow a full selection of astral characters.
+      const { start, end } = editor.selection;
+      const units = start.line === end.line ? end.character - start.character
+        : editor.document.offsetAt(end) - editor.document.offsetAt(start);
+      if (units > MAX_SELECTION_CHARS * 2 || editor.selections.length > MAX_SELECTION_RANGES ||
+          path.length > MAX_OPEN_TABS_BYTES) return null;
+    }
     activeFile = {
       descriptor: { label: path.split("/").pop() ?? path, path },
       selection: editor.selection,
@@ -207,21 +243,29 @@ export function collectContext(api: EditorApi): IdeContext {
 
   const openTabs: FileDescriptor[] = [];
   const seen = new Set<string>();
+  let tabBytes = 0;
   for (const group of api.window.tabGroups.all) {
     for (const tab of group.tabs) {
       const uri = tabUri(tab.input);
-      if (!uri) continue;
+      if (!uri || !inRoot(uri)) continue;
       const path = relative(uri);
       if (seen.has(path)) continue;
+      if (root !== undefined) {
+        if (openTabs.length >= MAX_OPEN_TABS || path.length + tab.label.length > MAX_OPEN_TABS_BYTES) return null;
+        tabBytes += byteLength(path) + byteLength(tab.label);
+        if (tabBytes > MAX_OPEN_TABS_BYTES) return null;
+      }
       seen.add(path);
       openTabs.push({ label: tab.label, path });
     }
   }
 
+  if (!includeDiagnostics) return { activeFile, openTabs, diagnostics: [] };
+
   const sources: EditorLike[] = [];
   if (editor) sources.push(editor);
   for (const visible of api.window.visibleTextEditors ?? []) {
-    if (visible !== editor && visible.selections.some((range) => !emptyRange(range))) sources.push(visible);
+    if (visible !== editor && inRoot(visible.document.uri) && visible.selections.some((range) => !emptyRange(range))) sources.push(visible);
   }
   const diagnostics: DiagnosticLine[] = [];
   const done = new Set<string>();

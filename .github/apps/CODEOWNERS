@@ -123,6 +123,8 @@
 /scripts/release_notes.py                       @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
+/scripts/plugin_mirror.py                       @dreamference/release
+/tests/test_plugin_mirror.py                    @dreamference/release
 /scripts/build_wsl_distribution.py            @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
@@ -204,6 +206,7 @@
 /dreamference/chat/desktop_protocol_types.py    @dreamference/desktop
 /dreamference/chat/desktop_runner.py            @dreamference/desktop
 /ragon-rs/src/app.rs                             @dreamference/desktop
+/ragon-rs/src/ide_install.rs                     @dreamference/desktop
 
 # Code Index
 /ragon-code-rs/                                  @dreamference/code-index
@@ -268,6 +271,8 @@
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
+/scripts/mac_engine_tarball.py                  @dreamference/nodes
+/tests/test_mac_engine_tarball.py               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
@@ -283,6 +288,7 @@
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
+/ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes
 /specs/DREAMFERENCE_MONITORING.md                @dreamference/nodes
@@ -294,6 +300,7 @@
 /ragon-rs/src/node_advertise_windows.rs          @dreamference/nodes
 /ragon-rs/vectors/node-txt-keys.json             @dreamference/nodes
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
+/ragon-rs/src/mac_engine.rs                     @dreamference/nodes
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
@@ -354,8 +361,12 @@
 /codex-patches/0045-*                           @dreamference/security @dreamference/agent
 /codex-patches/0046-*                           @dreamference/security @dreamference/agent
 /dreamference/vllm_server/sandbox_prerequisite.py   @dreamference/security @dreamference/models
+/.github/workflows/mac-engine.yml               @dreamference/release @dreamference/security
+/.github/workflows/desk-macos.yml               @dreamference/release @dreamference/quality
+/.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
+/.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
 /dreamference/audit/auth_trace.py              @dreamference/security
@@ -416,5 +427,6 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+/ide/vscode/test/ide-link/                        @dreamference/desktop
 /tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release

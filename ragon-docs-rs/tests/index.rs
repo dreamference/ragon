@@ -263,11 +263,9 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
     // Two scopes, each named for `server start` to stop, the extractor capped at the PDF cap.
     let started = host.started.lock().unwrap().clone();
     assert_eq!(started.len(), 2, "{started:?}");
-    assert!(
-        started
-            .iter()
-            .all(|(unit, _)| unit.starts_with("ragon-index-docs-documents-"))
-    );
+    assert!(started
+        .iter()
+        .all(|(unit, _)| unit.starts_with("ragon-index-docs-documents-")));
     assert_eq!(started[0].1, 1 << 30);
 
     let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
@@ -373,20 +371,18 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
         .search("glaciers", 3, &Filters::default(), Some(&embedder), 0.25)
         .unwrap();
     assert_eq!(answer.hits[0].rel, "plain.txt");
-    assert!(
-        searcher
-            .search(
-                "烘焙过的咖啡豆",
-                3,
-                &Filters::default(),
-                Some(&embedder),
-                0.25
-            )
-            .unwrap()
-            .hits
-            .iter()
-            .all(|h| h.rel != "coffee.md")
-    );
+    assert!(searcher
+        .search(
+            "烘焙过的咖啡豆",
+            3,
+            &Filters::default(),
+            Some(&embedder),
+            0.25
+        )
+        .unwrap()
+        .hits
+        .iter()
+        .all(|h| h.rel != "coffee.md"));
 
     // The MCP server answers both tools, wrapped as untrusted text.
     let mut server = Command::new(exe())
@@ -434,12 +430,10 @@ fn a_collection_is_indexed_searched_read_and_kept_current() {
     let read = ask(
         serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "docs_read", "arguments": {"doc_id": id}}}),
     );
-    assert!(
-        read["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Invoices are due")
-    );
+    assert!(read["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Invoices are due"));
     drop(stdin);
     let _ = server.wait();
 }
@@ -583,12 +577,10 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
     assert_eq!(located.path, root.join("design.docx"));
     std::fs::rename(root.join("design.docx"), home.join("moved.docx")).unwrap();
     std::os::unix::fs::symlink(home.join("moved.docx"), root.join("design.docx")).unwrap();
-    assert!(
-        ragon_docs::locate::locate(&collections, &link)
-            .unwrap_err()
-            .to_string()
-            .contains("leads out")
-    );
+    assert!(ragon_docs::locate::locate(&collections, &link)
+        .unwrap_err()
+        .to_string()
+        .contains("leads out"));
     let hit = top("Gothenburg lease");
     assert_eq!(
         (hit.rel.as_str(), hit.loc.as_str()),
@@ -679,13 +671,11 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
         kind: Some("eml".into()),
         ..Filters::default()
     };
-    assert!(
-        searcher
-            .search("gripper", 3, &only, Some(&embedder), 0.25)
-            .unwrap()
-            .hits
-            .is_empty()
-    );
+    assert!(searcher
+        .search("gripper", 3, &only, Some(&embedder), 0.25)
+        .unwrap()
+        .hits
+        .is_empty());
     let only = Filters {
         kind: Some("mbox".into()),
         ..Filters::default()
@@ -972,13 +962,12 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(root.join("receipt.png"), png(100)).unwrap();
     index::run(&env, &docs, None, false).unwrap();
-    assert!(
-        host.started
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(unit, _)| unit.contains("-o"))
-    );
+    assert!(host
+        .started
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(unit, _)| unit.contains("-o")));
 
     // With OCR switched off, images are not even kept.
     let off = Env {
@@ -989,12 +978,10 @@ fn scanned_pages_and_images_are_read_by_ocr_once_and_again_when_they_change() {
         ..env
     };
     let found = ragon_docs::discover::walk(&docs.collections[0], &home, false);
-    assert!(
-        found
-            .candidates
-            .iter()
-            .all(|c| c.kind != ragon_docs::discover::Kind::Image)
-    );
+    assert!(found
+        .candidates
+        .iter()
+        .all(|c| c.kind != ragon_docs::discover::Kind::Image));
     assert!(index::ocr_ready(&off).is_some());
     unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
 }
@@ -1304,34 +1291,26 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
         assert_eq!(answer["result"]["isError"], true, "{answer}");
         text(&answer)
     };
-    assert!(
-        refuse(ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "../elsewhere/ash.pdf", "query": "x" })
-        )))
-        .contains("outside this session's workspace")
-    );
-    assert!(
-        refuse(ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "notes.pdf", "query": "x" })
-        )))
-        .contains("not a PDF")
-    );
-    assert!(
-        refuse(ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "drive:1AbC", "query": "x" })
-        )))
-        .contains("Drive PDFs cannot be searched yet")
-    );
-    assert!(
-        refuse(ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "papers/ash.pdf" })
-        )))
-        .contains("needs a query")
-    );
+    assert!(refuse(ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "../elsewhere/ash.pdf", "query": "x" })
+    )))
+    .contains("outside this session's workspace"));
+    assert!(refuse(ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "notes.pdf", "query": "x" })
+    )))
+    .contains("not a PDF"));
+    assert!(refuse(ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "drive:1AbC", "query": "x" })
+    )))
+    .contains("Drive PDFs cannot be searched yet"));
+    assert!(refuse(ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "papers/ash.pdf" })
+    )))
+    .contains("needs a query"));
 
     // A URL goes through ragon-fetch; at /airgapped on (a seal written by the session, this test)
     // a new one is refused before anything is started, and a local PDF is still searched.
@@ -1367,13 +1346,11 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
         ["https://example.org/files/remote.pdf"],
         "{fetched}"
     );
-    assert!(
-        refuse(ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "https://example.org/files/missing.pdf", "query": "x" })
-        )))
-        .contains("HTTP 404")
-    );
+    assert!(refuse(ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "https://example.org/files/missing.pdf", "query": "x" })
+    )))
+    .contains("HTTP 404"));
     std::fs::create_dir_all(home.join("run/ragon-airgapped")).unwrap();
     std::fs::write(
         home.join("run/ragon-airgapped/thread-1"),
@@ -1381,20 +1358,16 @@ fn pdf_search_finds_the_page_reads_it_back_and_keeps_to_the_session() {
     )
     .unwrap();
     std::fs::write(home.join("web/other.pdf"), pdf_pages(&[&["Other"]], None)).unwrap();
-    assert!(
-        refuse(ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "https://example.org/other.pdf", "query": "x" })
-        )))
-        .contains("/airgapped on")
-    );
-    assert!(
-        text(&ask(call(
-            "pdf_search",
-            serde_json::json!({ "source": "papers/ash.pdf", "query": "plume height" })
-        )))
-        .contains("p.1")
-    );
+    assert!(refuse(ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "https://example.org/other.pdf", "query": "x" })
+    )))
+    .contains("/airgapped on"));
+    assert!(text(&ask(call(
+        "pdf_search",
+        serde_json::json!({ "source": "papers/ash.pdf", "query": "plume height" })
+    )))
+    .contains("p.1"));
     drop(ask);
     let _ = server.wait();
 
@@ -1992,11 +1965,9 @@ fn a_new_binary_with_the_same_model_embeds_nothing_again() {
         ragon_docs::store::get_meta(&conn, "chunking").unwrap(),
         Some(ragon_docs::config::chunking_key())
     );
-    assert!(
-        ragon_docs::store::get_meta(&conn, "extractors")
-            .unwrap()
-            .is_some()
-    );
+    assert!(ragon_docs::store::get_meta(&conn, "extractors")
+        .unwrap()
+        .is_some());
 }
 
 #[test]

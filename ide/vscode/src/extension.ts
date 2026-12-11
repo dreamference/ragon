@@ -1,6 +1,7 @@
 /** Ragon's VS Code extension: entry point. Registers the panel view and the editor tab. */
 
 import * as vscode from "vscode";
+import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
@@ -34,6 +35,7 @@ export function activate(context: vscode.ExtensionContext): void {
       fill(panel.webview, context.extensionUri);
     }),
   );
+  startContextSocket(context, vscode as unknown as IpcEditorApi);
 }
 
 export function deactivate(): void {

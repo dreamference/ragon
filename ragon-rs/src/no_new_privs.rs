@@ -24,8 +24,9 @@ pub fn set() -> Result<(), String> {
 }
 
 /// Subcommands that start no agent, tool or sandbox process: `web` runs the Admin page's own
-/// `sudo -n` path (spec §6.2), the other two only read state.
-const NO_AGENT_SUBCOMMANDS: [&str; 3] = ["web", "doctor", "airgapped"];
+/// `sudo -n` path (spec §6.2), `ide` runs the user's editor CLI (`snap-confine` on Ubuntu needs its
+/// file capabilities), and the other two only read state.
+const NO_AGENT_SUBCOMMANDS: [&str; 4] = ["web", "doctor", "airgapped", "ide"];
 
 /// Tells whether this command line starts agents: every subcommand but those in [`NO_AGENT_SUBCOMMANDS`]
 /// (a prompt, a flag or no subcommand at all is the agent itself, so the answer fails closed).
@@ -151,5 +152,6 @@ mod tests {
         assert!(!starts_agents(["ragon", "web"]));
         assert!(!starts_agents(["ragon", "--quiet", "doctor"]));
         assert!(!starts_agents(["ragon", "airgapped", "--json"]));
+        assert!(!starts_agents(["ragon", "ide", "install"]));
     }
 }
