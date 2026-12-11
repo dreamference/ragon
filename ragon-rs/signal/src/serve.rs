@@ -107,6 +107,34 @@ struct OpenStatus {
     broken: bool,
 }
 
+/// The ids of the owner's attachments waiting for their upload (§19.1). Shared with the reader's
+/// discard, so a dropped notification that names a held file never deletes it.
+#[derive(Clone, Default)]
+struct HeldSet(std::sync::Arc<std::sync::Mutex<HashSet<String>>>);
+
+impl HeldSet {
+    fn set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn hold(&self, ids: impl IntoIterator<Item = String>) {
+        self.set().extend(ids);
+    }
+    fn release(&self, id: &str) {
+        self.set().remove(id);
+    }
+    fn holds(&self, id: &str) -> bool {
+        self.set().contains(id)
+    }
+}
+
+/// The reader's discard: deletes the attachments of a notification it drops, except the held ones.
+fn discarder(dir: PathBuf, held: HeldSet) -> crate::rpc::Discard {
+    std::sync::Arc::new(move |ids: &[String]| {
+        let unheld: Vec<String> = ids.iter().filter(|id| !held.holds(id)).cloned().collect();
+        crate::rpc::remove_attachments(&dir, &unheld);
+    })
+}
+
 struct Daemon {
     state_dir: PathBuf,
     runtime_dir: Option<PathBuf>,
@@ -140,7 +168,7 @@ struct Daemon {
     held: Vec<Held>,
     /// The owner's attachments waiting for their turn's upload; every other downloaded one is
     /// deleted on arrival (§19.1).
-    held_attachments: HashSet<String>,
+    held_attachments: HeldSet,
     /// The last Night Shift report sent (§19.7), and whether reports come here at all.
     night_seen: Option<String>,
     night_reports: bool,
@@ -270,10 +298,9 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
     // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
-    let discard: crate::rpc::Discard = {
-        let dir = state_dir.join("signal-cli").join("attachments");
-        std::sync::Arc::new(move |ids: &[String]| crate::rpc::remove_attachments(&dir, ids))
-    };
+    // The owner's held Note to Self files are not the reader's to delete: they stay until uploaded.
+    let held_attachments = HeldSet::default();
+    let discard = discarder(state_dir.join("signal-cli").join("attachments"), held_attachments.clone());
     let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
@@ -308,7 +335,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         group_turns: GroupTurns::default(),
         group_memory: groups::Memory::default(),
         held: Vec::new(),
-        held_attachments: HashSet::new(),
+        held_attachments,
         night_seen: conversation.night_seen.clone(),
         night_reports: true,
         automation_seen: conversation.automation_seen,
@@ -765,7 +792,7 @@ impl Daemon {
                 let (server_received, server_delivered) = envelope::server_times(&params);
                 eprintln!("{}", timing::received_line(message.timestamp, server_received, server_delivered, now));
                 let was_busy = self.bridge.is_busy();
-                self.held_attachments.extend(message.attachments.iter().map(|a| a.id.clone()));
+                self.held_attachments.hold(message.attachments.iter().map(|a| a.id.clone()));
                 let id = message.timestamp;
                 let actions = self.bridge.on_message(message, now);
                 // Timed from here when it starts work now; one that joins or waits is timed with
@@ -1176,7 +1203,7 @@ impl Daemon {
                     Err(err) => Err(err),
                 },
             };
-            self.held_attachments.remove(&attachment.id);
+            self.held_attachments.release(&attachment.id);
             let _ = std::fs::remove_file(&local);
             let bytes = match fetched {
                 Ok(bytes) => bytes,
@@ -1219,17 +1246,17 @@ impl Daemon {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let age = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
-            let held = self.held_attachments.contains(&name);
+            let held = self.held_attachments.holds(&name);
             if swept(age, held) {
                 let _ = std::fs::remove_file(entry.path());
-                self.held_attachments.remove(&name);
+                self.held_attachments.release(&name);
             }
         }
     }
 
     /// Deletes the downloaded attachments of a message the bridge does not act on.
     fn forget(&self, ids: &[String]) {
-        for id in ids.iter().filter(|id| !self.held_attachments.contains(*id)) {
+        for id in ids.iter().filter(|id| !self.held_attachments.holds(id)) {
             if !id.contains('/') && !id.starts_with('.') {
                 let _ = std::fs::remove_file(self.attachments_dir().join(id));
             }
@@ -1351,6 +1378,16 @@ mod tests {
     }
 
     /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
+    /// A fresh, private (0700) directory made exclusively under a random name: the stand-in signal-cli
+    /// script written into it is run, so it is never a name another user could have made first.
+    fn exclusive_dir() -> PathBuf {
+        use rand::Rng;
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
+
     fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
         let state = dir.join("state");
@@ -1411,7 +1448,7 @@ mod tests {
             group_turns: GroupTurns::default(),
             group_memory: groups::Memory::default(),
             held: Vec::new(),
-            held_attachments: HashSet::new(),
+            held_attachments: HeldSet::default(),
             night_seen: None,
             night_reports: true,
             automation_seen: None,
@@ -1426,10 +1463,7 @@ mod tests {
 
     #[cfg(unix)]
     fn test_daemon(port: u16) -> (Daemon, PathBuf) {
-        use rand::Rng;
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let dir = exclusive_dir();
         (fake_daemon(&dir, port), dir)
     }
 
@@ -1494,9 +1528,7 @@ mod tests {
     }
     #[tokio::test]
     async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
-        let dir = std::env::temp_dir().join(format!("ragon-signal-drops-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = exclusive_dir();
         let log = dir.join("sent.log");
         let sent = || std::fs::read_to_string(&log).unwrap_or_default().matches("Some incoming messages were dropped").count();
         let mut daemon = fake_daemon(&dir, 1);
@@ -1537,9 +1569,7 @@ mod tests {
         use futures::StreamExt;
         use tokio::io::AsyncWriteExt;
 
-        let dir = std::env::temp_dir().join(format!("ragon-signal-replay-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = exclusive_dir();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -1603,6 +1633,52 @@ mod tests {
             assert!(methods.iter().all(|m| m == "thread/start"), "{room}: nothing else went to the app-server: {methods:?}");
             daemon.group_turns.reset();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reader_discard_keeps_the_owners_held_attachments_and_deletes_the_rest() {
+        let dir = exclusive_dir();
+        let held = HeldSet::default();
+        held.hold(["held.png".to_string()]);
+        for name in ["held.png", "other.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        // serve()'s own discard, driven by the reader on a stand-in signal-cli: an edit of a Note to Self
+        // photo's caption is noise and names the held file and a file nobody holds.
+        let line = r#"{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":5,"editMessage":{"dataMessage":{"message":"e"},"attachments":[{"id":"held.png","contentType":"image/png"},{"id":"other.png","contentType":"image/png"}]}}}}"#;
+        let launch = Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("echo '{line}'\nsleep 5")], env: vec![] };
+        let (cli, _rx) = SignalCli::spawn_filtered(&launch, None, 8, crate::rpc::QUEUE_BYTES, Some(discarder(dir.clone(), held.clone()))).unwrap();
+        for _ in 0..60 {
+            if !dir.join("other.png").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!dir.join("other.png").exists(), "the reader dropped the notification and its file went");
+        assert!(dir.join("held.png").exists(), "the owner's held file survives a reader discard");
+        // Once uploaded it is no longer held, and the same discard takes it.
+        held.release("held.png");
+        discarder(dir.clone(), held)(&["held.png".to_string()]);
+        assert!(!dir.join("held.png").exists());
+        cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_daemons_held_set_is_the_one_the_readers_discard_checks() {
+        // serve() builds the discard from the same set the daemon holds attachments in.
+        let dir = exclusive_dir();
+        let daemon = fake_daemon(&dir, 1);
+        std::fs::create_dir_all(daemon.attachments_dir()).unwrap();
+        std::fs::write(daemon.attachments_dir().join("held.png"), b"x").unwrap();
+        daemon.held_attachments.hold(["held.png".to_string()]);
+        discarder(daemon.attachments_dir(), daemon.held_attachments.clone())(&["held.png".to_string()]);
+        assert!(daemon.attachments_dir().join("held.png").exists());
+        daemon.forget(&["held.png".to_string()]);
+        assert!(daemon.attachments_dir().join("held.png").exists(), "forget() skips a held file too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

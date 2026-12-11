@@ -501,6 +501,14 @@ done
         assert!(cli.call("send", json!({})).await.is_err());
     }
 
+    /// A fresh private (0700) directory made exclusively under a random name.
+    fn exclusive_dir(tag: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{tag}-{:032x}", rand::random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
+
     fn flood_script(lines: &str) -> Launch {
         Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("{lines}\nsleep 5")], env: vec![] }
     }
@@ -577,8 +585,7 @@ done
 
     #[tokio::test]
     async fn the_attachments_of_every_discarded_notification_are_deleted_at_once() {
-        let dir = std::env::temp_dir().join(format!("ragon-signal-discard-{}-{:x}", std::process::id(), rand::random::<u32>()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = exclusive_dir("discard");
         let with = |kind: &str, id: &str, extra: &str| {
             format!(r#"echo '{{"jsonrpc":"2.0","method":"receive","params":{{"envelope":{{"sourceUuid":"x","timestamp":5,{kind}"attachments":[{{"id":"{id}","contentType":"image/png"}}]{extra}}}}}}}'"#)
         };
@@ -602,10 +609,33 @@ done
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn a_notification_past_the_byte_budget_loses_its_files_too() {
+        let dir = exclusive_dir("budget");
+        let body = |id: &str| format!(r#"{{"jsonrpc":"2.0","method":"receive","params":{{"envelope":{{"sourceUuid":"x","timestamp":5,"dataMessage":{{"message":"hi","groupInfo":{{"groupId":"mine"}}}},"attachments":[{{"id":"{id}","contentType":"image/png"}}]}}}}}}"#);
+        let one = body("kept.png").len();
+        let lines = format!("echo '{}'\necho '{}'", body("kept.png"), body("over.png"));
+        for name in ["kept.png", "over.png"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
+        let folder = dir.clone();
+        let discard: Discard = Arc::new(move |ids: &[String]| remove_attachments(&folder, ids));
+        // Room for one line, not two: the second is over the byte budget (the queue has plenty of items).
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&lines), Some(filter), 8, one + one / 2, Some(discard)).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(dir.join("kept.png").exists(), "the queued message keeps its file");
+        assert!(!dir.join("over.png").exists(), "an over-budget notification's file goes at once");
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 1);
+        assert!(incoming.recv().await.is_some());
+        cli.kill().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_attachment_id_that_is_a_path_is_never_removed() {
-        let dir = std::env::temp_dir().join(format!("ragon-signal-ids-{}-{:x}", std::process::id(), rand::random::<u32>()));
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dir = exclusive_dir("ids");
+        std::fs::create_dir(dir.join("sub")).unwrap();
         std::fs::write(dir.join("sub/inner"), b"x").unwrap();
         std::fs::write(dir.join(".hidden"), b"x").unwrap();
         std::fs::write(dir.join("ok.png"), b"x").unwrap();
