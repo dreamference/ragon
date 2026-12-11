@@ -3,14 +3,10 @@
 #
 # By hand, or called from the release workflow. Nothing is uploaded unless `upload` is true; the
 # default is a dry run that builds, packages, smoke-tests and prints what the upload would send
-# (scripts/jetbrains_package.py publish). The upload and signing jobs need the `release` environment,
-# which holds JETBRAINS_MARKETPLACE_TOKEN and, for signing, JETBRAINS_CERTIFICATE_CHAIN,
-# JETBRAINS_PRIVATE_KEY and JETBRAINS_PRIVATE_KEY_PASSWORD (owner step: the vendor `dreamference` on
-# the JetBrains Marketplace and a signing certificate). Without the signing secrets the zip stays unsigned.
-#
-# The signing key never meets a dependency-resolving build: `build` has no secret and no environment and
-# uploads the unsigned zip; `sign` holds the key, runs no Gradle and no package manager, and only runs
-# the Marketplace signer jar, whose address and SHA-256 are pinned in ide/jetbrains/signer.lock.
+# (scripts/jetbrains_package.py publish). The upload job needs the `release` environment, which holds
+# JETBRAINS_MARKETPLACE_TOKEN and, for signing, JETBRAINS_CERTIFICATE_CHAIN, JETBRAINS_PRIVATE_KEY and
+# JETBRAINS_PRIVATE_KEY_PASSWORD (owner step: the vendor `dreamference` on the JetBrains Marketplace
+# and a signing certificate). Without the signing secrets the zip is built unsigned.
 name: JetBrains plugin
 
 on:
@@ -63,99 +59,14 @@ jobs:
       - name: Test the core (policy and context vectors, stand-in server)
         working-directory: ide/jetbrains
         run: ./gradlew --no-daemon :core:test
-      - name: "Build the plugin (unsigned, this job holds no secret)"
+      - name: Build the plugin
         working-directory: ide/jetbrains
         run: ./gradlew --no-daemon :plugin:buildPlugin
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ragon-jetbrains-unsigned
-          path: ide/jetbrains/plugin/build/distributions/*.zip
-          if-no-files-found: error
-
-  # Holds the signing key and nothing that resolves dependencies: the unsigned zip from `build` and the
-  # pinned signer jar are all it touches. It always runs (a skipped job would skip the smoke test and
-  # the dry run after it) but enters the `release` environment, where the key lives, only for a real
-  # upload; a dry run has no key, so the step leaves the plugin unsigned.
-  sign:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    environment: ${{ inputs.upload && 'release' || '' }}
-    outputs:
-      signed: ${{ steps.sign.outputs.signed }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ragon-jetbrains-unsigned
-          path: unsigned
-      - name: Fetch the signer jar and check it against the pin
-        run: |
-          . ide/jetbrains/signer.lock
-          mkdir -p "$RUNNER_TEMP/signer"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/signer/signer.jar" "$SIGNER_URL"
-          echo "$SIGNER_SHA256  $RUNNER_TEMP/signer/signer.jar" | sha256sum -c -
-      - name: Sign the plugin
-        id: sign
-        env:
-          UPLOAD: ${{ inputs.upload }}
-          JETBRAINS_CERTIFICATE_CHAIN: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
-          JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
-          JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set +x
-          if [ "$UPLOAD" != "true" ] || [ -z "$JETBRAINS_PRIVATE_KEY" ] || [ -z "$JETBRAINS_CERTIFICATE_CHAIN" ]; then
-            echo "No signing secrets: the plugin stays unsigned."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          zip=$(ls unsigned/*.zip | head -1)
-          umask 077
-          keydir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
-          trap 'rm -rf -- "$keydir"' EXIT
-          mkdir -p signed
-          printf '%s' "$JETBRAINS_CERTIFICATE_CHAIN" > "$keydir/chain.pem"
-          printf '%s' "$JETBRAINS_PRIVATE_KEY" > "$keydir/private.pem"
-          java -jar "$RUNNER_TEMP/signer/signer.jar" sign -in "$zip" -out "signed/$(basename "$zip" .zip)-signed.zip" \
-            -cert-file "$keydir/chain.pem" -key-file "$keydir/private.pem" -key-pass "$JETBRAINS_PRIVATE_KEY_PASSWORD"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ steps.sign.outputs.signed == 'true' }}
-        with:
-          name: ragon-jetbrains-signed
-          path: signed/*.zip
-          if-no-files-found: error
-
-  package:
-    needs: [build, sign]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ragon-jetbrains-unsigned
-          path: unsigned
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        if: ${{ needs.sign.outputs.signed == 'true' }}
-        with:
-          name: ragon-jetbrains-signed
-          path: signed
       - name: Package and verify
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
-        run: |
-          zip=$(ls unsigned/*.zip | head -1)
-          signed=$(ls signed/*-signed.zip 2>/dev/null | head -1 || true)
-          python3 scripts/jetbrains_package.py package "${signed:-$zip}" --version "$VERSION" --out dist
+        run: python3 scripts/jetbrains_package.py package ide/jetbrains/plugin/build/distributions/*.zip --version "$VERSION" --out dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ragon-jetbrains
@@ -163,7 +74,7 @@ jobs:
           if-no-files-found: error
 
   smoke:
-    needs: package
+    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -188,7 +99,7 @@ jobs:
   # A dry run needs no secret and no approval: it prints what the upload would send.
   publish-dry-run:
     if: ${{ !inputs.upload }}
-    needs: [package, smoke]
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -208,7 +119,7 @@ jobs:
   # Only a real upload enters the release environment (the token and the approval live there).
   publish:
     if: ${{ inputs.upload }}
-    needs: [package, smoke]
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: release
@@ -221,8 +132,41 @@ jobs:
         with:
           name: ragon-jetbrains
           path: dist
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Fetch the signer jar and check it against the pin
+        run: |
+          . ide/jetbrains/signer.lock
+          mkdir -p "$RUNNER_TEMP/signer"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/signer/signer.jar" "$SIGNER_URL"
+          echo "$SIGNER_SHA256  $RUNNER_TEMP/signer/signer.jar" | sha256sum -c -
+      - name: Sign and verify the smoke-tested plugin
+        id: sign
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          JETBRAINS_CERTIFICATE_CHAIN: ${{ secrets.JETBRAINS_CERTIFICATE_CHAIN }}
+          JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
+          JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -eu
+          for name in JETBRAINS_CERTIFICATE_CHAIN JETBRAINS_PRIVATE_KEY JETBRAINS_PRIVATE_KEY_PASSWORD; do
+            value=${!name-}
+            [[ -n "${value//[[:space:]]/}" ]] || exit 1
+          done
+          umask 077
+          keydir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s' "$JETBRAINS_CERTIFICATE_CHAIN" > "$keydir/chain.pem"
+          printf '%s' "$JETBRAINS_PRIVATE_KEY" > "$keydir/private.pem"
+          mkdir release-input
+          java -jar "$RUNNER_TEMP/signer/signer.jar" sign -in "dist/ragon-jetbrains-$VERSION.zip" -out release-input/plugin-signed.zip \
+            -cert-file "$keydir/chain.pem" -key-file "$keydir/private.pem" -key-pass "$JETBRAINS_PRIVATE_KEY_PASSWORD"
+          java -jar "$RUNNER_TEMP/signer/signer.jar" verify -in release-input/plugin-signed.zip -cert "$keydir/chain.pem"
       - name: Marketplace upload
         env:
           VERSION: ${{ inputs.version }}
           JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
-        run: python3 scripts/jetbrains_package.py publish "dist/ragon-jetbrains-$VERSION.zip" --version "$VERSION" --upload
+        run: python3 scripts/jetbrains_package.py publish release-input/plugin-signed.zip --version "$VERSION" --upload

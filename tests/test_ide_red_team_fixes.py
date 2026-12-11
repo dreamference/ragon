@@ -56,28 +56,19 @@ def test_d2_the_jetbrains_build_job_has_no_secret_and_no_environment():
 
 def test_d2_the_signing_job_holds_the_key_and_runs_no_build_tool():
     jobs = load(JETBRAINS)["jobs"]
-    sign = jobs["sign"]
-    # always runs (a skipped ancestor would skip smoke and the dry run); the key's environment only for an upload
-    assert "if" not in sign and sign["environment"] == "${{ inputs.upload && 'release' || '' }}"
-    assert sign["needs"] == "build"
-    text = yaml.safe_dump(sign)
-    assert "JETBRAINS_PRIVATE_KEY" in text
-    assert not BUILD_TOOLS.search("\n".join(s.get("run") or "" for s in sign["steps"]))
-    # the only secret-holding step is the signer, and nothing else in the workflow names the key
+    publish = jobs["publish"]
+    assert publish["if"] == "${{ inputs.upload }}" and publish["environment"] == "release"
+    assert set(publish["needs"]) == {"build", "smoke"}
+    assert not BUILD_TOOLS.search("\n".join(s.get("run", "") for s in publish["steps"]))
     holders = [n for n, j in jobs.items() if "JETBRAINS_PRIVATE_KEY" in yaml.safe_dump(j)]
-    assert holders == ["sign"]
-    # the package, smoke and publish jobs take the unsigned and signed zips from artifacts
-    assert set(jobs["package"]["needs"]) == {"build", "sign"} and "if" not in jobs["package"]
-    assert "if" not in jobs["smoke"]
-    sign_run = "\n".join(s.get("run") or "" for s in sign["steps"])
-    assert 'if [ "$UPLOAD" != "true" ]' in sign_run  # a dry run never signs, whatever secrets exist
-    assert jobs["smoke"]["needs"] == "package"
+    assert holders == ["publish"]
+    assert jobs["smoke"]["needs"] == "build"
 
 
 def test_failed_signer_leaves_no_key_material(tmp_path):
-    step = next(s for s in load(JETBRAINS)["jobs"]["sign"]["steps"] if s.get("id") == "sign")
-    (tmp_path / "unsigned").mkdir()
-    (tmp_path / "unsigned/plugin.zip").touch()
+    step = next(s for s in load(JETBRAINS)["jobs"]["publish"]["steps"] if s.get("id") == "sign")
+    (tmp_path / "dist").mkdir()
+    (tmp_path / "dist/ragon-jetbrains-fixture.zip").touch()
     runner = tmp_path / "runner"
     runner.mkdir()
     # Observe the actual inputs handed to the failing signer.
@@ -94,7 +85,7 @@ def test_failed_signer_leaves_no_key_material(tmp_path):
     output = tmp_path / "output"
     output.touch()
     env = {
-        "UPLOAD": "true",
+        "VERSION": "fixture",
         "JETBRAINS_CERTIFICATE_CHAIN": "fixture-chain",
         "JETBRAINS_PRIVATE_KEY": "fixture-key",
         "JETBRAINS_PRIVATE_KEY_PASSWORD": "fixture-password",
@@ -119,7 +110,7 @@ def test_d2_the_signer_jar_is_pinned_by_address_and_sha256():
             "https://github.com/JetBrains/marketplace-zip-signer/releases/download/"
         )
     )
-    steps = "\n".join(s.get("run") or "" for s in load(JETBRAINS)["jobs"]["sign"]["steps"])
+    steps = "\n".join(s.get("run") or "" for s in load(JETBRAINS)["jobs"]["publish"]["steps"])
     assert "sha256sum -c" in steps and '"$SIGNER_URL"' in steps
     assert steps.index("sha256sum -c") < steps.index("java -jar")
 

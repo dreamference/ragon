@@ -7,6 +7,7 @@ with a fake sender and its request is read back.
 import importlib.util
 import io
 import re
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -255,9 +256,7 @@ def test_only_the_real_upload_enters_the_release_environment_and_the_dry_run_has
         not in WORKFLOW.read_text().split("publish-dry-run:")[1].split("# Only a real")[0]
     )
     assert (
-        set(jobs["publish"]["needs"])
-        == {"package", "smoke"}
-        == set(jobs["publish-dry-run"]["needs"])
+        set(jobs["publish"]["needs"]) == {"build", "smoke"} == set(jobs["publish-dry-run"]["needs"])
     )
 
 
@@ -266,9 +265,7 @@ def test_no_input_is_interpolated_into_a_shell_line():
         if "${{ inputs." in line:
             assert re.match(
                 r"\s+(VERSION|UPLOAD): \$\{\{ inputs\.\w+", line
-            ) or line.lstrip().startswith(("group:", "if:", "environment:", "#", "description")), (
-                number
-            )
+            ) or line.lstrip().startswith(("group:", "if:", "#", "description")), number
 
 
 def test_the_gradle_build_never_sees_the_signing_secrets():
@@ -283,3 +280,43 @@ def test_the_gradle_build_never_sees_the_signing_secrets():
     assert "BEGIN" not in gradle
     assert 'id = "ai.dreamference.ragon"' in gradle and jp.PLUGIN_ID == "ai.dreamference.ragon"
     assert "untilBuild = provider { null }" in gradle
+
+
+SIGNING_INPUTS = (
+    "JETBRAINS_CERTIFICATE_CHAIN",
+    "JETBRAINS_PRIVATE_KEY",
+    "JETBRAINS_PRIVATE_KEY_PASSWORD",
+)
+
+
+@pytest.mark.parametrize("name", SIGNING_INPUTS)
+@pytest.mark.parametrize("missing", [None, "", "  "])
+def test_protected_signing_requires_each_nonblank_input(tmp_path, name, missing):
+    jobs = workflow()["jobs"]
+    steps = jobs["publish"]["steps"]
+    signing = next(step for step in steps if SIGNING_INPUTS[0] in step.get("env", {}))
+    env = dict.fromkeys(SIGNING_INPUTS, "fixture")
+    if missing is None:
+        del env[name]
+    else:
+        env[name] = missing
+    result = subprocess.run(["bash", "-c", signing["run"]], env=env, cwd=tmp_path, check=False)
+    assert result.returncode == 1
+    assert not (tmp_path / "release-input").exists()
+
+
+def test_upload_requires_verification_of_the_same_signed_artifact():
+    jobs = workflow()["jobs"]
+    for job in ("build", "smoke", "publish-dry-run"):
+        assert not any(key in str(jobs[job]) for key in SIGNING_INPUTS)
+        assert ":plugin:signPlugin" not in str(jobs[job])
+    steps = jobs["publish"]["steps"]
+    signing = next(step for step in steps if step.get("id") == "sign")
+    upload = next(step for step in steps if "--upload" in step.get("run", ""))
+    assert steps.index(signing) < steps.index(upload)
+    assert "continue-on-error" not in signing and "if" not in upload
+    script = signing["run"]
+    assert script.index('sign -in "dist/ragon-jetbrains-$VERSION.zip"') < script.index("verify -in")
+    assert "-out release-input/plugin-signed.zip" in script
+    assert 'verify -in release-input/plugin-signed.zip -cert "$keydir/chain.pem"' in script
+    assert "publish release-input/plugin-signed.zip" in upload["run"]
