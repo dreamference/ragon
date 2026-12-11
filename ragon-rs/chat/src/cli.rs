@@ -371,7 +371,7 @@ async fn kakao_relay_off(dir: &Path) -> i32 {
             0
         }
         Some(false) => {
-            println!("The shared relay is off on this node. The relay could not be reached, so it frees the name itself after 30 days without a request.");
+            println!("The shared relay is off on this node. The relay did not confirm that it freed the name.");
             0
         }
     }

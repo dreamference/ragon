@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -149,26 +150,28 @@ impl Registry {
         match std::fs::read_to_string(path) {
             Ok(text) => {
                 let value: Value = serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                for (name, item) in value.get("names").and_then(Value::as_object).into_iter().flatten() {
-                    let (Some(hash), Some(created), Some(last)) = (
-                        item.get("token_hash").and_then(Value::as_str),
-                        item.get("created").and_then(Value::as_u64),
-                        item.get("last_seen").and_then(Value::as_u64),
-                    ) else {
-                        return Err(io::Error::new(io::ErrorKind::InvalidData, "the name table has a malformed entry"));
-                    };
+                let malformed = || io::Error::new(io::ErrorKind::InvalidData, "malformed relay name table");
+                let names = value.get("names").and_then(Value::as_object).ok_or_else(malformed)?;
+                for (name, item) in names {
+                    if !valid_name(name) {
+                        return Err(malformed());
+                    }
+                    let hash = item.get("token_hash").and_then(Value::as_str).ok_or_else(malformed)?;
+                    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(malformed());
+                    }
+                    let created = item.get("created").and_then(Value::as_u64).ok_or_else(malformed)?;
+                    let last_seen = item.get("last_seen").and_then(Value::as_u64).ok_or_else(malformed)?;
                     let mut days = BTreeMap::new();
-                    for (day, c) in item.get("days").and_then(Value::as_object).into_iter().flatten() {
-                        let Ok(day) = day.parse::<u64>() else { continue };
-                        days.insert(day, Counters {
-                            requests: c.get("requests").and_then(Value::as_u64).unwrap_or(0),
-                            bytes: c.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-                            refusals: c.get("refusals").and_then(Value::as_u64).unwrap_or(0),
-                        });
+                    for (day, c) in item.get("days").and_then(Value::as_object).ok_or_else(malformed)? {
+                        let day = day.parse().map_err(|_| malformed())?;
+                        let counter = |key: &str| c.get(key).and_then(Value::as_u64).ok_or_else(malformed);
+                        let counts = Counters { requests: counter("requests")?, bytes: counter("bytes")?, refusals: counter("refusals")? };
+                        if days.insert(day, counts).is_some() {
+                            return Err(malformed());
+                        }
                     }
-                    if valid_name(name) {
-                        registry.entries.insert(name.clone(), Entry { token_hash: hash.to_string(), created, last_seen: last, days });
-                    }
+                    registry.entries.insert(name.clone(), Entry { token_hash: hash.to_owned(), created, last_seen, days });
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -218,13 +221,13 @@ impl Registry {
 
     /// Frees a name (opt-out, or silence).
     pub fn release(&mut self, name: &str) -> bool {
-        let gone = self.entries.remove(name).is_some();
+        let gone = !self.closed && self.entries.remove(name).is_some();
         self.dirty |= gone;
         gone
     }
 
     pub fn touch(&mut self, name: &str, now: u64) {
-        if let Some(entry) = self.entries.get_mut(name) {
+        if !self.closed && let Some(entry) = self.entries.get_mut(name) {
             entry.last_seen = now;
             self.dirty = true;
         }
@@ -258,6 +261,9 @@ impl Registry {
 
     /// SR-5: names silent for 30 days (and not connected) are released. Returns how many.
     pub fn release_silent(&mut self, now: u64, connected: &dyn Fn(&str) -> bool) -> usize {
+        if self.closed {
+            return 0;
+        }
         let before = self.entries.len();
         self.entries.retain(|name, e| connected(name) || now.saturating_sub(e.last_seen) < KEEP_SECONDS);
         let gone = before - self.entries.len();
@@ -267,7 +273,7 @@ impl Registry {
 
     /// Writes the table (0600, atomically) when it changed.
     pub fn flush(&mut self) -> io::Result<()> {
-        if !self.dirty {
+        if self.closed || !self.dirty {
             return Ok(());
         }
         self.write()
@@ -425,15 +431,23 @@ struct Shared {
     per_source: Mutex<Window<IpAddr>>,
     generation: AtomicU64,
     /// Every accepted connection's task: a stop cancels and joins them before the final write.
-    connections: Mutex<tokio::task::JoinSet<()>>,
+    connections: Mutex<Option<JoinSet<()>>>,
 }
 
 impl Shared {
     fn spawn_connection(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
-        if let Ok(mut set) = self.connections.lock() {
+        if let Ok(mut connections) = self.connections.lock() && let Some(set) = connections.as_mut() {
             while set.try_join_next().is_some() {}
             set.spawn(work);
         }
+    }
+
+    /// Close admission before taking the tasks, including when a listener races with Drop.
+    fn take_connections(&self) -> JoinSet<()> {
+        self.connections.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default()
     }
 
     /// The registered name a TLS server name (SNI) calls: exactly one label under the domain.
@@ -480,15 +494,14 @@ impl Relay {
     /// A stop: ends the background tasks and every connection, closes the table to further changes and writes it for the
     /// last time. A failed write is returned, never dropped (the service then exits non-zero).
     pub async fn shutdown(mut self) -> io::Result<()> {
-        for task in std::mem::take(&mut self.tasks) {
+        for task in &self.tasks {
             task.abort();
+        }
+        // Keep ownership across each await so cancelling shutdown still runs Drop on every task.
+        for task in &mut self.tasks {
             let _ = task.await;
         }
-        // No accept task is left: cancel every connection task and wait until each has stopped, so no
-        // request in flight can count, release or touch the table after the final write.
-        let mut connections = self.shared.connections.lock().map(|mut set| std::mem::take(&mut *set)).unwrap_or_default();
-        connections.abort_all();
-        while connections.join_next().await.is_some() {}
+        self.shared.take_connections().shutdown().await;
         self.shared.registry.lock().map_err(|_| io::Error::other("poisoned"))?.finish()
     }
 
@@ -504,7 +517,13 @@ impl Drop for Relay {
         for task in &self.tasks {
             task.abort();
         }
-        let _ = self.flush();
+        drop(self.shared.take_connections());
+        // Drop cannot join. Flush and close under the writers' lock so a task already
+        // running cannot change the snapshot after we release it.
+        if let Ok(mut registry) = self.shared.registry.lock() {
+            let _ = registry.flush();
+            registry.closed = true;
+        }
     }
 }
 
@@ -531,7 +550,7 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
         per_name: Mutex::new(Window::new()),
         per_source: Mutex::new(Window::new()),
         generation: AtomicU64::new(1),
-        connections: Mutex::new(tokio::task::JoinSet::new()),
+        connections: Mutex::new(Some(JoinSet::new())),
     });
     // Two pools: tunnels held open for hours cannot starve Kakao's requests, and a flood of requests
     // cannot keep a node from dialling in.
@@ -716,14 +735,12 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
             let _ = socket.close(None).await;
         }
         Route::Release(name) => {
-            let tell = if let Ok(mut registry) = shared.registry.lock() { registry.release(&name) } else { false };
+            // Revoke in memory immediately. Acknowledge only a revocation that survives restart.
+            let released = shared.registry.lock().is_ok_and(|mut registry| registry.release(&name) && registry.flush().is_ok());
             if let Ok(mut tunnels) = shared.tunnels.lock() {
                 tunnels.remove(&name);
             }
-            if let Ok(mut registry) = shared.registry.lock() {
-                let _ = registry.flush();
-            }
-            let _ = socket.send(Message::text(json!({"released": tell}).to_string())).await;
+            let _ = socket.send(Message::text(json!({"released": released}).to_string())).await;
             let _ = socket.close(None).await;
         }
         Route::Tunnel(name) => serve_tunnel(socket, name, shared).await,

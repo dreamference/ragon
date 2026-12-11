@@ -88,6 +88,17 @@ fn scratch(tag: &str) -> Scratch {
     }
 }
 
+#[test]
+fn scratch_roots_with_the_same_tag_preserve_each_others_files() {
+    let first = scratch("same-tag");
+    let marker = first.0.join("marker");
+    std::fs::write(&marker, b"first").unwrap();
+    let second = scratch("same-tag");
+    assert_ne!(first.0, second.0);
+    drop(second);
+    assert_eq!(std::fs::read(marker).unwrap(), b"first");
+}
+
 struct World {
     relay: Relay,
     client_tls: Tls,
@@ -636,6 +647,69 @@ async fn no_name_is_issued_when_the_table_cannot_be_written() {
     assert_eq!(w.relay.names(), 0, "the unsaved name is not kept");
 }
 
+#[test]
+fn a_malformed_name_table_is_never_opened_as_an_empty_or_partial_registry() {
+    use serde_json::json;
+
+    let root = scratch("invalid-registry");
+    let state = root.0.join("server").join("names.json");
+    let counts = json!({"requests": 1, "bytes": 8, "refusals": 0});
+    let entry = json!({"token_hash": "a".repeat(64), "created": 1, "last_seen": 2, "days": {"1": counts}});
+    let mut broken = vec![json!({}), json!({"names": []}), json!({"names": {"bad.name": entry}})];
+    for (field, invalid) in [
+        ("days", json!(null)),
+        ("days", json!({"bad": counts})),
+        ("days", json!({"1": counts, "01": counts})),
+        ("days", json!({"1": {"requests": 1, "bytes": 8}})),
+        ("token_hash", json!("short")),
+    ] {
+        let mut item = entry.clone();
+        item[field] = invalid;
+        broken.push(json!({"names": {"good": entry, "invalid": item}}));
+    }
+    for value in broken {
+        std::fs::write(&state, value.to_string()).unwrap();
+        assert_eq!(relay::Registry::open(&state).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(&state).unwrap(), value.to_string());
+    }
+}
+
+#[test]
+fn the_final_registry_snapshot_stays_closed_to_late_writers() {
+    let root = scratch("closed-registry");
+    let state = root.0.join("server").join("names.json");
+    let mut registry = relay::Registry::open(&state).unwrap();
+    let (name, _) = registry.register(0).unwrap();
+    registry.finish().unwrap();
+    let snapshot = std::fs::read(&state).unwrap();
+
+    registry.touch(&name, 1);
+    registry.record(&name, 4, false, 1);
+    assert_eq!(registry.release_silent(relay::KEEP_SECONDS + 1, &|_| false), 0);
+    assert!(!registry.release(&name));
+    assert!(registry.register(1).is_none());
+    registry.flush().unwrap();
+    assert_eq!(std::fs::read(&state).unwrap(), snapshot);
+}
+
+#[tokio::test]
+async fn opting_out_does_not_confirm_a_failed_registry_write() {
+    let root = scratch("off-write-error");
+    let state = root.0.join("server").join("names.json");
+    let w = world(&root.0, Some(&state)).await;
+    let config = opt_in(&w).await;
+    block_writes(&state);
+
+    assert_eq!(relay_client::off(&w.dir, &w.client_tls).await, Some(false));
+    assert!(ClientConfig::load(&w.dir).is_none());
+    assert_eq!(w.relay.names(), 0);
+    assert!(relay::Registry::open(&state).unwrap().contains(&config.name));
+
+    std::fs::remove_dir(state.with_extension("tmp")).unwrap();
+    w.relay.shutdown().await.unwrap();
+    assert!(!relay::Registry::open(&state).unwrap().contains(&config.name));
+}
+
 #[tokio::test]
 async fn a_counter_changed_after_the_last_periodic_flush_survives_the_stop() {
     let root = scratch("final-write");
@@ -700,6 +774,29 @@ async fn the_service_exits_non_zero_when_its_final_write_fails() {
 
 #[tokio::test]
 async fn a_request_in_flight_at_the_stop_is_cancelled_and_never_counted() {
+    check_in_flight_stop(true).await;
+}
+
+#[tokio::test]
+async fn dropping_the_relay_cancels_its_in_flight_connections() {
+    check_in_flight_stop(false).await;
+}
+
+#[tokio::test]
+async fn cancelling_shutdown_still_closes_both_listeners() {
+    use futures::FutureExt;
+
+    let root = scratch("cancel-shutdown");
+    let w = world(&root.0, None).await;
+    let addresses = [w.relay.public_address, w.relay.tunnel_address];
+    // On the current-thread runtime the listeners cannot finish while we poll shutdown once.
+    assert!(w.relay.shutdown().now_or_never().is_none());
+    for address in addresses {
+        wait_for("the listener to close", || std::net::TcpListener::bind(address).is_ok()).await;
+    }
+}
+
+async fn check_in_flight_stop(explicit_shutdown: bool) {
     let root = scratch("in-flight");
     let state = root.0.join("server").join("names.json");
     let w = world(&root.0, Some(&state)).await;
@@ -721,7 +818,11 @@ async fn a_request_in_flight_at_the_stop_is_cancelled_and_never_counted() {
     let address = w.relay.public_address;
     let request = tokio::spawn(async move { kakao_at(address, &sni, &post(&target, b"{}")).await });
     wait_for("the request to reach the handler", || entered.load(Ordering::SeqCst) == 1).await;
-    w.relay.shutdown().await.unwrap();
+    if explicit_shutdown {
+        w.relay.shutdown().await.unwrap();
+    } else {
+        drop(w.relay);
+    }
     // The handler answers only now, after the stop: the connection must already be gone.
     gate.notify_waiters();
     let reply = request.await.unwrap();
@@ -735,8 +836,9 @@ async fn a_request_in_flight_at_the_stop_is_cancelled_and_never_counted() {
 async fn the_service_persists_a_counted_request_and_exits_zero_on_sigterm() {
     let root = scratch("sigterm-ok");
     let server = root.0.join("server");
-    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let (public, tunnel) = (free(), free());
+    let reserve = || std::net::TcpListener::bind(std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0))).unwrap();
+    let ports = (reserve(), reserve());
+    let (public, tunnel) = (ports.0.local_addr().unwrap(), ports.1.local_addr().unwrap());
     let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string(), format!("*.{DOMAIN}")]).unwrap();
     std::fs::write(server.join("cert.pem"), made.cert.pem()).unwrap();
     std::fs::write(server.join("key.pem"), made.signing_key.serialize_pem()).unwrap();
@@ -746,6 +848,7 @@ async fn the_service_persists_a_counted_request_and_exits_zero_on_sigterm() {
     );
     let conf_path = server.join("relay.conf");
     std::fs::write(&conf_path, conf).unwrap();
+    drop(ports);
     let mut child = ChildGuard(std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
@@ -776,6 +879,9 @@ async fn the_service_persists_a_counted_request_and_exits_zero_on_sigterm() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(counted, "no counted request went through the child service");
+    let state = server.join("names.json");
+    let before = relay::Registry::open(&state).unwrap().totals(&config.name);
+    assert_eq!(before.requests - before.refusals, 0, "the periodic flush already saved the successful request");
     assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
     let until = Instant::now() + Duration::from_secs(8);
     let status = loop {
@@ -789,7 +895,8 @@ async fn the_service_persists_a_counted_request_and_exits_zero_on_sigterm() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(status.code(), Some(0), "a successful final write must end the process with 0");
-    // After the restart the table holds the counted requests of the first run.
-    let table = relay::Registry::open(&server.join("names.json")).unwrap();
-    assert!(table.totals(&config.name).requests >= 1, "the persisted counter lost the request");
+    let restarted = world(&root.0, Some(&state)).await;
+    let after = restarted.relay.totals(&config.name);
+    assert_eq!(after.requests - after.refusals, 1, "the restarted relay lost the successful request");
+    restarted.relay.shutdown().await.unwrap();
 }
