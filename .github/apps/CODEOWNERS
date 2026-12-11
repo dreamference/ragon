@@ -180,6 +180,7 @@
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
+/dreamference/chat/sidecar_http_server.py       @dreamference/web
 /dreamference/web_canvas.py                     @dreamference/web
 /dreamference/mcp_server/web_tools.py           @dreamference/web
 /ragon-rs/src/web.rs                             @dreamference/web
