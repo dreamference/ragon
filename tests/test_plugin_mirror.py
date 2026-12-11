@@ -373,10 +373,23 @@ def test_a_declared_length_over_the_limit_is_refused_unread():
     assert body.read_bytes == 0
 
 
-def test_oversized_source_is_dropped_and_oversized_catalogue_stops_the_build(tmp_path, capsys):
-    members = mirror.read_archive(built(tmp_path, limits=mirror.Limits(source_bytes=4)))
-    assert "plugins/alpha/source.tar.gz" not in members
-    assert "dropped alpha:" in capsys.readouterr().err
+@pytest.mark.parametrize(
+    "response",
+    [
+        mirror.Response(404, io.BytesIO(), None, 0),
+        redirect("https://denied.invalid/elsewhere"),
+    ],
+)
+def test_failure_to_fetch_a_pinned_source_aborts_build(tmp_path, response):
+    with pytest.raises(mirror.MirrorError):
+        built(tmp_path, Transport({"https://vendor.invalid/a.tgz": response}))
+    assert not (tmp_path / "dist").exists()
+
+
+def test_oversized_pinned_source_and_catalogue_stop_the_build(tmp_path):
+    with pytest.raises(mirror.MirrorError, match="exceeds"):
+        built(tmp_path, limits=mirror.Limits(source_bytes=4))
+    assert not (tmp_path / "dist").exists()
     with pytest.raises(mirror.MirrorError):
         built(tmp_path / "2", limits=mirror.Limits(catalogue_bytes=10))
 
@@ -393,7 +406,7 @@ def test_aggregate_limit_and_plugin_count_limit(tmp_path):
     ]
     cat = catalogue_bytes(plugins=many)
     t = Transport({CATALOGUE_URL: cat})
-    out = mirror.read_archive(
+    with pytest.raises(mirror.MirrorError, match="exceeds"):
         mirror.build(
             CATALOGUE_URL,
             digest(cat),
@@ -404,8 +417,7 @@ def test_aggregate_limit_and_plugin_count_limit(tmp_path):
             t,
             mirror.Limits(total_bytes=16),
         )
-    )
-    assert sum(k.startswith("plugins/") for k in out) == 2  # 8 + 8 bytes fit, the third does not
+    assert not (tmp_path / "a").exists()
     with pytest.raises(mirror.MirrorError):
         mirror.build(
             CATALOGUE_URL,
