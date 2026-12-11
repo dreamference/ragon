@@ -11,8 +11,6 @@ use axum::extract::State;
 use axum::http::Method;
 use axum::http::StatusCode;
 use axum::http::Uri;
-use ragon_chat::agent::AgentCommand;
-use ragon_chat::agent::AgentHandle;
 use ragon_chat::bindings::Binding;
 use ragon_chat::bindings::Bindings;
 use ragon_chat::discord::DiscordApi;
@@ -20,10 +18,7 @@ use ragon_chat::discord::Events;
 use ragon_chat::discord_gateway;
 use ragon_chat::groups::Change;
 use ragon_chat::groups::Groups;
-use ragon_chat::hub::Hub;
-use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Inbound;
-use ragon_chat::hub::Outbound;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -54,7 +49,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut bindings = Bindings::default();
-    bindings.bind("discord", OWNER, Binding { username: "ada".into(), key: "sk-ragon-test".into(), chat: "discord:222".into() });
+    bindings.bind("discord", OWNER, Binding { username: "account".into(), key: "sk-ragon-test".into(), chat: "discord:222".into() });
     bindings.save(&dir).unwrap();
     dir
 }
@@ -99,16 +94,16 @@ async fn a_mention_of_the_bot_is_a_tag_and_carries_the_senders_id() {
 async fn the_sender_is_the_stable_id_whatever_the_display_names_say() {
     let (mut events, mut rx, _) = events("rename", true).await;
     let mut first = tag("42", "one");
-    first["author"]["username"] = json!("ada");
+    first["author"]["username"] = json!("account");
     first["member"]["nick"] = json!("Owner");
     let mut second = tag("42", "two");
-    second["author"]["username"] = json!("grace");
-    second["member"]["nick"] = json!("Ada Lovelace");
+    second["author"]["username"] = json!("another");
+    second["member"]["nick"] = json!("Renamed member");
     events.handle("MESSAGE_CREATE", &first).await;
     events.handle("MESSAGE_CREATE", &second).await;
     // A look-alike name does not take the owner's id.
     let mut lookalike = tag("44", "three");
-    lookalike["author"]["username"] = json!("ada");
+    lookalike["author"]["username"] = json!("account");
     events.handle("MESSAGE_CREATE", &lookalike).await;
     let senders: Vec<String> = drained(&mut rx).into_iter().map(|m| match m { Inbound::Group { sender, .. } => sender, other => panic!("{other:?}") }).collect();
     assert_eq!(senders, ["42", "42", "44"]);
@@ -232,22 +227,53 @@ async fn with_the_switch_the_bot_stays_in_a_server_and_asks_for_the_owners_step(
 }
 
 #[tokio::test]
-async fn only_the_stop_button_works_in_a_server_and_it_is_acknowledged_without_a_change() {
-    let (mut events, mut rx, calls) = events("stop", true).await;
-    let press = |custom_id: &str| json!({ "id": "31", "token": "tok-en.1", "type": 3, "guild_id": GUILD, "channel_id": CHANNEL, "member": { "user": { "id": "42" } }, "data": { "custom_id": custom_id } });
-    events.handle("INTERACTION_CREATE", &press("stop")).await;
-    // An approval button in a group is not an answer: the hub declines group requests itself.
-    events.handle("INTERACTION_CREATE", &press("ap:1:0")).await;
-    let got = drained(&mut rx);
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert!(matches!(&got[0], Inbound::GroupStop { chat, sender } if chat == "discord:5550001" && sender == "42"));
-    let acks: Vec<Value> = calls.lock().unwrap().iter().filter(|(call, _)| call.contains("/callback")).map(|(_, body)| body.clone()).collect();
-    assert_eq!(acks.len(), 2);
-    assert!(acks.iter().all(|body| body["type"] == 6), "{acks:?}");
-    // A slash command in a server stays refused.
-    let command = json!({ "id": "32", "token": "tok-en.2", "type": 2, "guild_id": GUILD, "channel_id": CHANNEL, "member": { "user": { "id": "42" } }, "data": { "name": "pair" } });
+async fn guild_registration_and_dispatch_follow_the_channel_allow_list() {
+    let dir = scratch("guild-commands");
+    let (calls, api) = stand_in().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None).with_groups(Some(BOT.into()));
+    let guild = json!({"id":GUILD,"channels":[{"id":CHANNEL},{"id":"5550002"}]});
+    let chat = format!("discord:{CHANNEL}");
+    let mut command = json!({"id":"32","token":"callback","type":2,"context":0,"guild_id":GUILD,"channel_id":CHANNEL,
+        "member":{"user":{"id":"42"}},"data":{"name":"stop"}});
+    events.handle("GUILD_CREATE", &guild).await;
+    assert_eq!(calls.lock().unwrap()[0].1, json!([]));
     events.handle("INTERACTION_CREATE", &command).await;
-    assert!(drained(&mut rx).is_empty());
+    assert!(rx.try_recv().is_err());
+    Groups::apply(&dir, &Change::Allow { chat: &chat, name: "Allowed channel" }).unwrap();
+    events.handle("GUILD_CREATE", &guild).await;
+    let registered = calls.lock().unwrap().last().unwrap().clone();
+    assert_eq!(registered.0, format!("PUT /applications/{BOT}/guilds/{GUILD}/commands"));
+    assert_eq!(registered.1.as_array().unwrap().iter().map(|c| &c["name"]).collect::<Vec<_>>(), ["stop","night","auto"]);
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(matches!(rx.try_recv(), Ok(Inbound::Group { sender,text,.. }) if sender == "42" && text == "/stop"));
+    command["guild_id"] = json!("8888");
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(rx.try_recv().is_err());
+    command["guild_id"] = json!(GUILD);
+    command["channel_id"] = json!("5550002");
+    events.handle("INTERACTION_CREATE", &command).await;
+    command["channel_id"] = json!(CHANNEL);
+    command["context"] = json!(1);
+    events.handle("INTERACTION_CREATE", &command).await;
+    command["context"] = json!(0);
+    command["data"] = json!({"name":"night","options":[{"value":"a".repeat(8001)}]});
+    events.handle("INTERACTION_CREATE", &command).await;
+    command["data"] = json!({"name":"pair"});
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(rx.try_recv().is_err());
+    command["type"] = json!(3);
+    command["data"] = json!({"custom_id":"a:ab12:0"});
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(matches!(rx.try_recv(), Ok(Inbound::GroupAnswer { chat: key, sender, approval, choice: 0 }) if key == chat && sender == "42" && approval == "ab12"));
+    command["data"] = json!({"custom_id":"stop"});
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(matches!(rx.try_recv(), Ok(Inbound::GroupStop { sender, .. }) if sender == "42"));
+    let oversized = json!({"id":GUILD,"channels":vec![json!({"id":CHANNEL});501]});
+    events.handle("GUILD_CREATE", &oversized).await;
+    assert_eq!(calls.lock().unwrap().last().unwrap().1, json!([]));
+    events.handle("INTERACTION_CREATE", &command).await;
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
@@ -261,91 +287,23 @@ fn the_gateway_asks_for_server_messages_but_never_the_message_content_intent() {
 fn the_switch_is_off_unless_the_config_says_true() {
     use ragon_chat::cli::discord_options;
     assert!(!discord_options("").groups);
+    assert!(!discord_options("[chat]\ndiscord_groups = \"true\"").groups);
     assert!(!discord_options("[chat]\ndiscord_groups = \"yes\"\n").groups);
     assert!(discord_options("[chat]\ndiscord_groups = true\n").groups);
 }
 
 // The shared group suite (GR4 to GR8 acceptance), the adapter's output into the real hub.
 
-struct Rig {
-    hub: Hub,
-    out: mpsc::UnboundedReceiver<Outbound>,
-    requests: Arc<Mutex<Vec<(String, Value)>>>,
-    dir: std::path::PathBuf,
-}
-
-impl Rig {
-    fn turn_texts(&self) -> Vec<String> {
-        self.requests.lock().unwrap().iter().filter(|(m, _)| m == "turn/start").map(|(_, p)| p["input"][0]["text"].as_str().unwrap_or_default().to_string()).collect()
-    }
-    fn notices(&mut self) -> Vec<String> {
-        let mut notices = Vec::new();
-        while let Ok(out) = self.out.try_recv() {
-            if let Outbound::Notice { text, .. } = out {
-                notices.push(text);
-            }
-        }
-        notices
-    }
-}
-
-fn rig(tag: &str) -> Rig {
-    let dir = scratch(tag);
-    let (agent, mut commands) = AgentHandle::channel();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let log = requests.clone();
-    tokio::spawn(async move {
-        while let Some(command) = commands.recv().await {
-            if let AgentCommand::Request { method, params, reply } = command {
-                log.lock().unwrap().push((method.clone(), params));
-                let _ = reply.send(match method.as_str() {
-                    "thread/start" => Ok(json!({ "thread": { "id": "th1" } })),
-                    "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
-                    _ => Ok(json!({})),
-                });
-            }
-        }
-    });
-    let mut config = HubConfig::new(dir.clone());
-    config.draft_interval = std::time::Duration::from_millis(10);
-    let mut hub = Hub::new(config, agent, Box::new(|| false));
-    let (tx, out) = mpsc::unbounded_channel();
-    hub.add_adapter("discord", tx);
-    Rig { hub, out, requests, dir }
-}
-
-async fn feed(rig: &mut Rig, events: &mut Events, rx: &mut mpsc::UnboundedReceiver<Inbound>, message: Value) {
-    events.handle("MESSAGE_CREATE", &message).await;
-    for inbound in drained(rx) {
-        rig.hub.on_inbound(inbound).await;
-    }
-}
+mod group_suite;
 
 #[tokio::test]
 async fn the_shared_group_suite_runs_through_the_discord_adapter() {
-    let mut rig = rig("suite");
-    let (calls, api) = stand_in().await;
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut events = Events::new(api, rig.dir.clone(), tx, None).with_groups(Some(BOT.to_string()));
-    let chat = format!("discord:{CHANNEL}");
-    // An unknown channel, tagged twice and chattered in: one line, then silence.
-    feed(&mut rig, &mut events, &mut rx, tag("42", "hello?")).await;
-    feed(&mut rig, &mut events, &mut rx, tag("42", "anyone?")).await;
-    feed(&mut rig, &mut events, &mut rx, post("42", "chatter", &[])).await;
-    let notices = rig.notices();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("group allow"));
-    assert!(rig.requests.lock().unwrap().is_empty());
-    // Allowed, with one named member: the owner and the member run turns; an untagged message does not.
-    assert!(Groups::apply(&rig.dir, &Change::Allow { chat: &chat, name: "Server room" }).unwrap());
-    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat: &chat, user: "43" }).unwrap());
-    feed(&mut rig, &mut events, &mut rx, post(OWNER, "untagged between", &[])).await;
-    feed(&mut rig, &mut events, &mut rx, tag(OWNER, "owner asks")).await;
-    assert_eq!(rig.turn_texts(), ["owner asks"]);
-    // A stranger gets no turn while the answers-only profile (GR1) is not here: it fails closed.
-    feed(&mut rig, &mut events, &mut rx, tag("99", "stranger asks")).await;
-    assert_eq!(rig.turn_texts(), ["owner asks"]);
-    assert_eq!(rig.requests.lock().unwrap().iter().filter(|(m, _)| m == "thread/start").count(), 1);
-    // The adapter itself never posted to the channel; only the hub's notice did, through the renderer.
-    assert!(calls.lock().unwrap().is_empty());
+    let dir = scratch("suite");
+    let (_, api) = stand_in().await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None).with_groups(Some(BOT.to_owned()));
+    for msg in [tag("99", "hello"), tag("99", "hello"), post("43", "chatter", &[]), tag("99", "question"), tag("43", "task"), tag("99", "yes"), tag("43", "yes")] {
+        events.handle("MESSAGE_CREATE", &msg).await;
+    }
+    group_suite::verify(&dir, &format!("discord:{CHANNEL}"), "43", rx).await;
 }

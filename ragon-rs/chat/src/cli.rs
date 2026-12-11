@@ -501,7 +501,7 @@ pub fn discord_options(text: &str) -> discord::Options {
         home_server: chat_text(text, "discord_home_server").filter(|id| discord::is_snowflake(id)),
         accounts: defaults.accounts,
         test_peer: discord_test_peer(text),
-        groups: chat_text(text, "discord_groups").is_some_and(|value| value == "true"),
+        groups: chat_flag(text, "discord_groups").unwrap_or(false),
     }
 }
 
