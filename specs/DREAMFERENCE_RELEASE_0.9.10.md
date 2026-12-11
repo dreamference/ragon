@@ -6,7 +6,7 @@ Pre-release notes for version 0.9.10, published ahead of the tag so users can re
 
 ## Ragon 0.9.10
 
-**0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2.** Ragon 0.9.10 brings local model serving to **four node platforms** — **NVIDIA DGX Spark** (and compatible 128 GB machines), **Apple silicon Mac** (M5 Max and M5 Pro), **Windows 11 systems with AMD Ryzen AI Max**, and **Linux on AMD Ryzen AI Max** — alongside paged KV and copy-on-write fork in `ragon-serve`, **Admin mode** in `ragon web` and the desktop app, the **VS Code extension**, **Scheduled Automations**, and offline **Desk work**.
+**0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2.** Ragon 0.9.10 brings local model serving to **four node platforms** — **NVIDIA DGX Spark** (and compatible 128 GB machines), **Apple silicon Mac** (M5 Max and M5 Pro), **Windows 11 systems with AMD Ryzen AI Max**, and **Linux on AMD Ryzen AI Max** — alongside paged KV and copy-on-write fork in `ragon-serve`, **Admin mode** in `ragon web` and the desktop app, the **VS Code extension**, **Scheduled Automations**, and offline **Desk work**.
 
 ### What you get
 
@@ -29,7 +29,7 @@ All speed and memory figures below are **measured 6 December 2026; final figures
 
 ### Before and after you update
 
-1. **Until 20 December 2026:** the release installer (`install.sh`, `install.ps1`) installs `0.9.9.2`. Once `0.9.10` is tagged, update an existing installation with `ragon update` or re-run the installer.
+1. **Until December 2026:** the release installer (`install.sh`, `install.ps1`) installs `0.9.9.2`. Once `0.9.10` is tagged, update an existing installation with `ragon update` or re-run the installer.
 2. **Linux on AMD Ryzen AI Max nodes:** before running `install.sh --role node`, set the firmware graphics memory carve-out (`UMA Frame Buffer Size` / `Variable Graphics Memory`) to **64 GB** on a 128 GB machine or **36 to 40 GB** on a 64 GB machine (never `Auto`), ensure kernel `6.18.4+`, Ubuntu HWE `6.17.0-19+` or OEM `6.14.0-1018+`, and add your user to the `video` and `render` groups.
 3. **Night Shift schedules:** existing Night Shift tasks continue to work; run `ragon-admin night migrate` when ready to move legacy Night Shift entries into `ragon automations` as `night`-kind rules.
 4. **Admin mode access:** the **Admin** switch in `ragon web` and the desktop app appears only for accounts with the `admin` role on the primary node (`ragon-admin node user list` shows roles).
