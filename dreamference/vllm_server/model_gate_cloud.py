@@ -28,8 +28,20 @@ import secrets
 import stat
 import time
 from collections.abc import Awaitable, Callable
+from itertools import islice
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
+
+
+def bounded_text(value: str, limit: int) -> bool:
+    """Whether text is valid UTF-8 within a byte budget (this module runs alone in the gate image)."""
+    if len(value) > limit:
+        return False
+    try:
+        return len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
 
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
@@ -46,6 +58,9 @@ TURN_LIMIT: Final[int] = 256 * 1024
 TURNS_MAX: Final[int] = 200
 TASKS_PER_USER: Final[int] = 200
 ACTIVE_PER_USER: Final[int] = 4
+STATE_LIMIT: Final[int] = 64 << 20
+CONFIG_LIMIT: Final[int] = 64 << 10
+CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
@@ -76,6 +91,8 @@ REPORT_PATH: Final[str] = "/ragon/v1/cloud/report"
 JOB_PATH: Final[str] = "/ragon/v1/cloud/job"
 SPOOL_DIR: Final[str] = "cloud-jobs"
 SPOOL_MAX: Final[int] = 16
+SEEN: Final[str] = ".seen"
+SEEN_MAX: Final[int] = 4096
 CREATE_BODY_LIMIT: Final[int] = 256 * 1024
 JOB_BODY_LIMIT: Final[int] = 256 * 1024
 REPORT_BODY_LIMIT: Final[int] = 16 * 1024 * 1024
@@ -126,10 +143,29 @@ class CloudTasks:
 
     # -- the file ---------------------------------------------------------------------------
 
+    @staticmethod
+    def read_document(path: Path, limit: int) -> Any:  # noqa: ANN401
+        """Read a bounded JSON document from the same regular file inspected before opening."""
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise ValueError("unusable cloud file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(before, opened) or opened.st_size > limit:
+                raise ValueError("cloud file changed")
+            data = stream.read(opened.st_size + 1)
+        if len(data) != opened.st_size:
+            raise ValueError("cloud file changed during read")
+        try:
+            return json.loads(data)
+        except RecursionError as error:
+            raise ValueError("cloud file nesting exceeds limit") from error
+
     def enabled(self) -> bool:
         """True only when `cloud.json` says `{"enabled": true}`; anything else is off."""
         try:
-            document = json.loads((self.state_dir / CLOUD_FILE).read_text(encoding="utf-8"))
+            document = self.read_document(self.state_dir / CLOUD_FILE, CONFIG_LIMIT)
         except (OSError, ValueError):
             return False
         return isinstance(document, dict) and document.get("enabled") is True
@@ -137,9 +173,10 @@ class CloudTasks:
     def load(self) -> dict[str, Any]:
         """The saved state; an absent file is empty, an unreadable one raises (fail closed)."""
         path = self.state_dir / STATE_FILE
-        if not path.exists():
+        try:
+            state = self.read_document(path, STATE_LIMIT)
+        except FileNotFoundError:
             return {"environments": {}, "tasks": {}}
-        state = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
             raise ValueError("cloud state is not usable")
         state.setdefault("environments", {})
@@ -151,9 +188,23 @@ class CloudTasks:
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         descriptor = os.open(temp, flags, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-        temp.replace(path)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                self.write_document(handle, state)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @staticmethod
+    def write_document(handle: BinaryIO, state: dict[str, Any]) -> None:
+        """Stream a bounded state snapshot into the exclusive temporary file."""
+        remaining = STATE_LIMIT
+        for chunk in json.JSONEncoder().iterencode(state):
+            data = chunk.encode()
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("cloud state exceeds limit")
+            handle.write(data)
 
     # -- environments -----------------------------------------------------------------------
 
@@ -161,7 +212,7 @@ class CloudTasks:
         """Add a named repository URL with its setup script; the id, or None when refused."""
         if not repo_url_ok(repo_url) or not label or len(label) > 100:  # noqa: PLR2004
             return None
-        if not isinstance(setup_script, str) or len(setup_script) > SETUP_LIMIT:
+        if not isinstance(setup_script, str) or not bounded_text(setup_script, SETUP_LIMIT):
             return None
         state = self.load()
         identifier = "env_" + secrets.token_hex(6)
@@ -288,14 +339,17 @@ class CloudTasks:
     ) -> tuple[int, dict[str, Any] | list[Any]]:
         """`POST /wham/tasks`: validate and store a pending task; `dispatch` places it."""
         try:
+            if len(body) > CREATE_LIMIT:
+                raise ValueError("body exceeds limit")
             document = json.loads(body)
         except (ValueError, RecursionError):
-            return self.bad("The body is not JSON.")
+            return self.bad("The body must be valid JSON within the size limit.")
         new_task = document.get("new_task") if isinstance(document, dict) else None
         items = document.get("input_items") if isinstance(document, dict) else None
         if not isinstance(new_task, dict) or not isinstance(items, list):
             return self.bad("Missing new_task or input_items.")
-        environment = state["environments"].get(new_task.get("environment_id"))
+        env_id = new_task.get("environment_id")
+        environment = state["environments"].get(env_id) if isinstance(env_id, str) else None
         branch = new_task.get("branch") or "main"
         if (
             environment is None
@@ -305,7 +359,7 @@ class CloudTasks:
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt or len(prompt) > PROMPT_LIMIT:
+        if not prompt.strip() or len(prompt) > PROMPT_LIMIT:
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
@@ -493,7 +547,7 @@ class CloudTasks:
         now = self.clock()
         changed = False
         for task in state["tasks"].values():
-            if task["status"] in (PENDING, RUNNING) and now - task["created_at"] > JOB_LIMIT_S:
+            if task["status"] in (PENDING, RUNNING) and now - task["created_at"] >= JOB_LIMIT_S:
                 task.update(
                     status=FAILED,
                     error="The node job did not finish in time.",
@@ -515,6 +569,7 @@ class CloudTasks:
                 node accepted it.
         """
         state = self.load()
+        self.expire(state)
         task = self.owned(user, state, identifier)
         if task is None or task["status"] != PENDING:
             return False
@@ -523,6 +578,7 @@ class CloudTasks:
         # No await between a load and its save below: a create or report saved while `place` or
         # `launch` ran is never overwritten, because each step reloads and changes this task only.
         state = self.load()
+        self.expire(state)
         task = self.owned(user, state, identifier)
         if task is None or task["status"] != PENDING or not environment:
             return False
@@ -563,6 +619,7 @@ class CloudTasks:
         if not (
             isinstance(node_id, str)
             and isinstance(secret, str)
+            and len(secret) <= SECRET_MAX
             and isinstance(identifier, str)
             and ID_RE.fullmatch(identifier)
         ):
@@ -637,57 +694,76 @@ class CloudTasks:
         assert isinstance(job, dict)
         folder = self.state_dir / SPOOL_DIR
         try:
+            import fcntl
+
             folder.mkdir(mode=0o700, exist_ok=True)
-            info = folder.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-                return False
-            if sum(1 for _ in folder.glob("*.json")) >= SPOOL_MAX:
-                return False
-            if not self.mark_spooled(folder, job["task_id"]):
-                return False
-            self.write_job(folder, job)
-        except OSError:
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            with contextlib.ExitStack() as stack:
+                stack.callback(os.close, directory)
+                info = os.fstat(directory)
+                if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+                    return False
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if not self._room(directory):
+                    return False
+                if not self._mark_spooled(directory, job["task_id"]):
+                    return False
+                try:
+                    self._publish_job(directory, job)
+                except OSError:
+                    # nothing was spooled: the marker must not turn the honest retry away
+                    with contextlib.suppress(OSError):
+                        os.unlink(job["task_id"] + SEEN, dir_fd=directory)
+                    raise
+        except (ImportError, OSError):
             return False
         return True
 
-    @classmethod
-    def write_job(cls, folder: Path, job: dict[str, Any]) -> None:
-        """Publish once by linking the private file. Only a failed publication releases the marker."""
-        final = folder / (job["task_id"] + ".json")
-        temp = folder / (job["task_id"] + ".tmp")
-        try:
-            descriptor = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                    handle.write(json.dumps(job))
-                os.link(temp, final)  # never replaces: a task id is used once
-            finally:
-                # Cleanup cannot undo a successful link or mask a failed publication.
-                with contextlib.suppress(OSError):
-                    temp.unlink(missing_ok=True)
-        except OSError:
-            # nothing was spooled: the marker must not turn the honest retry away
-            (folder / (job["task_id"] + ".seen")).unlink(missing_ok=True)
-            raise
+    def _room(self, directory: int) -> bool:
+        """Drops markers older than a task can live; True when the spool and marker counts have room.
 
-    def mark_spooled(self, folder: Path, task_id: str) -> bool:
-        """Records that a task id was spooled, for as long as the task can live; False on a repeat.
-
-        The runner removes the job file when it takes the job, so the file alone cannot tell a
-        replayed signed call from a first one. Markers older than the job limit are dropped.
+        The runner removes a job file when it takes it, so markers (not files) are what tell a
+        replayed signed call from a first one; they count apart from the jobs waiting.
         """
-        now = self.clock()
-        for marker in folder.glob("*.seen"):
-            with contextlib.suppress(OSError):
-                if now - marker.stat().st_mtime > JOB_LIMIT_S:
-                    marker.unlink()
+        now, jobs, markers = self.clock(), 0, 0
+        with os.scandir(directory) as entries:
+            for entry in islice(entries, 2 * (SEEN_MAX + SPOOL_MAX) + 1):
+                if entry.name.endswith(SEEN):
+                    try:
+                        old = now - entry.stat(follow_symlinks=False).st_mtime > JOB_LIMIT_S
+                        if old:
+                            os.unlink(entry.name, dir_fd=directory)
+                    except OSError:
+                        old = False
+                    markers += not old
+                else:
+                    jobs += 1
+        return jobs < SPOOL_MAX and markers < SEEN_MAX
+
+    @staticmethod
+    def _mark_spooled(directory: int, task_id: str) -> bool:
+        """Records that a task id was spooled; False on a repeat (or a marker that cannot be made)."""
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
         try:
-            os.close(
-                os.open(folder / (task_id + ".seen"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            )
+            os.close(os.open(task_id + SEEN, flags, 0o600, dir_fd=directory))
         except OSError:
             return False
         return True
+
+    @staticmethod
+    def _publish_job(directory: int, job: dict[str, Any]) -> None:
+        final = job["task_id"] + ".json"
+        temp = f".{secrets.token_hex(16)}.tmp"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        fd = os.open(temp, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(job, handle)
+            os.link(temp, final, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        finally:
+            # A failed cleanup cannot undo a successful link or turn a published job into a refusal.
+            with contextlib.suppress(OSError):
+                os.unlink(temp, dir_fd=directory)
 
     @classmethod
     def check_report(
@@ -705,7 +781,7 @@ class CloudTasks:
             not isinstance(turns, list)
             or len(turns) > TURNS_MAX
             or not isinstance(diff, str)
-            or len(diff) > DIFF_LIMIT
+            or not bounded_text(diff, DIFF_LIMIT)
         ):
             return None
         if error is not None and (not isinstance(error, str) or len(error) > 4096):  # noqa: PLR2004
@@ -717,7 +793,7 @@ class CloudTasks:
                 and turn.get("role") in ("user", "assistant")
                 and isinstance(turn.get("text"), str)
             )
-            if not ok or len(turn["text"]) > TURN_LIMIT:
+            if not ok or not bounded_text(turn["text"], TURN_LIMIT):
                 return None
             clean.append({"role": turn["role"], "text": turn["text"]})
         if document["status"] == FAILED and not error:

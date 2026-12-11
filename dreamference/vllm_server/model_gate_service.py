@@ -209,7 +209,8 @@ DROPPED_HEADERS: Final[tuple[bytes, ...]] = (
     NODE_ID_HEADER.lower().encode("ascii"),
 )
 # Replaced when the gate sends a body of its own, or the engine's key.
-FRAMING_HEADERS: Final[tuple[bytes, ...]] = (b"content-length", b"transfer-encoding")
+CONTENT_LENGTH_HEADER: Final[bytes] = b"content-length"
+FRAMING_HEADERS: Final[tuple[bytes, ...]] = (CONTENT_LENGTH_HEADER, b"transfer-encoding")
 AUTHORIZATION: Final[bytes] = b"authorization"
 # A generation request's body is read whole only while adapters are served; bounded.
 BODY_LIMIT: Final[int] = 64 << 20
@@ -1998,7 +1999,7 @@ class ModelGateService:
         a gate with no placement file has no node to give it (the task then ends as an error).
         """
         config = self.placement.config()
-        if config is None or config.role != gate_placement.PRIMARY:
+        if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
             return None
         views = [view for view in await self.placement.views(config) if not view.primary]
         chosen = gate_placement.Rule.choose(None, views)
@@ -2008,7 +2009,12 @@ class ModelGateService:
         """Hand a job to a secondary over the signed node channel; True only when it kept it."""
         config = self.placement.config()
         peer = config.peers.get(node) if config is not None else None
-        if config is None or peer is None:
+        if (
+            not self.cloud.enabled()
+            or config is None
+            or config.role != gate_placement.PRIMARY
+            or peer is None
+        ):
             return False
         try:
             status, document = await self.placement.call(
@@ -2031,12 +2037,15 @@ class ModelGateService:
         self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], limit: int
     ) -> bytes | None:
         """A body by Content-Length alone, at most `limit`; None for chunked, bad, or too large."""
-        values = dict(headers)
-        try:
-            size = int(values.get(b"content-length", b"0"))
-        except ValueError:
+        lengths = [value for key, value in headers if key == CONTENT_LENGTH_HEADER]
+        if len(lengths) != 1 or any(key == gate_placement.CHUNKED_HEADER for key, _ in headers):
             return None
-        if not 0 <= size <= limit or gate_placement.CHUNKED_HEADER in values:
+        raw = lengths[0]
+        digits = raw.lstrip(b"0") or b"0"
+        if not raw.isdigit() or len(digits) > len(str(limit)):
+            return None
+        size = int(digits)
+        if size > limit:
             return None
         try:
             return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
@@ -2102,7 +2111,7 @@ class ModelGateService:
             return True
         try:
             job = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             job = None
         kept = self.cloud.spool(job)
         await self.respond(
