@@ -37,6 +37,16 @@ GIT_SAFE: Final[tuple[str, ...]] = (
 )
 
 
+def bounded_text(value: str, limit: int) -> bool:
+    """Whether text is valid UTF-8 within a byte budget."""
+    if len(value) > limit:
+        return False
+    try:
+        return len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
+
 def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
     """The same rule as the primary's: a remote https, ssh or git URL, never a path or helper."""
     if not isinstance(url, str) or not 1 <= len(url) <= 512:  # noqa: PLR2004
