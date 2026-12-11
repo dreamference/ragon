@@ -1,0 +1,388 @@
+//! The hooks listener (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §4, row KW6).
+//!
+//! Inside `ragon chat serve`, on `127.0.0.1:<port>` (default 3110), rustls with the `hooks`
+//! certificate that `ragon-admin remote hooks on` put in the remote-access folder. It serves exactly
+//! one path, `POST /kakao/<path secret>`; everything else is closed with one fixed 404. It fails
+//! closed:
+//!
+//! - nothing is bound unless the settings, the certificate, the key and a private path secret are
+//!   all present and well formed ([`HooksConfig::load`]);
+//! - the path secret is compared in constant time, and a wrong path, a wrong method and a malformed
+//!   request all get the same bytes, without reading a body;
+//! - the body is read by its declared length, never beyond 64 KiB, and a request that uses chunked
+//!   framing is refused (the cap is on bytes actually read);
+//! - the whole request, handshake to reply, has one deadline of four seconds, whatever the handler
+//!   does; a handler that is late or absent gets the fixed 404;
+//! - the certificate files are re-read when they change, so a renewal needs no restart;
+//! - the listener logs no path, secret or body.
+//!
+//! What the Kakao adapter does with a body (KW7) is behind [`Handler`]; [`refuse_all`] is the
+//! default. [`gate`] is the rule of §4's exposure paragraph: the configured `bot.id` and a paired
+//! `botUserKey`.
+
+use std::fs;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
+use tokio_rustls::TlsAcceptor;
+
+/// The default port on the node's loopback; the tunnel's second `-R` forwards to it.
+pub const DEFAULT_PORT: u16 = 3110;
+/// The one path prefix; the secret follows it.
+pub const PATH_PREFIX: &str = "/kakao/";
+/// Request bodies over this many bytes are refused.
+pub const MAX_BODY: usize = 64 * 1024;
+/// Request line and headers together.
+const MAX_HEAD: usize = 8 * 1024;
+/// One request, from accept to reply.
+pub const DEADLINE: Duration = Duration::from_secs(4);
+/// What is kept back for writing the reply when a handler runs late.
+const WRITE_MARGIN: Duration = Duration::from_millis(500);
+/// Connections served at once; further ones are dropped at accept.
+const MAX_CONNECTIONS: usize = 64;
+/// The settings, certificate, key and secret, under the remote-access folder.
+pub const SETTINGS_FILE: &str = "hooks.json";
+pub const CERT_FILE: &str = "hooks_cert.pem";
+pub const KEY_FILE: &str = "hooks_key.pem";
+pub const SECRET_FILE: &str = "hooks_secret";
+/// 32 random bytes in unpadded base64url.
+const SECRET_LEN: usize = 43;
+
+const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+const TOO_LARGE: &[u8] = b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// The remote-access folder under a user's home.
+pub fn folder(home: &Path) -> PathBuf {
+    home.join(".config/dreamference/remote")
+}
+
+/// Where the listener is and what it presents.
+#[derive(Clone)]
+pub struct HooksConfig {
+    pub port: u16,
+    pub cert: PathBuf,
+    pub key: PathBuf,
+    secret: String,
+}
+
+/// Prints everything but the secret, so a `{:?}` in a log line or a failed assertion never shows it.
+impl std::fmt::Debug for HooksConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HooksConfig").field("port", &self.port).field("cert", &self.cert).field("key", &self.key).field("secret", &"<redacted>").finish()
+    }
+}
+
+impl HooksConfig {
+    /// A config with an explicit secret (tests; the loader checks the file's mode).
+    pub fn new(port: u16, cert: PathBuf, key: PathBuf, secret: &str) -> Option<Self> {
+        valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string() })
+    }
+
+    /// The listener's configuration under `home`, or None unless everything is present and well
+    /// formed: `hooks.json` with a port, the certificate and key files, and a path secret in a
+    /// file that no other user can read. None means: open no socket.
+    pub fn load(home: &Path) -> Option<Self> {
+        let dir = folder(home);
+        let settings: serde_json::Value = serde_json::from_slice(&read_file(&dir.join(SETTINGS_FILE), 4096, false)?).ok()?;
+        if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
+            return None;
+        }
+        let port = u16::try_from(settings.get("port")?.as_u64()?).ok().filter(|port| *port >= 1024)?;
+        let cert = dir.join(CERT_FILE);
+        let key = dir.join(KEY_FILE);
+        if !cert.is_file() || !key.is_file() {
+            return None;
+        }
+        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
+        Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())
+    }
+}
+
+fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 { return None; }
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    if !meta.is_file() || meta.len() > limit as u64 { return None; }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+fn valid_secret(secret: &str) -> bool {
+    secret.len() == SECRET_LEN && secret.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Equality that does not stop at the first difference. Lengths are compared first: they are not
+/// secret (the secret's length is fixed).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+// -- the certificate --------------------------------------------------------------------------
+
+type Stamp = (Option<SystemTime>, Option<SystemTime>);
+
+fn stamp(cert: &Path, key: &Path) -> Stamp {
+    let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    (modified(cert), modified(key))
+}
+
+fn load_certified_key(cert: &Path, key: &Path) -> Option<Arc<CertifiedKey>> {
+    let pem = read_file(cert, 256 * 1024, false)?;
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem).collect::<Result<_, _>>().ok()?;
+    if chain.is_empty() {
+        return None;
+    }
+    let key = PrivateKeyDer::from_pem_slice(&read_file(key, 64 * 1024, false)?).ok()?;
+    let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).ok()?;
+    Some(Arc::new(CertifiedKey::new(chain, signing)))
+}
+
+/// Presents the certificate in the files and re-reads them when either changes. A file that is
+/// half written (a renewal in progress) leaves the last good certificate in place.
+#[derive(Debug)]
+struct ReloadingCertificate {
+    cert: PathBuf,
+    key: PathBuf,
+    current: Mutex<(Stamp, Arc<CertifiedKey>)>,
+}
+
+impl ReloadingCertificate {
+    fn new(cert: &Path, key: &Path) -> Option<Self> {
+        let first = load_certified_key(cert, key)?;
+        Some(Self { cert: cert.to_path_buf(), key: key.to_path_buf(), current: Mutex::new((stamp(cert, key), first)) })
+    }
+}
+
+impl ResolvesServerCert for ReloadingCertificate {
+    fn resolve(&self, _client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let mut current = self.current.lock().ok()?;
+        let now = stamp(&self.cert, &self.key);
+        if now != current.0 {
+            if let Some(next) = load_certified_key(&self.cert, &self.key) {
+                *current = (now, next);
+            }
+        }
+        Some(current.1.clone())
+    }
+}
+
+// -- the rule of §4 ---------------------------------------------------------------------------
+
+/// What §4's exposure rule makes of a request body.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// Names the configured `bot.id` and a paired `botUserKey`.
+    Pass,
+    /// Names the configured `bot.id`; the user is not paired and the utterance is `/pair …`.
+    Pair,
+    /// Anything else: at most one fixed line, nothing acted on.
+    Refuse,
+}
+
+/// Applies the rule. No configured `bot.id` refuses everything.
+pub fn gate(body: &[u8], bot_id: Option<&str>, paired: &dyn Fn(&str) -> bool) -> Gate {
+    let Some(configured) = bot_id.filter(|id| !id.is_empty()) else { return Gate::Refuse };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else { return Gate::Refuse };
+    let named = value.pointer("/bot/id").and_then(serde_json::Value::as_str);
+    if named.is_none_or(|id| !constant_time_eq(id.as_bytes(), configured.as_bytes())) {
+        return Gate::Refuse;
+    }
+    let Some(user) = value.pointer("/userRequest/user/id").and_then(serde_json::Value::as_str).filter(|id| !id.is_empty()) else {
+        return Gate::Refuse;
+    };
+    if paired(user) {
+        return Gate::Pass;
+    }
+    let utterance = value.pointer("/userRequest/utterance").and_then(serde_json::Value::as_str).unwrap_or("");
+    if utterance.trim_start().starts_with("/pair") { Gate::Pair } else { Gate::Refuse }
+}
+
+// -- the listener -----------------------------------------------------------------------------
+
+/// What the adapter answers to an accepted body: `Some(json)` is sent as 200, None is the fixed 404.
+pub type Handler = Arc<dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>> + Send + Sync>;
+
+/// The handler until KW7: answers nothing.
+pub fn refuse_all() -> Handler {
+    Arc::new(|_| Box::pin(async { None }))
+}
+
+/// A running listener.
+pub struct Hooks {
+    pub address: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Hooks {
+    /// Stops accepting.
+    pub fn stop(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Binds the loopback and serves. Fails (binds nothing) when the certificate or key does not load.
+pub async fn start(config: HooksConfig, handler: Handler) -> io::Result<Hooks> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let resolver = ReloadingCertificate::new(&config.cert, &config.key)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the hooks certificate or key does not load"))?;
+    let tls = rustls::ServerConfig::builder().with_no_client_auth().with_cert_resolver(Arc::new(resolver));
+    let acceptor = TlsAcceptor::from(Arc::new(tls));
+    let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
+    let address = listener.local_addr()?;
+    let expected: Arc<str> = Arc::from(format!("{PATH_PREFIX}{}", config.secret));
+    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let Ok(permit) = permits.clone().try_acquire_owned() else { continue };
+            let (acceptor, expected, handler) = (acceptor.clone(), expected.clone(), handler.clone());
+            tokio::spawn(async move {
+                let _permit = permit;
+                let deadline = Instant::now() + DEADLINE;
+                let _ = tokio::time::timeout(DEADLINE, connection(stream, acceptor, &expected, handler, deadline)).await;
+            });
+        }
+    });
+    Ok(Hooks { address, task })
+}
+
+async fn connection(stream: TcpStream, acceptor: TlsAcceptor, expected: &str, handler: Handler, deadline: Instant) {
+    let Ok(mut tls) = acceptor.accept(stream).await else { return };
+    let reply = match request(&mut tls, expected).await {
+        Ok(Parsed::Body(body)) => {
+            let left = deadline.saturating_duration_since(Instant::now()).saturating_sub(WRITE_MARGIN);
+            match tokio::time::timeout(left, handler(body)).await {
+                Ok(Some(answer)) => ok_response(&answer),
+                _ => NOT_FOUND.to_vec(),
+            }
+        }
+        Ok(Parsed::TooLarge) => TOO_LARGE.to_vec(),
+        Ok(Parsed::Refuse) | Err(_) => NOT_FOUND.to_vec(),
+    };
+    let _ = tls.write_all(&reply).await;
+    let _ = tls.shutdown().await;
+}
+
+fn ok_response(body: &[u8]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Parsed {
+    Body(Vec<u8>),
+    TooLarge,
+    Refuse,
+}
+
+/// Reads one request: the head (at most 8 KiB), the method and path, then the body by its length.
+/// No body byte is read before the method and path are right.
+async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io::Result<Parsed> {
+    let mut buffer: Vec<u8> = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let end = loop {
+        if let Some(at) = find(&buffer, b"\r\n\r\n") {
+            break at;
+        }
+        if buffer.len() >= MAX_HEAD {
+            return Ok(Parsed::Refuse);
+        }
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(Parsed::Refuse);
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+    };
+    if end > MAX_HEAD {
+        return Ok(Parsed::Refuse);
+    }
+    let Ok(head) = std::str::from_utf8(&buffer[..end]) else { return Ok(Parsed::Refuse) };
+    let mut lines = head.split("\r\n");
+    let mut line = lines.next().unwrap_or("").split(' ');
+    let (method, target, version, extra) = (line.next(), line.next(), line.next(), line.next());
+    // The method and the path first, and nothing else decides before they are right.
+    let right = method == Some("POST")
+        && extra.is_none()
+        && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"))
+        && target.is_some_and(|target| constant_time_eq(target.as_bytes(), expected.as_bytes()));
+    if !right {
+        return Ok(Parsed::Refuse);
+    }
+    let mut length: Option<usize> = None;
+    for header in lines {
+        let Some((name, value)) = header.split_once(':') else { return Ok(Parsed::Refuse) };
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Ok(Parsed::Refuse);
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            let value = value.trim();
+            if length.is_some() || value.is_empty() || value.len() > 9 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Ok(Parsed::Refuse);
+            }
+            length = value.parse().ok();
+        }
+    }
+    let Some(length) = length else { return Ok(Parsed::Refuse) };
+    if length > MAX_BODY {
+        return Ok(Parsed::TooLarge);
+    }
+    let mut body: Vec<u8> = buffer[end + 4..].to_vec();
+    if body.len() > length {
+        return Ok(Parsed::Refuse);
+    }
+    while body.len() < length {
+        let want = chunk.len().min(length - body.len());
+        let n = stream.read(&mut chunk[..want]).await?;
+        if n == 0 {
+            return Ok(Parsed::Refuse);
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Ok(Parsed::Body(body))
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}

@@ -5,7 +5,8 @@
 //! API (less private: the user typed `yes` to that); the Discord adapter holds one outbound Gateway
 //! connection (least private, specs/DREAMFERENCE_RAGON_DISCORD.md). All hand messages to the hub, which owns the
 //! conversation model, and the hub reaches the agent only through `ragon web`, so every chat is an
-//! Ask thread under the same bridge policy as a browser tab. The bridge opens no port.
+//! Ask thread under the same bridge policy as a browser tab. The bridge opens no port, except the hooks listener (`hooks`, spec KAKAO_WECHAT §4) on the loopback
+//! when `ragon-admin remote hooks on` has set it up.
 
 pub mod agent;
 pub mod attachments;
@@ -14,6 +15,7 @@ pub mod blocks;
 pub mod cli;
 pub mod discord;
 pub mod discord_gateway;
+pub mod hooks;
 pub mod hub;
 pub mod limits;
 pub mod matrix;
