@@ -19,7 +19,7 @@ CODE_LENGTH: Final[int] = 6
 CODE_LIFETIME_S: Final[int] = 3600
 # No 0/O or 1/I/L: a code is read off a screen and typed on a phone.
 CODE_ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-CHAT_KINDS: Final[tuple[str, ...]] = ("signal", "telegram", "discord", "matrix")
+CHAT_KINDS: Final[tuple[str, ...]] = ("signal", "telegram", "discord", "matrix", "kakao")
 MAX_IDENTITY: Final[int] = 256
 KEY_PREFIX: Final[str] = "bridge-"
 SEPARATORS: Final[str] = " -"
