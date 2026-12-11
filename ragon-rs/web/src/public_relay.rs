@@ -12,8 +12,12 @@
 //! public side owning nothing and refusing every new claim.
 //!
 //! Running turns are counted per account and thread here, not per tab: a closed tab does not end
-//! the node's turn, so the count is given back only by the turn's own `turn/completed`, by a
-//! refused start, or by a `thread/turns/list` answer that shows none running.
+//! the node's turn, so the count is given back only when the node says the turns are over. Each
+//! release is bound to what it describes: a start waits for its answer (the answer names the
+//! turn), a `turn/completed` ends the turn it names, and the count goes only when no start is
+//! waiting and no named turn is left, so the end of an older turn never releases a newer one. A
+//! `thread/turns/list` answer is stamped with the moment it was asked and changes nothing the
+//! relay has touched since.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,12 +48,46 @@ const OWNERS_FILE_MAX: u64 = 16 << 20;
 /// The longest thread id or account name a claim may carry (a longer one is refused).
 const NAME_MAX: usize = 256;
 
-/// A turn counted against an account; `counted` is false for one adopted while the account was
-/// already at its cap (it was never counted, so its end gives nothing back).
+/// The turns of one thread counted against an account; `counted` is false for one adopted while
+/// the account was already at its cap (it was never counted, so its end gives nothing back).
 struct Running {
     account: String,
     caps: Arc<dyn Caps>,
     counted: bool,
+    /// The ids of the turns the node has named and not yet completed.
+    turns: std::collections::HashSet<String>,
+    /// Starts sent and not yet answered.
+    unanswered: u32,
+}
+
+/// The running turns, and when each thread's count was last touched (a counter, not a clock).
+#[derive(Default)]
+struct Turns {
+    running: HashMap<String, Running>,
+    touched: HashMap<String, u64>,
+    seq: u64,
+}
+
+impl Turns {
+    fn touch(&mut self, thread: &str) {
+        self.seq += 1;
+        self.touched.insert(thread.to_string(), self.seq);
+    }
+
+    /// Gives the thread's count back (once) when nothing is left to wait for.
+    fn release_if_idle(&mut self, thread: &str, account: &str) -> bool {
+        let idle = self.running.get(thread).is_some_and(|r| r.account == account && r.turns.is_empty() && r.unanswered == 0);
+        if !idle {
+            return false;
+        }
+        if let Some(r) = self.running.remove(thread)
+            && r.counted
+        {
+            r.caps.turn_end(&r.account);
+        }
+        self.touch(thread);
+        true
+    }
 }
 
 /// Which account owns which thread, the running turns each account is counted for, and the close
@@ -58,7 +96,7 @@ struct Running {
 pub struct PublicRelay {
     owners: Mutex<HashMap<String, String>>,
     stops: Mutex<HashMap<u64, Arc<Notify>>>,
-    running: Mutex<HashMap<String, Running>>,
+    turns: Mutex<Turns>,
     /// Where claims are kept; None keeps them in memory only (tests).
     file: Option<PathBuf>,
     /// The file could not be trusted: nothing is owned and no claim is taken.
@@ -131,64 +169,123 @@ impl PublicRelay {
         true
     }
 
-    /// Counts a turn of `thread` against `account`. Ok(true): newly counted; Ok(false): already
-    /// counted (a second start on a running thread adds nothing); Err: the account is at its cap
-    /// or the thread's turn is counted for another account.
-    pub fn turn_begin(&self, thread: &str, account: &str, caps: &Arc<dyn Caps>) -> Result<bool, String> {
+    /// A turn start for `thread` is about to be sent for `account`: counts the account for it
+    /// when the thread has no count yet. Err: the account is at its cap, or the thread's turn is
+    /// counted for another account. Every Ok is matched by one `start_answered` or `start_failed`.
+    pub fn turn_begin(&self, thread: &str, account: &str, caps: &Arc<dyn Caps>) -> Result<(), String> {
         let who = key(account);
-        let mut running = lock(&self.running);
-        if let Some(r) = running.get(thread) {
-            return if r.account == who { Ok(false) } else { Err("That session is not yours.".to_string()) };
+        let mut t = lock(&self.turns);
+        match t.running.get_mut(thread) {
+            Some(r) if r.account == who => r.unanswered += 1,
+            Some(_) => return Err("That session is not yours.".to_string()),
+            None => {
+                if !caps.turn_start(&who) {
+                    return Err("This account is at its running turns.".to_string());
+                }
+                t.running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted: true, turns: Default::default(), unanswered: 1 });
+            }
         }
-        if !caps.turn_start(&who) {
-            return Err("This account is at its running turns.".to_string());
-        }
-        running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted: true });
-        Ok(true)
+        t.touch(thread);
+        Ok(())
     }
 
-    /// A turn of `thread` ended for `account`: gives its count back once, whichever tab says so.
-    pub fn turn_end(&self, thread: &str, account: &str) -> bool {
+    /// The node answered a start: `turn` is the id it named. The turn is now known by name.
+    pub fn start_answered(&self, thread: &str, account: &str, turn: Option<&str>) {
         let who = key(account);
-        let mut running = lock(&self.running);
-        if running.get(thread).is_none_or(|r| r.account != who) {
-            return false;
-        }
-        if let Some(r) = running.remove(thread)
-            && r.counted
+        let mut t = lock(&self.turns);
+        if let Some(r) = t.running.get_mut(thread)
+            && r.account == who
         {
-            r.caps.turn_end(&r.account);
+            r.unanswered = r.unanswered.saturating_sub(1);
+            if let Some(id) = turn {
+                r.turns.insert(id.to_string());
+            }
         }
+        t.touch(thread);
+    }
+
+    /// A start was refused, answered with an error or never sent: the count goes when nothing else
+    /// still runs or waits on the thread.
+    pub fn start_failed(&self, thread: &str, account: &str) {
+        let who = key(account);
+        let mut t = lock(&self.turns);
+        if let Some(r) = t.running.get_mut(thread)
+            && r.account == who
+        {
+            r.unanswered = r.unanswered.saturating_sub(1);
+        }
+        t.release_if_idle(thread, &who);
+        t.touch(thread);
+    }
+
+    /// The node reported a turn of `thread` completed (`turn` its id, when it names one). Only the
+    /// turn it names ends; the count goes when no turn and no start is left. False when the
+    /// account has no count for the thread.
+    pub fn turn_completed(&self, thread: &str, account: &str, turn: Option<&str>) -> bool {
+        let who = key(account);
+        let mut t = lock(&self.turns);
+        match t.running.get_mut(thread) {
+            Some(r) if r.account == who => {
+                match turn {
+                    Some(id) => {
+                        r.turns.remove(id);
+                    }
+                    // A completion that names no turn ends the only one it can be about.
+                    None if r.turns.len() == 1 => r.turns.clear(),
+                    None => {}
+                }
+            }
+            _ => return false,
+        }
+        t.release_if_idle(thread, &who);
+        t.touch(thread);
         true
     }
 
     /// Whether a turn of `thread` is counted for `account` (tests).
     pub fn turn_counted(&self, thread: &str, account: &str) -> bool {
-        lock(&self.running).get(thread).is_some_and(|r| r.account == key(account))
+        lock(&self.turns).running.get(thread).is_some_and(|r| r.account == key(account))
     }
 
-    /// The answer to a `thread/turns/list` (newest turn first) a tab asked for `thread`: when the
-    /// newest turn runs, the account is counted for it (a node that restarted lost its counts);
-    /// when none runs, a count it still holds is given back. An answer that says neither (an error,
-    /// no list, no status) changes nothing: a count is never dropped on a guess.
-    pub fn reconcile(&self, thread: &str, account: &str, caps: &Arc<dyn Caps>, answer: &Value) {
+    /// The moment to stamp a `thread/turns/list` request with, taken when it is sent.
+    pub fn stamp(&self) -> u64 {
+        lock(&self.turns).seq
+    }
+
+    /// The answer to a `thread/turns/list` (newest turn first) a tab asked for `thread` at `stamp`.
+    /// An answer older than the last change of the thread's count (a start, an answer, a
+    /// completion happened since it was asked) says nothing about now and is dropped. Otherwise,
+    /// when the newest turn runs the account is counted for it (a node that restarted lost its
+    /// counts), and when none runs a count it still holds is given back. An answer that says
+    /// neither (an error, no list, no status) changes nothing: a count is never dropped on a guess.
+    pub fn reconcile(&self, thread: &str, stamp: u64, account: &str, caps: &Arc<dyn Caps>, answer: &Value) {
         if answer.get("error").is_some() || !self.owns(thread, account) {
             return;
         }
+        let who = key(account);
         let Some(data) = answer.pointer("/result/data").and_then(Value::as_array) else { return };
-        match data.first().map(|turn| turn.get("status").and_then(Value::as_str)) {
-            Some(Some("inProgress")) => {
-                let who = key(account);
-                let mut running = lock(&self.running);
-                if !running.contains_key(thread) {
+        let mut t = lock(&self.turns);
+        if t.touched.get(thread).is_some_and(|at| *at > stamp) {
+            return;
+        }
+        match data.first().map(|turn| (turn.get("status").and_then(Value::as_str), turn.get("id").and_then(Value::as_str))) {
+            Some((Some("inProgress"), id)) => {
+                if !t.running.contains_key(thread) {
                     let counted = caps.turn_start(&who);
-                    running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted });
+                    let turns = id.map(str::to_string).into_iter().collect();
+                    t.running.insert(thread.to_string(), Running { account: who, caps: caps.clone(), counted, turns, unanswered: 0 });
+                    t.touch(thread);
                 }
             }
-            None | Some(Some(_)) => {
-                self.turn_end(thread, account);
+            None | Some((Some(_), _)) => {
+                if let Some(r) = t.running.get_mut(thread)
+                    && r.account == who
+                {
+                    r.turns.clear();
+                }
+                t.release_if_idle(thread, &who);
             }
-            Some(None) => {}
+            Some((None, _)) => {}
         }
     }
 }
@@ -542,54 +639,134 @@ mod tests {
         assert!(!relay.claim("", "account-a") && !relay.claim("t", "") && !relay.claim(&"t".repeat(NAME_MAX + 1), "account-a"));
     }
 
-    /// Finding 3 of the #402 review: a count outlives the tab and is given back once, by an
-    /// authoritative signal.
+    fn counting() -> (Arc<Counting>, Arc<dyn Caps>) {
+        let counting = Arc::new(Counting::default());
+        let caps: Arc<dyn Caps> = counting.clone();
+        (counting, caps)
+    }
+
+    fn list(status: &str) -> Value {
+        json!({ "id": 1, "result": { "data": [{ "id": "u1", "status": status }] } })
+    }
+
+    /// Finding 3 of the #402 review: a count outlives the tab and is given back once, by the
+    /// node's own word about the turn it describes.
     #[test]
     fn a_running_turn_is_counted_once_per_thread_and_given_back_once() {
         let relay = PublicRelay::default();
         relay.claim("t1", "account-a");
-        let counting = Arc::new(Counting::default());
-        let caps: Arc<dyn Caps> = counting.clone();
-        assert_eq!(relay.turn_begin("t1", "account-a", &caps), Ok(true));
-        assert_eq!(relay.turn_begin("t1", "account-a", &caps), Ok(false), "a second start on a running thread adds nothing");
-        assert_eq!(counting.started.load(Ordering::SeqCst), 1);
+        let (counting, caps) = counting();
+        assert!(relay.turn_begin("t1", "account-a", &caps).is_ok());
+        assert!(relay.turn_begin("t1", "account-a", &caps).is_ok(), "a second start on a running thread is allowed");
+        assert_eq!(counting.started.load(Ordering::SeqCst), 1, "but adds no count");
         assert!(relay.turn_begin("t1", "account-b", &caps).is_err(), "another account's thread is not counted for it");
-        assert!(!relay.turn_end("t1", "account-b"), "another account cannot end it");
-        assert!(relay.turn_end("t1", "account-a"));
-        assert!(!relay.turn_end("t1", "account-a"), "two tabs seeing the same completion give back one");
+        relay.start_answered("t1", "account-a", Some("u1"));
+        relay.start_answered("t1", "account-a", Some("u2"));
+        assert!(!relay.turn_completed("t1", "account-b", Some("u1")), "another account cannot end it");
+        assert!(relay.turn_completed("t1", "account-a", Some("u1")));
+        assert!(relay.turn_counted("t1", "account-a"), "u2 still runs");
+        assert!(relay.turn_completed("t1", "account-a", Some("u2")));
+        assert!(!relay.turn_counted("t1", "account-a"));
+        assert!(!relay.turn_completed("t1", "account-a", Some("u2")), "two tabs seeing the same completion give back one");
         assert_eq!(counting.ended.load(Ordering::SeqCst), 1);
         // The cap holds: two running, the third is refused.
-        assert_eq!(relay.turn_begin("a", "account-a", &caps), Ok(true));
-        assert_eq!(relay.turn_begin("b", "account-a", &caps), Ok(true));
+        assert!(relay.turn_begin("a", "account-a", &caps).is_ok());
+        assert!(relay.turn_begin("b", "account-a", &caps).is_ok());
         assert!(relay.turn_begin("c", "account-a", &caps).is_err());
+    }
+
+    /// The advisor's first case: a list asked BEFORE a start must not release the start's count.
+    #[test]
+    fn a_turn_list_asked_before_a_start_cannot_release_it() {
+        let relay = PublicRelay::default();
+        relay.claim("t1", "account-a");
+        let (counting, caps) = counting();
+        let stamp = relay.stamp();
+        assert!(relay.turn_begin("t1", "account-a", &caps).is_ok());
+        relay.start_answered("t1", "account-a", Some("u2"));
+        for old in [json!({ "id": 1, "result": { "data": [] } }), list("completed")] {
+            relay.reconcile("t1", stamp, "account-a", &caps, &old);
+            assert!(relay.turn_counted("t1", "account-a"), "an answer older than the start released its count");
+        }
+        assert_eq!(counting.ended.load(Ordering::SeqCst), 0);
+        // The same answer asked after the start (and settled) is believed.
+        relay.turn_completed("t1", "account-a", Some("u2"));
+        assert_eq!(counting.ended.load(Ordering::SeqCst), 1);
+        // A list asked while a start waits for its answer does not release it either.
+        assert!(relay.turn_begin("t1", "account-a", &caps).is_ok());
+        let waiting = relay.stamp();
+        relay.reconcile("t1", waiting, "account-a", &caps, &json!({ "result": { "data": [] } }));
+        assert!(relay.turn_counted("t1", "account-a"), "a start waiting for its answer is still counted");
+    }
+
+    /// The advisor's second case: the completion of an older turn, with a new start sent right
+    /// after the interrupt, must not release the newer turn.
+    #[test]
+    fn the_end_of_an_older_turn_never_releases_a_newer_one() {
+        let relay = PublicRelay::default();
+        relay.claim("t1", "account-a");
+        let (counting, caps) = counting();
+        relay.turn_begin("t1", "account-a", &caps).unwrap();
+        relay.start_answered("t1", "account-a", Some("u1"));
+        // The interrupt goes out, and a new start right behind it, before the first completion.
+        relay.turn_begin("t1", "account-a", &caps).unwrap();
+        relay.turn_completed("t1", "account-a", Some("u1"));
+        assert!(relay.turn_counted("t1", "account-a"), "the start still waiting for its answer was released");
+        relay.start_answered("t1", "account-a", Some("u2"));
+        assert!(relay.turn_counted("t1", "account-a"));
+        relay.turn_completed("t1", "account-a", Some("u1"));
+        assert!(relay.turn_counted("t1", "account-a"), "a repeated completion of the old turn ended the new one");
+        relay.turn_completed("t1", "account-a", Some("u2"));
+        assert!(!relay.turn_counted("t1", "account-a"));
+        assert_eq!(counting.ended.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refused_start_gives_back_only_what_nothing_else_holds() {
+        let relay = PublicRelay::default();
+        relay.claim("t1", "account-a");
+        let (counting, caps) = counting();
+        relay.turn_begin("t1", "account-a", &caps).unwrap();
+        relay.start_failed("t1", "account-a");
+        assert!(!relay.turn_counted("t1", "account-a"), "the only start failed");
+        assert_eq!(counting.ended.load(Ordering::SeqCst), 1);
+        // A second start on a running thread fails: the running turn stays counted.
+        relay.turn_begin("t1", "account-a", &caps).unwrap();
+        relay.start_answered("t1", "account-a", Some("u1"));
+        relay.turn_begin("t1", "account-a", &caps).unwrap();
+        relay.start_failed("t1", "account-a");
+        assert!(relay.turn_counted("t1", "account-a"));
+        assert_eq!(counting.ended.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn a_turn_list_answer_is_the_authority_for_a_stale_or_lost_count() {
         let relay = PublicRelay::default();
         relay.claim("t1", "account-a");
-        let counting = Arc::new(Counting::default());
-        let caps: Arc<dyn Caps> = counting.clone();
-        let list = |status: &str| json!({ "id": 1, "result": { "data": [{ "id": "u1", "status": status }] } });
+        let (counting, caps) = counting();
         relay.turn_begin("t1", "account-a", &caps).unwrap();
+        relay.start_answered("t1", "account-a", Some("u1"));
+        let stamp = relay.stamp();
         // Still running: the count stays. An error, a missing list and a missing status change nothing.
-        relay.reconcile("t1", "account-a", &caps, &list("inProgress"));
-        relay.reconcile("t1", "account-a", &caps, &json!({ "id": 1, "error": { "message": "x" } }));
-        relay.reconcile("t1", "account-a", &caps, &json!({ "id": 1, "result": {} }));
-        relay.reconcile("t1", "account-a", &caps, &json!({ "id": 1, "result": { "data": [{ "id": "u1" }] } }));
+        relay.reconcile("t1", stamp, "account-a", &caps, &list("inProgress"));
+        relay.reconcile("t1", stamp, "account-a", &caps, &json!({ "id": 1, "error": { "message": "x" } }));
+        relay.reconcile("t1", stamp, "account-a", &caps, &json!({ "id": 1, "result": {} }));
+        relay.reconcile("t1", stamp, "account-a", &caps, &json!({ "id": 1, "result": { "data": [{ "id": "u1" }] } }));
         assert!(relay.turn_counted("t1", "account-a"));
         // Another account's answer for the thread cannot end it.
-        relay.reconcile("t1", "account-b", &caps, &list("completed"));
+        relay.reconcile("t1", stamp, "account-b", &caps, &list("completed"));
         assert!(relay.turn_counted("t1", "account-a"));
         // Completed (or no turn at all): given back, once.
-        relay.reconcile("t1", "account-a", &caps, &list("completed"));
-        relay.reconcile("t1", "account-a", &caps, &list("completed"));
+        relay.reconcile("t1", stamp, "account-a", &caps, &list("completed"));
+        relay.reconcile("t1", stamp, "account-a", &caps, &list("completed"));
         assert!(!relay.turn_counted("t1", "account-a"));
         assert_eq!(counting.ended.load(Ordering::SeqCst), 1);
         // A node that restarted lost its counts: a running turn is counted again.
-        relay.reconcile("t1", "account-a", &caps, &list("inProgress"));
+        let stamp = relay.stamp();
+        relay.reconcile("t1", stamp, "account-a", &caps, &list("inProgress"));
         assert!(relay.turn_counted("t1", "account-a"));
-        relay.reconcile("t1", "account-a", &caps, &json!({ "id": 1, "result": { "data": [] } }));
+        let stamp = relay.stamp();
+        relay.reconcile("t1", stamp, "account-a", &caps, &json!({ "id": 1, "result": { "data": [] } }));
         assert!(!relay.turn_counted("t1", "account-a"));
         assert_eq!((counting.started.load(Ordering::SeqCst), counting.ended.load(Ordering::SeqCst)), (2, 2));
     }
@@ -600,13 +777,13 @@ mod tests {
         for t in ["a", "b", "c"] {
             relay.claim(t, "account-a");
         }
-        let counting = Arc::new(Counting::default());
-        let caps: Arc<dyn Caps> = counting.clone();
+        let (counting, caps) = counting();
         relay.turn_begin("a", "account-a", &caps).unwrap();
         relay.turn_begin("b", "account-a", &caps).unwrap();
-        relay.reconcile("c", "account-a", &caps, &json!({ "result": { "data": [{ "status": "inProgress" }] } }));
+        let stamp = relay.stamp();
+        relay.reconcile("c", stamp, "account-a", &caps, &json!({ "result": { "data": [{ "id": "u9", "status": "inProgress" }] } }));
         assert!(relay.turn_counted("c", "account-a"));
-        assert!(relay.turn_end("c", "account-a"));
+        assert!(relay.turn_completed("c", "account-a", Some("u9")));
         assert_eq!(counting.ended.load(Ordering::SeqCst), 0, "nothing was taken for c, so nothing is given back");
     }
 

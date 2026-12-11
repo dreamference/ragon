@@ -109,9 +109,9 @@ pub struct Shared {
     pub lists: Mutex<HashSet<String>>,
     /// A public tab's `thread/turns/list` requests by request id, with the thread asked about: the
     /// newest turn in the answer says whether one still runs (the authoritative check).
-    pub turn_lists: Mutex<HashMap<String, String>>,
-    /// A public tab's `turn/start` requests by request id that newly counted a running turn: an
-    /// error answer to one of them (and only one of them) gives that count back.
+    pub turn_lists: Mutex<HashMap<String, (String, u64)>>,
+    /// A public tab's `turn/start` requests by request id, with their thread: the answer to each
+    /// names the turn (or refuses it) and settles the start the account's count waits on.
     pub counted: Mutex<HashMap<String, String>>,
 }
 
@@ -149,16 +149,6 @@ impl Shared {
             lists: Mutex::new(HashSet::new()),
             turn_lists: Mutex::new(HashMap::new()),
             counted: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// A turn of `thread` is known to have ended (its `turn/completed`, a refused start, or a
-    /// resume that shows none running): it no longer counts against the public account's cap.
-    /// A tab or connection closing is NOT such a signal: the node's turn goes on without the tab,
-    /// so the count stays with the account (public_relay.rs) until one of these says otherwise.
-    pub fn turn_ended(&self, relay: &crate::public_relay::PublicRelay, thread: &str) {
-        if let Some(b) = &self.public {
-            relay.turn_end(thread, &b.account);
         }
     }
 }
@@ -459,7 +449,7 @@ impl Tab {
                         if asked.len() >= MAX_IN_FLIGHT && !asked.contains_key(&id) {
                             return Err("Too many requests are waiting for an answer.".to_string());
                         }
-                        asked.insert(id, thread.to_string());
+                        asked.insert(id, (thread.to_string(), self.server.public_relay.stamp()));
                     }
                 }
                 _ => {}
@@ -500,34 +490,32 @@ impl Tab {
         }
         // The turn is counted last, after every check that can refuse the request. The count lives
         // with the account, not the tab (public_relay.rs): a turn a closed tab left running is still
-        // counted when another tab starts one.
+        // counted when another tab starts one. A start with no id could never be answered, so it
+        // is refused.
         let mut counted_turn = None;
         if let Some(b) = &self.shared.public
             && vetted.get("method").and_then(Value::as_str) == Some("turn/start")
             && let Some(thread) = vetted.pointer("/params/threadId").and_then(Value::as_str)
-            && self.server.public_relay.turn_begin(thread, &b.account, &b.caps)?
         {
-            if let Some(id) = vetted.get("id") {
-                let mut counted = self.shared.counted.lock().unwrap_or_else(|p| p.into_inner());
-                if counted.len() >= MAX_IN_FLIGHT {
-                    drop(counted);
-                    self.shared.turn_ended(&self.server.public_relay, thread);
-                    return Err("Too many requests are waiting for an answer.".to_string());
-                }
-                counted.insert(id.to_string(), thread.to_string());
+            let Some(id) = vetted.get("id").map(Value::to_string) else {
+                return Err("A turn is started with a request id.".to_string());
+            };
+            let mut counted = self.shared.counted.lock().unwrap_or_else(|p| p.into_inner());
+            if counted.len() >= MAX_IN_FLIGHT && !counted.contains_key(&id) {
+                return Err("Too many requests are waiting for an answer.".to_string());
             }
-            counted_turn = Some(thread.to_string());
+            self.server.public_relay.turn_begin(thread, &b.account, &b.caps)?;
+            counted.insert(id.clone(), thread.to_string());
+            counted_turn = Some((id, thread.to_string()));
         }
         let sent = upstream_tx
             .send(UpstreamMessage::Text(vetted.to_string().into()))
             .map_err(|err| format!("could not reach the agent's server: {err}"));
         if sent.is_err()
-            && let Some(thread) = counted_turn
+            && let (Some(b), Some((id, thread))) = (&self.shared.public, counted_turn)
         {
-            if let Some(id) = vetted.get("id") {
-                self.shared.counted.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string());
-            }
-            self.shared.turn_ended(&self.server.public_relay, &thread);
+            self.shared.counted.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            self.server.public_relay.start_failed(&thread, &b.account);
         }
         sent
     }
@@ -911,7 +899,7 @@ pub fn deliver(
             && method == "turn/completed"
             && let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str)
         {
-            shared.turn_ended(&server.public_relay, thread);
+            server.public_relay.turn_completed(thread, &b.account, value.pointer("/params/turn/id").and_then(Value::as_str));
         }
     }
     if let Some((thread, cwd)) = thread_place(&value) {
@@ -969,8 +957,8 @@ pub fn deliver(
                     crate::public_relay::filter_list(&server.public_relay, &b.account, &mut value);
                 }
                 let asked = shared.turn_lists.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
-                if let Some(thread) = asked {
-                    server.public_relay.reconcile(&thread, &b.account, &b.caps, &value);
+                if let Some((thread, stamp)) = asked {
+                    server.public_relay.reconcile(&thread, stamp, &b.account, &b.caps, &value);
                 }
             }
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
@@ -999,12 +987,15 @@ pub fn deliver(
                 }
             }
             let turn_thread = shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
-            // Only the request that newly counted the turn gives its count back on an error answer.
+            // The answer to a counted start settles it: an error leaves the count to what else runs
+            // on the thread, a success names the turn the count now waits on.
             let counted = shared.counted.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
-            if value.get("error").is_some()
-                && let Some(thread) = counted
-            {
-                shared.turn_ended(&server.public_relay, &thread);
+            if let (Some(b), Some(thread)) = (&shared.public, counted) {
+                if value.get("error").is_some() {
+                    server.public_relay.start_failed(&thread, &b.account);
+                } else {
+                    server.public_relay.start_answered(&thread, &b.account, value.pointer("/result/turn/id").and_then(Value::as_str));
+                }
             }
             if let Some(err_msg) = value.pointer("/error/message").and_then(Value::as_str) {
                 if err_msg.contains(crate::repo_limits::BENCHMARK_REFUSAL_MARK) {
