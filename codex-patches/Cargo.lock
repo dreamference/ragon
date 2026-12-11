@@ -10250,11 +10250,13 @@ dependencies = [
  "ragon-airgapped",
  "ragon-node-locator",
  "ragon-web-server",
+ "rcgen",
  "reqwest 0.12.28",
  "rustls",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
 ]
 

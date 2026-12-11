@@ -110,7 +110,7 @@ impl HooksConfig {
     }
 }
 
-fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);

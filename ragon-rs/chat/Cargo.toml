@@ -16,6 +16,7 @@ name = "ragon_chat"
 path = "src/lib.rs"
 
 [dependencies]
+tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 ragon-airgapped = { path = "../airgapped" }
 ragon-node-locator = { path = "../node-locator" }
@@ -31,6 +32,5 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 libc = "0.2.182"
 
 [dev-dependencies]
-tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }

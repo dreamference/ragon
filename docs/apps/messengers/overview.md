@@ -20,6 +20,8 @@ three that leave the machine. At `/airgapped on`, Signal sends nothing, not even
 Telegram and Discord pause. When the air gap is off again, Signal tells you what you missed. Matrix keeps
 working, because its homeserver is on the node and has no route out.
 
+Looking for WeChat with a third-party client instead? That is not part of Ragon and is against WeChat's terms; see the [add-on page](../../messengers-wechat-addon.md), after reading the warning at its top.
+
 **Matrix, Telegram and Discord are previews.** They are tested against stand-ins of a homeserver,
 of Telegram's Bot API and of Discord's API and Gateway, not yet against the real services. Signal has been used with a real account and
 is not a preview.
