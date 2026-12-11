@@ -43,18 +43,23 @@ def test_whatif_belongs_to_a_node_install() -> None:
 def test_the_restart_comes_before_anything_is_downloaded_and_the_dry_run_before_the_restart() -> (
     None
 ):
-    node = _at(INSTALL, "# WSL (W1 to W3): the Ragon distribution")
-    dry = _at(INSTALL, "if ($WhatIf) {", node)
+    dry = _at(INSTALL, "if ($WhatIf) {")
     dry_return = _at(INSTALL, "return", dry)
-    enable = _at(INSTALL, "Invoke-WslEnable $WslState $WslHooks $false", node)
+    enable = _at(INSTALL, "Invoke-WslEnable $WslState $WslHooks $false")
     restart_return = _at(INSTALL, "return", enable)
     first_download = _at(INSTALL, "$SumsFile = Get-Asset $SumsName")
-    assert node < dry < dry_return < enable < restart_return < first_download
+    assert (
+        dry
+        < dry_return
+        < _at(INSTALL, "$Work = Join-Path")
+        < enable
+        < restart_return
+        < first_download
+    )
 
 
 def test_the_dry_run_runs_no_changing_hook() -> None:
-    node = _at(INSTALL, "# WSL (W1 to W3): the Ragon distribution")
-    dry = _at(INSTALL, "if ($WhatIf) {", node)
+    dry = _at(INSTALL, "if ($WhatIf) {")
     dry_block = INSTALL[dry : _at(INSTALL, "return", dry)]
     for changing in (
         "Invoke-WslImport",
@@ -90,6 +95,27 @@ def test_an_existing_distribution_is_never_imported_over() -> None:
     assert body.index("--import") > body.index("if (-not $Existed)")
 
 
+def test_the_tarball_is_hashed_again_right_before_it_is_imported() -> None:
+    """Red-team D3: the file sits in %TEMP% between the first check and the import."""
+    body = INSTALL[_at(INSTALL, "function Invoke-WslImport") :]
+    body = body[: _at(body, "\n}\n")]
+    assert "[string]$ExpectedSha256" in body
+    verify = _at(body, "Get-WslVerifiedTarball $Tarball $ExpectedSha256")
+    assert _at(body, "if (-not $Existed)") < verify < _at(body, "--import")
+    assert '$ImportDir, $Verified.Name, "--version"' in body
+    stage = INSTALL[_at(INSTALL, "function Get-WslVerifiedTarball") :].split("\n}\n", 1)[0]
+    assert '"CreateNew"' in stage and '"Read", "Read"' in stage
+    assert "Get-FileHash -Algorithm SHA256 -InputStream $Verified" in stage
+    assert "-ne $ExpectedSha256" in stage and "$ExpectedSha256 -notmatch" in stage
+    assert (
+        "StageRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)"
+        in INSTALL
+    )
+    # the call passes the signed sum, never a hash of the file as found
+    call = INSTALL[_at(INSTALL, "Invoke-WslImport $WslTarballFile") :].splitlines()[0]
+    assert call.rstrip().endswith("$Signed[$WslTarballName]")
+
+
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
 def test_the_powershell_harness_passes_under_powershell_7() -> None:
     env = dict(os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1")
@@ -102,3 +128,44 @@ def test_the_powershell_harness_passes_under_powershell_7() -> None:
     )
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-500:]
     assert re.search(r"(\d+) of \1 checks passed", done.stdout)
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="requires PowerShell")
+@pytest.mark.parametrize("release", ["0.9.10", "0.9.11"])
+def test_whatif_entry_point_is_offline_and_read_only(tmp_path, release):
+    script = r"""
+$ErrorActionPreference = 'Stop'
+function Invoke-RestMethod { throw 'release lookup during preview' }
+function Invoke-WebRequest { throw 'download during preview' }
+function New-Item { throw 'write during preview' }
+function Set-Content { throw 'write during preview' }
+function Enable-WindowsOptionalFeature { throw 'changed Windows features' }
+function Get-WindowsOptionalFeature { @{ State = 'Disabled' } }
+function Get-CimInstance { @{ TotalPhysicalMemory = 32GB } }
+& $env:INSTALL_TEST_SCRIPT -Role node -WhatIf -Version $env:INSTALL_TEST_VERSION
+"""
+    env = dict(
+        os.environ,
+        INSTALL_TEST_VERSION=release,
+        INSTALL_TEST_SCRIPT=str(ROOT / "install.ps1"),
+        PROCESSOR_ARCHITECTURE="AMD64",
+        LOCALAPPDATA=str(tmp_path),
+        ProgramData=str(tmp_path),
+        ProgramFiles=str(tmp_path),
+        SystemDrive=str(tmp_path),
+        USERPROFILE=str(tmp_path),
+        SystemRoot=str(tmp_path),
+        DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+    )
+    done = subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert done.returncode == 0, done.stderr
+    assert ("wsl --import Ragon" in done.stdout) == (release == "0.9.11")
+    assert ("one restart" in done.stdout.lower()) == (release == "0.9.11")
+    assert "The node, in order" in done.stdout
+    assert list(tmp_path.iterdir()) == []
