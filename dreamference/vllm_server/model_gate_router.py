@@ -1,0 +1,1376 @@
+# ruff: noqa: PLR2004 - JSON-RPC method names, error members and states are the protocol's literals
+"""The router for remote sessions (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.3, row RS2).
+
+With the router one client connection sees every node. The primary keeps the client's WebSocket
+and opens one upstream per node it needs. Messages are JSON-RPC without the `jsonrpc` field. The
+router is transport-neutral: a `Link` carries parsed messages (`WsLink` is the WebSocket one, the
+tests use in-memory ones), so nothing reaches an upstream that the router did not parse and check.
+
+Stdlib only; it is staged beside the gate's service like `model_gate_placement.py`. Nothing in the
+gate imports it yet (the wiring is a later row), so a node's behaviour is unchanged.
+
+The rules (each one fails closed):
+
+- Before `initialize` succeeded every other request is refused with -32600; a second `initialize`
+  too. The client's `initialize` and `initialized` are replayed to every upstream the router opens
+  (same `clientInfo` and capabilities); the answer is the home node's, with `codexHome` replaced.
+- A request with a `threadId` goes to the node that holds the thread. The map is learnt from the
+  results of `thread/start`, `thread/resume`, `thread/fork` and `thread/list` and from
+  `thread/started`; a node never takes over a thread another node holds. An unknown thread goes to
+  the `locate` hook, else to the home node, which answers its own not-found.
+- `thread/start` is placed per thread by the `place` hook (the §7.2 rule). A hook that fails or
+  names a node outside the connection's node set means the home node.
+- Everything else (`fs/*`, `command/exec`, `process/spawn`, `config/*`, `model/list`, `account/*`)
+  goes to the home node.
+- `thread/list`, `thread/loaded/list` and `thread/search` ask every node; the answers are merged in
+  Codex's order under a cursor that the router signs (the key lives as long as the connection).
+  A node that does not answer is left out of that page; when none answers, the home node's error
+  (or -32603) is the answer.
+- Server requests from every upstream get one id space (integers) and the answer is mapped back,
+  once: a second answer to an id is dropped. `serverRequest/resolved` is mapped the same way, also
+  after this client answered (it goes to every client, F11).
+- Global notifications (account, config, rate limits, host name) are sent once, from the home node.
+- A notification naming a thread that another node holds is dropped.
+- When the home upstream dies the client is closed; a lost other upstream answers its pending
+  requests with -32603. Every wait is bounded.
+"""
+
+import asyncio
+import base64
+import contextlib
+import hashlib
+import hmac
+import itertools
+import json
+import secrets
+import struct
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Final, Protocol
+
+INVALID_REQUEST: Final[int] = -32600
+INVALID_PARAMS: Final[int] = -32602
+INTERNAL_ERROR: Final[int] = -32603
+PARSE_ERROR: Final[int] = -32700
+OVERLOADED: Final[int] = -32001
+FIXED_CODEX_HOME: Final[str] = "/ragon"
+INTERNAL_PREFIX: Final[str] = "ragon-router:"
+MAX_PENDING: Final[int] = 1024
+MAX_SERVER_REQUESTS: Final[int] = 1024
+MAX_THREADS: Final[int] = 65536
+MAX_PAGE: Final[int] = 200
+DEFAULT_PAGE: Final[int] = 25
+MAX_HOPS: Final[int] = 8
+NODE_TIMEOUT_S: Final[float] = 15.0
+SEND_TIMEOUT_S: Final[float] = 10.0
+MAX_MESSAGE: Final[int] = 16 * 1024 * 1024
+MAX_TIED: Final[int] = 1000
+MAX_CURSOR: Final[int] = 65536
+# Upstream cursors can be any string, including the empty string.
+DONE: Final = False
+LIST_METHODS: Final[frozenset[str]] = frozenset(
+    {"thread/list", "thread/loaded/list", "thread/search"}
+)
+LEARNING_METHODS: Final[frozenset[str]] = frozenset(
+    {"thread/start", "thread/resume", "thread/fork"}
+)
+GLOBAL_NOTIFICATIONS: Final[frozenset[str]] = frozenset(
+    {
+        "account/updated",
+        "account/rateLimits/updated",
+        "account/gatewayOAuth/changed",
+        "account/login/completed",
+        "configWarning",
+        "skills/changed",
+        "app/list/updated",
+        "remoteControl/status/changed",
+        "windows/worldWritableWarning",
+        "windowsSandbox/setupCompleted",
+        "deprecationNotice",
+    }
+)
+NETWORK_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    OSError,
+    ValueError,
+    ConnectionError,
+    asyncio.TimeoutError,
+)
+
+
+class Link(Protocol):
+    """One side of a connection that carries parsed JSON-RPC messages."""
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Sends one message; raises ConnectionError when the link is gone."""
+
+    async def recv(self) -> dict[str, Any] | None:
+        """The next message, None when the link closed; raises ValueError for a bad frame."""
+
+    async def close(self) -> None:
+        """Closes the link; safe to call twice."""
+
+
+Opener = Callable[[str], Awaitable[Link]]
+Locator = Callable[[str], Awaitable[str | None]]
+Placer = Callable[[dict[str, Any]], Awaitable[str | None]]
+
+
+@dataclass
+class Settings:
+    """What one client connection is allowed and where it lives."""
+
+    home: str
+    nodes: frozenset[str]
+    opener: Opener
+    locate: Locator | None = None
+    place: Placer | None = None
+    codex_home: str = FIXED_CODEX_HOME
+    node_timeout: float = NODE_TIMEOUT_S
+
+
+def key_of(value: Any) -> tuple[str, Any] | None:  # noqa: ANN401
+    """An id as a dictionary key: ints and strings only (a bool, a float or null is refused)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return ("i", value)
+    if isinstance(value, str):
+        return ("s", value)
+    return None
+
+
+def error_of(request_id: Any, code: int, message: str) -> dict[str, Any]:  # noqa: ANN401
+    """A JSON-RPC error answer."""
+    return {"id": request_id, "error": {"code": code, "message": message}}
+
+
+def thread_id_of(params: Any) -> str | None:  # noqa: ANN401
+    """The `threadId` of a message's params, None when there is none."""
+    if isinstance(params, dict):
+        value = params.get("threadId")
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def threads_of(method: str, result: Any) -> list[str]:  # noqa: ANN401
+    """The thread ids a result of the learning methods names."""
+    if not isinstance(result, dict):
+        return []
+    found: list[Any] = []
+    if method in LEARNING_METHODS and isinstance(result.get("thread"), dict):
+        found.append(result["thread"].get("id"))
+    if method == "thread/list" and isinstance(result.get("data"), list):
+        found.extend(item.get("id") for item in result["data"] if isinstance(item, dict))
+    return [value for value in found if isinstance(value, str) and value]
+
+
+class Cursor:
+    """The merged-list cursor: per node where to go on, plus the last item returned, signed."""
+
+    def __init__(self, secret: bytes) -> None:
+        """Keeps the connection's signing key."""
+        self.secret = secret
+
+    def tag(self, raw: bytes) -> bytes:
+        """The signature of a body."""
+        return hmac.new(self.secret, raw, hashlib.sha256).digest()[:16]
+
+    @staticmethod
+    def query(method: str, params: dict[str, Any]) -> str:
+        """Bind a continuation to its method, filters and order, allowing a different page size."""
+        filters = {k: v for k, v in params.items() if k not in ("limit", "cursor")}
+        if method != "thread/loaded/list":
+            filters["sortDirection"] = Order.direction(method, params)
+        body = json.dumps([method, filters], separators=(",", ":"), sort_keys=True).encode()
+        return hashlib.sha256(body).hexdigest()
+
+    def encode(
+        self, query: str, state: dict[str, Any], boundary: list[Any] | None, width: int
+    ) -> str:
+        """Signs and encodes a position."""
+        raw = json.dumps(
+            {"q": query, "n": state, "b": boundary, "w": width},
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode()
+        if len(raw) + 16 > MAX_CURSOR * 3 // 4:
+            msg = "merged cursor exceeds the wire limit"
+            raise ValueError(msg)
+        return base64.urlsafe_b64encode(self.tag(raw) + raw).decode().rstrip("=")
+
+    def decode(
+        self, query: str, text: object
+    ) -> tuple[dict[str, Any], list[Any] | None, int] | None:
+        """The position a cursor of this connection and method holds; None for anything else."""
+        if not isinstance(text, str) or len(text) > MAX_CURSOR:
+            return None
+        try:
+            blob = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+            raw = blob[16:]
+            if not hmac.compare_digest(blob[:16], self.tag(raw)):
+                return None
+            body = json.loads(raw)
+        except ValueError:
+            return None
+        if (
+            not isinstance(body, dict)
+            or body.get("q") != query
+            or type(body.get("w")) is not int
+            or not 1 <= body["w"] <= MAX_PAGE
+            or not isinstance(body.get("n"), dict)
+        ):
+            return None
+        boundary = body.get("b")
+        if boundary is not None and not Order.boundary_ok(boundary, inclusive=True):
+            return None
+        return body["n"], boundary, body["w"]
+
+
+class Order:
+    """Codex's order of the lists (rust-v0.158.0 `thread.rs`, `thread_processor.rs`).
+
+    `thread/list` and `thread/search` take `sortKey` in snake case (`created_at` by default,
+    `updated_at`, `recency_at`; the list also `section_position`) and `sortDirection` (`desc` by
+    default); both sort by the thread's `createdAt`, `updatedAt` or `recencyAt`. A list's items are
+    threads, a search's items are `{"thread": ..., "snippet": ...}` (there is no score), and
+    `thread/loaded/list` holds plain thread ids. Ties break by id so the merge is a total order.
+    """
+
+    KEYS: Final[dict[str, str]] = {
+        "created_at": "createdAt",
+        "updated_at": "updatedAt",
+        "recency_at": "recencyAt",
+        "section_position": "createdAt",
+    }
+
+    @staticmethod
+    def number(value: Any) -> float:  # noqa: ANN401
+        """A sort value; anything but a number sorts as 0."""
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return float(value) if ok else 0.0
+
+    @classmethod
+    def thread_of(cls, method: str, item: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        """The thread object inside a list or search item; None for any other shape."""
+        thread = (
+            item.get("thread") if method == "thread/search" and isinstance(item, dict) else item
+        )
+        if isinstance(thread, dict) and isinstance(thread.get("id"), str) and thread["id"]:
+            return thread
+        return None
+
+    @classmethod
+    def identity(cls, method: str, item: Any) -> str:  # noqa: ANN401
+        """The thread id of an item (callers have checked the shape with `page_of`)."""
+        if method == "thread/loaded/list":
+            return str(item)
+        thread = cls.thread_of(method, item)
+        return thread["id"] if thread is not None else ""
+
+    @classmethod
+    def invalid(cls, method: str, params: dict[str, Any]) -> str | None:
+        """Why a list request's sort parameters are refused; None when they are fine.
+
+        Anything outside Codex's enums is refused (-32602), as Codex's own parser would.
+        """
+        if method == "thread/loaded/list":
+            return None
+        key = params.get("sortKey")
+        if key is not None and (
+            not isinstance(key, str)
+            or key not in cls.KEYS
+            or (key == "section_position" and method != "thread/list")
+        ):
+            return "Invalid sortKey"
+        direction = params.get("sortDirection")
+        if direction is not None and (
+            not isinstance(direction, str) or direction not in ("asc", "desc")
+        ):
+            return "Invalid sortDirection"
+        return None
+
+    @staticmethod
+    def ranked(method: str, params: dict[str, Any]) -> bool:
+        """True for a list in the nodes' own section order, which has no value to merge by."""
+        return method == "thread/list" and params.get("sortKey") == "section_position"
+
+    @classmethod
+    def direction(cls, method: str, params: dict[str, Any]) -> str:
+        """Codex defaults section positions to ascending and timestamps to descending."""
+        return params.get("sortDirection") or ("asc" if cls.ranked(method, params) else "desc")
+
+    @staticmethod
+    def place_ok(ranked: bool, value: Any, width: int) -> bool:  # noqa: ANN401
+        """A ranked position keeps the cursor, rows consumed on that page and total rows consumed."""
+        if value is DONE:
+            return True
+        if not ranked:
+            return value is None or isinstance(value, str)
+        return (
+            isinstance(value, list)
+            and len(value) == 3
+            and (value[0] is DONE or value[0] is None or isinstance(value[0], str))
+            and all(type(n) is int for n in value[1:])
+            and 0 <= value[1] < width
+            and value[1] <= value[2]
+        )
+
+    @staticmethod
+    def rows(
+        fetched: dict[str, dict[str, Any]],
+        ranked_state: dict[str, Any] | None,
+        position: Callable[[Any], tuple[float, str]],
+        reverse_nodes: bool = False,
+    ) -> list[tuple[tuple[float, str], str, Any]]:
+        """Every fetched item with its place, in merge order.
+
+        A ranked list (`ranked_state` given) has no value to merge by: section positions are per
+        node and are not in a thread's fields. It is a round robin, the nth item of every node
+        before the n+1th of any, nodes by id.
+        """
+        rows: list[tuple[tuple[float, str], str, Any]] = []
+        through: tuple[float, str] | None = None
+        for name, page in fetched.items():
+            base = ranked_state[name][2] if ranked_state is not None else 0
+            places = [
+                (base + index, "") if ranked_state is not None else position(item)
+                for index, item in enumerate(page["items"])
+            ]
+            rows.extend(
+                (place, name, item) for place, item in zip(places, page["items"], strict=True)
+            )
+            if page["next"] is not None:
+                # A short upstream page can hide an item that precedes other nodes' visible rows.
+                # An empty scan has a checkpoint but gives no evidence about the next sort key.
+                if not places:
+                    return []
+                last = max(places)
+                through = last if through is None else min(through, last)
+        if through is not None:
+            rows = [row for row in rows if row[0] <= through]
+        rows.sort(key=lambda row: row[1], reverse=reverse_nodes)
+        return sorted(rows, key=lambda row: row[0])
+
+    @staticmethod
+    def following(
+        state: dict[str, Any],
+        fetched: dict[str, dict[str, Any]],
+        taken: dict[str, int],
+        ranked: bool,
+    ) -> dict[str, Any]:
+        """Where each node goes on after this page: the cursor to use, or DONE."""
+        result = dict(state)
+        for name, page in fetched.items():
+            count = taken.get(name, 0)
+            whole = count >= len(page["items"])
+            if not ranked:
+                result[name] = (
+                    (page["next"] if page["next"] is not None else DONE) if whole else page["used"]
+                )
+            elif whole and page["next"] is None:
+                result[name] = [DONE, 0, state[name][2] + count]
+            else:
+                rank = state[name][2]
+                cursor = page["next"] if whole else page["used"]
+                skip = page.get("remaining", 0) if whole else page["skip"] + count
+                result[name] = [cursor, skip, rank + count]
+        return result
+
+    @classmethod
+    def boundary_ok(cls, boundary: Any, *, inclusive: bool = False) -> bool:  # noqa: ANN401
+        """True for a boundary of the form [sort value, [ids taken at that value]]."""
+        if not (isinstance(boundary, list) and len(boundary) == 2):
+            return False
+        stamp, ids = boundary
+        return (
+            isinstance(stamp, (int, float))
+            and not isinstance(stamp, bool)
+            and isinstance(ids, list)
+            and (inclusive or bool(ids))
+            and len(ids) <= MAX_TIED
+            and all(isinstance(name, str) for name in ids)
+        )
+
+    @classmethod
+    def after(cls, method: str, position: tuple[float, str], boundary: list[Any] | None) -> bool:
+        """True for an item that comes after the boundary (not yet given to the client).
+
+        The sort values are Unix seconds, so many threads can share one. A node orders such a tie
+        by its own finer clock, not by id; the boundary therefore names the ids already taken at
+        its value, and a tied item is new unless named. (The loaded list is ordered by id, which
+        is total, so its boundary is just the last id.)
+        """
+        if boundary is None:
+            return True
+        stamp, taken = boundary
+        if method == "thread/loaded/list":
+            return bool(taken) and position[1] > taken[-1]
+        if position[0] != stamp:
+            return position[0] > stamp
+        return position[1] not in taken
+
+    @classmethod
+    def mark(cls, method: str, last: list[Any] | None, position: tuple[float, str]) -> list[Any]:
+        """The boundary after giving the client an item at this position.
+
+        Raises:
+            ValueError: When more than `MAX_TIED` threads share one sort value (no cursor can name
+                them; the request is answered -32603 rather than risk repeating or losing one).
+        """
+        if method != "thread/loaded/list" and last is not None and last[0] == position[0]:
+            taken = [*last[1], position[1]]
+            if len(taken) > MAX_TIED:
+                msg = "too many threads share one timestamp"
+                raise ValueError(msg)
+            return [position[0], taken]
+        return [position[0], [position[1]]]
+
+    @classmethod
+    def sorter(cls, method: str, params: dict[str, Any]) -> Callable[[Any], tuple[float, str]]:
+        """A function giving an item's position (smaller comes first)."""
+        descending = params.get("sortDirection") != "asc"
+        asked = params.get("sortKey")
+        name = cls.KEYS.get(asked, "createdAt") if isinstance(asked, str) else "createdAt"
+
+        def position(item: Any) -> tuple[float, str]:  # noqa: ANN401
+            if method == "thread/loaded/list":
+                return (0.0, str(item))
+            thread = cls.thread_of(method, item) or {}
+            stamp = thread.get(name)
+            if stamp is None and name == "recencyAt":
+                stamp = thread.get("updatedAt")
+            value = cls.number(stamp)
+            return (-value if descending else value, str(thread.get("id", "")))
+
+        return position
+
+    @classmethod
+    def page_of(
+        cls,
+        method: str,
+        result: object,
+        limit: int,
+        visited: set[str | None],
+    ) -> tuple[list[Any], str | None] | None:
+        """Validate one upstream page and its opaque continuation before admitting any rows."""
+        if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+            return None
+        data = result["data"]
+        if len(data) > limit:
+            msg = "upstream page exceeds the requested limit"
+            raise ValueError(msg)
+        if method == "thread/loaded/list":
+            valid = all(isinstance(item, str) for item in data)
+        elif method == "thread/search":
+            valid = all(
+                cls.thread_of(method, item) is not None and isinstance(item.get("snippet"), str)
+                for item in data
+            )
+        else:
+            valid = all(cls.thread_of(method, item) is not None for item in data)
+        following = result.get("nextCursor")
+        backwards = result.get("backwardsCursor")
+        if backwards is not None and (
+            not isinstance(backwards, str) or len(backwards) > MAX_CURSOR
+        ):
+            raise ValueError("invalid upstream reverse cursor")
+        if not valid or not (following is None or isinstance(following, str)):
+            return None
+        if following is not None and (len(following) > MAX_CURSOR or following in visited):
+            msg = "invalid upstream continuation"
+            raise ValueError(msg)
+        return data, following
+
+
+@dataclass
+class Upstream:
+    """One opened node of a connection."""
+
+    node_id: str
+    link: Link
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    ready: bool = False
+    reader: asyncio.Task | None = None
+    gone: bool = False
+
+
+class Router:
+    """One client connection and the nodes behind it."""
+
+    def __init__(self, client: Link, settings: Settings) -> None:
+        """Holds the client's link and the connection's settings; nothing is opened yet."""
+        self.client = client
+        self.settings = settings
+        self.upstreams: dict[str, Upstream] = {}
+        self.opening: dict[str, asyncio.Task] = {}
+        self.threads: dict[str, str] = {}
+        self.pending: dict[tuple[str, tuple], tuple[Any, str]] = {}
+        self.client_ids: set[tuple] = set()
+        self.waiters: dict[tuple[str, str], asyncio.Future] = {}
+        self.server_ids: dict[int, tuple[str, Any]] = {}
+        self.reverse_ids: dict[tuple[str, tuple], int] = {}
+        self.counter = itertools.count(1)
+        self.internal = itertools.count(1)
+        self.initialize: dict[str, Any] | None = None
+        self.state = "new"
+        self.client_initialized = False
+        self.early_initialized = False
+        self.cursor = Cursor(secrets.token_bytes(32))
+        self.client_lock = asyncio.Lock()
+        self.tasks: set[asyncio.Task] = set()
+        self.closing = asyncio.Event()
+
+    # -- the connection ------------------------------------------------------------------------
+
+    async def run(self) -> None:
+        """Serves the client until it or the home node goes away, then closes everything."""
+        try:
+            try:
+                await self.upstream(self.settings.home, replay=False)
+            except NETWORK_ERRORS:
+                return
+            await self.read_client()
+        finally:
+            await self.shutdown()
+
+    async def shutdown(self) -> None:
+        """Closes the client, every upstream and every task."""
+        self.closing.set()
+        for task in [*self.tasks, *self.opening.values()]:
+            task.cancel()
+        for held in list(self.upstreams.values()):
+            held.gone = True
+            if held.reader is not None and held.reader is not asyncio.current_task():
+                held.reader.cancel()
+            with contextlib.suppress(Exception):
+                await held.link.close()
+        for waiter in self.waiters.values():
+            if not waiter.done():
+                waiter.cancel()
+        with contextlib.suppress(Exception):
+            await self.client.close()
+
+    async def to_client(self, message: dict[str, Any]) -> None:
+        """Sends to the client with a bound; a client that cannot take it is closed."""
+        if self.closing.is_set():
+            return
+        try:
+            async with self.client_lock:
+                await asyncio.wait_for(self.client.send(message), SEND_TIMEOUT_S)
+        except NETWORK_ERRORS:
+            self.closing.set()
+            with contextlib.suppress(Exception):
+                await self.client.close()
+
+    async def read_client(self) -> None:
+        """Reads the client's messages in order."""
+        while not self.closing.is_set():
+            try:
+                message = await self.client.recv()
+            except ValueError:
+                await self.to_client(error_of(None, PARSE_ERROR, "Parse error"))
+                continue
+            except (OSError, ConnectionError):
+                return
+            if message is None:
+                return
+            await self.from_client(message)
+
+    # -- what the client sends -----------------------------------------------------------------
+
+    async def from_client(self, message: dict[str, Any]) -> None:
+        """Routes one client message."""
+        method = message.get("method")
+        has_id = "id" in message
+        if not isinstance(method, str):
+            if has_id and ("result" in message or "error" in message):
+                await self.client_response(message)
+            else:
+                await self.to_client(error_of(None, INVALID_REQUEST, "Invalid request"))
+            return
+        params = message.get("params")
+        if params is not None and not isinstance(params, dict):
+            if has_id:
+                await self.to_client(error_of(message["id"], INVALID_PARAMS, "Invalid params"))
+            return
+        if not has_id:
+            await self.client_notification(method)
+            return
+        request_id = message["id"]
+        key = await self.admit_request(request_id)
+        if key is None:
+            return
+        if method == "initialize":
+            await self.client_initialize(request_id, key, params or {})
+        elif self.state != "ready":
+            await self.to_client(error_of(request_id, INVALID_REQUEST, "Not initialized"))
+        else:
+            self.client_ids.add(key)
+            await self.dispatch(request_id, key, method, params or {})
+
+    async def admit_request(self, request_id: Any) -> tuple | None:  # noqa: ANN401
+        """The key of a client request id when it may be used now; else it answers and gives None."""
+        key = key_of(request_id)
+        if key is None or (isinstance(request_id, str) and request_id.startswith(INTERNAL_PREFIX)):
+            await self.to_client(error_of(None, INVALID_REQUEST, "Invalid request id"))
+        elif key in self.client_ids:
+            await self.to_client(error_of(request_id, INVALID_REQUEST, "Request id already in use"))
+        elif len(self.client_ids) >= MAX_PENDING:
+            text = "Server overloaded; retry later."
+            await self.to_client(error_of(request_id, OVERLOADED, text))
+        else:
+            return key
+        return None
+
+    async def client_notification(self, method: str) -> None:
+        """`initialized` goes to every upstream that is ready; any other notification is dropped."""
+        if method == "initialized" and self.state == "initializing":
+            self.early_initialized = True
+            return
+        if method != "initialized" or self.state != "ready" or self.client_initialized:
+            return
+        self.client_initialized = True
+        for held in list(self.upstreams.values()):
+            if held.ready:
+                await self.send_to(held, {"method": "initialized"})
+
+    async def client_initialize(
+        self,
+        request_id: Any,  # noqa: ANN401
+        key: tuple,
+        params: dict[str, Any],
+    ) -> None:
+        """The one `initialize`: the home node answers, the others get a replay."""
+        if self.state != "new":
+            await self.to_client(error_of(request_id, INVALID_REQUEST, "Already initialized"))
+            return
+        self.state = "initializing"
+        self.initialize = params
+        self.client_ids.add(key)
+        home = self.upstreams[self.settings.home]
+        self.pending[(home.node_id, key)] = (request_id, "initialize")
+        if not await self.send_to(
+            home, {"id": request_id, "method": "initialize", "params": params}
+        ):
+            await self.fail_pending(home.node_id)
+
+    async def client_response(self, message: dict[str, Any]) -> None:
+        """The client's answer to a server request: mapped back, once; any other id is dropped."""
+        value = message.get("id")
+        if isinstance(value, bool) or not isinstance(value, int) or value not in self.server_ids:
+            return
+        node_id, upstream_id = self.server_ids.pop(value)
+        held = self.upstreams.get(node_id)
+        if held is None or held.gone:
+            return
+        answer = {"id": upstream_id}
+        answer.update({name: message[name] for name in ("result", "error") if name in message})
+        await self.send_to(held, answer)
+
+    async def dispatch(
+        self,
+        request_id: Any,  # noqa: ANN401
+        key: tuple,
+        method: str,
+        params: dict[str, Any],
+    ) -> None:
+        """Chooses the node (or all of them) for a request and hands it on."""
+        if method in LIST_METHODS:
+            self.spawn(self.merged_list(request_id, key, method, params))
+            return
+        thread = thread_id_of(params)
+        if thread is not None:
+            node_id = await self.owner_of(thread)
+        elif method == "thread/start":
+            node_id = await self.placed(params)
+        else:
+            node_id = self.settings.home
+        try:
+            held = await self.upstream(node_id)
+        except NETWORK_ERRORS:
+            self.client_ids.discard(key)
+            text = "The node holding this request is not reachable."
+            await self.to_client(error_of(request_id, INTERNAL_ERROR, text))
+            return
+        self.pending[(node_id, key)] = (request_id, method)
+        frame: dict[str, Any] = {"id": request_id, "method": method}
+        if params:
+            frame["params"] = params
+        if not await self.send_to(held, frame):
+            await self.fail_pending(node_id)
+
+    async def owner_of(self, thread: str) -> str:
+        """The node that holds a thread: the map, else the locator, else the home node."""
+        known = self.threads.get(thread)
+        if known is not None:
+            return known
+        if self.settings.locate is not None:
+            try:
+                found = await asyncio.wait_for(
+                    self.settings.locate(thread), self.settings.node_timeout
+                )
+            except NETWORK_ERRORS:
+                found = None
+            if isinstance(found, str) and found in self.settings.nodes:
+                self.learn(str(found), thread)
+                return str(found)
+        return self.settings.home
+
+    async def placed(self, params: dict[str, Any]) -> str:
+        """The node a new thread goes to; the home node when the hook fails or names a stranger."""
+        if self.settings.place is None:
+            return self.settings.home
+        try:
+            chosen = await asyncio.wait_for(self.settings.place(params), self.settings.node_timeout)
+        except NETWORK_ERRORS:
+            return self.settings.home
+        if isinstance(chosen, str) and chosen in self.settings.nodes:
+            return chosen
+        return self.settings.home
+
+    # -- the upstreams -------------------------------------------------------------------------
+
+    def spawn(self, coroutine: Awaitable[None]) -> None:
+        """Runs a task that does not block the client's reader."""
+        task = asyncio.ensure_future(coroutine)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def upstream(self, node_id: str, replay: bool = True) -> Upstream:
+        """The opened upstream of a node; opens it (once, shared) when needed.
+
+        Raises:
+            ConnectionError: For a node outside this connection's set, or one that failed to open.
+        """
+        if node_id not in self.settings.nodes:
+            msg = "node not allowed"
+            raise ConnectionError(msg)
+        held = self.upstreams.get(node_id)
+        if held is not None and held.ready and not held.gone:
+            return held
+        task = self.opening.get(node_id)
+        if task is None:
+            task = asyncio.ensure_future(self.open_node(node_id, replay))
+            self.opening[node_id] = task
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), self.settings.node_timeout * 2)
+        finally:
+            if task.done():
+                self.opening.pop(node_id, None)
+                if not task.cancelled():
+                    task.exception()
+
+    async def open_node(self, node_id: str, replay: bool) -> Upstream:
+        """Dials a node, starts its reader and replays the client's handshake."""
+        link = await asyncio.wait_for(self.settings.opener(node_id), self.settings.node_timeout)
+        held = Upstream(node_id, link)
+        self.upstreams[node_id] = held
+        held.reader = asyncio.ensure_future(self.read_upstream(held))
+        if replay and self.initialize is not None:
+            try:
+                answer = await self.ask(held, "initialize", self.initialize)
+            except BaseException:
+                await self.drop_upstream(held)
+                raise
+            if not isinstance(answer, dict) or "result" not in answer:
+                await self.drop_upstream(held)
+                msg = "node refused the handshake"
+                raise ConnectionError(msg)
+            if self.client_initialized:
+                await self.send_to(held, {"method": "initialized"})
+        held.ready = True
+        return held
+
+    async def ask(
+        self, held: Upstream, method: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Sends a router-owned request and waits (bounded) for its answer."""
+        name = f"{INTERNAL_PREFIX}{next(self.internal)}"
+        waiter = asyncio.get_running_loop().create_future()
+        self.waiters[(held.node_id, name)] = waiter
+        try:
+            if not await self.send_to(held, {"id": name, "method": method, "params": params}):
+                return None
+            return await asyncio.wait_for(waiter, self.settings.node_timeout)
+        except TimeoutError:
+            return None
+        finally:
+            self.waiters.pop((held.node_id, name), None)
+
+    async def send_to(self, held: Upstream, message: dict[str, Any]) -> bool:
+        """Sends to an upstream with a bound; False (and the node dropped) when it fails."""
+        if held.gone:
+            return False
+        try:
+            async with held.lock:
+                await asyncio.wait_for(held.link.send(message), SEND_TIMEOUT_S)
+        except NETWORK_ERRORS:
+            self.spawn(self.drop_upstream(held))
+            return False
+        return True
+
+    async def drop_upstream(self, held: Upstream) -> None:
+        """A node went away: its pending requests fail, its server requests are forgotten."""
+        if held.gone:
+            return
+        held.gone = True
+        if self.upstreams.get(held.node_id) is held:
+            del self.upstreams[held.node_id]
+        if held.reader is not None and held.reader is not asyncio.current_task():
+            held.reader.cancel()
+        with contextlib.suppress(Exception):
+            await held.link.close()
+        for waiter_key in [name for name in self.waiters if name[0] == held.node_id]:
+            waiter = self.waiters.get(waiter_key)
+            if waiter is not None and not waiter.done():
+                waiter.set_result(None)
+        await self.fail_pending(held.node_id)
+        for number in [n for n, owner in self.server_ids.items() if owner[0] == held.node_id]:
+            del self.server_ids[number]
+        for slot in [slot for slot in self.reverse_ids if slot[0] == held.node_id]:
+            del self.reverse_ids[slot]
+        if held.node_id == self.settings.home:
+            self.closing.set()
+            with contextlib.suppress(Exception):
+                await self.client.close()
+
+    async def fail_pending(self, node_id: str) -> None:
+        """Answers every request waiting on a node with -32603."""
+        for slot in [slot for slot in self.pending if slot[0] == node_id]:
+            request_id, _ = self.pending.pop(slot)
+            self.client_ids.discard(slot[1])
+            await self.to_client(
+                error_of(request_id, INTERNAL_ERROR, "The node holding this request went away.")
+            )
+
+    async def read_upstream(self, held: Upstream) -> None:
+        """Reads one node's messages until it closes or sends something unusable."""
+        try:
+            while True:
+                message = await held.link.recv()
+                if message is None:
+                    break
+                await self.from_node(held, message)
+        except (ValueError, OSError, ConnectionError):
+            pass
+        except asyncio.CancelledError:
+            return
+        await self.drop_upstream(held)
+
+    # -- what a node sends ---------------------------------------------------------------------
+
+    async def from_node(self, held: Upstream, message: dict[str, Any]) -> None:
+        """Routes one message of a node to the client, the waiting task, or nowhere."""
+        method = message.get("method")
+        if isinstance(method, str):
+            if "id" in message:
+                await self.node_request(held, method, message)
+            else:
+                await self.node_notification(held, method, message.get("params"))
+            return
+        if "id" not in message or not ("result" in message or "error" in message):
+            return
+        if isinstance(message["id"], str) and message["id"].startswith(INTERNAL_PREFIX):
+            waiter = self.waiters.get((held.node_id, message["id"]))
+            if waiter is not None and not waiter.done():
+                waiter.set_result(message)
+            return
+        key = key_of(message["id"])
+        slot = self.pending.pop((held.node_id, key), None) if key is not None else None
+        if slot is None or key is None:
+            return
+        self.client_ids.discard(key)
+        answer = dict(message)
+        if slot[1] == "initialize":
+            self.initialized_answer(answer)
+        elif "result" in answer and not self.learned(held.node_id, slot[1], answer["result"]):
+            answer = error_of(
+                answer["id"], INTERNAL_ERROR, "The node named a thread it does not hold."
+            )
+        await self.to_client(answer)
+        if slot[1] == "initialize" and self.state == "ready" and self.early_initialized:
+            await self.client_notification("initialized")
+
+    def learned(self, node_id: str, method: str, result: Any) -> bool:  # noqa: ANN401
+        """Records the threads a result names; False when a node names one that another node holds."""
+        learnt = [self.learn(node_id, thread) for thread in threads_of(method, result)]
+        return all(learnt)
+
+    def initialized_answer(self, answer: dict[str, Any]) -> None:
+        """Marks the connection ready when the home node accepted; hides the host path."""
+        if isinstance(answer.get("result"), dict):
+            answer["result"] = {**answer["result"], "codexHome": self.settings.codex_home}
+            self.state = "ready"
+        else:
+            self.state = "new"
+            self.initialize = None
+
+    def learn(self, node_id: str, thread: str) -> bool:
+        """Maps a thread to a node when it is new; True when this node holds it."""
+        owner = self.threads.get(thread)
+        if owner is not None:
+            return owner == node_id
+        if len(self.threads) >= MAX_THREADS:
+            return False
+        self.threads[thread] = node_id
+        return True
+
+    async def node_request(self, held: Upstream, method: str, message: dict[str, Any]) -> None:
+        """A server request: one id space for all nodes."""
+        key = key_of(message["id"])
+        if key is None or not held.ready:
+            return
+        thread = thread_id_of(message.get("params"))
+        home = held.node_id == self.settings.home
+        if (
+            thread is not None
+            and self.threads.get(thread, self.settings.home if home else None) != held.node_id
+        ):
+            return
+        if self.reverse_ids.get((held.node_id, key)) in self.server_ids:
+            return
+        if len(self.server_ids) >= MAX_SERVER_REQUESTS:
+            await self.send_to(
+                held, error_of(message["id"], OVERLOADED, "Server overloaded; retry later.")
+            )
+            return
+        number = next(self.counter)
+        while len(self.reverse_ids) >= MAX_SERVER_REQUESTS * 2:
+            del self.reverse_ids[next(iter(self.reverse_ids))]
+        self.server_ids[number] = (held.node_id, message["id"])
+        self.reverse_ids[(held.node_id, key)] = number
+        await self.to_client({**message, "id": number})
+
+    async def node_notification(self, held: Upstream, method: str, params: Any) -> None:  # noqa: ANN401
+        """A notification: global ones once from the home node, thread ones only from the holder."""
+        if not held.ready:
+            return
+        out: dict[str, Any] = {"method": method}
+        if params is not None:
+            out["params"] = params
+        if method in GLOBAL_NOTIFICATIONS:
+            if held.node_id == self.settings.home:
+                await self.to_client(out)
+            return
+        if method == "serverRequest/resolved":
+            await self.node_resolved(held, params)
+            return
+        if self.may_notify(held, method, params):
+            await self.to_client(out)
+
+    def may_notify(self, held: Upstream, method: str, params: Any) -> bool:  # noqa: ANN401
+        """True when this node may speak of the thread (or of nothing): its holder, or the home node."""
+        if method == "thread/started":
+            nested = params.get("thread") if isinstance(params, dict) else None
+            thread = nested.get("id") if isinstance(nested, dict) else None
+            return isinstance(thread, str) and bool(thread) and self.learn(held.node_id, thread)
+        thread = thread_id_of(params)
+        home = held.node_id == self.settings.home
+        if thread is None:
+            return home
+        return self.threads.get(thread, self.settings.home if home else None) == held.node_id
+
+    async def node_resolved(self, held: Upstream, params: Any) -> None:  # noqa: ANN401
+        """`serverRequest/resolved`: the id is mapped to the client's id space; unknown ids drop."""
+        if not isinstance(params, dict):
+            return
+        key = key_of(params.get("requestId"))
+        number = self.reverse_ids.pop((held.node_id, key), None) if key is not None else None
+        if number is None:
+            return
+        self.server_ids.pop(number, None)
+        await self.to_client(
+            {"method": "serverRequest/resolved", "params": {**params, "requestId": number}}
+        )
+
+    # -- lists ---------------------------------------------------------------------------------
+
+    async def merged_list(
+        self,
+        request_id: Any,  # noqa: ANN401
+        key: tuple,
+        method: str,
+        params: dict[str, Any],
+    ) -> None:
+        """Answers a list request from every node, merged; always ends with exactly one answer."""
+        try:
+            refused = Order.invalid(method, params)
+            answer = (
+                {"error": {"code": INVALID_PARAMS, "message": refused}}
+                if refused is not None
+                else await self.merge(method, params)
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the one answer must go out whatever went wrong
+            answer = {"error": {"code": INTERNAL_ERROR, "message": "The list could not be merged."}}
+        self.client_ids.discard(key)
+        await self.to_client({"id": request_id, **answer})
+
+    async def merge(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """The merged answer (`result` or `error`) of a list request."""
+        limit = DEFAULT_PAGE if params.get("limit") is None else params["limit"]
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            return {"error": {"code": INVALID_PARAMS, "message": "Invalid limit"}}
+        limit = min(limit, MAX_PAGE)
+        ranked = Order.ranked(method, params)
+        # A rank is relative to the upstream page. Replay that page at its original width,
+        # even if the client now wants only one row. An unavailable node retains this start.
+        query = self.cursor.query(method, params)
+        width = limit
+        initial: Any = [None, 0, 0] if ranked else None
+        state: dict[str, Any] = dict.fromkeys(sorted(self.settings.nodes), initial)
+        boundary: list[Any] | None = None
+        if params.get("cursor") is not None:
+            decoded = self.cursor.decode(query, params["cursor"])
+            if decoded is None or not self.cursor_fits(decoded, ranked):
+                return {"error": {"code": INVALID_REQUEST, "message": "Invalid cursor"}}
+            state = {name: decoded[0].get(name, DONE) for name in sorted(self.settings.nodes)}
+            _, boundary, width = decoded
+        position = Order.sorter(method, params)
+        live = [name for name, value in state.items() if not self.finished(value)]
+        starts = {
+            name: (
+                (state[name][0], width, None, state[name][1])
+                if ranked
+                else (state[name], width, boundary, 0)
+            )
+            for name in live
+        }
+        pages = await asyncio.gather(
+            *(self.node_page(name, method, params, starts[name], position) for name in live)
+        )
+        fetched = {
+            name: page
+            for name, page in zip(live, pages, strict=True)
+            if page is not None and "items" in page
+        }
+        if not fetched:
+            return self.no_page(live, pages, method)
+        merged = Order.rows(
+            fetched,
+            state if ranked else None,
+            position,
+            ranked and Order.direction(method, params) == "desc",
+        )
+        taken: dict[str, int] = {}
+        out: list[Any] = []
+        seen: set[str] = set()
+        last = boundary
+        for pos, name, item in merged:
+            identity = Order.identity(method, item)
+            if identity not in seen:
+                if len(out) >= limit:
+                    break
+                seen.add(identity)
+                out.append(item)
+                if not ranked:
+                    last = Order.mark(method, last, pos)
+            taken[name] = taken.get(name, 0) + 1
+        following = Order.following(state, fetched, taken, ranked)
+        more = any(not self.finished(value) for value in following.values())
+        cursor = self.cursor.encode(query, following, last, width) if more else None
+        result = self.page_result(method, out, cursor)
+        if out and method != "thread/loaded/list":
+            result["backwardsCursor"] = await self.reverse_cursor(
+                method, params, state, fetched, merged[0]
+            )
+        return {"result": result}
+
+    @staticmethod
+    def finished(state: Any) -> bool:  # noqa: ANN401
+        """Ranked streams retain their length at EOF so a reverse page can interleave them."""
+        return state is DONE or (isinstance(state, list) and state[0] is DONE)
+
+    async def reverse_cursor(
+        self,
+        method: str,
+        params: dict[str, Any],
+        state: dict[str, Any],
+        fetched: dict[str, dict[str, Any]],
+        first: tuple[tuple[float, str], str, Any],
+    ) -> str | None:
+        """Combine opaque peer anchors for the first returned row under the opposite direction."""
+        opposite = "asc" if Order.direction(method, params) == "desc" else "desc"
+        reverse = {**params, "sortDirection": opposite}
+        ranked = Order.ranked(method, params)
+        positions: dict[str, Any] = {}
+        for name, old in state.items():
+            page = fetched.get(name)
+            anchor = page.get("anchor") if page else None
+            if anchor is None:
+                # The reverse traversal starts at the other end of an exhausted stream.
+                positions[name] = (
+                    [None, 0, MAX_THREADS - old[2] + 1]
+                    if ranked and isinstance(old, list)
+                    else None
+                )
+                continue
+            before, index, identity, back = anchor
+            if index:
+                back = await self.item_anchor(name, method, params, before, index, identity)
+            if back is None:
+                # A peer without a reversible position cannot attest to a merged position.
+                return None
+            if ranked:
+                exclude = int(name != first[1])
+                positions[name] = [back, exclude, MAX_THREADS - old[2] + exclude]
+            else:
+                positions[name] = back
+        boundary = None if ranked else [-first[0][0], []]
+        return self.cursor.encode(self.cursor.query(method, reverse), positions, boundary, MAX_PAGE)
+
+    async def item_anchor(
+        self,
+        name: str,
+        method: str,
+        params: dict[str, Any],
+        before: str | None,
+        index: int,
+        identity: str,
+    ) -> str | None:
+        """Ask the peer for the opaque reverse cursor of an interior row; verify its identity."""
+        held = await self.upstream(name)
+        sent = {key: value for key, value in params.items() if key != "cursor"}
+        if before is not None:
+            sent["cursor"] = before
+        prefix = await self.ask(held, method, {**sent, "limit": index})
+        doc = (prefix or {}).get("result")
+        page = Order.page_of(method, doc, index, {before})
+        if page is None or len(page[0]) != index or page[1] is None:
+            return None
+        answer = await self.ask(held, method, {**sent, "limit": 1, "cursor": page[1]})
+        doc = (answer or {}).get("result")
+        row = Order.page_of(method, doc, 1, {page[1]})
+        if row is None or not row[0] or Order.identity(method, row[0][0]) != identity:
+            return None
+        return doc.get("backwardsCursor") if isinstance(doc, dict) else None
+
+    def cursor_fits(
+        self, decoded: tuple[dict[str, Any], list[Any] | None, int], ranked: bool
+    ) -> bool:
+        """True when a decoded cursor names only this connection's nodes, in this list's shape."""
+        state, boundary, width = decoded
+        return (
+            set(state) <= self.settings.nodes
+            and all(Order.place_ok(ranked, value, width) for value in state.values())
+            and not (ranked and boundary is not None)
+        )
+
+    @classmethod
+    def page_result(cls, method: str, data: list[Any], cursor: str | None) -> dict[str, Any]:
+        """A list answer in Codex's shape: lists and searches also carry `backwardsCursor`."""
+        result: dict[str, Any] = {"data": data, "nextCursor": cursor}
+        if method != "thread/loaded/list":
+            result["backwardsCursor"] = None
+        return result
+
+    def no_page(
+        self, live: list[str], pages: list[dict[str, Any] | None], method: str
+    ) -> dict[str, Any]:
+        """The answer when no node gave a page: the home node's error, else any, else -32603."""
+        if not live:
+            return {"result": self.page_result(method, [], None)}
+        errors = {
+            name: page["error"]
+            for name, page in zip(live, pages, strict=True)
+            if page and "error" in page
+        }
+        error = errors.get(self.settings.home) or next(iter(errors.values()), None)
+        return {"error": error or {"code": INTERNAL_ERROR, "message": "No node answered."}}
+
+    async def node_page(
+        self,
+        node_id: str,
+        method: str,
+        params: dict[str, Any],
+        start: tuple[Any, int, list[Any] | None, int],
+        position: Callable[[Any], tuple[float, str]],
+    ) -> dict[str, Any] | None:
+        """One node's page after the boundary: items, the cursor used and the next one; or an error."""
+        cursor, limit, boundary, skip = start
+        try:
+            held = await self.upstream(node_id)
+        except NETWORK_ERRORS:
+            return None
+        visited: set[str | None] = set()
+        selected: list[Any] = []
+        anchor = None
+        used = cursor
+        ranked = Order.ranked(method, params)
+        for _ in range(MAX_HOPS):
+            visited.add(cursor)
+            sent = {**params, "limit": limit}
+            sent.pop("cursor", None)
+            if cursor is not None:
+                sent["cursor"] = cursor
+            answer = await self.ask(held, method, sent)
+            if answer is None:
+                return None
+            if "error" in answer:
+                return {"error": answer["error"]}
+            page = Order.page_of(method, answer.get("result"), limit, visited)
+            if page is None:
+                return None
+            items, following = page
+            kept = [item for item in items if self.admit(node_id, method, item, boundary, position)]
+            visible = kept[skip:]
+            if visible and not selected:
+                index = next(i for i, item in enumerate(items) if item is visible[0])
+                anchor = (
+                    cursor,
+                    index,
+                    Order.identity(method, visible[0]),
+                    answer["result"].get("backwardsCursor"),
+                )
+            selected.extend(visible)
+            if following is None or (selected and (ranked or len(selected) >= limit)):
+                return {
+                    "items": selected,
+                    "used": used,
+                    "next": following,
+                    "skip": skip,
+                    "anchor": anchor,
+                }
+            cursor = following
+            if not selected:
+                used = cursor
+                skip -= len(kept)
+        # Re-reading a partial sorted page needs its first cursor. Empty scans can advance
+        # immediately, including when a ranked replay still owes a skip.
+        return {
+            "items": selected,
+            "used": used,
+            "next": cursor,
+            "remaining": skip,
+            "anchor": anchor,
+        }
+
+    def admit(
+        self,
+        node_id: str,
+        method: str,
+        item: Any,  # noqa: ANN401
+        boundary: list[Any] | None,
+        position: Callable[[Any], tuple[float, str]],
+    ) -> bool:
+        """True for an item after the boundary that this node may list (not another node's thread)."""
+        identity = Order.identity(method, item)
+        if method == "thread/list":
+            if not self.learn(node_id, identity):
+                return False
+        elif self.threads.get(identity, node_id) != node_id:
+            return False
+        return Order.after(method, position(item), boundary)
+
+
+class WsLink:
+    """A `Link` over an upgraded WebSocket stream: text frames, RFC 6455, bounded."""
+
+    def __init__(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, server_side: bool
+    ) -> None:
+        """Wraps one side of an upgraded stream."""
+        self.reader = reader
+        self.writer = writer
+        self.server_side = server_side
+        self.closed = False
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Sends one text frame; a message over the limit is refused."""
+        raw = json.dumps(message, separators=(",", ":")).encode()
+        if self.closed or len(raw) > MAX_MESSAGE:
+            msg = "link closed or message too large"
+            raise ConnectionError(msg)
+        self.writer.write(self.frame(0x1, raw))
+        await self.writer.drain()
+
+    def frame(self, opcode: int, payload: bytes) -> bytes:
+        """One final frame; the client side masks (RFC 6455 §5.3)."""
+        size = len(payload)
+        mask_bit = 0 if self.server_side else 0x80
+        head = bytes([0x80 | opcode])
+        if size < 126:
+            head += bytes([mask_bit | size])
+        elif size < 65536:
+            head += bytes([mask_bit | 126]) + struct.pack(">H", size)
+        else:
+            head += bytes([mask_bit | 127]) + struct.pack(">Q", size)
+        if self.server_side:
+            return head + payload
+        key = secrets.token_bytes(4)
+        return head + key + bytes(byte ^ key[index % 4] for index, byte in enumerate(payload))
+
+    async def read_frame(self) -> tuple[bool, int, bytes]:
+        """One frame: (final, opcode, payload). Raises ValueError for a break of the rules."""
+        first, second = await self.reader.readexactly(2)
+        if first & 0x70:
+            msg = "reserved bits"
+            raise ValueError(msg)
+        masked = bool(second & 0x80)
+        if masked != self.server_side:
+            msg = "mask rule"
+            raise ValueError(msg)
+        size = second & 0x7F
+        if size == 126:
+            size = struct.unpack(">H", await self.reader.readexactly(2))[0]
+        elif size == 127:
+            size = struct.unpack(">Q", await self.reader.readexactly(8))[0]
+        if size > MAX_MESSAGE:
+            msg = "frame too large"
+            raise ValueError(msg)
+        key = await self.reader.readexactly(4) if masked else b""
+        payload = await self.reader.readexactly(size)
+        if masked:
+            payload = bytes(byte ^ key[index % 4] for index, byte in enumerate(payload))
+        opcode = first & 0x0F
+        if opcode >= 0x8 and (not first & 0x80 or size > 125):
+            msg = "control frame"
+            raise ValueError(msg)
+        return bool(first & 0x80), opcode, payload
+
+    async def recv(self) -> dict[str, Any] | None:
+        """The next JSON object; pings are answered here; None at a close."""
+        text = b""
+        started = False
+        while True:
+            try:
+                final, opcode, payload = await self.read_frame()
+            except (asyncio.IncompleteReadError, ConnectionError):
+                return None
+            if opcode == 0x8:
+                with contextlib.suppress(Exception):
+                    self.writer.write(self.frame(0x8, payload[:2]))
+                    await self.writer.drain()
+                return None
+            if opcode == 0x9:
+                self.writer.write(self.frame(0xA, payload))
+                await self.writer.drain()
+                continue
+            if opcode == 0xA:
+                continue
+            if opcode not in (0x0, 0x1) or (opcode == 0x0) != started:
+                msg = "frame order or binary"
+                raise ValueError(msg)
+            started = True
+            text += payload
+            if len(text) > MAX_MESSAGE:
+                msg = "message too large"
+                raise ValueError(msg)
+            if final:
+                break
+        message = json.loads(text.decode("utf-8"))
+        if not isinstance(message, dict):
+            msg = "not an object"
+            raise ValueError(msg)
+        return message
+
+    async def close(self) -> None:
+        """Closes the stream."""
+        if self.closed:
+            return
+        self.closed = True
+        with contextlib.suppress(Exception):
+            self.writer.write(self.frame(0x8, struct.pack(">H", 1000)))
+            self.writer.close()
