@@ -441,7 +441,7 @@ pub async fn run_cli_with_browse(
                 1
             }
         },
-        Some("status") => status(&dir, &environment.user_config()),
+        Some("status") => status(&dir, &environment.user_config(), &environment.home),
         Some("telegram") => match args.get(1).map(String::as_str) {
             Some("setup") => telegram_setup(&dir).await,
             Some("pair") => telegram_pair(&dir, environment.accounts_mode()),
@@ -813,7 +813,7 @@ fn start(environment: &Environment) -> i32 {
     0
 }
 
-fn status(dir: &Path, user_config: &Path) -> i32 {
+fn status(dir: &Path, user_config: &Path, home: &Path) -> i32 {
     let running = std::process::Command::new("systemctl")
         .args(["--user", "is-active", "--quiet", UNIT_NAME])
         .status()
@@ -854,7 +854,18 @@ fn status(dir: &Path, user_config: &Path) -> i32 {
         }
         None => println!("WeCom: off (`ragon chat wecom setup`)"),
     }
-    0
+    hooks_status_line(home)
+}
+
+/// KW6: while the hooks name is on, the public handshake must present the node's current leaf. Prints
+/// the line and returns the exit status: 1 for another certificate or none on the node (fail closed),
+/// 0 otherwise (nothing answering is a warning: the bridge may simply not be running).
+fn hooks_status_line(home: &Path) -> i32 {
+    let Some(name) = crate::hooks::recorded_name(home) else { return 0 };
+    let cert = crate::hooks::folder(home).join(crate::hooks::CERT_FILE);
+    let leaf = crate::hooks::check_leaf(&format!("{name}:{}", crate::hooks::PUBLIC_PORT), &name, &cert);
+    println!("{}", crate::hooks::leaf_line(&name, leaf));
+    i32::from(matches!(leaf, crate::hooks::Leaf::Other | crate::hooks::Leaf::NoCertificate))
 }
 
 /// The status page's lines for KakaoTalk and WeChat (KW-8). A bridge that is on carries the

@@ -120,6 +120,108 @@ pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<
     read_regular(path, limit, private).ok()
 }
 
+/// The port the box answers the hooks name on (haproxy's public TLS port).
+pub const PUBLIC_PORT: u16 = 443;
+
+/// What the public handshake of the hooks name shows against the node's current certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaf {
+    /// The handshake presents the node's current leaf.
+    Current,
+    /// It presents another certificate: not the one the node holds (the box answers for another
+    /// backend, a stale certificate is served, or something else answers the name).
+    Other,
+    /// Nothing answered the handshake in time.
+    NoAnswer,
+    /// The node holds no readable certificate for the name, so there is nothing to compare with.
+    NoCertificate,
+}
+
+/// The hooks name `hooks.json` records while the listener is on, or None (off, unreadable, or a
+/// name that is not a plain host name).
+pub fn recorded_name(home: &Path) -> Option<String> {
+    let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(folder(home).join(SETTINGS_FILE)).ok()?).ok()?;
+    if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let name = settings.get("name")?.as_str()?;
+    let plain = !name.is_empty() && name.len() <= 253 && name.contains('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    plain.then(|| name.to_string())
+}
+
+/// How long the check waits for each of the connection and the handshake.
+const LEAF_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether the TLS handshake at `address` (SNI `name`) presents the leaf in `node_cert` (the PEM the
+/// listener serves). Nothing is sent after the handshake; the certificate is not trusted here, only
+/// compared, and the handshake's signature is still checked, so the server must hold the leaf's key.
+pub fn check_leaf(address: &str, name: &str, node_cert: &Path) -> Leaf {
+    use std::net::ToSocketAddrs;
+    let Some(expected) = CertificateDer::pem_file_iter(node_cert).ok().and_then(|mut iter| iter.next()).and_then(Result::ok) else {
+        return Leaf::NoCertificate;
+    };
+    let Ok(server_name) = rustls::pki_types::ServerName::try_from(name.to_string()) else { return Leaf::NoAnswer };
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let Ok(builder) = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions() else { return Leaf::NoAnswer };
+    let config = builder.dangerous().with_custom_certificate_verifier(Arc::new(CompareOnly(provider))).with_no_client_auth();
+    let Some(socket) = address.to_socket_addrs().ok().and_then(|mut addrs| addrs.next()) else { return Leaf::NoAnswer };
+    let Ok(mut tcp) = std::net::TcpStream::connect_timeout(&socket, LEAF_WAIT) else { return Leaf::NoAnswer };
+    let _ = tcp.set_read_timeout(Some(LEAF_WAIT));
+    let _ = tcp.set_write_timeout(Some(LEAF_WAIT));
+    let Ok(mut connection) = rustls::ClientConnection::new(Arc::new(config), server_name) else { return Leaf::NoAnswer };
+    let started = Instant::now();
+    while connection.is_handshaking() {
+        if started.elapsed() > LEAF_WAIT * 2 || connection.complete_io(&mut tcp).is_err() {
+            return Leaf::NoAnswer;
+        }
+    }
+    match connection.peer_certificates().and_then(|chain| chain.first()) {
+        Some(leaf) if leaf.as_ref() == expected.as_ref() => Leaf::Current,
+        Some(_) => Leaf::Other,
+        None => Leaf::NoAnswer,
+    }
+}
+
+/// The line `ragon chat status` prints for a [`Leaf`].
+pub fn leaf_line(name: &str, leaf: Leaf) -> String {
+    match leaf {
+        Leaf::Current => format!("Hooks: {name} presents the node's current certificate."),
+        Leaf::Other => format!("Hooks: {name} presents a certificate that is not the node's current one (`ragon-admin remote hooks status`)."),
+        Leaf::NoAnswer => format!("Hooks: nothing answers the TLS handshake on {name}:{PUBLIC_PORT}: is `ragon chat serve` running (`ragon chat start`)?"),
+        Leaf::NoCertificate => format!("Hooks: the node has no certificate for {name} (`ragon-admin remote hooks status`)."),
+    }
+}
+
+/// Takes any certificate and checks only that the handshake's signature is made by the leaf's key:
+/// the caller compares the leaf itself. It carries no data, so trusting nothing here costs nothing.
+#[derive(Debug)]
+struct CompareOnly(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for CompareOnly {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
 pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();

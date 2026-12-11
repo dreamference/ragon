@@ -2,7 +2,7 @@
 //! fixed 404, the size cap on bytes read, the deadline, the reload of a renewed certificate and
 //! the refusal to open anything without a complete, private setup. No account, no network.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -346,4 +346,55 @@ async fn hooks_only_serve_stays_up_and_refuses_a_request() {
     assert!(!task.is_finished());
     task.abort();
     let _ = task.await;
+}
+
+// -- KW6-R4: `ragon chat status` checks the public handshake presents the node's current leaf -------
+
+async fn leaf(address: std::net::SocketAddr, cert: PathBuf) -> hooks::Leaf {
+    tokio::task::spawn_blocking(move || hooks::check_leaf(&address.to_string(), "hooks.test", &cert)).await.unwrap()
+}
+
+#[tokio::test]
+async fn kw6_the_handshake_is_current_other_silent_or_has_nothing_to_compare() {
+    let dir = scratch("leaf");
+    let listener = serve(&dir.path(), Arc::new(|_| Box::pin(async { None }))).await;
+    let node_cert = dir.path().join(hooks::CERT_FILE);
+    assert_eq!(leaf(listener.address, node_cert.clone()).await, hooks::Leaf::Current);
+
+    // The node's file says another leaf (a stale or foreign certificate is what the box shows).
+    let other = scratch("leaf-other");
+    write_cert(&other.path());
+    assert_eq!(leaf(listener.address, other.path().join(hooks::CERT_FILE)).await, hooks::Leaf::Other);
+
+    // No certificate on the node: nothing to compare, and that is a failure, not a pass.
+    assert_eq!(leaf(listener.address, dir.path().join("missing.pem")).await, hooks::Leaf::NoCertificate);
+    let empty = dir.path().join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(leaf(listener.address, empty).await, hooks::Leaf::NoCertificate);
+
+    // Nothing listens.
+    listener.stop();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(leaf(listener.address, node_cert).await, hooks::Leaf::NoAnswer);
+}
+
+#[test]
+fn kw6_the_recorded_name_comes_only_from_an_enabled_plain_host_name_and_the_lines_say_which_failure() {
+    let home = scratch("leaf-name");
+    let folder = hooks::folder(&home.path());
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |text: &str| std::fs::write(folder.join(hooks::SETTINGS_FILE), text).unwrap();
+    assert_eq!(hooks::recorded_name(&home.path()), None, "no file");
+    write(r#"{"enabled":true,"name":"hooks.example.org","port":3110}"#);
+    assert_eq!(hooks::recorded_name(&home.path()).as_deref(), Some("hooks.example.org"));
+    write(r#"{"enabled":false,"name":"hooks.example.org"}"#);
+    assert_eq!(hooks::recorded_name(&home.path()), None);
+    for bad in ["", "localhost", "a b.c", "x.y/z", "evil.example.org:1"] {
+        write(&format!(r#"{{"enabled":true,"name":"{bad}"}}"#));
+        assert_eq!(hooks::recorded_name(&home.path()), None, "{bad}");
+    }
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Current).contains("presents the node's current certificate"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Other).contains("not the node's current one"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoAnswer).contains("nothing answers"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoCertificate).contains("no certificate"));
 }
