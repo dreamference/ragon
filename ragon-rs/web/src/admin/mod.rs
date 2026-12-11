@@ -856,7 +856,14 @@ fn nodes(server: &Server) -> Response {
             json!({ "id": node.id, "name": node.name, "lock": lock })
         })
         .collect();
-    answer(StatusCode::OK, json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) }))
+    let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) });
+    drop(state);
+    if let Some((folder, name)) = server.public_certificate.get() {
+        if let Some(warning) = crate::public_cert::banner(folder, name, now) {
+            body["publicCertificateWarning"] = Value::String(warning.text);
+        }
+    }
+    answer(StatusCode::OK, body)
 }
 
 fn catalogue(server: &Server) -> Response {
