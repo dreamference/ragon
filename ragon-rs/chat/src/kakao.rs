@@ -386,7 +386,7 @@ impl Kakao {
                 }
                 // Drafts need an edit call (none here, KW8's no-edit form), files and images are KW8,
                 // the rest is for other messengers.
-                Outbound::Draft { .. } | Outbound::RepoNotice { .. } | Outbound::ThreadNamed { .. } | Outbound::File { .. } => return,
+                Outbound::WecomCallback { .. } | Outbound::Draft { .. } | Outbound::RepoNotice { .. } | Outbound::ThreadNamed { .. } | Outbound::File { .. } => return,
             }
         }
         self.deliver(&user).await;

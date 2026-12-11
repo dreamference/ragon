@@ -34,6 +34,8 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::NotSent,
         Line::MediaScope,
         Line::PickNumber { request: "Pick", code },
+        Line::GroupUnknown,
+        Line::NotNamed,
     ]
 }
 
