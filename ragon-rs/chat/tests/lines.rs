@@ -32,6 +32,8 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::VendorReadsKakao,
         Line::VendorReadsWeChat,
         Line::PickNumber { request: "Pick", code },
+        Line::GroupUnknown,
+        Line::NotNamed,
     ]
 }
 

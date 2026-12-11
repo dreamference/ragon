@@ -71,6 +71,10 @@ pub enum Line<'a> {
     GroupsUnsupported,
     /// An approval with more than two options: pick one by number.
     PickNumber { request: &'a str, code: &'a str },
+    /// A group the owner has not allowed (said once, then silence).
+    GroupUnknown,
+    /// A group member the owner has not named tagged the bot: only named members start tasks and approve.
+    NotNamed,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -178,6 +182,12 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::GroupsUnsupported, Zh) => "此通讯服务不支持群聊:Ragon 只在一对一对话中回答。".into(),
         (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
         (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
+        (Line::GroupUnknown, En) => "This group is not allowed yet. The owner can allow it with `ragon chat wecom group allow`.".into(),
+        (Line::GroupUnknown, Ko) => "이 그룹은 아직 허용되지 않았습니다. 소유자가 `ragon chat wecom group allow` 로 허용할 수 있습니다.".into(),
+        (Line::GroupUnknown, Zh) => "此群尚未获准。所有者可用 `ragon chat wecom group allow` 允许。".into(),
+        (Line::NotNamed, En) => "Only members the owner has named can start tasks or answer approvals here.".into(),
+        (Line::NotNamed, Ko) => "소유자가 지정한 구성원만 여기서 작업을 시작하거나 승인에 답할 수 있습니다.".into(),
+        (Line::NotNamed, Zh) => "只有所有者指定的成员才能在此发起任务或回复审批。".into(),
         (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
     }
 }

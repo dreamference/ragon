@@ -9,6 +9,7 @@
 //! - `discord-state.json`: the Gateway session to resume, and the identifies of the last day;
 //! - `discord/pairing/`: pending Discord pairing codes, apart from Telegram's;
 //! - `wechat.json`, `wechat-state.json`: WeChat's iLink binding with the consent, and its poll state;
+//! - `wecom.json`, `wecom-state.json`: WeCom's bot id and secret with the consent, the paired members and the allowed groups, and the connection's status;
 //! - `threads.json`: which thread each chat is on, and its recent threads;
 //! - `pairing/`: pending Telegram pairing codes, under their SHA-256 (the web crate's functions).
 //!
@@ -239,6 +240,84 @@ impl WechatState {
 
     pub fn save(&self, dir: &Path) {
         let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
+        let _ = save_settings(&Self::path(dir), &text);
+    }
+}
+
+/// `wecom.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §7), 0600: the intelligent bot's
+/// BotID and Secret, the consent, the members who may use it and the groups the owner allowed.
+/// `"enabled": true` is what the egress audit's declared exception keys on; `ragon chat wecom off`
+/// deletes the file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WecomConfig {
+    pub bot_id: String,
+    pub secret: String,
+    /// When the user typed `yes` to the consent (seconds since the epoch).
+    pub consented: u64,
+    /// Members paired for direct chat. Group authority is granted separately.
+    pub users: Vec<String>,
+    /// Allowed group chat ids (`chatid`); in any other group the bot says one line, then nothing.
+    pub groups: Vec<String>,
+    pub members: BTreeMap<String, Vec<String>>,
+}
+
+impl WecomConfig {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wecom.json")
+    }
+
+    /// The configuration, when WeCom is set up. Fails closed: no consent time, no BotID or no secret
+    /// is "not set up".
+    pub fn load(dir: &Path) -> Option<WecomConfig> {
+        let value = read_settings(&Self::path(dir)).ok()?;
+        let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+        let list = |key: &str| value.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let config = WecomConfig {
+            bot_id: text("bot_id")?,
+            secret: text("secret")?,
+            consented: value.get("consented").and_then(Value::as_u64).filter(|at| *at > 0)?,
+            users: list("users"),
+            groups: list("groups"),
+            members: value.get("members").map(|v| serde_json::from_value(v.clone())).transpose().ok()?.unwrap_or_default(),
+        };
+        (value.get("enabled") == Some(&Value::Bool(true))).then_some(config)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        let text = json!({
+            "enabled": true,
+            "bot_id": self.bot_id,
+            "secret": self.secret,
+            "consented": self.consented,
+            "users": self.users,
+            "groups": self.groups,
+            "members": self.members,
+        });
+        save_settings(&Self::path(dir), &text)
+    }
+}
+
+/// `wecom-state.json`: how the one connection stands, for `ragon chat status`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WecomState {
+    /// Another connection with the same bot took this one over (the first is not fought back).
+    pub kicked: bool,
+    /// WeCom refused the BotID or the Secret.
+    pub refused: bool,
+}
+
+impl WecomState {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("wecom-state.json")
+    }
+
+    pub fn load(dir: &Path) -> WecomState {
+        let value = read_settings(&Self::path(dir)).unwrap_or_default();
+        WecomState { kicked: value.get("kicked") == Some(&Value::Bool(true)), refused: value.get("refused") == Some(&Value::Bool(true)) }
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let text = json!({ "kicked": self.kicked, "refused": self.refused });
         let _ = save_settings(&Self::path(dir), &text);
     }
 }

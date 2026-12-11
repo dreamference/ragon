@@ -27,6 +27,7 @@ pub mod render;
 pub mod repo_notice;
 pub mod store;
 pub mod telegram;
+pub mod wecom;
 pub mod wechat_ilink;
 
 pub use cli::Environment;
