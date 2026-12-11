@@ -624,18 +624,20 @@ async fn the_group_answers_a_stranger_and_only_a_named_member_can_approve() {
 }
 
 #[tokio::test]
-async fn a_full_group_mailbox_refuses_the_callback_before_recording_a_reply_route() {
+async fn a_full_group_mailbox_preserves_one_allowed_slot_and_refuses_overflow() {
     let dir = scratch("mailbox");
     config().save(&dir).unwrap();
-    let (hub, mut pending) = mpsc::channel(1);
+    assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Allowed" }).unwrap());
+    let (hub, mut pending) = mpsc::channel(2);
     let (frames, mut outgoing) = mpsc::channel(1);
     let replier = wecom::Replier::new(frames, &fast());
     let mut handler = wecom::Handler::new(dir, hub, Default::default(), replier, false).with_bot_name("Ragon");
-    for id in ["one", "two"] {
-        let msg = wecom::parse_callback(&callback(id, id, NAMED, Some(id), "@Ragon question"), BOT).unwrap();
+    for (id, group) in [("one", "one"), ("two", "two"), ("member", GROUP), ("full", GROUP)] {
+        let msg = wecom::parse_callback(&callback(id, id, NAMED, Some(group), "@Ragon question"), BOT).unwrap();
         handler.handle(msg).await;
     }
     assert!(matches!(pending.try_recv(), Ok(ragon_chat::hub::Inbound::Group { chat, .. }) if chat == wecom::group_key("one")));
+    assert!(matches!(pending.try_recv(), Ok(ragon_chat::hub::Inbound::Group { chat, .. }) if chat == GROUP_KEY));
     assert!(pending.try_recv().is_err() && outgoing.try_recv().is_err());
     let retry = wecom::parse_callback(&callback("again", "again", NAMED, Some("two"), "@Ragon question"), BOT).unwrap();
     handler.handle(retry).await;
