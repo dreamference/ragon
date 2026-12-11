@@ -56,6 +56,14 @@ pub enum Line<'a> {
     LabelApprove,
     /// A quick-reply label: decline the request.
     LabelDecline,
+    /// KakaoTalk takes and sends images only (KW8).
+    ImagesOnly,
+    /// An image over the 20 MB limit.
+    TooLarge,
+    /// An image the user sent could not be fetched (a host that is not allowed, a bad file).
+    ImageFailed,
+    /// An image the agent made could not be sent.
+    ImageNotSent,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -146,5 +154,17 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelDecline, En) => "Decline".into(),
         (Line::LabelDecline, Ko) => "거절".into(),
         (Line::LabelDecline, Zh) => "拒绝".into(),
+        (Line::ImagesOnly, En) => "KakaoTalk takes and sends images only; I can't handle this file.".into(),
+        (Line::ImagesOnly, Ko) => "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.".into(),
+        (Line::ImagesOnly, Zh) => "KakaoTalk 只能收发图片,无法处理此文件。".into(),
+        (Line::TooLarge, En) => "That image is over the 20 MB limit.".into(),
+        (Line::TooLarge, Ko) => "이미지가 20MB 제한을 넘습니다.".into(),
+        (Line::TooLarge, Zh) => "图片超过 20 MB 的限制。".into(),
+        (Line::ImageFailed, En) => "I couldn't receive that image; send it again.".into(),
+        (Line::ImageFailed, Ko) => "이미지를 받지 못했습니다. 다시 보내 주세요.".into(),
+        (Line::ImageFailed, Zh) => "未能收到图片,请重新发送。".into(),
+        (Line::ImageNotSent, En) => "I couldn't send that image.".into(),
+        (Line::ImageNotSent, Ko) => "이미지를 보내지 못했습니다.".into(),
+        (Line::ImageNotSent, Zh) => "无法发送图片。".into(),
     }
 }

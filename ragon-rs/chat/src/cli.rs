@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use crate::agent::AgentHandle;
 use crate::agent::WebTarget;
 use crate::hub::Hub;
+use crate::lines::Lang;
 use crate::hub::HubConfig;
 use crate::store;
 use crate::discord;
@@ -32,7 +33,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -210,6 +211,7 @@ pub fn user_airgapped(user_config: &Path) -> bool {
 fn has_extra_words(args: &[String]) -> bool {
     let takes = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
         (Some("serve" | "start" | "stop" | "status"), _) => 1,
+        (Some("kakao"), Some("setup")) => 2,
         (Some("telegram" | "discord"), Some("setup" | "pair" | "users" | "off")) => 2,
         (Some("telegram" | "discord"), Some("remove")) => 3,
         _ => return false,
@@ -224,7 +226,7 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     }
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("start" | "serve"), None) | (Some("telegram" | "discord"), Some("setup"))
+        (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "kakao"), Some("setup"))
     )
 }
 
@@ -282,6 +284,7 @@ pub async fn run_cli_with_browse(
             }
         },
         Some("status") => status(&dir),
+        Some("kakao") if args.get(1).map(String::as_str) == Some("setup") => kakao_setup(&environment),
         Some("telegram") => match args.get(1).map(String::as_str) {
             Some("setup") => telegram_setup(&dir).await,
             Some("pair") => telegram_pair(&dir, environment.accounts_mode()),
@@ -419,22 +422,26 @@ async fn serve(environment: &Environment) -> i32 {
     // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
     let mut hooks_handler = crate::hooks::refuse_all();
+    let mut hooks_media: Option<crate::hooks::MediaTake> = None;
     let mut kakao_transport = None;
     if let Some(config) = kakao_config {
         if hooks_config.is_none() {
             eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
         } else {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
-            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            // Image URLs are built on the name `kakao.json` gives, else the one the hooks setup made.
+            let media_base = config.public_host.clone().or_else(|| hooks_config.as_ref().and_then(|hooks| hooks.name.clone())).map(|host| format!("https://{host}"));
+            let options = crate::kakao::Options { accounts, media_base, ..crate::kakao::Options::new(&config) };
             let (tx, rx) = mpsc::channel(crate::kakao::INBOUND_CAPACITY);
             let adapter = crate::kakao::Kakao::new(dir.clone(), &config, tx, options);
             hooks_handler = adapter.handler();
+            hooks_media = Some(adapter.media());
             kakao_transport = Some((adapter, out_tx, out_rx, rx));
         }
     }
     let hooks = match hooks_config {
         None => None,
-        Some(config) => match crate::hooks::start(config, hooks_handler).await {
+        Some(config) => match crate::hooks::start_with_media(config, hooks_handler, hooks_media).await {
             Ok(listener) => {
                 eprintln!("ragon chat: hooks listener on {}", listener.address);
                 Some(listener)
@@ -601,6 +608,89 @@ fn read_line(prompt: &str, secret: bool) -> Option<String> {
         println!();
     }
     read.ok().filter(|n| *n > 0).map(|_| line.trim().to_string())
+}
+
+/// The consent text, in the three languages of the adapter's lines (spec §2). The Korean and Chinese
+/// texts wait for the two-model check (KW-9).
+fn kakao_warning(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "KakaoTalk is the less private way to reach Ragon:\n\
+- everything you send to Ragon in KakaoTalk, and every answer, passes through Kakao's servers in plain text;\n\
+- Kakao can read and keep it under its terms and Korean law;\n\
+- answers may contain your mail, files and code that Ragon reads.\n\
+For a private chat, use Signal (`ragon signal setup`) or Matrix (`ragon-admin matrix start`) instead.",
+        Lang::Ko => "카카오톡은 Ragon에 연결하는 덜 비공개적인 방법입니다:\n\
+- 카카오톡에서 Ragon에 보내는 모든 메시지와 모든 답변은 카카오 서버를 평문으로 거칩니다;\n\
+- 카카오는 약관과 한국 법에 따라 이를 읽고 보관할 수 있습니다;\n\
+- 답변에는 Ragon이 읽는 메일, 파일, 코드가 들어 있을 수 있습니다.\n\
+비공개 대화를 원하면 Signal(`ragon signal setup`) 또는 Matrix(`ragon-admin matrix start`)를 사용하세요.",
+        Lang::Zh => "KakaoTalk 是连接 Ragon 的较不私密的方式:\n\
+- 您在 KakaoTalk 中发给 Ragon 的所有内容和每条回答,都以明文经过 Kakao 的服务器;\n\
+- Kakao 可以依其条款和韩国法律读取并保存这些内容;\n\
+- 回答中可能包含 Ragon 读取的邮件、文件和代码。\n\
+如需私密聊天,请改用 Signal(`ragon signal setup`)或 Matrix(`ragon-admin matrix start`)。",
+    }
+}
+
+fn kakao_lang() -> Lang {
+    let tag = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty())).unwrap_or_default().to_lowercase();
+    if tag.starts_with("ko") {
+        Lang::Ko
+    } else if tag.starts_with("zh") {
+        Lang::Zh
+    } else {
+        Lang::En
+    }
+}
+
+/// A bot id as the chatbot admin center shows it: letters, digits, `-`, `_`, at most 64.
+fn valid_bot_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+const KAKAO_BLOCKS: &str = "In the chatbot admin center (https://chatbot.kakao.com), make one skill with that URL and three blocks that call it:\n\
+1. Fallback (every message): callback on;\n\
+2. Approve / Decline (the quick-reply texts `/approve <code>` and `/decline <code>`): callback on;\n\
+3. Answer (the quick-reply text `/answer`): callback off.\n\
+Deploy the bot (it takes up to 30 minutes), add the channel as a friend in KakaoTalk, then pair.";
+
+/// Read at most a bot id and its line ending. An incomplete or oversized answer ends setup.
+fn kakao_input(prompt: &str) -> Option<String> {
+    use std::io::{BufRead, Read, Write};
+    print!("{prompt}");
+    std::io::stdout().flush().ok()?;
+    let mut line = String::new();
+    std::io::stdin().lock().take(67).read_line(&mut line).ok()?;
+    let line = line.strip_suffix('\n')?;
+    let answer = line.strip_suffix('\r').unwrap_or(line);
+    (answer.len() <= 64).then(|| answer.to_string())
+}
+
+fn kakao_setup(environment: &Environment) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("Run `ragon chat kakao setup` at a terminal to give consent.");
+        return 1;
+    }
+    let Some(url) = crate::hooks::HooksConfig::load(&environment.home).and_then(|hooks| hooks.skill_url()) else {
+        eprintln!("Set up the relay with `ragon-admin remote setup` and `ragon-admin remote hooks on` first.");
+        return 1;
+    };
+    println!("{}", kakao_warning(kakao_lang()));
+    println!("{}", crate::kakao::setup_notice());
+    if kakao_input("Type yes to turn KakaoTalk on: ").as_deref() != Some("yes") {
+        println!("KakaoTalk stays off.");
+        return 1;
+    }
+    let Some(bot_id) = kakao_input("Bot id from the chatbot admin center: ").filter(|id| valid_bot_id(id)) else {
+        eprintln!("Enter a bot id of up to 64 letters, digits, hyphens or underscores.");
+        return 1;
+    };
+    if let Err(err) = crate::kakao::KakaoConfig::new(&bot_id).install(&environment.dir()) {
+        eprintln!("Could not install the KakaoTalk setup: {err}");
+        return 1;
+    }
+    println!("Skill URL (keep it private): {url}\n{KAKAO_BLOCKS}");
+    0
 }
 
 async fn telegram_setup(dir: &Path) -> i32 {
@@ -870,7 +960,7 @@ mod tests {
     #[test]
     fn a_command_refuses_an_unknown_flag_and_a_stray_word() {
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for command in [&["serve"][..], &["start"], &["stop"], &["status"], &["telegram", "setup"], &["telegram", "pair"], &["telegram", "users"], &["telegram", "off"], &["discord", "setup"], &["discord", "pair"], &["discord", "users"], &["discord", "off"]] {
+        for command in [&["serve"][..], &["start"], &["stop"], &["status"], &["telegram", "setup"], &["telegram", "pair"], &["telegram", "users"], &["telegram", "off"], &["discord", "setup"], &["kakao", "setup"], &["discord", "pair"], &["discord", "users"], &["discord", "off"]] {
             for extra in ["--bogus-flag", "stray"] {
                 let mut line = command.to_vec();
                 line.push(extra);
@@ -1038,6 +1128,7 @@ mod tests {
             (&["serve"], "ragon chat serve"),
             (&["telegram", "setup"], "ragon chat telegram setup"),
             (&["discord", "setup"], "ragon chat discord setup"),
+            (&["kakao", "setup"], "ragon chat kakao setup"),
         ] {
             let args = words(cmd);
             assert_eq!(

@@ -221,6 +221,7 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/chat/src/private_file.rs               @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
 /ragon-rs/src/chat.rs                            @dreamference/messengers
 /ragon-rs/src/signal.rs                          @dreamference/messengers
