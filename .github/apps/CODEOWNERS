@@ -340,6 +340,7 @@
 /dreamference/admin/admin_actions.json           @dreamference/security @dreamference/web @dreamference/desktop
 /dreamference/admin/catalogue.py                 @dreamference/security @dreamference/web
 /dreamference/admin/runner.py                      @dreamference/security @dreamference/web
+/dreamference/admin/start_failure.py             @dreamference/security @dreamference/web
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /dreamference/admin/fleet.py                      @dreamference/security @dreamference/web
 /dreamference/admin/fleet_busy_error.py            @dreamference/security @dreamference/web
@@ -422,3 +423,8 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+/desktop/ui/src/admin/style.test.ts               @dreamference/desktop
+/scripts/admin_style_shots.sh                     @dreamference/quality
+/scripts/admin_style_shots.mjs                    @dreamference/quality
+/desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
+/scripts/admin_style_app_shots.sh                 @dreamference/quality
