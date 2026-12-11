@@ -16,8 +16,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde_json::Map;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// The prompt name a bridge starts a desk thread with. Its text is `chat-work`'s (the default
 /// prompt for Work from a phone); only where the thread works differs.
@@ -34,9 +33,8 @@ pub const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
 
 static RECORD: Mutex<()> = Mutex::new(());
 
-fn record_file(codex_home: &Path) -> PathBuf {
-    codex_home.join("desk-phone").join("threads.json")
-}
+const RECORD_BYTES: usize = 1024 * 1024;
+const RECORD_THREADS: usize = 4096;
 
 /// The user's home folder, from the configuration file's place (`<home>/.config/dreamference/
 /// config.toml`) and from the environment: a folder equal to either is refused.
@@ -88,43 +86,253 @@ pub fn chosen_folder(configured: Option<&str>, codex_home: &Path, user_config: O
     Ok(folder)
 }
 
-fn load(codex_home: &Path) -> Map<String, Value> {
-    std::fs::read_to_string(record_file(codex_home))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default()
+struct Registry {
+    directory: std::fs::File,
+    #[cfg(not(unix))]
+    path: PathBuf,
 }
 
-/// Records that `thread` is a desk thread working in `folder`.
+impl Registry {
+    fn open(home: &Path, create: bool) -> std::io::Result<Self> {
+        use std::{fs, io};
+        let path = home.join("desk-phone");
+        if create {
+            let mut mkdir = fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut mkdir, 0o700);
+            if let Err(e) = mkdir.create(&path)
+                && e.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(e);
+            }
+        }
+        Self::at(path)
+    }
+
+    fn at(path: PathBuf) -> std::io::Result<Self> {
+        use std::{fs, io};
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x02000000 | 0x00200000).share_mode(3);
+        }
+        let directory = options.open(&path)?;
+        if !directory.metadata()?.is_dir() || directory.metadata()?.file_type().is_symlink() {
+            return Err(io::Error::other("invalid desk registry directory"));
+        }
+        Ok(Self {
+            directory,
+            #[cfg(not(unix))]
+            path,
+        })
+    }
+
+    fn file(&self, name: &str, create: bool) -> std::io::Result<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+            let access = if create {
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY
+            } else {
+                OFlags::RDONLY
+            };
+            Ok(openat(
+                &self.directory,
+                name,
+                access | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+                Mode::from_bits_truncate(0o600),
+            )?
+            .into())
+        }
+        #[cfg(not(unix))]
+        {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(!create).write(create).create_new(create);
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x00200000);
+            options.open(self.path.join(name))
+        }
+    }
+
+    fn load(&self) -> std::io::Result<Map<String, Value>> {
+        use std::io::{self, Read};
+        let file = match self.file("threads.json", false) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+            other => other?,
+        };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("invalid desk thread registry"));
+        }
+        let mut bytes = Vec::new();
+        file.take(RECORD_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > RECORD_BYTES {
+            return Err(io::Error::other("desk thread registry too large"));
+        }
+        let map: Map<String, Value> = serde_json::from_slice(&bytes)?;
+        if map.len() > RECORD_THREADS
+            || map.iter().any(|(id, folder)| {
+                !crate::ask::valid_thread_id(id) || !folder.as_str().is_some_and(|s| Path::new(s).is_absolute())
+            })
+        {
+            return Err(io::Error::other("invalid desk thread registry"));
+        }
+        Ok(map)
+    }
+
+    fn save(&self, map: &Map<String, Value>) -> std::io::Result<()> {
+        use std::io::{self, Write};
+        let bytes = serde_json::to_vec(map)?;
+        if map.len() > RECORD_THREADS || bytes.len() > RECORD_BYTES {
+            return Err(io::Error::other("desk thread registry full"));
+        }
+        let temp = format!("threads-{}.tmp", crate::auth::random_hex(16));
+        let mut file = self.file(&temp, true)?;
+        let result = (|| -> io::Result<()> {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            #[cfg(unix)]
+            rustix::fs::renameat(&self.directory, temp.as_str(), &self.directory, "threads.json")?;
+            #[cfg(not(unix))]
+            std::fs::rename(self.path.join(&temp), self.path.join("threads.json"))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            #[cfg(unix)]
+            let _ = rustix::fs::unlinkat(&self.directory, temp.as_str(), rustix::fs::AtFlags::empty());
+            #[cfg(not(unix))]
+            let _ = std::fs::remove_file(self.path.join(&temp));
+        }
+        result
+    }
+}
+
 pub fn record_thread(codex_home: &Path, thread: &str, folder: &Path) -> std::io::Result<()> {
-    if !crate::ask::valid_thread_id(thread) {
-        return Err(std::io::Error::other("not a thread id"));
+    if !crate::ask::valid_thread_id(thread) || !folder.is_absolute() {
+        return Err(std::io::Error::other("invalid desk thread or folder"));
     }
     let _held = RECORD.lock().unwrap_or_else(|p| p.into_inner());
-    let mut record = load(codex_home);
-    record.insert(thread.to_string(), Value::String(folder.to_string_lossy().into_owned()));
-    crate::auth::write_private(&record_file(codex_home), &format!("{}\n", Value::Object(record)))
-}
-
-/// The folder of a desk thread: only when the thread was recorded and its folder is the chosen
-/// folder now. A thread recorded under another folder, or a folder no longer usable, is no desk
-/// thread here, so it is neither resumed by a phone nor served.
-pub fn folder_of(codex_home: &Path, thread: &str, configured: Option<&str>, user_config: Option<&Path>) -> Option<PathBuf> {
-    if !crate::ask::valid_thread_id(thread) {
-        return None;
+    let registry = Registry::open(codex_home, true)?;
+    #[cfg(unix)]
+    rustix::fs::flock(&registry.directory, rustix::fs::FlockOperation::LockExclusive)?;
+    let mut record = registry.load()?;
+    let folder = Value::String(folder.to_string_lossy().into_owned());
+    if let Some(existing) = record.get(thread) {
+        return if existing == &folder {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("desk thread already belongs to another folder"))
+        };
     }
-    let recorded = load(codex_home).get(thread)?.as_str().map(PathBuf::from)?;
-    let chosen = chosen_folder(configured, codex_home, user_config).ok()?;
-    (recorded.canonicalize().ok()? == chosen).then_some(chosen)
+    record.insert(thread.to_string(), folder);
+    registry.save(&record)
 }
 
-/// The files of the desk folder changed since `since_ms`: its own plain files only (no folder
-/// below it, no hidden name), as the names a send would accept.
+pub fn recorded_folder(home: &Path, thread: &str) -> std::io::Result<Option<PathBuf>> {
+    let registry = match Registry::open(home, false) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    Ok(registry.load()?.get(thread).and_then(Value::as_str).map(PathBuf::from))
+}
+
+fn chosen_thread(
+    home: &Path,
+    thread: &str,
+    configured: Option<&str>,
+    config: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(recorded) = recorded_folder(home, thread).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let chosen = chosen_folder(configured, home, config)?;
+    if recorded != chosen {
+        return Err("The desk folder for this thread has been revoked.".into());
+    }
+    Ok(Some(chosen))
+}
+
+pub fn checked_thread(
+    home: &Path,
+    thread: &str,
+    configured: Option<&str>,
+    config: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    let place = chosen_thread(home, thread, configured, config)?;
+    if place.as_ref().is_some_and(|folder| sealed(Some(thread), folder)) {
+        return Err("The desk folder is airgapped.".into());
+    }
+    Ok(place)
+}
+
+pub fn sealed(thread: Option<&str>, folder: &Path) -> bool {
+    use std::io::{ErrorKind, Read};
+    let checked = (|| -> std::io::Result<bool> {
+        let dir = Registry::at(folder.to_owned())?;
+        let file = match dir.file("dreamference.toml", false) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            other => other?,
+        };
+        if !file.metadata()?.is_file() {
+            return Ok(true);
+        }
+        let mut text = String::new();
+        file.take(RECORD_BYTES as u64 + 1).read_to_string(&mut text)?;
+        if text.len() > RECORD_BYTES {
+            return Ok(true);
+        }
+        let config = [(folder.join("dreamference.toml"), text)];
+        Ok(ragon_airgapped::resolve_from(None, None, &config).level == ragon_airgapped::Level::On)
+    })();
+    checked.unwrap_or(true) || crate::server::thread_airgapped_on(thread, None)
+}
+
+pub fn folder_of(home: &Path, thread: &str, configured: Option<&str>, config: Option<&Path>) -> Option<PathBuf> {
+    chosen_thread(home, thread, configured, config).ok().flatten()
+}
+
+/// List only eligible top-level files. Keep the newest fifty while scanning.
 pub fn changed_since(folder: &Path, since_ms: u64) -> Vec<Value> {
-    crate::ask_files::changed_since(folder, since_ms)
+    top_level_changes(folder, since_ms, 16_384)
+}
+
+fn top_level_changes(folder: &Path, since_ms: u64, scan_limit: usize) -> Vec<Value> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+    let mut latest = BinaryHeap::new();
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return vec![];
+    };
+    for (index, entry) in entries.enumerate() {
+        if index >= scan_limit {
+            return vec![];
+        }
+        let Ok(entry) = entry else { return vec![] };
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with('.') || name.contains(['/', '\\', '\0', '\r', '\n']) {
+            continue;
+        }
+        let Ok(meta) = entry.path().symlink_metadata() else {
+            continue;
+        };
+        let at = crate::ask_files::modified_ms(&meta);
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES as u64 || at < since_ms {
+            continue;
+        }
+        latest.push((Reverse(at), name, meta.len()));
+        if latest.len() > crate::ask_files::MAX_LISTED {
+            latest.pop();
+        }
+    }
+    latest
+        .into_sorted_vec()
         .into_iter()
-        .filter(|file| file.get("name").and_then(Value::as_str).is_some_and(|name| !name.contains('/')))
+        .map(|(Reverse(at), name, bytes)| json!({"name":name,"modifiedMs":at,"bytes":bytes}))
         .collect()
 }
 
@@ -195,6 +403,7 @@ mod tests {
         let desk = dir("desk-c");
         let other = dir("desk-c-other");
         record_thread(&state, "t1", &desk).unwrap();
+        assert!(record_thread(&state, "t1", &other).is_err());
         assert_eq!(folder_of(&state, "t1", desk.to_str(), None), Some(desk.clone()));
         // Unrecorded, another folder chosen since, nothing chosen, a bad id.
         assert_eq!(folder_of(&state, "t2", desk.to_str(), None), None);
@@ -202,6 +411,44 @@ mod tests {
         assert_eq!(folder_of(&state, "t1", None, None), None);
         assert_eq!(folder_of(&state, "../t1", desk.to_str(), None), None);
         assert!(record_thread(&state, "../x", &desk).is_err());
+    }
+
+    #[test]
+    fn nested_files_cannot_displace_a_top_level_result() {
+        let desk = dir("crowded");
+        std::fs::write(desk.join("report.pdf"), b"report").unwrap();
+        std::fs::File::open(desk.join("report.pdf")).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5)).unwrap();
+        let sub = desk.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        for n in 0..100 { std::fs::write(sub.join(format!("{n}.txt")), b"nested").unwrap(); }
+        let items = changed_since(&desk, 0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["name"], "report.pdf");
+        assert!(top_level_changes(&desk, 0, 1).is_empty());
+    }
+
+    #[test]
+    fn unreadable_or_oversized_registry_refuses_lookup_and_publication() {
+        let state = dir("bad-registry");
+        let folder = dir("registry-folder");
+        let reg = state.join("desk-phone");
+        std::fs::create_dir(&reg).unwrap();
+        let file = reg.join("threads.json");
+        let mut large = b"{}".to_vec();
+        large.resize(RECORD_BYTES + 1, b' ');
+        std::fs::write(&file, &large).unwrap();
+        assert!(recorded_folder(&state, "new-thread").is_err());
+        assert!(record_thread(&state, "new-thread", &folder).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), large);
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&file).unwrap();
+            let outside = state.join("outside.json");
+            std::fs::write(&outside, b"{}").unwrap();
+            std::os::unix::fs::symlink(&outside, &file).unwrap();
+            assert!(record_thread(&state, "new-thread", &folder).is_err());
+            assert_eq!(std::fs::read(outside).unwrap(), b"{}");
+        }
     }
 
     #[test]

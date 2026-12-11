@@ -743,8 +743,6 @@ async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check
     };
     choose(Some(&desk));
     ragon_web_server::desk_phone::record_thread(&server.config.codex_home, "dsk-1", &desk).unwrap();
-    // SAFETY: the other tests here accept either level.
-    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
     let get = |uri: &str| request("GET", uri).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let (status, _, body) = call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -768,11 +766,9 @@ async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check
     assert_eq!(call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await.0, StatusCode::NOT_FOUND);
     choose(Some(&desk));
     assert_eq!(call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0, StatusCode::OK);
-    // SAFETY: as above.
-    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "on") };
+    std::fs::write(desk.join("dreamference.toml"), "ragon_airgapped = \"on\"").unwrap();
     let listed = call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await.0;
     let given = call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0;
-    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
     assert_eq!((listed, given), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
 }
 
@@ -800,8 +796,6 @@ async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_na
     std::fs::write(desk.join("report.docx"), "DOCX").unwrap();
     let config_file = server.config.user_config.clone().unwrap();
     std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
-    // SAFETY: the other tests here accept either level.
-    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
 
     let connect = |cookie: String| async move {
         let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -833,6 +827,11 @@ async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_na
     assert!(tokio::time::timeout(Duration::from_millis(300), app_server.recv()).await.is_err(), "neither start reached the app-server");
 
     // From the bridge: the chosen folder, the pinned sandbox and approvals, the Work prompt's text.
+    let seal = desk.join("dreamference.toml");
+    std::fs::write(&seal, "ragon_airgapped = \"on\"").unwrap();
+    assert!(bridge.call(start(20)).await["error"].as_str().unwrap().contains("airgapped"));
+    assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+    std::fs::remove_file(&seal).unwrap();
     let sent = bridge.call(start(3)).await;
     assert_eq!(sent["result"], Value::Null, "{sent}");
     let (frame, reply) = next_frame(&mut app_server).await;
@@ -855,7 +854,41 @@ async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_na
     // A thread nobody recorded is not a bridge's to resume.
     let other = bridge.call(json!({ "type": "work/send", "message": { "id": 5, "method": "thread/resume", "params": { "threadId": "dsk-other", "cwd": "/etc" } } })).await;
     assert!(other.get("error").is_some(), "{other}");
-    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
+    let fork = json!({"type":"work/send","message":{"id":6,"method":"thread/fork","params":{"threadId":"dsk-live"}}});
+    let answer = page.call(fork).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["params"]["cwd"], json!(desk.to_string_lossy()));
+    reply.send(json!({"id":6,"result":{"thread":{"id":"dsk-child"}}})).unwrap();
+    assert_eq!(page.message().await["result"]["thread"]["id"], "dsk-child");
+    let resume = json!({"type":"work/send","message":{"id":7,"method":"thread/resume","params":{"threadId":"dsk-child"}}});
+    assert!(bridge.call(resume).await.get("error").is_none());
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["params"]["cwd"], json!(desk.to_string_lossy()));
+
+    std::fs::write(&seal, "ragon_airgapped = \"on\"").unwrap();
+    let (_, _, status) = call(&server, get("/api/airgapped?thread=dsk-live")).await;
+    assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["level"], "on");
+    std::fs::remove_file(&seal).unwrap();
+    let other_folder = scratch.dir.join("replacement");
+    std::fs::create_dir(&other_folder).unwrap();
+    for config in [String::new(), format!("[chat]\ndesk_folder = '{}'\n", other_folder.display())] {
+        std::fs::write(&config_file, config).unwrap();
+        for method in ["turn/start","thread/resume","thread/fork"] {
+            let client = if method == "thread/fork" { &mut page } else { &mut bridge };
+            let refused = client.call(json!({"type":"work/send","message":{"id":8,"method":method,"params":{"threadId":"dsk-child"}}})).await;
+            assert!(refused.get("error").is_some(), "{method} {refused}");
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+    }
+    std::fs::write(&config_file, format!("[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    bridge.call(start(9)).await;
+    let (_, reply) = next_frame(&mut app_server).await;
+    let reg = server.config.codex_home.join("desk-phone/threads.json");
+    std::fs::write(reg, b"invalid").unwrap();
+    reply.send(json!({"id":9,"result":{"thread":{"id":"unrecorded"}}})).unwrap();
+    let denied = bridge.message().await;
+    assert!(denied.get("error").is_some() && denied.get("result").is_none(), "{denied}");
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
 }

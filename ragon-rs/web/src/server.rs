@@ -1197,6 +1197,11 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     if !ask::valid_thread_id(thread) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "not a thread id" }));
     }
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let desk = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref(), server.config.user_config.as_deref());
+    if desk.is_err() {
+        return json_response(StatusCode::OK, json!({"level":"on", "thread":thread}));
+    }
     let folder = ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from));
     let on = thread_airgapped_on(Some(thread), folder.as_deref()) || user_airgap_level().level == ragon_airgapped::Level::On;
     json_response(StatusCode::OK, json!({ "level": if on { "on" } else { "off" }, "thread": thread }))
@@ -1263,7 +1268,7 @@ async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     let since = query.get("since").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
     if let Some(folder) = desk_thread_folder(&server, thread) {
         // A desk thread's files leave the machine only with the air gap off for it as well.
-        if thread_airgapped_on(Some(thread), Some(&folder)) {
+        if crate::desk_phone::sealed(Some(thread), &folder) {
             return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
         }
         return json_response(StatusCode::OK, json!({ "files": crate::desk_phone::changed_since(&folder, since) }));
@@ -1289,7 +1294,7 @@ async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
     let name = query.get("name").map(String::as_str).unwrap_or_default();
     if let Some(folder) = desk_thread_folder(&server, thread) {
-        if thread_airgapped_on(Some(thread), Some(&folder)) {
+        if crate::desk_phone::sealed(Some(thread), &folder) {
             return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
         }
         // DW2's send check, run on the blocking pool: it opens and reads the file once.

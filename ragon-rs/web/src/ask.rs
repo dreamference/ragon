@@ -305,12 +305,24 @@ impl PromptSource for TabPrompts<'_> {
 
     /// A desk thread is pinned like a repository thread: its chosen folder, the pinned sandbox and
     /// approvals on every resume, fork and turn.
-    fn repo_thread_cwd(&self, thread_id: &str) -> Option<String> {
-        self.inner.repo_thread_cwd(thread_id).or_else(|| self.desk_thread_folder(thread_id))
+    fn repo_thread_cwd(&self, thread: &str) -> Option<String> {
+        self.checked_thread_cwd(thread).ok().flatten()
+    }
+
+    fn checked_thread_cwd(&self, thread: &str) -> Result<Option<String>, String> {
+        if let Some(server) = self.server {
+            let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+            if let Some(folder) = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref(), server.config.user_config.as_deref())? {
+                return Ok(Some(folder.to_string_lossy().into_owned()));
+            }
+        }
+        Ok(self.inner.repo_thread_cwd(thread))
     }
 
     fn desk_folder(&self) -> Result<String, String> {
-        self.chosen_desk_folder().map(|folder| folder.to_string_lossy().into_owned())
+        let folder = self.chosen_desk_folder()?;
+        if crate::desk_phone::sealed(None, &folder) { return Err("The desk folder is airgapped.".into()); }
+        Ok(folder.to_string_lossy().into_owned())
     }
 
     /// Only a tab that carries the running server can say a thread has Full Access; without one

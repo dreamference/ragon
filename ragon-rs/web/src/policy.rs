@@ -56,6 +56,9 @@ pub trait PromptSource: Send + Sync {
     fn repo_thread_cwd(&self, _thread_id: &str) -> Option<String> {
         None
     }
+    fn checked_thread_cwd(&self, thread: &str) -> Result<Option<String>, String> {
+        Ok(self.repo_thread_cwd(thread))
+    }
     /// Whether `thread_id` is a repository thread whose checkout is currently granted Full Access.
     fn repo_thread_full_access(&self, _thread_id: &str) -> bool {
         false
@@ -478,7 +481,8 @@ impl Policy {
                     let repo_thread = params
                         .get("threadId")
                         .and_then(Value::as_str)
-                        .and_then(|id| prompts.repo_thread_cwd(id).map(|cwd| (id.to_string(), cwd)));
+                        .map(|id| prompts.checked_thread_cwd(id).map(|place| place.map(|cwd| (id.to_string(), cwd))))
+                        .transpose()?.flatten();
                     let is_repo = repo_thread.is_some();
                     // An Ask thread keeps the folder and sandbox it was started with: a turn's
                     // `sandboxPolicy` would hold for the turns after it.
@@ -549,7 +553,7 @@ impl Policy {
             self.confine(&mut params, folder);
         }
         // A resumed or forked chat-work thread stays in its recorded checkout with its sandbox and on-request approvals.
-        let existing_repo_cwd = params.get("threadId").and_then(Value::as_str).and_then(|id| prompts.repo_thread_cwd(id));
+        let existing_repo_cwd = params.get("threadId").and_then(Value::as_str).map(|id| prompts.checked_thread_cwd(id)).transpose()?.flatten();
         if let Some(ref repo_cwd) = existing_repo_cwd {
             for field in &self.scratch_fields {
                 params.remove(field);
