@@ -4,11 +4,13 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ApprovalsTest {
     private class Disk(val files: MutableMap<String, String> = HashMap(), val links: Set<String> = emptySet()) : FileSystemReader {
-        override fun readText(path: String) = files[path]
+        var onRead: (() -> Unit)? = null
+        override fun readText(path: String): String? { onRead?.invoke(); return files[path] }
         override fun realpath(path: String): String? = path
         override fun isSymlink(path: String) = path in links
     }
@@ -20,7 +22,10 @@ class ApprovalsTest {
         override fun requestServer(method: String, params: Map<String, Any?>) { requests.add(method to params) }
         override fun notify(event: ApprovalEvent) { events.add(event) }
     }
-    private class Buffers(val dirty: MutableSet<String> = HashSet()) : BufferState { override fun isDirty(fsPath: String) = fsPath in dirty }
+    private class Buffers(val dirty: MutableSet<String> = HashSet()) : BufferState {
+        var onCheck: (() -> Unit)? = null
+        override fun isDirty(fsPath: String): Boolean { onCheck?.invoke(); return fsPath in dirty }
+    }
 
     private val diff = "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
     private fun change(status: String = "inProgress", path: String = "f.txt", id: String = "i1", turn: String = "t1"): Map<String, Any?> =
@@ -176,6 +181,87 @@ class ApprovalsTest {
     }
 
     // ── w2-fx140: the cross-family findings of PR #140 ───────────────────────────────────────
+
+    @Test fun overflowingThePendingQueueRefusesDelivery() {
+        val r = Rig()
+        r.c.handleServerMessage(change())
+        for (i in 0..256) r.c.handleServerMessage(request(i))
+        assertEquals(256, r.c.pendingFileApprovals().size)
+        assertTrue(r.c.pendingFileApprovals().all { it.acceptDisabled })
+        assertTrue(r.c.answerFileChange(id(1), "accept", ApprovalSource.PANEL) is AnswerResult.Lost)
+        assertTrue(r.host.sent.isEmpty())
+    }
+
+    @Test fun oversizedApprovalFrameNeverDeliversItsSuffix() {
+        val messages = mutableListOf<String>()
+        val input = ("x".repeat(8193) + "\n{}\n").byteInputStream()
+        assertFalse(readFrames(input, 8192, messages::add))
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test fun oversizedFileCannotSupplyTextForUndo() {
+        val path = java.nio.file.Files.createTempFile("undo-size", ".txt")
+        try {
+            java.nio.file.Files.writeString(path, "within the limit")
+            assertEquals("within the limit", NioFileSystemReader.readText(path.toRealPath().toString()))
+            java.nio.file.Files.write(path, ByteArray(NioFileSystemReader.MAX_FILE_BYTES + 1))
+            kotlin.test.assertFailsWith<java.io.IOException> { NioFileSystemReader.readText(path.toString()) }
+        } finally { java.nio.file.Files.delete(path) }
+    }
+
+    @Test fun malformedEntryInvalidatesTheEntireBatch() {
+        val r = Rig()
+        r.c.handleServerMessage(request())
+        val valid = mapOf("path" to "f.txt", "kind" to "update", "diff" to diff)
+        for (invalid in listOf(null, mapOf("path" to "x", "kind" to "update"), valid + ("kind" to mapOf("type" to "update", "movePath" to 9)))) {
+            r.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to
+                mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "changes" to listOf(valid, invalid))))
+            assertTrue(r.c.pendingFileApprovals().single().acceptDisabled)
+            assertTrue(r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) is AnswerResult.Lost)
+            assertTrue(r.host.sent.isEmpty())
+        }
+    }
+
+    @Test fun updateWhileBuildingPreviewCannotAuthorizeTheNewPatch() {
+        val r = Rig()
+        r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
+        r.disk.onRead = {
+            r.disk.onRead = null
+            r.c.handleServerMessage(change(path = "new.txt"))
+        }
+        val preview = r.c.preview("th", "i1")!!
+        assertEquals("f.txt", (preview.view as ApprovalCoordinator.DiffView.Files).files.single().displayPath)
+        assertTrue(r.c.answerFromDiff(preview, "accept") is AnswerResult.Lost)
+        assertTrue(r.host.sent.isEmpty())
+    }
+
+    @Test fun updateWhileCheckingBuffersCannotConsumeTheChangedRequest() {
+        val r = Rig()
+        r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
+        val preview = r.c.preview("th", "i1")!!
+        r.buffers.onCheck = {
+            r.buffers.onCheck = null
+            r.c.handleServerMessage(change(path = "new.txt"))
+        }
+        assertTrue(r.c.answerFromDiff(preview, "accept") is AnswerResult.Lost)
+        assertTrue(r.host.sent.isEmpty())
+        assertEquals(1, r.c.pendingFileApprovals().size)
+    }
+
+    @Test fun unavailableDocumentRollsBackCreationAndNeverMovesTheFile() {
+        var created = false
+        var moved = false
+        val outcome = restoreUndoText("file", "before", { created = true; null }, { moved = true }, { created = false })
+        assertFalse(outcome.done); assertFalse(outcome.partial); assertFalse(created); assertFalse(moved)
+    }
+
+    @Test fun writeFailureRollsBackAMoveAndReportsAnyPartialFailure() {
+        var moved = false
+        fun restore(failRollback: Boolean) = restoreUndoText("file", "before", { { _ -> error("write failed") } },
+            { moved = true }, { if (failRollback) error("rollback failed"); moved = false })
+        assertFalse(restore(false).done); assertFalse(moved)
+        assertTrue(restore(true).partial); assertTrue(moved)
+    }
 
     @Test fun anApprovalBeforeItsChangeDetailsCannotBeAccepted() {
         val r = Rig(); r.c.handleServerMessage(request())

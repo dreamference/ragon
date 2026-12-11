@@ -22,7 +22,25 @@ interface UndoApplier {
     fun apply(steps: List<UndoStep>): List<UndoOutcome>
 }
 
-data class UndoOutcome(val displayPath: String, val done: Boolean, val reason: String? = null)
+data class UndoOutcome(val displayPath: String, val done: Boolean, val reason: String? = null, val partial: Boolean = false)
+
+/** Prepare a writable editor document before moving a file; reverse any creation or move if restoration fails. */
+fun restoreUndoText(path: String, text: String, document: () -> ((String) -> Unit)?,
+                    relocate: () -> Unit, rollback: () -> Unit): UndoOutcome {
+    return try {
+        val write = document() ?: error("no writable document")
+        relocate()
+        write(text)
+        UndoOutcome(path, true)
+    } catch (failure: Exception) {
+        try {
+            rollback()
+            UndoOutcome(path, false, failure.message ?: "could not restore the document")
+        } catch (_: Exception) {
+            UndoOutcome(path, false, "partially changed; could not roll back", partial = true)
+        }
+    }
+}
 
 sealed interface ApprovalEvent {
     data class Pending(val approval: PendingApproval) : ApprovalEvent
@@ -112,6 +130,11 @@ class ApprovalCoordinator(
     private val activeThread: () -> String? = { null },
 ) {
     private val lock = Any()
+    private var overloaded = false
+    private var storedChars = 0L
+    private fun weight(changes: List<FileUpdateChange>): Long =
+        changes.sumOf { it.path.length.toLong() + it.diff.length + (UnifiedDiff.moveTargetOf(it.kind)?.length ?: 0) }
+
     private val pendingFiles = LinkedHashMap<String, PendingApproval>()
     private val pendingCommands = LinkedHashMap<String, PendingApproval>()
     private val items = LinkedHashMap<String, FileChangeRecord>()
@@ -128,7 +151,10 @@ class ApprovalCoordinator(
     fun pendingFileApprovals(): List<PendingApproval> = synchronized(lock) { pendingFiles.values.map(::withDirty) }
     fun pendingCommandApprovals(): List<PendingApproval> = synchronized(lock) { pendingCommands.values.toList() }
     fun item(threadId: String, itemId: String): FileChangeRecord? = synchronized(lock) { items[itemKey(threadId, itemId)] }
-    fun setThreadCwd(threadId: String, cwd: String) = synchronized(lock) { threadCwd[threadId] = cwd }
+    fun setThreadCwd(threadId: String, cwd: String) = synchronized(lock) {
+        if (threadId !in threadCwd && threadCwd.size >= 1024) overloaded = true
+        else if (!overloaded) threadCwd[threadId] = cwd
+    }
 
     fun resolve(raw: String, threadId: String?): ResolvedFile? =
         WorkspaceFiles.resolve(raw, roots(), synchronized(lock) { threadId?.let { threadCwd[it] } }, fs)
@@ -151,7 +177,7 @@ class ApprovalCoordinator(
      */
     private fun detailsCheckable(p: PendingApproval): Boolean {
         val record = items[itemKey(p.threadId, p.itemId)] ?: return false
-        if (record.turnId != p.turnId || record.changes.isEmpty()) return false
+        if (overloaded || record.turnId != p.turnId || record.changes.isEmpty()) return false
         return record.changes.all { c ->
             resolve(c.path, record.threadId) != null &&
                 (UnifiedDiff.moveTargetOf(c.kind)?.let { resolve(it, record.threadId) != null } ?: true)
@@ -169,20 +195,28 @@ class ApprovalCoordinator(
 
     // ── what the server sends ─────────────────────────────────────────────────────────────────
 
-    private fun parseChanges(value: Any?): List<FileUpdateChange> =
-        (value as? List<*>)?.mapNotNull { e ->
-            val o = Json.asObject(e) ?: return@mapNotNull null
-            val path = o["path"] as? String ?: return@mapNotNull null
-            val diff = o["diff"] as? String ?: ""
+    private fun parseChanges(value: Any?): List<FileUpdateChange> {
+        val entries = value as? List<*> ?: return emptyList()
+        if (entries.size > 256) return emptyList()
+        return entries.map { entry ->
+            val o = Json.asObject(entry) ?: return emptyList()
+            val path = (o["path"] as? String)?.takeIf { it.isNotBlank() } ?: return emptyList()
+            val diff = o["diff"] as? String ?: return emptyList()
+            if (path.length > 4096 || diff.length > 1024 * 1024) return emptyList()
             val k = Json.asObject(o["kind"])
             val kind = when (k?.get("type") ?: o["kind"]) {
                 "add" -> PatchKind.Add
                 "delete" -> PatchKind.Delete
-                "update" -> PatchKind.Update((k?.get("movePath") ?: k?.get("move_path")) as? String)
-                else -> return@mapNotNull null
+                "update" -> {
+                    val move = k?.get("movePath") ?: k?.get("move_path")
+                    if (move != null && (move !is String || move.isBlank())) return emptyList()
+                    PatchKind.Update(move as? String)
+                }
+                else -> return emptyList()
             }
             FileUpdateChange(path, kind, diff)
-        } ?: emptyList()
+        }
+    }
 
     private fun ingestItem(params: Map<String, Any?>) {
         val item = Json.asObject(params["item"]) ?: return
@@ -197,6 +231,12 @@ class ApprovalCoordinator(
     /** Stores a record; the revision moves only when the turn or the change list differs from the one held. */
     private fun store(thread: String, id: String, turn: String, status: String, changes: List<FileUpdateChange>) {
         val prev = items[itemKey(thread, id)]
+        val total = storedChars - weight(prev?.changes.orEmpty()) + weight(changes)
+        if ((prev == null && items.size >= 1024) || total > 16 * 1024 * 1024 || prev?.revision == Int.MAX_VALUE) {
+            overloaded = true
+            return
+        }
+        storedChars = total
         val revision = if (prev == null) 1 else if (prev.turnId != turn || prev.changes != changes) prev.revision + 1 else prev.revision
         items[itemKey(thread, id)] = FileChangeRecord(id, thread, turn, prev?.cwd ?: threadCwd[thread], status, changes, revision)
     }
@@ -208,9 +248,11 @@ class ApprovalCoordinator(
         val id = message["id"]
         val validId = id is String || id is Number
         val events = ArrayList<ApprovalEvent>()
-        (params["threadId"] as? String)?.let { lastThread = it }
         synchronized(lock) {
+            if (overloaded) return
+            (params["threadId"] as? String)?.let { lastThread = it }
             if (validId) {
+                if (pendingFiles.size + pendingCommands.size >= 256) { overloaded = true; return }
                 when (method) {
                     "item/fileChange/requestApproval" -> {
                         val thread = params["threadId"] as? String
@@ -242,7 +284,7 @@ class ApprovalCoordinator(
                         val t = Json.asObject(params["thread"])
                         val tid = t?.get("id") as? String
                         val cwd = t?.get("cwd") as? String
-                        if (tid != null && cwd != null) threadCwd[tid] = cwd
+                        if (tid != null && cwd != null) setThreadCwd(tid, cwd)
                     }
                     "item/started", "item/completed" -> ingestItem(params)
                     "item/fileChange/patchUpdated" -> {
@@ -293,11 +335,16 @@ class ApprovalCoordinator(
     private val fileDecisions = setOf("accept", "acceptForSession", "decline", "cancel")
 
     /** Answers a file-change approval from the panel or from the diff view. The first answer wins; Accept is refused over unsaved edits. */
-    fun answerFileChange(target: ApprovalIdentity, decision: String, source: ApprovalSource): AnswerResult {
+    fun answerFileChange(target: ApprovalIdentity, decision: String, source: ApprovalSource): AnswerResult =
+        consumeFileChange(target, decision, source, null, null)
+
+    private fun consumeFileChange(target: ApprovalIdentity, decision: String, source: ApprovalSource,
+                                  previewRecord: FileChangeRecord?, previewRequest: PendingApproval?): AnswerResult {
         if (decision !in fileDecisions) return AnswerResult.Lost("invalidDecision")
         val event: ApprovalEvent
         val result: AnswerResult
         synchronized(lock) {
+            if (overloaded) return AnswerResult.Lost("sessionLimit")
             val k = key(target.requestId)
             val entry = pendingFiles[k] ?: return AnswerResult.Lost("alreadyResolved")
             if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
@@ -314,6 +361,11 @@ class ApprovalCoordinator(
                     host.notify(ApprovalEvent.Updated(withDirty(entry)))
                     return AnswerResult.Lost("dirtyBuffer", dirty.map { it.displayPath }, message)
                 }
+            }
+            // A buffer lookup may reenter the coordinator. Validate the preview immediately before consuming it.
+            if (pendingFiles[k] !== entry || (previewRecord != null &&
+                    (entry !== previewRequest || items[itemKey(entry.threadId, entry.itemId)] !== previewRecord))) {
+                return AnswerResult.Lost("staleDiff", message = ApprovalText.STALE_DIFF)
             }
             // Out of the pending set before the write: a second answer finds nothing and loses.
             pendingFiles.remove(k)
@@ -341,16 +393,20 @@ class ApprovalCoordinator(
      * showed. A request that was resolved or replaced, or a patch that changed since, loses: nothing is sent.
      */
     fun answerFromDiff(threadId: String, itemId: String, decision: String, requestId: Any, revision: Int): AnswerResult {
-        val stale = synchronized(lock) {
-            val p = pendingFiles[key(requestId)]
-            if (p == null) "alreadyResolved"
-            else if (p.threadId != threadId || p.itemId != itemId) "identityMismatch"
-            else if (items[itemKey(threadId, itemId)]?.revision != revision) "staleDiff"
-            else null
+        return synchronized(lock) {
+            val p = pendingFiles[key(requestId)] ?: return AnswerResult.Lost("alreadyResolved")
+            if (p.threadId != threadId || p.itemId != itemId) return AnswerResult.Lost("identityMismatch")
+            val record = items[itemKey(threadId, itemId)] ?: return AnswerResult.Lost("staleDiff")
+            if (record.revision != revision) return AnswerResult.Lost("staleDiff", message = ApprovalText.STALE_DIFF)
+            consumeFileChange(ApprovalIdentity(requestId, threadId, p.turnId, itemId), decision, ApprovalSource.DIFF, record, p)
         }
-        if (stale != null) return AnswerResult.Lost(stale, message = if (stale == "staleDiff") ApprovalText.STALE_DIFF else null)
-        val p = synchronized(lock) { pendingFiles[key(requestId)] } ?: return AnswerResult.Lost("alreadyResolved")
-        return answerFileChange(ApprovalIdentity(p.requestId, p.threadId, p.turnId, p.itemId), decision, ApprovalSource.DIFF)
+    }
+
+    class Preview internal constructor(val view: DiffView, internal val record: FileChangeRecord, val pending: PendingApproval?)
+    fun answerFromDiff(preview: Preview, decision: String): AnswerResult {
+        val p = preview.pending ?: return AnswerResult.Lost("alreadyResolved")
+        return consumeFileChange(ApprovalIdentity(p.requestId, p.threadId, p.turnId, p.itemId), decision,
+            ApprovalSource.DIFF, preview.record, p)
     }
 
     /** A command approval is answered in the panel only; only the four plain decisions are accepted. */
@@ -358,6 +414,7 @@ class ApprovalCoordinator(
         if (decision !in fileDecisions) return AnswerResult.Lost("invalidDecision")
         val event: ApprovalEvent
         synchronized(lock) {
+            if (overloaded) return AnswerResult.Lost("sessionLimit")
             val k = key(target.requestId)
             val entry = pendingCommands[k] ?: return AnswerResult.Lost("alreadyResolved")
             if (entry.threadId != target.threadId || entry.turnId != target.turnId || entry.itemId != target.itemId) {
@@ -378,7 +435,7 @@ class ApprovalCoordinator(
     fun reset() {
         val gone = synchronized(lock) {
             val all = pendingFiles.values + pendingCommands.values
-            pendingFiles.clear(); pendingCommands.clear(); items.clear()
+            pendingFiles.clear(); pendingCommands.clear(); items.clear(); threadCwd.clear(); lastThread = null; overloaded = false; storedChars = 0L
             all.map { ApprovalEvent.Resolved(it.requestId, null, "reset") }
         }
         gone.forEach(host::notify)
@@ -411,15 +468,25 @@ class ApprovalCoordinator(
      * The proposed change of an item (disk on the left, disk plus diff on the right) while it is
      * pending; once applied, the current file on the right and the diff applied in reverse on the left.
      */
-    fun diffView(threadId: String, itemId: String): DiffView? {
-        val record = item(threadId, itemId) ?: return null
+    fun diffView(threadId: String, itemId: String): DiffView? = preview(threadId, itemId)?.view
+
+    fun preview(threadId: String, itemId: String): Preview? {
+        val (record, pending) = synchronized(lock) {
+            if (overloaded) return null
+            val record = items[itemKey(threadId, itemId)] ?: return null
+            val pending = pendingFiles.values.singleOrNull { it.threadId == threadId && it.itemId == itemId && it.turnId == record.turnId }
+            record to pending
+        }
         val applied = record.status == "completed"
         val views = ArrayList<FileView>()
         val fallback = ArrayList<Pair<String, String>>()
         for (c in record.changes) {
             val file = resolve(c.path, threadId)
             if (file == null) { fallback.add(c.path to c.diff); continue }
-            val disk = fs.readText(file.fsPath)
+            val disk = try { fs.readText(file.fsPath) } catch (_: java.io.IOException) {
+                fallback.add(file.displayPath to c.diff)
+                continue
+            }
             val out = if (applied) UnifiedDiff.applyReverse(disk, c) else UnifiedDiff.applyForward(disk, c)
             when (out) {
                 is PatchOutcome.Failed -> fallback.add(file.displayPath to c.diff)
@@ -429,7 +496,7 @@ class ApprovalCoordinator(
                 )
             }
         }
-        return if (views.isEmpty()) DiffView.TextOnly(fallback) else DiffView.Files(views, fallback)
+        return Preview(if (views.isEmpty()) DiffView.TextOnly(fallback) else DiffView.Files(views, fallback), record, pending)
     }
 
     // ── review and undo ───────────────────────────────────────────────────────────────────────
@@ -452,6 +519,7 @@ class ApprovalCoordinator(
      */
     fun planUndo(threadId: String, turnId: String): UndoPlan {
         val records = synchronized(lock) {
+            if (overloaded) return UndoPlan(emptyList(), listOf(UndoSkipped("turn", "session limit exceeded")))
             items.values.filter { it.threadId == threadId && it.turnId == turnId && it.status == "completed" }.reversed()
         }
         val steps = ArrayList<UndoStep>()
@@ -468,10 +536,14 @@ class ApprovalCoordinator(
                 if (WorkspaceFiles.hasSymlinkSegment(current.rootPath, current.fsPath, fs) || WorkspaceFiles.hasSymlinkSegment(origin.rootPath, origin.fsPath, fs)) {
                     skipped.add(UndoSkipped(origin.displayPath, "path is a symbolic link")); continue
                 }
-                if (move != null && origin.fsPath != current.fsPath && read(origin.fsPath) != null) {
-                    skipped.add(UndoSkipped(origin.displayPath, "the original name is taken")); continue
+                val now = try {
+                    if (move != null && origin.fsPath != current.fsPath && read(origin.fsPath) != null) {
+                        skipped.add(UndoSkipped(origin.displayPath, "the original name is taken")); continue
+                    }
+                    read(current.fsPath)
+                } catch (_: java.io.IOException) {
+                    skipped.add(UndoSkipped(origin.displayPath, "cannot safely read the file")); continue
                 }
-                val now = read(current.fsPath)
                 when (val out = UnifiedDiff.applyReverse(now, c)) {
                     is PatchOutcome.Failed -> skipped.add(UndoSkipped(origin.displayPath, out.reason))
                     is PatchOutcome.Ok -> {
@@ -500,6 +572,6 @@ class ApprovalCoordinator(
             if (o != null && o.done) applied.add(s.displayPath) else skipped.add(UndoSkipped(s.displayPath, o?.reason ?: "not applied"))
         }
         val note = if (skipped.isNotEmpty()) ApprovalText.undoSkippedNote(skipped) else null
-        return UndoResult(applied, skipped, note, applied.isNotEmpty())
+        return UndoResult(applied, skipped, note, applied.isNotEmpty() || outcomes.any { it.partial })
     }
 }

@@ -29,6 +29,7 @@ pub mod cli;
 pub mod devices;
 pub mod documents;
 pub mod forge;
+pub mod ide_bridge;
 pub mod monitor_status;
 pub mod night_phone;
 pub mod limits;

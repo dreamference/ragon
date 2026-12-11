@@ -60,34 +60,56 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
         WriteCommandAction.runWriteCommandAction(project, "Undo Ragon turn's changes", "ragon.undo", Runnable {
             val lfs = LocalFileSystem.getInstance()
             for (s in steps) {
-                val refusal = preflight(lfs, s)
-                if (refusal != null) { outcomes.add(UndoOutcome(s.displayPath, false, refusal)); continue }
                 try {
-                    val before = s.before
-                    val current = lfs.refreshAndFindFileByPath(s.currentPath)
-                    when {
-                        before == null -> current?.delete(this)
-                        current == null -> {
-                            val parent = File(s.beforePath).parentFile
-                            parent.mkdirs()
-                            val dir = lfs.refreshAndFindFileByPath(parent.path) ?: error("no folder for ${s.displayPath}")
-                            val created = dir.createChildData(this, File(s.beforePath).name)
-                            FileDocumentManager.getInstance().getDocument(created)?.setText(before)
-                        }
-                        else -> {
-                            // Move first: when the move fails nothing was edited.
-                            if (s.currentPath != s.beforePath) {
-                                val target = File(s.beforePath)
-                                val dir = lfs.refreshAndFindFileByPath(target.parent) ?: error("no folder for ${s.displayPath}")
-                                if (current.parent != dir) current.move(this, dir)
-                                if (current.name != target.name) current.rename(this, target.name)
-                            }
-                            FileDocumentManager.getInstance().getDocument(current)?.setText(before)
-                        }
+                    val root = project.basePath ?: error("no project folder")
+                    for (path in listOf(s.currentPath, s.beforePath)) {
+                        val resolved = ai.dreamference.ragon.ide.WorkspaceFiles.resolve(path, listOf(root)) ?: error("outside the project")
+                        if (ai.dreamference.ragon.ide.WorkspaceFiles.hasSymlinkSegment(root, resolved.fsPath)) error("path is a symbolic link")
                     }
-                    outcomes.add(UndoOutcome(s.displayPath, true))
+                    val refusal = preflight(lfs, s)
+                    if (refusal != null) { outcomes.add(UndoOutcome(s.displayPath, false, refusal)); continue }
+                    val current = lfs.refreshAndFindFileByPath(s.currentPath)
+                    val before = s.before
+                    if (before == null) {
+                        (current ?: error("the file is gone")).delete(this)
+                        outcomes.add(UndoOutcome(s.displayPath, true))
+                        continue
+                    }
+                    val target = File(s.beforePath)
+                    val directory = lfs.refreshAndFindFileByPath(target.parent) ?: error("the destination folder is gone")
+                    val oldParent = current?.parent
+                    val oldName = current?.name
+                    var created: com.intellij.openapi.vfs.VirtualFile? = null
+                    var originalDoc: com.intellij.openapi.editor.Document? = null
+                    var originalText: String? = null
+                    outcomes.add(ai.dreamference.ragon.ide.restoreUndoText(s.displayPath, before, document = {
+                        // createChildData can return an existing child. The check and creation share this write action.
+                        if (current == null && directory.findChild(target.name) != null) error("the file appeared since")
+                        val file = current ?: directory.createChildData(this, target.name).also { created = it }
+                        val doc = FileDocumentManager.getInstance().getDocument(file)
+                        if (doc == null || !doc.isWritable || !file.isWritable) null else {
+                            originalDoc = doc
+                            originalText = doc.text
+                            { text: String -> doc.setText(text.replace("\r\n", "\n")) }
+                        }
+                    }, relocate = {
+                        if (current != null && s.currentPath != s.beforePath) {
+                            if (directory.findChild(target.name) != null) error("the original name is taken")
+                            if (current.parent != directory) current.move(this, directory)
+                            if (current.name != target.name) current.rename(this, target.name)
+                        }
+                    }, rollback = {
+                        if (created != null) {
+                            created!!.delete(this)
+                        } else if (current != null) {
+                            if (current.parent != oldParent) current.move(this, requireNotNull(oldParent))
+                            if (current.name != oldName) current.rename(this, requireNotNull(oldName))
+                            val doc = originalDoc
+                            if (doc != null && doc.text != originalText) doc.setText(requireNotNull(originalText))
+                        }
+                    }))
                 } catch (e: Exception) {
-                    outcomes.add(UndoOutcome(s.displayPath, false, "could not be written"))
+                    outcomes.add(UndoOutcome(s.displayPath, false, e.message ?: "could not be written"))
                 }
             }
         })
@@ -102,14 +124,13 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
  * they are bound to the request and change revision the view showed (a later request or patch loses).
  */
 object DiffOpener {
-    fun open(project: Project, coordinator: ApprovalCoordinator, threadId: String, itemId: String, accept: (String, Any, Int) -> Unit): Boolean {
-        val view = coordinator.diffView(threadId, itemId) ?: return false
+    fun open(project: Project, coordinator: ApprovalCoordinator, threadId: String, itemId: String, accept: (String, ApprovalCoordinator.Preview) -> Unit): Boolean {
+        val preview = coordinator.preview(threadId, itemId) ?: return false
+        val view = preview.view
         val factory = DiffContentFactory.getInstance()
-        val pending = coordinator.pendingFor(threadId, itemId)
-        val revision = coordinator.revisionOf(threadId, itemId)
         val files = (view as? ApprovalCoordinator.DiffView.Files)?.files ?: emptyList()
         val raw = coordinator.rawPatches(view)
-        val waiting = pending != null && revision != null && raw.isEmpty()
+        val waiting = preview.pending != null && raw.isEmpty()
         for (f in files) {
             val type = FileTypeManager.getInstance().getFileTypeByFileName(f.displayPath)
             val request = SimpleDiffRequest(
@@ -120,13 +141,11 @@ object DiffOpener {
                 if (waiting) "Proposed" else "Now",
             )
             if (waiting) {
-                val rid = pending!!.requestId
-                val rev = revision!!
                 request.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
                     listOf(
-                        object : AnAction("Accept") { override fun actionPerformed(e: AnActionEvent) = accept("accept", rid, rev) },
-                        object : AnAction("Decline") { override fun actionPerformed(e: AnActionEvent) = accept("decline", rid, rev) },
+                        object : AnAction("Accept") { override fun actionPerformed(e: AnActionEvent) = accept("accept", preview) },
+                        object : AnAction("Decline") { override fun actionPerformed(e: AnActionEvent) = accept("decline", preview) },
                     ),
                 )
             }

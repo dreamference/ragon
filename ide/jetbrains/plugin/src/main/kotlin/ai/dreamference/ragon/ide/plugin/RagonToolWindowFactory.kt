@@ -2,6 +2,7 @@ package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalSource
+import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.FoundVia
 import ai.dreamference.ragon.ide.PendingApproval
 import com.intellij.ide.BrowserUtil

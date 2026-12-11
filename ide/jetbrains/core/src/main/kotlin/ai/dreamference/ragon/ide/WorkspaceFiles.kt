@@ -13,7 +13,54 @@ interface FileSystemReader {
 }
 
 object NioFileSystemReader : FileSystemReader {
-    override fun readText(path: String): String? = try { File(path).takeIf { it.isFile }?.readText() } catch (_: Exception) { null }
+    const val MAX_FILE_BYTES = 1024 * 1024
+    private fun boundedText(input: java.io.InputStream): String {
+        val bytes = input.readNBytes(MAX_FILE_BYTES + 1)
+        if (bytes.size > MAX_FILE_BYTES) throw java.io.IOException("file exceeded the size limit")
+        return Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    }
+
+    override fun readText(path: String): String? {
+        val file = Paths.get(path).toAbsolutePath().normalize()
+        val root = file.root ?: throw java.io.IOException("file has no root")
+        val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        try {
+            Files.newDirectoryStream(root).use { directory ->
+                if (directory is java.nio.file.SecureDirectoryStream<Path>) {
+                    // Hold each parent by handle as the next is opened. Replacing a directory by a link
+                    // cannot redirect the final open out of the selected tree.
+                    var parent: java.nio.file.SecureDirectoryStream<Path> = directory
+                    val opened = ArrayList<java.nio.file.SecureDirectoryStream<Path>>()
+                    try {
+                        for (i in 0 until file.nameCount - 1) {
+                            val next = parent.newDirectoryStream(file.getName(i), noFollow)
+                            opened.add(next)
+                            parent = next
+                        }
+                        val name = file.fileName
+                        val attr = parent.getFileAttributeView(name, java.nio.file.attribute.BasicFileAttributeView::class.java, noFollow).readAttributes()
+                        if (!attr.isRegularFile || attr.size() > MAX_FILE_BYTES) throw java.io.IOException("cannot read file within limit")
+                        return parent.newByteChannel(name, setOf(java.nio.file.StandardOpenOption.READ, noFollow)).use {
+                            boundedText(java.nio.channels.Channels.newInputStream(it))
+                        }
+                    } finally {
+                        opened.asReversed().forEach { it.close() }
+                    }
+                }
+            }
+            // Providers without directory handles must identify the same ordinary file before and after the read.
+            val attributes = java.nio.file.attribute.BasicFileAttributes::class.java
+            val before = Files.readAttributes(file, attributes, noFollow)
+            if (!before.isRegularFile || before.size() > MAX_FILE_BYTES || file.toRealPath() != file) throw java.io.IOException("unsafe file")
+            val text = Files.newInputStream(file, noFollow).use(::boundedText)
+            val after = Files.readAttributes(file, attributes, noFollow)
+            if (file.toRealPath() != file || before.fileKey() == null || before.fileKey() != after.fileKey() ||
+                before.lastModifiedTime() != after.lastModifiedTime() || before.size() != after.size()) throw java.io.IOException("file changed while reading")
+            return text
+        } catch (_: java.nio.file.NoSuchFileException) {
+            return null
+        }
+    }
     override fun realpath(path: String): String? = try { Paths.get(path).toRealPath().toString() } catch (_: Exception) { null }
     override fun isSymlink(path: String): Boolean = try { Files.isSymbolicLink(Paths.get(path)) } catch (_: Exception) { false }
 }
