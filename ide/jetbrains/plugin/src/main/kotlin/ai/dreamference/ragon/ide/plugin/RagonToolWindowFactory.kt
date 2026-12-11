@@ -131,7 +131,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         status.text = when (state) {
             RagonState.Idle -> M.text("notStarted")
             is RagonState.MissingBinary -> {
-                help.text = "<html>${state.help.message}.<br>${M.text("installIt", "command" to "<code>${state.help.command}</code>")}</html>"
+                help.text = M.text("installIt", "command" to state.help.command)
                 link = state.help.link
                 install.isVisible = true
                 state.help.message

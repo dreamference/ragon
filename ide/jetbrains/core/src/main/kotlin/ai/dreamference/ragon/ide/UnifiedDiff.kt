@@ -94,11 +94,11 @@ object UnifiedDiff {
 
     private fun parse(diff: String): Parsed {
         val lines = rawLines(diff)
-        if (lines.isEmpty()) return Parsed.Bad("empty diff")
+        if (lines.isEmpty()) return Parsed.Bad(Messages.text("patchEmptyDiff"))
         val hunks = ArrayList<Hunk>()
         var i = 0
         while (i < lines.size && PREAMBLE.containsMatchIn(lines[i])) i++
-        if (i >= lines.size) return Parsed.Bad("diff holds headers without hunks")
+        if (i >= lines.size) return Parsed.Bad(Messages.text("patchHeadersWithoutHunks"))
         while (i < lines.size) {
             val header = lines[i]
             val numbered = NUMBERED.matchEntire(header)
@@ -116,8 +116,8 @@ object UnifiedDiff {
                 while (i < lines.size && (oldRem > 0 || newRem > 0 || lines[i].startsWith("\\"))) {
                     val line = lines[i]
                     if (line.startsWith("\\")) {
-                        val k = last ?: return Parsed.Bad("unexpected no-newline marker")
-                        if (ops.isEmpty()) return Parsed.Bad("unexpected no-newline marker")
+                        val k = last ?: return Parsed.Bad(Messages.text("patchUnexpectedNoNewlineMarker"))
+                        if (ops.isEmpty()) return Parsed.Bad(Messages.text("patchUnexpectedNoNewlineMarker"))
                         if (k == ' ') ops.last().noEol = true
                         else {
                             for (b in ops.indices.reversed()) {
@@ -131,9 +131,9 @@ object UnifiedDiff {
                     if (line.startsWith("-") && oldRem > 0) { ops.add(Op('-', line.substring(1))); oldRem--; last = '-'; i++; continue }
                     if (line.startsWith("+") && newRem > 0) { ops.add(Op('+', line.substring(1))); newRem--; last = '+'; i++; continue }
                     if (line.isEmpty() && oldRem > 0 && newRem > 0) { ops.add(Op(' ', "")); oldRem--; newRem--; last = ' '; i++; continue }
-                    return Parsed.Bad("malformed hunk line: $line")
+                    return Parsed.Bad(Messages.text("patchMalformedHunkLine", "line" to line))
                 }
-                if (oldRem != 0 || newRem != 0) return Parsed.Bad("truncated unified diff hunk")
+                if (oldRem != 0 || newRem != 0) return Parsed.Bad(Messages.text("patchTruncatedUnifiedDiffHunk"))
                 hunks.add(Hunk.Numbered(oldStart, oldCount, newStart, newCount, ops))
                 while (i < lines.size && PREAMBLE.containsMatchIn(lines[i])) i++
                 continue
@@ -153,7 +153,7 @@ object UnifiedDiff {
                         line.startsWith(" ") -> ops.add(Op(' ', line.substring(1)))
                         line.startsWith("-") -> ops.add(Op('-', line.substring(1)))
                         line.startsWith("+") -> ops.add(Op('+', line.substring(1)))
-                        else -> return Parsed.Bad("malformed chunk line: $line")
+                        else -> return Parsed.Bad(Messages.text("patchMalformedChunkLine", "line" to line))
                     }
                     i++
                 }
@@ -161,9 +161,9 @@ object UnifiedDiff {
                 while (i < lines.size && PREAMBLE.containsMatchIn(lines[i])) i++
                 continue
             }
-            return Parsed.Bad("unexpected diff line: $header")
+            return Parsed.Bad(Messages.text("patchUnexpectedDiffLine", "header" to header))
         }
-        return if (hunks.isEmpty()) Parsed.Bad("no hunks in diff") else Parsed.Ok(hunks)
+        return if (hunks.isEmpty()) Parsed.Bad(Messages.text("patchNoHunksInDiff")) else Parsed.Ok(hunks)
     }
 
     private fun invert(h: Hunk): Hunk {
@@ -202,26 +202,26 @@ object UnifiedDiff {
             when (h) {
                 is Hunk.Numbered -> {
                     target = if (h.oldCount == 0) h.oldStart else h.oldStart - 1
-                    if (target < cursor || target + h.oldCount > base.lines.size) return PatchOutcome.Failed("hunk range does not fit file")
+                    if (target < cursor || target + h.oldCount > base.lines.size) return PatchOutcome.Failed(Messages.text("patchHunkRangeDoesNotFitFile"))
                 }
                 is Hunk.Context -> {
                     val oldLines = h.ops.filter { it.kind != '+' }.map { it.text }
                     var searchStart = cursor
                     if (h.changeContext != null) {
                         val at = base.lines.subList(cursor, base.lines.size).indexOf(h.changeContext).let { if (it < 0) -1 else it + cursor }
-                        if (at < 0) return PatchOutcome.Failed("context anchor not found: ${h.changeContext}")
+                        if (at < 0) return PatchOutcome.Failed(Messages.text("patchContextAnchorNotFound", "anchor" to h.changeContext))
                         if (unique && oldLines.isEmpty() && !h.isEndOfFile && base.lines.subList(at + 1, base.lines.size).contains(h.changeContext)) {
-                            return PatchOutcome.Failed("ambiguous context hunk in reverse mode")
+                            return PatchOutcome.Failed(Messages.text("patchAmbiguousContextHunkInReverse"))
                         }
                         searchStart = if (h.ops.isNotEmpty() && h.ops[0].text == h.changeContext) at else at + 1
                     }
                     if (oldLines.isEmpty() && h.changeContext == null && !h.isEndOfFile && base.lines.isNotEmpty()) {
-                        return PatchOutcome.Failed("ambiguous unanchored insertion chunk")
+                        return PatchOutcome.Failed(Messages.text("patchAmbiguousUnanchoredInsertionChunk"))
                     }
                     target = find(base.lines, oldLines, searchStart, h.isEndOfFile && oldLines.isNotEmpty())
-                    if (target < 0) return PatchOutcome.Failed("chunk lines do not match file")
+                    if (target < 0) return PatchOutcome.Failed(Messages.text("patchChunkLinesDoNotMatchFile"))
                     if (unique && !h.isEndOfFile && oldLines.isNotEmpty() && find(base.lines, oldLines, target + 1, false) >= 0) {
-                        return PatchOutcome.Failed("ambiguous context hunk in reverse mode")
+                        return PatchOutcome.Failed(Messages.text("patchAmbiguousContextHunkInReverse"))
                     }
                 }
             }
@@ -232,18 +232,18 @@ object UnifiedDiff {
             for (op in h.ops) {
                 when (op.kind) {
                     ' ' -> {
-                        if (pos >= base.lines.size || base.lines[pos] != op.text) return PatchOutcome.Failed("context line mismatch")
+                        if (pos >= base.lines.size || base.lines[pos] != op.text) return PatchOutcome.Failed(Messages.text("patchContextLineMismatch"))
                         out.add(op.text); pos++; lastOld = op; lastNew = op
                     }
                     '-' -> {
-                        if (pos >= base.lines.size || base.lines[pos] != op.text) return PatchOutcome.Failed("removed line mismatch")
+                        if (pos >= base.lines.size || base.lines[pos] != op.text) return PatchOutcome.Failed(Messages.text("patchRemovedLineMismatch"))
                         pos++; lastOld = op
                     }
                     else -> { out.add(op.text); lastNew = op }
                 }
             }
             if (pos == base.lines.size) {
-                if (lastOld?.noEol == true && base.trailingNewline) return PatchOutcome.Failed("end-of-file newline mismatch")
+                if (lastOld?.noEol == true && base.trailingNewline) return PatchOutcome.Failed(Messages.text("patchEndOfFileNewlineMismatch"))
                 if (lastNew != null) {
                     trailing = if (lastNew.noEol) false else if (lastNew.kind == '+') true else base.trailingNewline
                 }
@@ -272,14 +272,14 @@ object UnifiedDiff {
         when (change.kind) {
             PatchKind.Add -> if (singleSide(change.diff, '+')) apply("", change.diff) else PatchOutcome.Ok(change.diff)
             PatchKind.Delete -> when {
-                disk == null -> PatchOutcome.Failed("file to delete does not exist on disk")
+                disk == null -> PatchOutcome.Failed(Messages.text("patchFileToDeleteMissing"))
                 change.diff.isEmpty() -> PatchOutcome.Ok("")
                 singleSide(change.diff, '-') -> apply(disk, change.diff)
                 disk == change.diff -> PatchOutcome.Ok("")
-                else -> PatchOutcome.Failed("file content differs from deleted text")
+                else -> PatchOutcome.Failed(Messages.text("patchFileContentDiffersFromDeletedText"))
             }
             is PatchKind.Update -> {
-                if (disk == null) PatchOutcome.Failed("file to update does not exist on disk")
+                if (disk == null) PatchOutcome.Failed(Messages.text("patchFileToUpdateMissing"))
                 else {
                     val stripped = stripMoveFooter(change.diff, moveTargetOf(change.kind))
                     if (stripped.isBlank()) PatchOutcome.Ok(disk) else apply(disk, stripped)
@@ -294,17 +294,17 @@ object UnifiedDiff {
                 val expected = applyForward(null, change)
                 when {
                     expected is PatchOutcome.Failed -> expected
-                    disk == null || disk != (expected as PatchOutcome.Ok).content -> PatchOutcome.Failed("file was modified since it was added")
+                    disk == null || disk != (expected as PatchOutcome.Ok).content -> PatchOutcome.Failed(Messages.text("patchAddedFileModified"))
                     else -> PatchOutcome.Ok("")
                 }
             }
             PatchKind.Delete -> when {
-                disk != null -> PatchOutcome.Failed("file was recreated since deletion")
+                disk != null -> PatchOutcome.Failed(Messages.text("patchDeletedFileRecreated"))
                 singleSide(change.diff, '-') -> applyReverse("", change.diff)
                 else -> PatchOutcome.Ok(change.diff)
             }
             is PatchKind.Update -> {
-                if (disk == null) PatchOutcome.Failed("updated file is missing on disk")
+                if (disk == null) PatchOutcome.Failed(Messages.text("patchUpdatedFileMissing"))
                 else {
                     val stripped = stripMoveFooter(change.diff, moveTargetOf(change.kind))
                     if (stripped.isBlank()) PatchOutcome.Ok(disk) else applyReverse(disk, stripped)

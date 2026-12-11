@@ -81,6 +81,18 @@ data class FileChangeRecord(
 )
 
 object ApprovalText {
+    fun refusal(result: AnswerResult.Lost): String =
+        result.message ?: Messages.text(
+            when (result.reason) {
+                "alreadyResolved" -> "approvalAlreadyResolved"
+                "identityMismatch" -> "approvalIdentityMismatch"
+                "invalidDecision" -> "approvalInvalidDecision"
+                "sendFailed" -> "approvalSendFailed"
+                "dirtyBuffer" -> "approvalUnsavedEdits"
+                else -> "approvalRefused"
+            },
+        )
+
     fun saveOrRevertFirst(file: String) = Messages.text("saveOrRevertFirst", "file" to file)
     fun undoSkippedNote(skipped: List<UndoSkipped>) =
         Messages.text("notUndone", "list" to skipped.joinToString("; ") { "${it.path} (${it.reason})" })
@@ -248,7 +260,7 @@ class ApprovalCoordinator(
         if (pendingFiles.values.any { it.threadId == thread && it.itemId == id }) return
         val dirty = dirtyFiles(thread, id)
         if (dirty.isNotEmpty()) {
-            events.add(ApprovalEvent.DirtyWarning(thread, id, dirty.map { it.displayPath }, "Ragon changed ${dirty.joinToString { it.displayPath }}, which has unsaved edits. Compare the editor's copy with the disk."))
+            events.add(ApprovalEvent.DirtyWarning(thread, id, dirty.map { it.displayPath }, Messages.text("dirtyWarning", "files" to dirty.joinToString { it.displayPath })))
         }
     }
 
@@ -395,10 +407,10 @@ class ApprovalCoordinator(
                 val move = UnifiedDiff.moveTargetOf(c.kind)
                 val origin = resolve(c.path, threadId)
                 val current = if (move != null) resolve(move, threadId) else origin
-                if (origin == null || current == null) { skipped.add(UndoSkipped(c.path, "outside the project")); continue }
-                if (buffers.isDirty(current.fsPath) || buffers.isDirty(origin.fsPath)) { skipped.add(UndoSkipped(origin.displayPath, "has unsaved edits")); continue }
+                if (origin == null || current == null) { skipped.add(UndoSkipped(c.path, Messages.text("undoOutsideProject"))); continue }
+                if (buffers.isDirty(current.fsPath) || buffers.isDirty(origin.fsPath)) { skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoUnsavedEdits"))); continue }
                 if (WorkspaceFiles.hasSymlinkSegment(current.rootPath, current.fsPath, fs) || WorkspaceFiles.hasSymlinkSegment(origin.rootPath, origin.fsPath, fs)) {
-                    skipped.add(UndoSkipped(origin.displayPath, "path is a symbolic link")); continue
+                    skipped.add(UndoSkipped(origin.displayPath, Messages.text("undoSymbolicLink"))); continue
                 }
                 val now = read(current.fsPath)
                 when (val out = UnifiedDiff.applyReverse(now, c)) {

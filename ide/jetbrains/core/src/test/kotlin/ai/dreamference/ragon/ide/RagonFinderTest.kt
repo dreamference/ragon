@@ -7,6 +7,18 @@ import kotlin.test.assertNull
 class RagonFinderTest {
     private fun finder(files: Set<String>) = { path: String -> path in files }
 
+    @org.testng.annotations.Test(groups = ["germanMessages"])
+    fun germanMissingBinaryHelpPreservesTheSettingAndInstallCommand() {
+        val missing = RagonFinder.notInstalled(null, Platform.WINDOWS)
+        assertEquals("Ragon ist auf diesem Gerät nicht installiert", missing.message)
+        assertEquals(Strings.INSTALL_COMMAND_WINDOWS, missing.command)
+        assertEquals(RELEASE_PAGE, missing.link)
+        val relative = RagonFinder.notInstalled("~/{path}", Platform.LINUX)
+        assertEquals("ragon.executable muss ein absoluter Pfad sein (~ wird nicht expandiert): ~/{path}", relative.message)
+        val absolute = RagonFinder.notInstalled("/abs/{path}", Platform.LINUX)
+        assertEquals("ragon.executable verweist auf keine ausführbare Datei: /abs/{path}", absolute.message)
+    }
+
     @Test fun theSettingWinsWhenItIsAnExecutableFile() {
         val found = RagonFinder.find("/opt/r/ragon", mapOf("PATH" to "/usr/bin"), Platform.LINUX, "/home/u", finder(setOf("/opt/r/ragon", "/usr/bin/ragon")))
         assertEquals(Found("/opt/r/ragon", FoundVia.SETTING), found)

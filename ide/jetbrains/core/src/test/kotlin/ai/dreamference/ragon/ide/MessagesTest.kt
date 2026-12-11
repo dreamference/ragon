@@ -47,9 +47,31 @@ class MessagesTest {
         }
     }
 
+    private fun productionSources(root: File): List<File> =
+        listOf("core", "plugin").flatMap { module ->
+            File(root, "$module/src/main/kotlin").walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        }
+
+    @Test fun onlyTheTwoProductionSourceRootsContributeMessageKeys() {
+        val root = kotlin.io.path.createTempDirectory("message-keys").toFile()
+        try {
+            fun source(relative: String) = File(root, relative).also {
+                it.parentFile.mkdirs()
+                it.createNewFile()
+            }
+            val core = source("core/src/main/kotlin/pkg/Core.kt")
+            val plugin = source("plugin/src/main/kotlin/pkg/Panel.kt")
+            source("core/src/test/kotlin/pkg/Test.kt")
+            source("core/build/copy/src/main/kotlin/pkg/Old.kt")
+            assertEquals(setOf(core, plugin), productionSources(root).toSet())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun everyEnglishStringIsUsedByTheSourcesAndNoneIsLeftOver() {
         val src = File(repoRoot(), "ide/jetbrains")
-        val code = src.walkTopDown().filter { it.isFile && it.extension == "kt" && "/src/main/kotlin/" in it.path }.joinToString("\n") { it.readText() }
+        val code = productionSources(src).joinToString("\n") { it.readText() }
         for (k in Messages.KEYS) assertTrue("\"$k\"" in code, "key $k is unused")
         for (m in Regex("(?:M|Messages)\\.text\\(\"([A-Za-z]+)\"").findAll(code)) assertTrue(m.groupValues[1] in Messages.KEYS, "unknown key ${m.groupValues[1]}")
     }

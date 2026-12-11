@@ -163,6 +163,45 @@ class ApprovalsTest {
         assertNull(plan.steps.single().before)
     }
 
+    @org.testng.annotations.Test(groups = ["germanMessages"])
+    fun germanUndoListsEachSkippedFileAndLeavesTheEditorUntouched() {
+        val r = Rig(disk = Disk(links = setOf("/work/p/link.txt")))
+        r.buffers.dirty.add("/work/p/dirty.txt")
+        for (path in listOf("../outside.txt", "dirty.txt", "link.txt", "missing.txt")) {
+            r.c.handleServerMessage(change("completed", path, path) + ("method" to "item/completed"))
+        }
+        val applier = Applier()
+        val result = r.c.undoTurn(applier, "th")!!
+        val expected = listOf(
+            "missing.txt" to "aktualisierte Datei fehlt auf dem Datenträger",
+            "link.txt" to "der Pfad ist ein symbolischer Link",
+            "dirty.txt" to "enthält ungespeicherte Änderungen",
+            "../outside.txt" to "außerhalb des Projekts",
+        )
+        assertEquals(expected, result.skipped.map { it.path to it.reason })
+        assertEquals("Nicht rückgängig gemacht: " + expected.joinToString("; ") { (file, why) -> "$file ($why)" }, result.note)
+        assertTrue(result.applied.isEmpty())
+        assertNull(applier.got)
+        val warning = r.host.events.filterIsInstance<ApprovalEvent.DirtyWarning>().single()
+        assertEquals(Messages.table("de").getValue("dirtyWarning").replace("{files}", "dirty.txt"), warning.message)
+    }
+
+    @org.testng.annotations.Test(groups = ["germanMessages"])
+    fun germanRefusalsDisplayTheCauseWithoutLeakingAnUnknownCode() {
+        val expected = mapOf(
+            "alreadyResolved" to "approvalAlreadyResolved",
+            "identityMismatch" to "approvalIdentityMismatch",
+            "invalidDecision" to "approvalInvalidDecision",
+            "sendFailed" to "approvalSendFailed",
+            "dirtyBuffer" to "approvalUnsavedEdits",
+            "<unknown>" to "approvalRefused",
+        )
+        for ((reason, key) in expected) {
+            assertEquals(Messages.table("de").getValue(key), ApprovalText.refusal(AnswerResult.Lost(reason)))
+        }
+        assertEquals("Detail", ApprovalText.refusal(AnswerResult.Lost("dirtyBuffer", message = "Detail")))
+    }
+
     @Test fun undoWithNoThreadOrTurnDoesNothing() {
         val r = Rig(); assertNull(r.c.undoTurn(Applier())); assertNull(r.c.undoTurn(Applier(), "th"))
     }
