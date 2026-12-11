@@ -35,6 +35,7 @@ pub mod limits;
 pub mod ocr;
 pub mod policy;
 pub mod prompts;
+pub mod public_limits;
 pub mod qr;
 pub mod relay;
 pub mod repo_limits;
