@@ -120,6 +120,9 @@ fn setup(tag: &str, root: &str) -> (std::path::PathBuf, MatrixConfig) {
     let mut bindings = ragon_chat::bindings::Bindings::default();
     bindings.bind("matrix", OWNER, ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-test".into(), chat: "matrix:!dm:x".into() });
     bindings.save(&dir).unwrap();
+    let mut state = MatrixState::default();
+    state.rooms.insert(OWNER.to_string(), "!dm:x".to_string());
+    state.save(&dir).unwrap();
     (dir.clone(), MatrixConfig::load(&dir).unwrap())
 }
 
@@ -372,9 +375,9 @@ async fn a_room_whose_size_is_unknown_is_never_taken_for_a_chat() {
     syncer.handle(&config, &room_sync("!n:x", Some(3), vec![]), false).await;
     syncer.handle(&config, &room_sync("!n:x", None, vec![group_event(OWNER, "hello", mention(), "$2")]), false).await;
     assert_eq!(inbound.try_recv().unwrap(), Inbound::Group { chat: "matrix:!n:x".into(), sender: OWNER.into(), tagged: true, text: "hello".into() });
-    // A summary of two later makes it a chat again.
+    // A former group never becomes a DM just because somebody left.
     syncer.handle(&config, &room_sync("!n:x", Some(2), vec![group_event(OWNER, "plain", json!({}), "$3")]), false).await;
-    assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "matrix:!n:x".into(), text: "plain".into() });
+    assert!(inbound.try_recv().is_err());
 }
 
 /// GR-12: a tagged message goes to the hub cut at 8,000 characters (not bytes).
@@ -438,7 +441,7 @@ async fn the_bridge_opens_a_room_per_allowed_user_and_keeps_its_place() {
     let (stand, root) = stand_in().await;
     let (dir, _config) = setup("run", &root);
     // A room left over from a user who is no longer allowed.
-    let mut stale = MatrixState::load(&dir);
+    let mut stale = MatrixState::default();
     stale.rooms.insert("@gone:node.tail.ts.net".to_string(), "!old:node.tail.ts.net".to_string());
     stale.save(&dir).unwrap();
     stand.syncs.lock().unwrap().push_back(json!({ "next_batch": "s1" }));
@@ -491,6 +494,9 @@ async fn without_accounts_the_allowed_list_alone_admits_a_sender() {
     let config = json!({ "homeserver": root, "server_name": "node.tail.ts.net", "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, BOB] });
     write_private(&MatrixConfig::path(&dir), &config.to_string()).unwrap();
     let config = MatrixConfig::load(&dir).unwrap();
+    let mut state = MatrixState::load(&dir);
+    state.rooms.insert(BOB.to_string(), "!bob:x".to_string());
+    state.save(&dir).unwrap();
     let (hub, mut inbound) = mpsc::unbounded_channel();
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub.clone());
     syncer.handle(&config, &message("!bob:x", BOB, "with accounts"), false).await;
@@ -502,82 +508,96 @@ async fn without_accounts_the_allowed_list_alone_admits_a_sender() {
     let _ = stand;
 }
 
-/// The shared group suite for Matrix (GR4 to GR8 acceptance): the syncer feeds the real hub. An
-/// unknown room is told one line, once; an untagged message is ignored; a stranger's tag gets no
-/// turn (fails closed until the answers-only profile); a named member's tag starts a turn in the
-/// group's thread, and the role stays with the Matrix user id.
+mod group_suite;
+
 #[tokio::test]
 async fn the_group_suite_runs_through_the_hub() {
-    use ragon_chat::agent::AgentCommand;
-    use ragon_chat::agent::AgentHandle;
-    use ragon_chat::groups::Change;
-    use ragon_chat::hub::Hub;
-    use ragon_chat::hub::HubConfig;
-
-    let (_stand, root) = stand_in().await;
+    let (_, root) = stand_in().await;
     let (dir, config) = setup("group-suite", &root);
-    let (agent, mut commands) = AgentHandle::channel();
-    let requests = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
-    let log = requests.clone();
-    tokio::spawn(async move {
-        while let Some(command) = commands.recv().await {
-            if let AgentCommand::Request { method, params, reply } = command {
-                log.lock().unwrap().push((method.clone(), params));
-                let _ = reply.send(match method.as_str() {
-                    "thread/start" => Ok(json!({ "thread": { "id": "th1" } })),
-                    "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
-                    _ => Ok(json!({})),
-                });
-            }
-        }
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, tx);
+    let named = "@member:test";
+    let stranger = "@visitor:test";
+    let events = [(stranger, "unknown", true), (stranger, "again", true), (named, "chatter", false),
+        (stranger, "question", true), (named, "task", true), (stranger, "yes", true), (named, "yes", true)];
+    for (i,(sender, text, tagged)) in events.into_iter().enumerate() {
+        let ev = group_event(sender, text, if tagged { mention() } else { json!({}) }, &format!("$g{i}"));
+        syncer.handle(&config, &room_sync("!g:x", Some(3), vec![ev]), false).await;
+    }
+    group_suite::verify(&dir, "matrix:!g:x", named, rx).await;
+}
+
+#[tokio::test]
+async fn a_membership_transition_in_the_message_batch_retires_direct_room_authority() {
+    let (_, root) = stand_in().await;
+    let (dir, config) = setup("transition", &root);
+    let mut state = MatrixState::load(&dir);
+    state.rooms.insert(OWNER.into(), "!former:x".into());
+    state.save(&dir).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "test"), dir.clone(), BOT, tx.clone());
+    let events = vec![group_event(OWNER, "private command", json!({}), "$a"),
+        json!({"type":"m.room.member","state_key":"@visitor:test","content":{"membership":"leave"}}),
+        group_event(OWNER, "public question", mention(), "$b")];
+    syncer.handle(&config, &room_sync("!former:x", Some(2), events), false).await;
+    assert!(matches!(rx.try_recv(), Ok(Inbound::Group { text, .. }) if text == "public question"));
+    assert!(rx.try_recv().is_err());
+    assert!(!MatrixState::load(&dir).rooms.contains_key(OWNER));
+    let (again, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "test"), dir.clone(), BOT, tx);
+    again.handle(&config, &message("!former:x", OWNER, "private again"), false).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("matrix", OWNER).unwrap().chat, "matrix:!dm:x");
+}
+
+#[tokio::test]
+async fn a_room_allowed_as_a_group_wins_over_a_stale_direct_mapping() {
+    use ragon_chat::groups::{Groups,Change};
+    let (_, root) = stand_in().await;
+    let (dir, config) = setup("group-mapping", &root);
+    Groups::apply(&dir, &Change::Allow { chat:"matrix:!dm:x", name:"Group" }).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "test"), dir, BOT, tx);
+    syncer.handle(&config, &room_sync("!dm:x", Some(2), vec![group_event(OWNER, "tagged", mention(), "$a")]), false).await;
+    assert!(matches!(rx.try_recv(), Ok(Inbound::Group { .. })));
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_chunked_oversized_member_list_is_unknown() {
+    use axum::body::Body;
+    use futures::stream;
+    let app = Router::new().fallback(|| async {
+        let chunk = Bytes::from(vec![b' '; 1024 * 1024]);
+        let chunks = (0..9).map(move |_| Ok::<_,std::convert::Infallible>(chunk.clone()));
+        Body::from_stream(stream::iter(chunks))
     });
-    let mut hub = Hub::new(HubConfig::new(dir.clone()), agent, Box::new(|| false));
-    let (tx, mut shown) = mpsc::unbounded_channel();
-    hub.add_adapter("matrix", tx);
-    let (to_hub, mut inbound) = mpsc::unbounded_channel();
-    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, to_hub);
-    let named = "@named:node.tail.ts.net";
-    let stranger = "@eve:node.tail.ts.net";
-    let sync = |events: Vec<Value>| room_sync("!g:x", Some(4), events);
-    let mut drain = |hub_rx: &mut mpsc::UnboundedReceiver<Inbound>| {
-        let mut all = Vec::new();
-        while let Ok(item) = hub_rx.try_recv() {
-            all.push(item);
-        }
-        all
-    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = MatrixApi::new(&root, "test");
+    assert_eq!(api.joined_count("!room:test").await.unwrap_err().errcode, "M_TOO_LARGE");
+}
 
-    // An unknown room: a tag is told the owner's step once, later tags nothing.
-    for n in 0..2 {
-        syncer.handle(&config, &sync(vec![group_event(stranger, "hi", mention(), &format!("$u{n}"))]), false).await;
-    }
-    for message in drain(&mut inbound) {
-        hub.on_inbound(message).await;
-    }
-    let mut notices = 0;
-    while let Ok(out) = shown.try_recv() {
-        notices += usize::from(matches!(out, Outbound::Notice { .. }));
-    }
-    assert_eq!(notices, 1);
+#[test]
+fn an_oversized_direct_room_store_grants_no_direct_rooms() {
+    let (dir, _) = setup("oversize-state", "https://example.invalid");
+    let mut bytes = std::fs::read(MatrixState::path(&dir)).unwrap();
+    bytes.resize(1024 * 1024 + 1, b' ');
+    std::fs::write(MatrixState::path(&dir), bytes).unwrap();
+    assert!(MatrixState::load(&dir).rooms.is_empty());
+}
 
-    // The owner allows the room and names one member by id.
-    assert!(ragon_chat::groups::Groups::apply(&dir, &Change::Allow { chat: "matrix:!g:x", name: "Project room" }).unwrap());
-    assert!(ragon_chat::groups::Groups::apply(&dir, &Change::AddMember { chat: "matrix:!g:x", user: named }).unwrap());
-    let events = vec![
-        group_event(named, "untagged from a named member", json!({}), "$a"),
-        group_event(stranger, "stranger tags", mention(), "$b"),
-        group_event(named, "named member tags", mention(), "$c"),
-    ];
-    syncer.handle(&config, &sync(events), false).await;
-    for message in drain(&mut inbound) {
-        hub.on_inbound(message).await;
-    }
-    let turns: Vec<String> = requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(m, _)| m == "turn/start")
-        .map(|(_, p)| p["input"][0]["text"].as_str().unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(turns, vec!["named member tags".to_string()]);
+#[cfg(unix)]
+#[test]
+fn a_linked_room_store_neither_grants_authority_nor_modifies_the_target() {
+    let (dir, _) = setup("linked-state", "https://example.invalid");
+    let path = MatrixState::path(&dir);
+    let target = dir.join("other");
+    std::fs::rename(&path, &target).unwrap();
+    let original = std::fs::read(&target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(MatrixState::load(&dir).rooms.is_empty());
+    MatrixState::default().save(&dir).unwrap();
+    assert_eq!(std::fs::read(target).unwrap(), original);
+    assert!(!path.is_symlink());
 }

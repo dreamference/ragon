@@ -32,7 +32,11 @@ pub fn new_folder(root: &Path) -> std::io::Result<PathBuf> {
 /// every other. The name is how the model gate's extension tells a phone's thread from a tab's, by
 /// its working folder (specs/DREAMFERENCE_RAGON_CHAT.md §16.3): nothing extra reaches the model.
 pub fn folder_prefix(prompt: &str) -> &'static str {
-    if prompt == "chat" { "chat-" } else { "q-" }
+    match prompt {
+        "chat" => "chat-",
+        "answers" => "answers-",
+        _ => "q-",
+    }
 }
 
 /// Creates a new, empty folder for one Ask thread started with the prompt `prompt`.
@@ -193,6 +197,7 @@ impl<'a> MessagePrompts<'a> {
         TabPrompts {
             inner: self,
             bridge,
+            answers_only: false,
             server: None,
         }
     }
@@ -202,6 +207,8 @@ impl<'a> MessagePrompts<'a> {
 pub struct TabPrompts<'a> {
     pub inner: MessagePrompts<'a>,
     pub bridge: bool,
+    /// A messenger group's answers-only link (`policy.json` `answersOnly`).
+    pub answers_only: bool,
     pub server: Option<&'a crate::server::Server>,
 }
 
@@ -210,6 +217,13 @@ impl<'a> TabPrompts<'a> {
     /// directly against its [`crate::chat_repos::ChatRepos`] and configuration.
     pub fn with_server(mut self, server: &'a crate::server::Server) -> Self {
         self.server = Some(server);
+        self
+    }
+
+    /// Marks the message as coming over the answers-only link, which is also a bridge.
+    pub fn with_answers_only(mut self, answers_only: bool) -> Self {
+        self.answers_only = answers_only;
+        self.bridge = self.bridge || answers_only;
         self
     }
 }
@@ -301,6 +315,10 @@ impl PromptSource for TabPrompts<'_> {
 
     fn is_bridge(&self) -> bool {
         self.bridge
+    }
+
+    fn is_answers_only(&self) -> bool {
+        self.answers_only
     }
 
     fn work_folder(&self, cwd: &str) -> bool {

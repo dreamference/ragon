@@ -145,7 +145,7 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
             }
         }
     });
-    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: None }, commands, link_tx));
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: None, answers: false }, commands, link_tx));
     let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
     let (out_tx, mut out) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", out_tx);
@@ -268,7 +268,7 @@ async fn a_403_on_a_bound_link_is_reported_once_and_not_retried_in_a_loop() {
     });
     let (agent, commands) = AgentHandle::channel();
     let (events_tx, mut events) = mpsc::unbounded_channel::<Value>();
-    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: Some("key-other".into()) }, commands, events_tx));
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: Some("key-other".into()), answers: false }, commands, events_tx));
     let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("no event").unwrap();
     assert_eq!(event["method"], ragon_chat::agent::FORBIDDEN_EVENT);
     assert_eq!(event["params"]["key"], "key-other");
