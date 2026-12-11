@@ -1,0 +1,37 @@
+# The Ragon WSL2 distribution tarballs (specs/DREAMFERENCE_RAGON_NODE_SIDECARS.md, SC2): x64 and
+# arm64, built from the pins in release/wsl-distribution/lock.json on a clean GitHub-hosted runner,
+# twice, and the two builds must be byte-identical. Run by hand; no release workflow calls it yet.
+# Never self-hosted: a runner reachable from a pull request would run a fork's workflow.
+name: wsl-distribution
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Tarball - ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Fetch the pinned inputs
+        run: python3 scripts/build_wsl_distribution.py fetch --lock release/wsl-distribution/lock.json --arch ${{ matrix.arch }} --inputs "$RUNNER_TEMP/inputs"
+      - name: Build twice
+        run: |
+          for n in a b; do
+            python3 scripts/build_wsl_distribution.py build --lock release/wsl-distribution/lock.json --arch ${{ matrix.arch }} --inputs "$RUNNER_TEMP/inputs" --out "$RUNNER_TEMP/out-$n"
+          done
+          cmp "$RUNNER_TEMP/out-a/ragon-wsl-${{ matrix.arch }}.tar.gz" "$RUNNER_TEMP/out-b/ragon-wsl-${{ matrix.arch }}.tar.gz"
+          cmp "$RUNNER_TEMP/out-a/ragon-wsl-${{ matrix.arch }}.manifest.json" "$RUNNER_TEMP/out-b/ragon-wsl-${{ matrix.arch }}.manifest.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ragon-wsl-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out-a/
