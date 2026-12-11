@@ -753,7 +753,7 @@ async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap) -> R
 
 /// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
 /// made on loopback with the page's own fields only; the page's credential is not passed on.
-async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Body) -> Response {
     if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, true) {
         return refused;
     }
@@ -761,9 +761,9 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
     let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
     };
-    if body.len() > crate::phone::PROMPT_MAX + 1024 {
+    let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
-    }
+    };
     let Ok(input) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return fail(StatusCode::BAD_REQUEST, "Not JSON.");
     };

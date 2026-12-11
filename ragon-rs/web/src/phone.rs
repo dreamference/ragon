@@ -65,7 +65,7 @@ pub fn route_of(host: Option<&str>, public_host: bool, forwarded: bool) -> Route
 
 /// Whether the internet route is switched on.
 pub fn internet_on(state: &Path) -> bool {
-    state.join(INTERNET_MARKER).is_file()
+    std::fs::symlink_metadata(state.join(INTERNET_MARKER)).is_ok_and(|meta| meta.is_file())
 }
 
 /// Why a request is refused.
@@ -131,7 +131,24 @@ pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
 /// The primary's address for cloud tasks: loopback only, so the call never leaves the machine and
 /// the credential of the page is never sent to another host.
 pub fn primary_address(state: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state.join(PRIMARY_MARKER)).ok()?;
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(state.join(PRIMARY_MARKER)).ok()?;
+    if !file.metadata().ok()?.is_file() { return None; }
+    let mut text = String::new();
+    file.take(129).read_to_string(&mut text).ok()?;
+    if text.len() > 128 { return None; }
     let text = text.trim();
     let (host, port) = text.rsplit_once(':')?;
     let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
@@ -219,11 +236,24 @@ mod tests {
 
     #[test]
     fn the_primary_is_loopback_only() {
-        let dir = std::env::temp_dir().join(format!("ragon-phone-primary-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("phone-primary-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
         let set = |v: &str| std::fs::write(dir.join(PRIMARY_MARKER), v).unwrap();
         set("127.0.0.1:8000\n");
         assert_eq!(primary_address(&dir).as_deref(), Some("127.0.0.1:8000"));
+        set(&format!("localhost:123{}", " ".repeat(128)));
+        assert_eq!(primary_address(&dir), None);
+        #[cfg(unix)]
+        {
+            let path = dir.join(PRIMARY_MARKER);
+            std::fs::rename(&path, dir.join("other")).unwrap();
+            std::fs::write(dir.join("other"), "localhost:123").unwrap();
+            std::os::unix::fs::symlink(dir.join("other"), &path).unwrap();
+            std::os::unix::fs::symlink(dir.join("other"), dir.join(INTERNET_MARKER)).unwrap();
+            assert_eq!(primary_address(&dir), None);
+            assert!(!internet_on(&dir));
+            std::fs::remove_file(path).unwrap();
+        }
         set("primary.example.org:8000");
         assert_eq!(primary_address(&dir), None);
         set("127.0.0.1:0");

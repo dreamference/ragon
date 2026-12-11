@@ -40,9 +40,8 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-phone-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::env::temp_dir().join(format!("phone-{tag}-{:016x}", rand::random::<u64>()));
+    std::fs::create_dir(&dir).unwrap();
     Scratch(dir)
 }
 
@@ -216,6 +215,12 @@ async fn a_cloud_task_goes_to_the_primary_with_checked_fields_and_no_credential(
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     let (address, received) = fake_primary().await;
     std::fs::write(server.config.state_dir.join(phone::PRIMARY_MARKER), &address).unwrap();
+    let chunks = futures::stream::iter([
+        Ok::<_, std::io::Error>(vec![b' '; phone::PROMPT_MAX]),
+        Ok(vec![b' '; 1025]),
+    ]);
+    let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), Body::from_stream(chunks))).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     for bad in [json!({ "environment_id": "e", "prompt": "" }), json!({ "environment_id": "a b", "prompt": "p" })] {
         let (status, _) = call(&server, by("lan", "POST", "/api/phone/cloud-task", Some(&cookie), task(bad))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
