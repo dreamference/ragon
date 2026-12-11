@@ -1,0 +1,17 @@
+12c12
+< service AppXSvc Running Auto LocalSystem
+---
+> service AppXSvc Stopped Auto LocalSystem
+21c21
+< service BITS Stopped Manual LocalSystem
+---
+> service BITS Running Auto LocalSystem
+241c241
+< service wmiApSrv Stopped Manual localSystem
+---
+> service wmiApSrv Running Manual localSystem
+521a522,523
+> profile C:\Users\<svc-account>
+> profile C:\Users\<task-account>
+523a526
+> profile C:\windows\ServiceProfiles\RagonSc1-svc-virtual

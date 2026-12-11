@@ -1,0 +1,99 @@
+2026-12-10T17:50:35Z signed in: No User exists for *
+2026-12-10T17:50:35Z DO start service RagonSc1-svc-virtual
+    service state=Running start=Manual account=NT SERVICE\RagonSc1-svc-virtual pid=12000 exit=0
+2026-12-10T17:50:37Z DO start service RagonSc1-svc-user
+    service state=Running start=Manual account=.\RagonSc1Svc pid=3428 exit=0
+2026-12-10T17:50:38Z DO start task RagonSc1-task-user
+    task state=Running logon=Password user=RagonSc1Task last_run=12/10/2026 17:50:39 last_result=0x41301
+2026-12-10T17:50:42Z DO start task RagonSc1-task-virtual
+    task state=Running logon=ServiceAccount user=RagonSc1-svc-virtual last_run=12/10/2026 17:50:42 last_result=0x41301
+2026-12-10T17:51:12Z boot=2026-12-10T09:30:19Z signed in: No User exists for *
+2026-12-10T17:51:12Z this session: user=<HOST>\<admin> session=0
+2026-12-10T17:51:14Z --- svc-virtual : service state=Running start=Manual account=NT SERVICE\RagonSc1-svc-virtual pid=12000 exit=0
+    identity time=2026-12-10T17:50:35Z
+    identity how=service
+    identity variant=svc-virtual
+    identity user=NT SERVICE\RagonSc1-svc-virtual
+    identity sid=S-1-5-80-<virtual-account-hash>
+    identity session=0
+    identity interactive=False
+    identity admin=False
+    identity uptime_s=30016
+    identity USERPROFILE=C:\windows\ServiceProfiles\RagonSc1-svc-virtual
+    identity LOCALAPPDATA=C:\windows\ServiceProfiles\RagonSc1-svc-virtual\AppData\Local
+    identity hkcu=writable
+    heartbeat age_s=8 2026-12-10T17:51:05Z uptime_s=30046 payload=alive pid=9084 stopped=False
+    payload.log lines=7, first 40 and last 8:
+      2026-12-10T17:50:35Z [host] start as service, host pid 12000
+      2026-12-10T17:50:35Z [host] payload pid 9084
+      2026-12-10T17:50:35Z [out] nt service\ragonsc1-svc-virtual
+      2026-12-10T17:50:35Z [out] alive
+      2026-12-10T17:50:45Z [out] alive
+      2026-12-10T17:50:55Z [out] alive
+      2026-12-10T17:51:05Z [out] alive
+2026-12-10T17:51:15Z --- svc-user : service state=Running start=Manual account=.\RagonSc1Svc pid=3428 exit=0
+    identity time=2026-12-10T17:50:37Z
+    identity how=service
+    identity variant=svc-user
+    identity user=<HOST>\RagonSc1Svc
+    identity sid=S-1-5-21-<machine>-1002
+    identity session=0
+    identity interactive=False
+    identity admin=False
+    identity uptime_s=30018
+    identity USERPROFILE=C:\Users\<svc-account>
+    identity LOCALAPPDATA=C:\Users\<svc-account>\AppData\Local
+    identity hkcu=writable
+    heartbeat age_s=7 2026-12-10T17:51:07Z uptime_s=30048 payload=alive pid=9948 stopped=False
+    payload.log lines=7, first 40 and last 8:
+      2026-12-10T17:50:37Z [host] start as service, host pid 3428
+      2026-12-10T17:50:37Z [host] payload pid 9948
+      2026-12-10T17:50:37Z [out] <host>\ragonsc1svc
+      2026-12-10T17:50:37Z [out] alive
+      2026-12-10T17:50:47Z [out] alive
+      2026-12-10T17:50:57Z [out] alive
+      2026-12-10T17:51:07Z [out] alive
+2026-12-10T17:51:16Z --- task-user : task state=Running logon=Password user=RagonSc1Task last_run=12/10/2026 17:50:39 last_result=0x41301
+    identity time=2026-12-10T17:50:39Z
+    identity how=task
+    identity variant=task-user
+    identity user=<HOST>\RagonSc1Task
+    identity sid=S-1-5-21-<machine>-1003
+    identity session=0
+    identity interactive=False
+    identity admin=False
+    identity uptime_s=30020
+    identity USERPROFILE=C:\Users\<task-account>
+    identity LOCALAPPDATA=C:\Users\<task-account>\AppData\Local
+    identity hkcu=writable
+    heartbeat age_s=7 2026-12-10T17:51:09Z uptime_s=30050 payload=alive pid=9380 stopped=False
+    payload.log lines=7, first 40 and last 8:
+      2026-12-10T17:50:39Z [host] start as task, host pid 10216
+      2026-12-10T17:50:39Z [host] payload pid 9380
+      2026-12-10T17:50:39Z [out] <host>\ragonsc1task
+      2026-12-10T17:50:39Z [out] alive
+      2026-12-10T17:50:49Z [out] alive
+      2026-12-10T17:50:59Z [out] alive
+      2026-12-10T17:51:09Z [out] alive
+2026-12-10T17:51:16Z --- task-virtual : task state=Running logon=ServiceAccount user=RagonSc1-svc-virtual last_run=12/10/2026 17:50:42 last_result=0x41301
+    identity time=2026-12-10T17:50:42Z
+    identity how=task
+    identity variant=task-virtual
+    identity user=NT SERVICE\RagonSc1-svc-virtual
+    identity sid=S-1-5-80-<virtual-account-hash>
+    identity session=0
+    identity interactive=False
+    identity admin=False
+    identity uptime_s=30023
+    identity USERPROFILE=C:\windows\ServiceProfiles\RagonSc1-svc-virtual
+    identity LOCALAPPDATA=C:\windows\ServiceProfiles\RagonSc1-svc-virtual\AppData\Local
+    identity hkcu=writable
+    heartbeat age_s=4 2026-12-10T17:51:12Z uptime_s=30053 payload=alive pid=11160 stopped=False
+    payload.log lines=7, first 40 and last 8:
+      2026-12-10T17:50:42Z [host] start as task, host pid 8088
+      2026-12-10T17:50:42Z [host] payload pid 11160
+      2026-12-10T17:50:42Z [out] nt service\ragonsc1-svc-virtual
+      2026-12-10T17:50:42Z [out] alive
+      2026-12-10T17:50:52Z [out] alive
+      2026-12-10T17:51:03Z [out] alive
+      2026-12-10T17:51:13Z [out] alive

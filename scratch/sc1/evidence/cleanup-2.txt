@@ -1,0 +1,17 @@
+2026-12-10T18:04:24Z DO remove the profile C:\windows\ServiceProfiles\RagonSc1-svc-virtual
+    still loaded (held by the User Profile Service); removed by a cleanup after the next boot
+2026-12-10T18:04:24Z DO remove the profile C:\Users\<task-account>
+    still loaded (held by the User Profile Service); removed by a cleanup after the next boot
+2026-12-10T18:04:24Z DO remove the profile C:\Users\<svc-account>
+    still loaded (held by the User Profile Service); removed by a cleanup after the next boot
+2026-12-10T18:04:24Z DO remove C:\ProgramData\RagonSc1
+-- handle finder (scratch tool, NtQuerySystemInformation), 18:03Z: every open key handle on the three hives
+<ProfSvc svchost pid> svchost S-1-5-21-<machine>-1002 handles=2   (\REGISTRY\USER\S-1-5-21-<machine>-1002_Classes)
+<ProfSvc svchost pid> svchost S-1-5-80-<virtual-account-hash> handles=2   (..._Classes)
+<ProfSvc svchost pid> svchost S-1-5-21-<machine>-1003 handles=2   (..._Classes)
+-- tasklist /svc for that pid: ProfSvc
+-- reg unload HKU\<sid>_Classes and HKU\<sid> for all three: ERROR: Access is denied. (exit 1)
+-- final box check 18:07Z: services RagonSc1* 0, tasks 0, users 0, dirs 0, procs 0
+right SeBatchLogonRight = *S-1-5-32-544,*S-1-5-32-551,*S-1-5-32-559
+right SeServiceLogonRight = *S-1-5-80-0,*S-1-5-99-0
+-- System log 7040 for BITS: demand<->auto every ~10 min, 814 events in 14 days (not the probe)

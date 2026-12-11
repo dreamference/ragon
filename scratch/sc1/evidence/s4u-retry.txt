@@ -1,0 +1,21 @@
+parse errors: 0
+2026-12-10T17:57:18Z DO create C:\ProgramData\RagonSc1\bin
+2026-12-10T17:57:18Z DO build C:\ProgramData\RagonSc1\bin\sc1-host.exe with the .NET Framework's csc
+    error CS0016: Could not write to output file 'c:\ProgramData\RagonSc1\bin\sc1-host.exe' -- 'The process cannot access the file because it is being used by another process. '
+--- now with both users of RagonSc1Task:
+2026-12-10T17:57:19Z DO create the local non-administrator user RagonSc1Task (random password, kept nowhere)
+2026-12-10T17:57:19Z DO grant RagonSc1Task SeBatchLogonRight
+2026-12-10T17:57:19Z DO write C:\ProgramData\RagonSc1\task-user\payload.cmd (standin) and stop.cmd
+2026-12-10T17:57:19Z DO register task \RagonSc1\RagonSc1-task-user at startup as RagonSc1Task, logon Password
+    task state=Running logon=Password user=RagonSc1Task last_run=12/10/2026 17:54:23 last_result=0x41301
+2026-12-10T17:57:20Z DO let RagonSc1Task modify C:\ProgramData\RagonSc1\task-user
+    processed file: C:\ProgramData\RagonSc1\task-user
+    Successfully processed 1 files; Failed processing 0 files
+2026-12-10T17:57:20Z DO write C:\ProgramData\RagonSc1\task-s4u\payload.cmd (standin) and stop.cmd
+2026-12-10T17:57:20Z DO register task \RagonSc1\RagonSc1-task-s4u at startup as RagonSc1Task, logon S4U
+    refused for this session: Access is denied.
+    refused as SYSTEM: Access is denied.
+    task absent
+2026-12-10T17:57:24Z DO let RagonSc1Task modify C:\ProgramData\RagonSc1\task-s4u
+    processed file: C:\ProgramData\RagonSc1\task-s4u
+    Successfully processed 1 files; Failed processing 0 files

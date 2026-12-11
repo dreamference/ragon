@@ -1,0 +1,38 @@
+2026-12-10T17:57:47Z DO stop service RagonSc1-svc-virtual
+2026-12-10T17:57:47Z DO delete service RagonSc1-svc-virtual
+    [SC] DeleteService SUCCESS
+    (exit 0)
+2026-12-10T17:57:47Z DO stop service RagonSc1-svc-user
+2026-12-10T17:57:48Z DO delete service RagonSc1-svc-user
+    [SC] DeleteService SUCCESS
+    (exit 0)
+2026-12-10T17:57:48Z DO stop task RagonSc1-task-user
+2026-12-10T17:57:49Z DO unregister task RagonSc1-task-user
+2026-12-10T17:57:49Z DO stop task RagonSc1-task-s4u
+2026-12-10T17:57:49Z DO unregister task RagonSc1-task-s4u
+2026-12-10T17:57:50Z DO stop task RagonSc1-task-virtual
+2026-12-10T17:57:50Z DO unregister task RagonSc1-task-virtual
+2026-12-10T17:57:51Z DO remove the task folder \RagonSc1\ when empty
+    removed
+2026-12-10T17:57:51Z DO remove SeServiceLogonRight from RagonSc1Svc
+    removed SeServiceLogonRight
+    (exit 0)
+2026-12-10T17:57:51Z DO remove SeBatchLogonRight from RagonSc1Svc
+    removed SeBatchLogonRight
+    (exit 0)
+2026-12-10T17:57:51Z DO delete the local user RagonSc1Svc
+2026-12-10T17:57:51Z DO remove SeServiceLogonRight from RagonSc1Task
+    removed SeServiceLogonRight
+    (exit 0)
+2026-12-10T17:57:51Z DO remove SeBatchLogonRight from RagonSc1Task
+    removed SeBatchLogonRight
+    (exit 0)
+2026-12-10T17:57:51Z DO delete the local user RagonSc1Task
+2026-12-10T17:57:51Z DO remove the profile of NT SERVICE\RagonSc1-svc-virtual
+2026-12-10T17:57:51Z   FAILED: The process cannot access the file because it is being used by another process. 
+2026-12-10T17:57:51Z DO remove the profile of RagonSc1Task
+2026-12-10T17:57:51Z   FAILED: The process cannot access the file because it is being used by another process. 
+2026-12-10T17:57:51Z DO remove the profile of RagonSc1Svc
+2026-12-10T17:57:51Z   FAILED: The process cannot access the file because it is being used by another process. 
+2026-12-10T17:57:51Z DO remove C:\ProgramData\RagonSc1
+2026-12-10T17:57:51Z   FAILED: The process cannot access the file 'C:\ProgramData\RagonSc1\task-user' because it is being used by another process.

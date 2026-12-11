@@ -40,6 +40,9 @@
 /CHANGELOG.md                                   @dreamference/release
 /scratch/discord-phase0/                          @dreamference/messengers
 /scratch/mac-probes/                            @dreamference/quality
+/scratch/sc1/sc1-guards.ps1                      @dreamference/nodes
+/scratch/sc1/sc1-distro.ps1                      @dreamference/nodes
+/scratch/sc1/                                   @dreamference/nodes
 /scripts/rbrb.py                                @dreamference/docs
 /scripts/rbrb_refresh.py                        @dreamference/docs
 /scripts/swe_bench_history.py                   @dreamference/docs
@@ -58,6 +61,7 @@
 # Quality
 /tests/                                         @dreamference/quality
 /tests/desk/                                    @dreamference/quality
+/tests/fixtures/sc1_probe.ps1                    @dreamference/nodes
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release

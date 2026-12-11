@@ -1,0 +1,51 @@
+parse errors: 0
+wsl.exe --list --verbose
+if exist "C:\ProgramData\RagonSc1\svc-user\distro\ext4.vhdx" goto imported
+echo === import
+wsl.exe --import SC1-svc-user "C:\ProgramData\RagonSc1\svc-user\distro" "C:\ProgramData\RagonSc1\alpine-minirootfs-3.25.0-x86_64.tar.gz" --version 2
+echo import exit %errorlevel%
+--- wsl setup dry-run:
+powershell : WSL's Windows features are not enabled: run -Phase enable and restart first
+At line:2 char:27
++ ...  dry-run:"; powershell -NoProfile -ExecutionPolicy Bypass -File sc1\s ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (WSL's Windows f...d restart first:String) [], Remote 
+   Exception
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+--- enable dry-run:
+2026-12-10T17:55:26Z WOULD enable the Windows features VirtualMachinePlatform and Microsoft-Windows-Subsystem-Linux (no restart)
+2026-12-10T17:55:26Z restart the machine, then run -Phase setup (it installs the WSL package when wsl.exe cannot run yet)
+--- disable dry-run:
+2026-12-10T17:55:27Z WOULD disable the Windows features VirtualMachinePlatform and Microsoft-Windows-Subsystem-Linux (no restart)
+2026-12-10T17:55:27Z the features go at the next restart
+--- arm-boot dry-run:
+2026-12-10T17:55:28Z WOULD service RagonSc1-svc-virtual to automatic start
+2026-12-10T17:55:28Z WOULD clear svc-virtual's evidence so the next check shows only the boot's
+2026-12-10T17:55:28Z WOULD service RagonSc1-svc-user to automatic start
+2026-12-10T17:55:28Z WOULD clear svc-user's evidence so the next check shows only the boot's
+2026-12-10T17:55:28Z task RagonSc1-task-user triggers at startup already: task state=Running logon=Password user=RagonSc1Task last_run=12/10/2026 17:54:23 last_result=0x41301
+2026-12-10T17:55:28Z WOULD clear task-user's evidence so the next check shows only the boot's
+2026-12-10T17:55:28Z stop the running variants and restart the machine with nobody signed in; then -Phase afterboot
+--- cleanup dry-run:
+2026-12-10T17:55:29Z WOULD stop service RagonSc1-svc-virtual
+2026-12-10T17:55:29Z WOULD delete service RagonSc1-svc-virtual
+2026-12-10T17:55:29Z WOULD stop service RagonSc1-svc-user
+2026-12-10T17:55:29Z WOULD delete service RagonSc1-svc-user
+2026-12-10T17:55:29Z WOULD stop task RagonSc1-task-user
+2026-12-10T17:55:29Z WOULD unregister task RagonSc1-task-user
+2026-12-10T17:55:29Z WOULD stop task RagonSc1-task-s4u
+2026-12-10T17:55:29Z WOULD unregister task RagonSc1-task-s4u
+2026-12-10T17:55:29Z WOULD stop task RagonSc1-task-virtual
+2026-12-10T17:55:29Z WOULD unregister task RagonSc1-task-virtual
+2026-12-10T17:55:29Z WOULD remove the task folder \RagonSc1\ when empty
+2026-12-10T17:55:29Z WOULD remove SeServiceLogonRight from RagonSc1Svc
+2026-12-10T17:55:29Z WOULD remove SeBatchLogonRight from RagonSc1Svc
+2026-12-10T17:55:29Z WOULD delete the local user RagonSc1Svc
+2026-12-10T17:55:29Z WOULD remove SeServiceLogonRight from RagonSc1Task
+2026-12-10T17:55:29Z WOULD remove SeBatchLogonRight from RagonSc1Task
+2026-12-10T17:55:29Z WOULD delete the local user RagonSc1Task
+2026-12-10T17:55:29Z WOULD remove the profile of NT SERVICE\RagonSc1-svc-virtual
+2026-12-10T17:55:29Z WOULD remove the profile of RagonSc1Task
+2026-12-10T17:55:29Z WOULD remove the profile of RagonSc1Svc
+2026-12-10T17:55:29Z WOULD remove C:\ProgramData\RagonSc1
