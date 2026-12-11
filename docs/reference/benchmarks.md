@@ -22,7 +22,7 @@ table is on the [Mac node](../nodes/mac.md) page; the raw rows are in [`speed-ma
 
 #### M5 Max
 
-Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, column ON. Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
+Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed is the same with it on (row 25 verdict 3c: on = off within noise). Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
 
 | Row | Mode | Unit | Ragon | Splash (default) | Splash (matched) | Against default | Against matched |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -62,7 +62,7 @@ Against llama.cpp (commit 171527522610996f, M5 Max): Ragon is faster on every sp
 
 #### M5 Pro
 
-Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, column ON. Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
+Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed is the same with it on (row 25 verdict 3c: on = off within noise). Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
 
 | Row | Mode | Unit | Ragon | Splash (default) | Splash (matched) | Against default | Against matched |
 | --- | --- | --- | --- | --- | --- | --- | --- |

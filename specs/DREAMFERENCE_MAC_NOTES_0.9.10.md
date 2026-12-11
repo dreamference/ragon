@@ -15,13 +15,14 @@ Version 0.9.10, draft started 2026-12-06 by the docs job `rel10-mac-docs-full`. 
 - **What runs:** the model server on the Mac's GPU through Metal, with the drafter, the Neural Engine helping with long prompts, and the same services as a DGX Spark node.
 - **Images:** image input on a Mac arrives in 0.9.11. In 0.9.10 a Mac node answers a request with an image with a clear refusal (HTTP 400, "images are not supported on the Metal backend").
 - **Where it is slower:** on both chips Ragon loses to Splash on most reading, writing, four-stream and memory rows; the losses are listed under each table with their percent, and the Mac node page says them in words. It wins the second turn and the 32K replay. Every number is greedy (temperature 0); the sampled short-answer row is a marked slot until it is measured.
+- **Structured output:** off by default on the Mac in 0.9.10; speed is the same with it on (row 25 verdict 3c, on = off within noise).
 - {{TBD opt-in fixed-sampling setting (gates row 49): name and one line}}
 
 <!-- mac-speed:begin -->
 
 #### M5 Max
 
-Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, column ON. Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
+Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed is the same with it on (row 25 verdict 3c: on = off within noise). Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
 
 | Row | Mode | Unit | Ragon | Splash (default) | Splash (matched) | Against default | Against matched |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -61,7 +62,7 @@ Against llama.cpp (commit 171527522610996f, M5 Max): Ragon is faster on every sp
 
 #### M5 Pro
 
-Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, column ON. Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
+Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed is the same with it on (row 25 verdict 3c: on = off within noise). Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
 
 | Row | Mode | Unit | Ragon | Splash (default) | Splash (matched) | Against default | Against matched |
 | --- | --- | --- | --- | --- | --- | --- | --- |

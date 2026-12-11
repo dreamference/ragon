@@ -21,6 +21,7 @@ The tables below say it row by row; in short:
 - **M5 Max:** Ragon loses to Splash on model load and first start (20.4 s against 8.9 s), reading a prompt (2K -20 %, 32K -7 %, 100K -8 %), the first token (2K -24 %, 32K -7 %, 100K -9 %), short writing (-18 %), writing after a 2K prompt (-50 %) and after a 100K prompt (-35 %), four short streams in total (-69 %), four 4K streams in total (-20 % against default, -26 % against matched), and every memory row (idle footprint 51 GB against 20 GB). It wins the second turn (32K +23 %, 100K +39 %) and the first token of four 4K streams (+25 %); writing after a 32K prompt is a win against Splash's default mode (+25 %) and level against matched, and the first token of four short streams is level.
 - **M5 Pro (64 GB default):** Ragon loses to Splash on every reading, first-token and writing row except the second turn and the 32K replay (the table has each figure), on four short streams in total (-68 %), and on idle memory; the second turn, the 32K replay, the wired peak of a 100K second turn and the first token of four 4K streams are wins.
 - The table's rows are greedy (temperature 0). Agent requests sample at the server's default temperature, where the tree-drafting speed-up does not run; the sampled row is a marked slot until it is measured on both chips.
+- Structured output is off by default on the Mac in 0.9.10, and speed is the same with it on (row 25 verdict 3c, on = off within noise); the table was measured with it on.
 - On the M5 Pro at 64 GB the default start runs two sessions and leaves the Neural Engine split off; the M5 Max runs four sessions with the split on.
 - {{TBD opt-in fixed-sampling setting (gates row 49): name and one line, from that job}}
 
@@ -34,7 +35,7 @@ Every number is **greedy (temperature 0)** unless the row says sampled.
 
 #### M5 Max
 
-Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, column ON. Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
+Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed is the same with it on (row 25 verdict 3c: on = off within noise). Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
 
 | Row | Mode | Unit | Ragon | Splash (default) | Splash (matched) | Against default | Against matched |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -74,7 +75,7 @@ Against llama.cpp (commit 171527522610996f, M5 Max): Ragon is faster on every sp
 
 #### M5 Pro
 
-Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, column ON. Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
+Splash 1.7.4; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched mode: our own checkpoint through Splash. Ours: build dfa377f5, Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed is the same with it on (row 25 verdict 3c: on = off within noise). Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run).
 
 | Row | Mode | Unit | Ragon | Splash (default) | Splash (matched) | Against default | Against matched |
 | --- | --- | --- | --- | --- | --- | --- | --- |

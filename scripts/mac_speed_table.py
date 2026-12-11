@@ -63,6 +63,10 @@ SAMPLED_SLOT = {
     "unit": "tok/s",
     "mode": "sampled",
 }
+STRUCTURED_NOTE = (
+    "Structured output is off by default on the Mac in 0.9.10; these numbers were measured with it on, and speed "
+    "is the same with it on (row 25 verdict 3c: on = off within noise)."
+)
 LLAMA_NOTE = {
     "M5 Max": (
         "Against llama.cpp (commit 171527522610996f, M5 Max): Ragon is faster on every speed row (reading "
@@ -192,7 +196,7 @@ def chip_table(data: dict) -> str:
         f"#### {data['chip']}",
         "",
         f"Splash {data.get('splash_version', '?')}; default mode: unsloth/Qwen3.8-27B-GGUF UD-Q4_K_M, matched "
-        f"mode: our own checkpoint through Splash. Ours: build {data['candidate_sha']}, column {SHIP_COLUMN}. "
+        f"mode: our own checkpoint through Splash. Ours: build {data['candidate_sha']}, {STRUCTURED_NOTE} "
         "Median of 3 repetitions (the Splash cells are copied from the same chip's Splash run)."
         + (f" **{DRAFT_MARK}: not final numbers.**" if draft else ""),
         "",

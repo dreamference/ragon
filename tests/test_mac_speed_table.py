@@ -94,6 +94,17 @@ def test_speed_json_shape(mod):
     assert not any(s["draft"] for s in on_disk["series"])
 
 
+def test_structured_output_default_is_stated():
+    for rel in (
+        "docs/nodes/mac.md",
+        "docs/reference/benchmarks.md",
+        "specs/DREAMFERENCE_MAC_NOTES_0.9.10.md",
+    ):
+        assert "tructured output is off by default on the Mac" in (ROOT / rel).read_text(
+            encoding="utf-8"
+        )
+
+
 def test_no_preview_label_on_mac_pages():
     for rel in ("docs/nodes/mac.md", "specs/DREAMFERENCE_MAC_NOTES_0.9.10.md"):
         assert "preview" not in (ROOT / rel).read_text(encoding="utf-8").lower()
