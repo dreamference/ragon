@@ -196,6 +196,7 @@ _ARG_SYNC_MODEL: Final[str] = "sync-model"
 _ARG_TEST: Final[str] = "test"
 _ARG_VOICE: Final[str] = "voice"
 _ARG_WEB: Final[str] = "web"
+_ARG_PUBLIC: Final[str] = "public"
 _SLOT_BUSY_FRACTION: Final[float] = 0.5
 _HTTP_OK: Final[int] = 200
 _MIN_FENCE_PARTS: Final[int] = 2
@@ -1147,6 +1148,26 @@ class DreamferenceCLIController:
             print("usage: ragon-admin google {start,stop,status}")
             sys.exit(2)
         sys.exit(action())
+
+    @classmethod
+    def _web_public(cls, args: argparse.Namespace) -> int:
+        """`ragon-admin web public status|renew` (PUBLIC_WEB PW-53).
+
+        Args:
+            args (argparse.Namespace): The parsed arguments.
+
+        Returns:
+            int: The exit code; 2 without a subcommand.
+        """
+        from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+
+        admin = PublicWebAdmin()
+        command = getattr(args, "public_command", None)
+        actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
+        if command not in actions:
+            print("usage: ragon-admin web public {status,renew,schedule-renewal}")
+            return 2
+        return actions[command]()
 
     @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
@@ -3192,6 +3213,19 @@ class DreamferenceCLIController:
             "web", help="Launch Web Canvas UI interactive pair-programming pane"
         )
         web_parser.add_argument("--port", type=int, default=8501, help="Port for Web Canvas UI")
+        web_subparsers = web_parser.add_subparsers(dest="web_command")
+        web_public_parser = web_subparsers.add_parser(
+            _ARG_PUBLIC,
+            help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+        )
+        web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
+        web_public_subparsers.add_parser(
+            "schedule-renewal", help="Arm the renewal timer for the running public page"
+        )
+        web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
+        web_public_subparsers.add_parser(
+            "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
+        )
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
         # Without it `ragon-admin server` (or clear, model, …) matched no branch and exited 0
@@ -5486,6 +5520,9 @@ class DreamferenceCLIController:
                 )
                 sys.exit(2)
             sys.exit(action())
+
+        elif args.command == _ARG_WEB and getattr(args, "web_command", None) == _ARG_PUBLIC:
+            sys.exit(cls._web_public(args))
 
         elif args.command == _ARG_WEB:
             cls.display_header()

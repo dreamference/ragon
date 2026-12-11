@@ -726,11 +726,56 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             runner_gate,
         )
     };
+    // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
+    // that cannot start is said once and the LAN server serves on without it.
+    let public = match crate::public_wiring::start(
+        &environment.home,
+        std::sync::Arc::new(server::public_airgap_on),
+    )
+    .await
+    {
+        Ok(running) => running,
+        Err(reason) => {
+            eprintln!("The public page is not served: {reason}");
+            None
+        }
+    };
+    if let Some(running) = &public {
+        #[cfg(target_os = "linux")]
+        {
+            let admin = environment.home.join(".local/bin/ragon-admin");
+            tokio::spawn(async move {
+                let mut cmd = tokio::process::Command::new(admin);
+                cmd.args(["web", "public", "schedule-renewal"]).kill_on_drop(true);
+                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success()) {
+                    eprintln!("Could not arm the public certificate renewal timer");
+                }
+            });
+        }
+        let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
+        let _ = server.public_certificate.set((folder, running.name.clone()));
+        eprintln!(
+            "Public page for {} on loopback {} (TLS) and {} (port 80){}",
+            running.name,
+            running.tls_addr().map_or_else(|| "awaiting first certificate".to_string(), |addr| addr.to_string()),
+            running.http_addr,
+            if running.staging { ", staging certificate" } else { "" }
+        );
+    }
     let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let mut unrecorded = false;
+    if let Some(running) = public {
+        if let Err(reason) = running.stop().await {
+            eprintln!("The public page is closed ({reason}). Fix the error and run `ragon-admin web public enable` before restarting");
+            unrecorded = true;
+        }
+    }
     #[cfg(target_os = "linux")]
     scheduler.stop().await;
     remove_server_file_if_ours(&state, std::process::id());
     match result {
+        // An unrecorded "off" is never a clean exit: a supervisor must not restart as if all were well.
+        Ok(()) if unrecorded => 1,
         Ok(()) => 0,
         Err(err) => {
             eprintln!("{err}");

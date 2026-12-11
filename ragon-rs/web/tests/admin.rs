@@ -2095,3 +2095,19 @@ async fn a53_cert_list_binds_selected_node_uuid_merges_primary_keys_and_parks_ce
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn only_an_admin_receives_the_expired_public_certificate_warning() {
+    let env = env("public-certificate-warning", true, &[]).await;
+    let folder = &env._dir.0;
+    env.server.public_certificate.set((folder.clone(), "page.example".to_string())).unwrap();
+    let state = folder.join(ragon_web_server::public_cert::STATE);
+    std::fs::write(&state, br#"{"not_after":0,"renewal_failed":true}"#).unwrap();
+    let response = send(&env, &Spec::get("nodes")).await;
+    assert_eq!(response.0, StatusCode::OK);
+    let value: Value = serde_json::from_str(&response.1).unwrap();
+    assert!(value["publicCertificateWarning"].as_str().unwrap().contains("page.example"));
+    assert_eq!(send(&env, &Spec::get("nodes").as_token(CY)).await.0, StatusCode::NOT_FOUND);
+    std::fs::remove_file(state).unwrap();
+    assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
+}

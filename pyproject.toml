@@ -64,6 +64,8 @@ convention = "google"
 "dreamference/cli/**" = ["T201"]
 # §3.9: `ragon-admin remote`'s commands are console-facing, like the CLI that calls them (decided).
 "dreamference/remote/remote_access.py" = ["T201"]
+"dreamference/remote/remote_public_route.py" = ["T201"]
+"dreamference/remote/remote_public_web_admin.py" = ["T201"]
 # §3.9: `ragon-admin forge`'s commands are console-facing, like the CLI that calls them.
 "dreamference/forge/**" = ["T201"]
 # §3.9: `ragon-admin node provision --role`'s steps are console-facing, like the provisioner they extend.
