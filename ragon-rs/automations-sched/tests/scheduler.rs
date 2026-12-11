@@ -23,11 +23,24 @@ struct Fake {
     project_missing: bool,
     started: Vec<String>,
     alive: bool,
+    pool: Option<usize>,
+    /// People's sessions open on the node (AU-3).
+    people: usize,
 }
 
 impl Fake {
+    /// A person opens a model session: it takes a free one of the pool, the way the engine does.
+    fn open_person_session(&mut self) -> bool {
+        let pool = self.pool.unwrap_or(0);
+        if self.running + self.people < pool {
+            self.people += 1;
+            true
+        } else {
+            false
+        }
+    }
     fn new() -> Self {
-        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false }
+        Self { running: 0, benchmark: None, model_up: true, project_missing: false, started: Vec::new(), alive: false, pool: Some(3), people: 0 }
     }
 }
 
@@ -40,6 +53,9 @@ impl Machine for Fake {
     }
     fn benchmark(&self) -> Option<String> {
         self.benchmark.clone()
+    }
+    fn session_pool(&self) -> Option<usize> {
+        self.pool
     }
     fn model_up(&self) -> bool {
         self.model_up
@@ -269,16 +285,17 @@ fn the_queue_is_first_in_first_out() {
 }
 
 #[test]
-fn a_benchmark_skips_then_the_run_is_caught_up_after_it() {
+fn a_benchmark_holds_the_run_in_the_queue_with_a_note_then_it_runs() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.tick(T0 + HOUR + 10_000);
     rig.tick(T0 + HOUR + 20 * MIN);
     assert!(rig.machine.started.is_empty());
-    let skipped = rig.records();
-    assert_eq!(skipped.len(), 1);
-    assert_eq!(skipped[0].skip_reason.as_deref(), Some("benchmark running"));
+    let notes = rig.records();
+    assert_eq!(notes.len(), 1, "one inbox note, however long the gate holds");
+    assert_eq!(notes[0].skip_reason.as_deref(), Some(ragon_automations_sched::engine::NOTE_GATE_WAIT));
+    assert!(!notes[0].archived, "the note shows in the inbox");
     rig.machine.benchmark = None;
     rig.tick(T0 + HOUR + 30 * MIN);
     assert_eq!(rig.machine.started.len(), 1);
@@ -430,7 +447,8 @@ fn the_night_kind_is_not_run_late() {
 
 #[test]
 fn a_benchmark_skip_is_not_caught_up_after_a_pause_and_resume() {
-    let mut rig = rig(HOURLY);
+    // A heartbeat is stale after a benchmark, so it still skips (AU-7 holds standalone runs only).
+    let mut rig = rig_with(AutomationKind::Heartbeat, HOURLY, "UTC", None);
     rig.tick(T0 + 10 * MIN);
     rig.machine.benchmark = Some("a SWE-bench run".to_string());
     rig.tick(T0 + HOUR + 10_000);
@@ -640,4 +658,209 @@ fn night_templates_fire_ahead_of_night_shift_window_on_same_tick() {
     sched.tick(&mut machine, &control, T0 + HOUR + 5_000).unwrap();
     assert_eq!(machine.order, vec!["r999999999999".to_string(), "night-shift".to_string()]);
     assert_eq!(machine.night_running, 1);
+}
+
+#[test]
+fn a_pool_of_four_runs_two_of_five_due_runs_and_keeps_two_sessions_for_people() {
+    // AU-3: the pool minus two sessions kept for people; the rest queue.
+    let mut rig = rig(HOURLY);
+    for n in 1..=4 {
+        create(&rig.store, &format!("extra-{n}"), AutomationKind::Cron, HOURLY, T0, None);
+    }
+    rig.machine.pool = Some(4);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert_eq!(rig.machine.started.len(), 2, "two run");
+    assert_eq!(rig.machine.running, 2, "two of the four sessions stay free for people");
+    assert!(rig.machine.running <= 4 - ragon_automations_sched::engine::PEOPLE_SESSIONS);
+    // AU-3 admission: with the automations at their cap, two people still open a session; a third does not.
+    assert!(rig.machine.open_person_session(), "the first person's session opens");
+    assert!(rig.machine.open_person_session(), "the second person's session opens");
+    assert!(!rig.machine.open_person_session(), "the pool is full, the third waits");
+    rig.machine.people = 0;
+    let all = rig.store.list_runs(None, None).unwrap();
+    assert_eq!(all.len(), 2, "the other three wait in the queue, not skipped");
+    assert!(all.iter().all(|r| r.state != RunState::Skipped));
+    // A slot frees: the next in line starts, never more than two at once.
+    rig.machine.running = 1;
+    rig.tick(T0 + HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 3);
+    assert_eq!(rig.machine.running, 2);
+}
+
+#[test]
+fn a_pool_of_two_or_less_allows_no_automation_and_a_pool_that_grows_starts_the_waiting_run() {
+    // AU-3: both sessions of a pool of two are the people's; the run waits, it is not skipped.
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    rig.machine.pool = Some(2);
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(rig.machine.started.is_empty(), "no slot, nothing starts");
+    assert_eq!(rig.count(RunState::Skipped), 0, "waiting, not skipped");
+    rig.machine.pool = Some(1);
+    rig.tick(T0 + HOUR + 2 * MIN);
+    assert!(rig.machine.started.is_empty());
+    rig.machine.pool = Some(3);
+    rig.tick(T0 + HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "one slot opened, one run starts");
+    assert_eq!(rig.machine.running, 1);
+    rig.machine.pool = Some(4);
+    rig.tick(T0 + HOUR + 6 * MIN);
+    assert_eq!(rig.machine.started.len(), 2);
+}
+
+#[test]
+fn an_unknown_pool_starts_nothing_and_a_run_that_waits_too_long_is_skipped_busy() {
+    let mut rig = rig(HOURLY);
+    rig.machine.pool = None;
+    rig.tick(T0 + 10 * MIN);
+    rig.tick(T0 + HOUR + 10_000);
+    assert!(rig.machine.started.is_empty(), "capacity unknown fails closed");
+    rig.tick(T0 + HOUR + 40 * MIN);
+    assert!(rig.machine.started.is_empty());
+    assert_eq!(rig.count(RunState::Skipped), 1, "a heartbeat-free run gives up after the slot wait");
+}
+
+#[test]
+fn a_run_held_by_the_gate_for_hours_is_not_skipped_and_runs_once_after_it_opens() {
+    // AU-7 with a mocked clock and gate: no skip at the 30-minute slot limit.
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    for step in 0..=24 {
+        rig.tick(T0 + HOUR + 10_000 + step * 10 * MIN);
+    }
+    assert!(rig.machine.started.is_empty());
+    let notes: Vec<_> = rig.records().into_iter().filter(|r| r.skip_reason.as_deref() == Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).collect();
+    assert_eq!(notes.len(), 1, "one note and one waiting run; later due times while it waits are missed");
+    assert!(rig.count(RunState::Missed) >= 3);
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 5 * HOUR + 30 * MIN);
+    assert_eq!(rig.machine.started.len(), 1, "runs after the gate opens");
+}
+
+#[test]
+fn a_manual_run_ignores_the_gate_wait_note() {
+    let mut rig = rig(HOURLY);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.control.request_run("watch", "run-manual-1");
+    rig.tick(T0 + 10 * MIN);
+    assert_eq!(rig.machine.started, vec!["run-manual-1".to_string()]);
+}
+
+#[test]
+fn runs_held_by_the_gate_all_run_after_it_opens_and_none_is_skipped_busy() {
+    // Two automations held for hours, cap 1: the second waits for a slot, it is not skipped.
+    let mut rig = rig(HOURLY);
+    create(&rig.store, "second", AutomationKind::Cron, HOURLY, T0, None);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    for step in 0..=12 {
+        rig.tick(T0 + HOUR + 10_000 + step * 10 * MIN);
+    }
+    rig.machine.benchmark = None;
+    rig.tick(T0 + 4 * HOUR);
+    assert_eq!(rig.machine.started.len(), 1, "cap 1");
+    rig.machine.running = 0;
+    rig.tick(T0 + 4 * HOUR + 5 * MIN);
+    assert_eq!(rig.machine.started.len(), 2, "the second runs after the first ends");
+    assert!(rig.records().iter().chain(rig.store.list_runs(Some("second"), None).unwrap().iter()).all(|r| r.skip_reason.as_deref() != Some("node busy")));
+}
+
+#[test]
+fn a_gate_note_does_not_count_toward_the_three_skip_alert() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.benchmark = Some("a SWE-bench run".to_string());
+    rig.tick(T0 + HOUR + 10_000);
+    rig.machine.benchmark = None;
+    rig.machine.project_missing = true;
+    // History: the gate note, then two real skips (the held run, then the next due time).
+    rig.tick(T0 + HOUR + 30 * MIN);
+    rig.tick(T0 + 2 * HOUR + 10_000);
+    let real_skips = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
+    assert_eq!(real_skips, 2);
+    let alerts = rig.records().into_iter().filter(|r| r.state == RunState::Skipped && !r.archived && r.skip_reason.as_deref() != Some(ragon_automations_sched::engine::NOTE_GATE_WAIT)).count();
+    assert_eq!(alerts, 0, "the gate note plus two real skips is not three");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_launched_pool_reserves_two_live_sessions_for_interactive_requests() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use ragon_automations_sched::host::HostMachine;
+
+    let mut rig = rig(HOURLY);
+    for n in 1..5 {
+        create(&rig.store, &format!("extra-{n}"), AutomationKind::Cron, HOURLY, T0, None);
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (opened, sessions) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let mut running = Vec::new();
+        let mut people = 0;
+        for connection in listener.incoming() {
+            let mut socket = connection.unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut interactive = false;
+            for header in reader.lines() {
+                let header = header.unwrap();
+                if header.is_empty() { break }
+                interactive |= header.eq_ignore_ascii_case("x-fixture-person: yes");
+            }
+            let mut status = "200 OK";
+            let body = if first.starts_with("GET /metrics ") {
+                "ragon:sessions{model_name=\"fixture\"} 4.000000\n"
+            } else if first.starts_with("GET /health ") {
+                "ok"
+            } else if first.starts_with("POST /v1/chat/completions ") {
+                if running.len() + people >= 4 {
+                    status = "503 Service Unavailable";
+                } else if interactive {
+                    people += 1;
+                } else {
+                    running.push(socket);
+                    opened.send(()).unwrap();
+                    continue;
+                }
+                "{}"
+            } else {
+                panic!("unexpected fixture request: {first}");
+            };
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            if status.starts_with("503") { break }
+        }
+        // Release the two runner connections.
+        for mut socket in running {
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+        }
+    });
+    let runner = r#"import os, urllib.request as http
+client = http.build_opener(http.ProxyHandler({}))
+client.open(http.Request(os.environ['DREAMFERENCE_VLLM_HOST'] + '/v1/chat/completions', method='POST'), timeout=8).read()
+"#;
+    let home = rig._dir.path();
+    let mut machine = HostMachine::new(home, home).with_model_host(Some(url.clone()))
+        .with_runner(vec!["python3".into(), "-c".into(), runner.into()]);
+    rig.scheduler.tick(&mut machine, &rig.control, T0 + 10 * MIN).unwrap();
+    let tick = rig.scheduler.tick(&mut machine, &rig.control, T0 + HOUR + 10_000).unwrap();
+    assert_eq!(tick.started.len(), 2);
+    assert_eq!(rig.store.list_runs(None, None).unwrap().len(), 2);
+    for _ in 0..2 {
+        sessions.recv_timeout(Duration::from_secs(5)).expect("an automation opened its session");
+    }
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+    for expected in [200, 200, 503] {
+        let response = client.post(format!("{url}/v1/chat/completions")).header("x-fixture-person", "yes").send().unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+    }
+    server.join().unwrap();
 }

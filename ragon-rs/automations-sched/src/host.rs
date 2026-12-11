@@ -115,6 +115,86 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
 /// Whether the model server answers `GET /health` (any answer below 500 counts: the model gate
 /// answers 401 to a caller without its token and is up).
 pub fn model_answers(host: &str, port: u16) -> bool {
+    probe_response(host, port, "/health", HEALTH_BODY_MAX).is_some_and(|(status, _)| status < 500)
+}
+
+/// Largest `/health` body read for the session pool; a longer body counts as unknown.
+pub const HEALTH_BODY_MAX: u64 = 4096;
+
+/// Largest session count taken from a node's configuration; a larger value is ignored (unknown).
+pub const SESSION_POOL_MAX: usize = 4096;
+
+/// The session pool the node launched its engine with (`DREAMFERENCE_MODEL_SESSIONS`), or `None`
+/// when unset, not a positive integer or above `SESSION_POOL_MAX`.
+pub fn configured_session_pool() -> Option<usize> {
+    let value = std::env::var("DREAMFERENCE_MODEL_SESSIONS").ok()?;
+    parse_pool(value.trim())
+}
+
+fn parse_pool(text: &str) -> Option<usize> {
+    text.parse::<usize>().ok().filter(|pool| (1..=SESSION_POOL_MAX).contains(pool))
+}
+
+const METRICS_BODY_MAX: u64 = 256 * 1024;
+
+enum HealthPool {
+    Reported(usize),
+    ReadMetrics,
+}
+
+fn health_pool(body: &[u8]) -> Option<HealthPool> {
+    if body.len() as u64 > HEALTH_BODY_MAX { return None }
+    let text = std::str::from_utf8(body).ok()?.trim();
+    if text.eq_ignore_ascii_case("ok") { return Some(HealthPool::ReadMetrics) }
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(status) = value.as_str() {
+        return status.eq_ignore_ascii_case("ok").then_some(HealthPool::ReadMetrics);
+    }
+    let object = value.as_object()?;
+    if let Some(status) = object.get("status")
+        && !status.as_str()?.eq_ignore_ascii_case("ok")
+    {
+        return None;
+    }
+    match object.get("session_pool") {
+        Some(count) => parse_pool(&count.as_u64()?.to_string()).map(HealthPool::Reported),
+        None if object.contains_key("status") => Some(HealthPool::ReadMetrics),
+        None => None,
+    }
+}
+
+fn metrics_pool(body: &[u8]) -> Option<usize> {
+    let mut pool = None;
+    for line in std::str::from_utf8(body).ok()?.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("ragon:sessions") else { continue };
+        if !rest.starts_with('{') && !rest.starts_with(char::is_whitespace) { continue }
+        let (series, sample) = line.rsplit_once(char::is_whitespace)?;
+        if series != "ragon:sessions" && !(series.starts_with("ragon:sessions{") && series.ends_with('}')) { return None }
+        let (whole, fraction) = sample.split_once('.').unwrap_or((sample, ""));
+        if pool.is_some() || !whole.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b == b'0') { return None }
+        pool = Some(parse_pool(whole)?);
+    }
+    pool
+}
+
+/// The live engine reports its allocated resident slots in the ragon:sessions gauge.
+/// A configured limit can restrict admission, but cannot supply an unobserved capacity.
+pub fn model_session_pool(host: &str, port: u16, configured: Option<usize>) -> Option<usize> {
+    let (status, body) = probe_response(host, port, "/health", HEALTH_BODY_MAX)?;
+    if !(200..300).contains(&status) { return None }
+    let count = match health_pool(&body)? {
+        HealthPool::Reported(pool) => pool,
+        HealthPool::ReadMetrics => {
+            let (status, metrics) = probe_response(host, port, "/metrics", METRICS_BODY_MAX)?;
+            if !(200..300).contains(&status) { return None }
+            metrics_pool(&metrics)?
+        }
+    };
+    (count <= configured.unwrap_or(SESSION_POOL_MAX)).then_some(count)
+}
+
+fn probe_response(host: &str, port: u16, route: &str, limit: u64) -> Option<(u16, Vec<u8>)> {
     let base = if host.contains("://") {
         host.to_string()
     } else if host.parse::<Ipv6Addr>().is_ok() {
@@ -124,20 +204,23 @@ pub fn model_answers(host: &str, port: u16) -> bool {
     } else {
         format!("http://{host}")
     };
-    let Ok(mut url) = reqwest::Url::parse(&base) else {
-        return false;
-    };
-    url.set_path("/health");
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    url.set_path(route);
     url.set_query(None);
     url.set_fragment(None);
 
-    reqwest::blocking::Client::builder()
+    let response = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
         .and_then(|client| client.get(url).send())
-        .is_ok_and(|response| response.status().as_u16() < 500)
+        .ok()?;
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    response.take(limit + 1).read_to_end(&mut body).ok()?;
+    if body.len() as u64 > limit { return None }
+    Some((status, body))
 }
 
 struct Child_ {
@@ -153,6 +236,8 @@ pub struct HostMachine {
     night_dir: PathBuf,
     model_host: String,
     model_port: u16,
+    /// Sessions the node's engine was launched with; `/health` only says `ok`.
+    session_pool: Option<usize>,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
     /// Optional explicit command line for `ragon-admin` (Night Shift window runner).
@@ -173,12 +258,19 @@ impl HostMachine {
             model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty())
                 .unwrap_or_else(|| format!("http://{}:{model_port}", Ipv4Addr::LOCALHOST)),
             model_port,
+            session_pool: configured_session_pool(),
             run_one,
             night_admin: None,
             ragon_bin: None,
             codex_home: codex_home.to_path_buf(),
             children: Vec::new(),
         }
+    }
+
+    /// Sets the session pool the engine was launched with (tests, and a caller that knows it).
+    pub fn with_session_pool(mut self, pool: Option<usize>) -> Self {
+        self.session_pool = pool;
+        self
     }
 
     /// Uses the same configured model endpoint as the caller's app-server.
@@ -479,6 +571,10 @@ impl Machine for HostMachine {
         benchmark_reason(&self.night_dir, &self.home)
     }
 
+    fn session_pool(&self) -> Option<usize> {
+        model_session_pool(&self.model_host, self.model_port, self.session_pool)
+    }
+
     fn model_up(&self) -> bool {
         model_answers(&self.model_host, self.model_port)
     }
@@ -534,4 +630,20 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 #[cfg(not(unix))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn ambiguous_or_out_of_range_capacity_is_unknown() {
+        for report in [
+            "ragon:sessions 0", "ragon:sessions 4097", "ragon:sessions 2.5",
+            "ragon:sessions NaN", "ragon:sessions_resident 4", "ragon:sessions 4\nragon:sessions 6",
+        ] {
+            assert_eq!(metrics_pool(report.as_bytes()), None);
+        }
+        assert!(health_pool(br#"{"status":"down","session_pool":4}"#).is_none());
+        assert!(health_pool(br#"{"session_pool":4097}"#).is_none());
+    }
 }

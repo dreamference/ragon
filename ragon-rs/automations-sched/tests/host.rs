@@ -175,8 +175,30 @@ mv "$run_file.tmp" "$run_file"
             break;
         }
     }
-    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    // Match the launched engine: health says ok and metrics gives the allocated pool.
+    let reply: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    socket.write_all(reply).unwrap();
     drop(socket);
+    let again = listener.try_clone().unwrap();
+    let _answering = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            match again.accept() {
+                Ok((mut extra, _)) => {
+                    extra.set_nonblocking(false).unwrap();
+                    extra.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                    let mut seen = [0u8; 512];
+                    let n = std::io::Read::read(&mut extra, &mut seen).unwrap_or(0);
+                    if seen[..n].starts_with(b"GET /metrics ") {
+                        let _ = extra.write_all(&ok_reply(b"ragon:sessions{model_name=\"fixture\"} 3.000000\n"));
+                    } else {
+                        let _ = extra.write_all(reply);
+                    }
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            }
+        }
+    });
 
     let wait_for_tick = |scheduler: &mut SchedulerProcess, previous: i64, timeout: Duration| {
         let deadline = Instant::now() + timeout;
@@ -363,4 +385,107 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     let settled_win = store.load_run("night-shift", "run-win-1").unwrap();
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
+}
+
+#[cfg(unix)]
+fn serve_health(reply: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut seen = [0u8; 512];
+        let _ = socket.read(&mut seen);
+        let _ = socket.write_all(&reply);
+    });
+    (url, handle)
+}
+
+#[cfg(unix)]
+fn ok_reply(body: &[u8]) -> Vec<u8> {
+    [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_configuration_alone_never_grants_unobserved_capacity() {
+    let (url, handle) = serve_health(ok_reply(b"ok"));
+    assert_eq!(host::model_session_pool(&url, 1, Some(6)), None);
+    handle.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_the_engine_reports_wins_over_the_configuration() {
+    let (url, handle) = serve_health(ok_reply(br#"{"session_pool":6}"#));
+    assert_eq!(host::model_session_pool(&url, 1, Some(10)), Some(6));
+    handle.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_health_answer_that_is_not_healthy_or_has_no_usable_pool_is_unknown() {
+    for body in [&br#"{}"#[..], br#"{"session_pool":0}"#, br#"{"session_pool":-3}"#, br#"{"session_pool":"4"}"#, b"not json", b"", b"error", br#"{"status":"down"}"#, br#"{"status":"down","session_pool":4}"#, br#"{"session_pool":4097}"#, br#"{"session_pool":6}"#] {
+        let (url, handle) = serve_health(ok_reply(body));
+        assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "{}", String::from_utf8_lossy(body));
+        handle.join().unwrap();
+    }
+    let reply = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec();
+    let (url, handle) = serve_health(reply);
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a non-2xx answer is not trusted");
+    handle.join().unwrap();
+    // An injected connection failure: the server accepts and closes without a byte, so the request
+    // fails whatever ports are free on the machine running the test.
+    let (url, handle) = serve_health(Vec::new());
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None, "a failed connection is unknown");
+    handle.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_oversized_or_chunked_health_body_is_unknown() {
+    let mut big = br#"{"session_pool":6,"pad":""#.to_vec();
+    big.extend(std::iter::repeat_n(b'x', host::HEALTH_BODY_MAX as usize + 10));
+    big.extend(br#""}"#);
+    // Chunked, no Content-Length: the read stops at the cap and the truncated JSON does not parse.
+    let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+    reply.extend(format!("{:x}\r\n", big.len()).into_bytes());
+    reply.extend(&big);
+    reply.extend(b"\r\n0\r\n\r\n");
+    let (url, handle) = serve_health(reply);
+    assert_eq!(host::model_session_pool(&url, 1, Some(4)), None);
+    handle.join().unwrap();
+}
+
+#[test]
+fn a_chunked_or_incomplete_metrics_response_cannot_grant_capacity_from_its_prefix() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::Duration;
+    for truncated in [false, true] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for path in ["/health", "/metrics"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {path} ")));
+                if path == "/health" {
+                    socket.write_all(&ok_reply(b"ok")).unwrap();
+                } else {
+                    let mut data = b"ragon:sessions 4\n".to_vec();
+                    if !truncated { data.resize(256 * 1024 + 1, b' '); }
+                    write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", data.len()).unwrap();
+                    let _ = socket.write_all(&data);
+                    let _ = socket.write_all(if truncated { b"\r\n" } else { b"\r\n0\r\n\r\n" });
+                }
+            }
+        });
+        let result = host::model_session_pool(&format!("http://{addr}"), addr.port(), None);
+        drop(TcpStream::connect(addr));
+        assert_eq!(result, None);
+        server.join().unwrap();
+    }
 }
