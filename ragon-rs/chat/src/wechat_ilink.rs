@@ -83,7 +83,7 @@ pub fn client_version_number() -> String {
 
 /// An unpredictable number (the standard library's randomly seeded hasher): the `X-WECHAT-UIN`
 /// header and message ids need no more than that.
-fn random_u64() -> u64 {
+pub(crate) fn random_u64() -> u64 {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     hasher.finish()
@@ -483,10 +483,10 @@ pub fn target(key: &str) -> Option<&str> {
 
 /// An approval the user may still answer, as the renderer shows it.
 #[derive(Clone, Debug)]
-struct Open {
-    nonce: String,
-    code: String,
-    options: usize,
+pub(crate) struct Open {
+    pub(crate) nonce: String,
+    pub(crate) code: String,
+    pub(crate) options: usize,
 }
 
 impl Open {
@@ -522,7 +522,7 @@ pub enum Reading {
     Refused,
 }
 
-fn read_reply(text: &str, open: &[Open]) -> Reading {
+pub(crate) fn read_reply(text: &str, open: &[Open]) -> Reading {
     let word = text.trim().trim_end_matches(['.', '!', '。', '！']).to_lowercase();
     let words: Vec<&str> = word.split_whitespace().collect();
     let polarity = |w: &str| match w {
@@ -931,6 +931,7 @@ impl Renderer {
                 }
                 self.send(&chat, &outcome).await;
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
             Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang(""))).await,
             Outbound::TurnEnded { .. } => self.stop_typing(&chat),

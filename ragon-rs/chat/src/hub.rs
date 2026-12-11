@@ -35,9 +35,18 @@ use crate::repo_notice::RepoNoticeKind;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
+/// The callback a WeCom reply answers and the member whose access it requires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WecomRequest {
+    pub id: String,
+    pub member: String,
+}
+
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
+    WecomText { chat: String, request: WecomRequest, text: String },
+    WecomAnswer { chat: String, request: WecomRequest, approval: String, choice: usize },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -53,6 +62,8 @@ pub enum Inbound {
 /// What the hub asks an adapter to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
+    /// Orders the callback ID with the output produced while processing it.
+    WecomCallback { chat: String, request: WecomRequest },
     /// A turn is running; the answer so far (empty before the first word).
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
@@ -87,6 +98,7 @@ impl Outbound {
             | Outbound::RepoTypedRefusal { chat, .. }
             | Outbound::Approval { chat, .. }
             | Outbound::ApprovalClosed { chat, .. }
+            | Outbound::WecomCallback { chat, .. }
             | Outbound::ThreadNamed { chat, .. }
             | Outbound::File { chat, .. }
             | Outbound::TurnEnded { chat } => chat,
@@ -105,13 +117,13 @@ pub fn adapter_of(chat: &str) -> &str {
 /// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord, WeChat): it
 /// is paused at `/airgapped on`, and typed text there is refused while a repository is current.
 pub fn off_node(adapter: &str) -> bool {
-    matches!(adapter, "telegram" | "discord" | "wechat")
+    matches!(adapter, "telegram" | "discord" | "wechat" | "wecom")
 }
 
 /// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
-/// may go to this messenger. WeChat's iLink only replies to a message (spec §6.2): no push.
+/// may go to this messenger. WeChat's iLink and WeCom's bot only reply to a message (spec §6.2, §7): no push.
 pub fn pushable(adapter: &str) -> bool {
-    adapter != "wechat"
+    !matches!(adapter, "wechat" | "wecom")
 }
 
 /// An off-node messenger's name, as its user knows it.
@@ -119,6 +131,7 @@ fn messenger_name(adapter: &str) -> &'static str {
     match adapter {
         "discord" => "Discord",
         "wechat" => "WeChat",
+        "wecom" => "WeCom",
         _ => "Telegram",
     }
 }
@@ -836,32 +849,42 @@ impl Hub {
         let _ = self.threads.save_keeping_topics(&self.config.dir, touched_chat);
     }
 
+    async fn on_text(&mut self, chat: String, text: String) {
+        if off_node(adapter_of(&chat)) && self.airgapped {
+            self.notice(&chat, &airgap_pause(adapter_of(&chat)));
+            return;
+        }
+        let trimmed = text.trim();
+        if off_node(adapter_of(&chat))
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('/')
+            && let Some(repo) = self.active_repo_for_chat(&chat).await
+        {
+            self.send(Outbound::RepoTypedRefusal { chat, repo });
+            return;
+        }
+        if self.answer_by_text(&chat, &text) {
+            return;
+        }
+        if trimmed.starts_with('/') {
+            self.command(&chat, trimmed).await;
+        } else if !trimmed.is_empty() {
+            self.message(&chat, trimmed).await;
+        }
+    }
+
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
         match message {
-            Inbound::Text { chat, text } => {
-                if off_node(adapter_of(&chat)) && self.airgapped {
-                    self.notice(&chat, &airgap_pause(adapter_of(&chat)));
-                    return;
-                }
-                let trimmed = text.trim();
-                if off_node(adapter_of(&chat))
-                    && !trimmed.is_empty()
-                    && !trimmed.starts_with('/')
-                    && let Some(repo) = self.active_repo_for_chat(&chat).await
-                {
-                    self.send(Outbound::RepoTypedRefusal { chat, repo });
-                    return;
-                }
-                if self.answer_by_text(&chat, &text) {
-                    return;
-                }
-                if trimmed.starts_with('/') {
-                    self.command(&chat, trimmed).await;
-                } else if !trimmed.is_empty() {
-                    self.message(&chat, trimmed).await;
-                }
+            Inbound::Text { chat, text } => self.on_text(chat, text).await,
+            Inbound::WecomText { chat, request, text } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                self.on_text(chat, text).await;
+            }
+            Inbound::WecomAnswer { chat, request, approval, choice } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
+                self.answer(&chat, &approval, choice);
             }
             Inbound::Media { chat, text, attachments, dropped } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {
@@ -1440,8 +1463,8 @@ impl Hub {
     /// when the user says so (MOONSHOT §3.7). Never at `/airgapped on`; never the user's own
     /// uploads; one too large for the messenger is named and kept.
     async fn offer_files(&mut self, chat: &str, thread: &str, since_ms: u64, answer: &str) {
-        // Files out of WeChat are KW5: none is offered until then.
-        if self.airgapped || adapter_of(chat) == "wechat" {
+        // Files out of WeChat and WeCom are KW5: none is offered until then.
+        if self.airgapped || matches!(adapter_of(chat), "wechat" | "wecom") {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
@@ -2479,8 +2502,8 @@ mod tests {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
-        assert!(off_node("telegram") && off_node("discord") && off_node("wechat"));
-        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("wechat") && off_node("wecom"));
+        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("wecom"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));

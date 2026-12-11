@@ -20,6 +20,8 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::Failed,
         Line::TextOnly,
         Line::PickNumber { request: "Pick", code },
+        Line::GroupUnknown,
+        Line::NotNamed,
     ]
 }
 
