@@ -51,6 +51,8 @@ class Runner:
         text = " ".join(argv)
         if self.fail_on and self.fail_on in text:
             return Result(1, "", "boom")
+        if "rev-parse" in argv:
+            return Result(0, "a" * 40 + "\n")
         if "diff" in argv:
             return Result(0, self.diff)
         if "exec" in argv:
@@ -191,8 +193,8 @@ def test_the_job_clones_sets_up_runs_and_reports_the_diff(tmp_path):
     clone = runner.calls[0]["argv"]
     assert clone[0] == "git" and clone[-3:] == ["--", REPO, "."] and "--no-local" in clone
     assert "core.hooksPath=/dev/null" in clone
-    assert runner.calls[1]["stdin"] == "make deps"  # the script goes on stdin, never into an argv
-    assert runner.calls[2]["stdin"] == "add y" and runner.calls[2]["argv"][-3:] == [
+    assert runner.calls[2]["stdin"] == "make deps"  # the script goes on stdin, never into an argv
+    assert runner.calls[3]["stdin"] == "add y" and runner.calls[3]["argv"][-3:] == [
         "ragon",
         "exec",
         "-",
@@ -605,3 +607,178 @@ def test_only_get_and_the_one_post_are_routes(tmp_path):
     for method in ("DELETE", "PUT", "PATCH"):
         assert tasks.answer("alice", method, "wham/tasks/list", {}, b"")[0] == 404
     assert tasks.answer("alice", "POST", "wham/environments", {}, b"")[0] == 404
+
+
+def test_collision_and_stale_release_preserve_another_workspace(tmp_path):
+    first, _, shared = node(tmp_path)
+    second, _, _ = node(tmp_path, namespaces=shared)
+    original = first.isolation.create("shared")
+    marker = original.work / "active"
+    marker.write_text("first")
+    assert second.isolation.create("shared") is None
+    assert marker.read_text() == "first"
+    first.isolation.release(original)
+    replacement = second.isolation.create("shared")
+    marker.write_text("second")
+    first.isolation.release(original)
+    assert marker.read_text() == "second" and replacement.netns in shared.live
+    second.isolation.release(replacement)
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_dispatch_refuses_deadline_before_handover(tmp_path, when):
+    now = [1000.0]
+    tasks, _ = make_tasks(tmp_path, lambda: now[0])
+    env = tasks.add_environment("acme", REPO)
+    task_id = tasks.answer("owner", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+    placed, launched = [], []
+
+    async def place(user):
+        placed.append(user)
+        now[0] += 3600
+        return "node-2"
+
+    async def launch(node_id, document):
+        launched.append(node_id)
+        return True
+
+    if when == "before":
+        now[0] += 3600
+    assert not asyncio.run(tasks.dispatch("owner", task_id, place, launch))
+    assert placed == ([] if when == "before" else ["owner"])
+    assert not launched
+    saved = tasks.load()["tasks"][task_id]
+    assert saved["status"] == "failed" and saved["secret"] is None
+
+
+def test_diff_includes_committed_and_pending_changes(tmp_path):
+    import subprocess
+
+    def runner(argv, *, cwd, **kwargs):
+        def git(*args):
+            ran = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    *args,
+                ],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return Result(0, ran.stdout)
+
+        if "clone" in argv:
+            git("init", "--quiet")
+            (Path(cwd) / "base").write_text("unchanged")
+            git("add", "base")
+            return git("commit", "-qm", "base")
+        if "sh" in argv:
+            (Path(cwd) / "committed").write_text("from setup")
+            git("add", "committed")
+            return git("commit", "-qm", "setup")
+        if "exec" in argv:
+            (Path(cwd) / "pending").write_text("from job")
+            return Result(0)
+        return git(*argv[argv.index("git") + 1 :])
+
+    jobs, _, _ = node(tmp_path, runner=runner)
+    outcome = jobs.run(job(), lambda doc: True)
+    assert outcome.status == "completed"
+    assert "+from setup" in outcome.diff and "+from job" in outcome.diff
+    assert "unchanged" not in outcome.diff
+
+
+def test_missing_baseline_never_starts_setup_or_job(tmp_path):
+    jobs, runner, _ = node(tmp_path, runner=Runner(fail_on="rev-parse"))
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("sh" in call["argv"] or "exec" in call["argv"] for call in runner.calls)
+
+
+def test_symlinked_cloud_files_are_refused(tmp_path):
+    tasks, state = make_tasks(tmp_path)
+    tasks.add_environment("acme", REPO)
+    target = tmp_path / "external"
+    path = state / "cloud-state.json"
+    path.rename(target)
+    path.symlink_to(target)
+    original = target.read_bytes()
+    assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503
+    assert target.read_bytes() == original and path.is_symlink()
+    switch = tmp_path / "switch"
+    switch.write_text('{"enabled":true}')
+    (state / "cloud.json").symlink_to(switch)
+    assert not tasks.enabled()
+
+
+def test_bounded_cloud_state_preserves_last_good_file(tmp_path, monkeypatch):
+    from dreamference.vllm_server import model_gate_cloud
+
+    tasks, state = make_tasks(tmp_path)
+    tasks.add_environment("acme", REPO)
+    path = state / "cloud-state.json"
+    original = path.read_bytes()
+    monkeypatch.setattr(model_gate_cloud, "STATE_LIMIT", len(original))
+    with pytest.raises(ValueError):
+        tasks.add_environment("next", REPO)
+    assert path.read_bytes() == original and list(state.iterdir()) == [path]
+    with path.open("ab") as stream:
+        stream.write(b" ")
+    assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503
+
+
+def test_overlong_request_body_does_not_create_task(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    code, _ = tasks.answer("owner", "POST", "wham/tasks", {}, create_body(env) + b" " * (1 << 20))
+    assert code == 400 and not tasks.load()["tasks"]
+
+
+@pytest.mark.parametrize("oid", ["HEAD", "a" * 39, "a" * 40 + "\nextra"])
+def test_unusable_checkout_identity_stops_before_setup(tmp_path, oid):
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        return Result(0, oid) if "rev-parse" in argv else Result(0)
+
+    jobs, _, _ = node(tmp_path, runner=runner)
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("sh" in argv or "exec" in argv for argv in calls)
+
+
+def test_stage_failure_skips_diff(tmp_path):
+    jobs, runner, _ = node(tmp_path, runner=Runner(fail_on="add -A"))
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("diff" in call["argv"] for call in runner.calls)
+
+
+def test_multibyte_diff_exceeding_byte_budget_is_refused(tmp_path, monkeypatch):
+    from dreamference.remote import cloud_node_job
+
+    monkeypatch.setattr(cloud_node_job, "DIFF_LIMIT", 4)
+    jobs, _, _ = node(tmp_path, runner=Runner(diff="界界"))
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+
+
+def test_primary_refuses_multibyte_report_over_limit(tmp_path, monkeypatch):
+    from dreamference.vllm_server import model_gate_cloud
+
+    tasks, task_id, secret, _ = started(tmp_path)
+    monkeypatch.setattr(model_gate_cloud, "DIFF_LIMIT", 4)
+    state = tasks.load()
+    assert tasks.report("node-2", task_id, secret, dict(GOOD, diff="界界"))[0] == 400
+    assert tasks.load() == state
+
+
+def test_overlong_command_output_never_yields_a_completed_report(tmp_path, monkeypatch):
+    from dreamference.remote import cloud_node_job
+
+    monkeypatch.setattr(cloud_node_job, "TURN_LIMIT", 4)
+    jobs, runner, _ = node(tmp_path)
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("diff" in call["argv"] for call in runner.calls)

@@ -16,6 +16,7 @@ or a failing step ends the job as failed and still cleans up; nothing falls back
 node's own folders.
 """
 
+import re
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -32,6 +33,7 @@ from dreamference.remote.cloud_task_rules import (
     SETUP_LIMIT,
     STEP_TIMEOUT_S,
     TURN_LIMIT,
+    bounded_text,
     repo_url_ok,
 )
 from dreamference.remote.cloud_task_sandbox import Sandbox
@@ -54,17 +56,17 @@ class NodeJob:
         """None when the job is well formed; otherwise the reason it is refused."""
         if not isinstance(job, dict):
             return "The job is not a document."
-        if not isinstance(job.get("task_id"), str) or not ID_RE.match(job["task_id"]):
+        if not isinstance(job.get("task_id"), str) or not ID_RE.fullmatch(job["task_id"]):
             return "Bad task id."
         if not repo_url_ok(job.get("repo_url")):
             return "The repository URL is not allowed."
         branch = job.get("branch")
-        if not isinstance(branch, str) or not BRANCH_RE.match(branch) or PARENT in branch:
+        if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch) or PARENT in branch:
             return "Bad branch."
         prompt, setup = job.get("prompt"), job.get("setup_script", "")
-        if not isinstance(prompt, str) or not prompt or len(prompt) > PROMPT_LIMIT:
+        if not isinstance(prompt, str) or not prompt or not bounded_text(prompt, PROMPT_LIMIT):
             return "Bad prompt."
-        if not isinstance(setup, str) or len(setup) > SETUP_LIMIT:
+        if not isinstance(setup, str) or not bounded_text(setup, SETUP_LIMIT):
             return "Bad setup script."
         return None
 
@@ -131,23 +133,45 @@ class NodeJob:
             return Outcome(FAILED, error="The clone failed.")
         # The clone ran on the node's side of the container (it needs the forge); everything after
         # runs in the task's sandbox.
+        revision = self.step(space, [*GIT_SAFE, "rev-parse", "--verify", "HEAD^{commit}"])
+        baseline = revision.out.removesuffix("\n")
+        if revision.code or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", baseline) is None:
+            return Outcome(FAILED, error="The initial checkout could not be verified.")
         setup = job.get("setup_script", "")
         if setup and self.step(space, ["sh", "-s"], setup).code != 0:
             return Outcome(FAILED, error="The setup script failed.")
         run = self.step(space, ["ragon", "exec", "-"], job["prompt"])
         turns = [{"role": "user", "text": job["prompt"]}]
+        if not bounded_text(run.out, TURN_LIMIT):
+            return Outcome(FAILED, turns, error="The command output is too large or invalid.")
         if run.out.strip():
-            turns.append({"role": "assistant", "text": run.out[:TURN_LIMIT]})
+            turns.append({"role": "assistant", "text": run.out})
         if run.code != 0:
             return Outcome(FAILED, turns, error="ragon exec failed.")
+        return self.collect_diff(space, baseline, turns)
+
+    def collect_diff(self, space: Space, baseline: str, turns: list[dict[str, str]]) -> Outcome:
+        """Stage the final tree and compare it with the original checkout."""
         staged = self.step(space, [*GIT_SAFE, "add", "-A"])
+        if staged.code:
+            return Outcome(FAILED, turns, error="The changes could not be staged.")
         shown = self.step(
             space,
-            [*GIT_SAFE, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"],
+            [
+                *GIT_SAFE,
+                "--no-replace-objects",
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-ext-diff",
+                "--no-textconv",
+                baseline,
+                "--",
+            ],
         )
-        if staged.code != 0 or shown.code != 0:
+        if shown.code != 0:
             return Outcome(FAILED, turns, error="The diff could not be taken.")
-        if len(shown.out) > DIFF_LIMIT:
+        if not bounded_text(shown.out, DIFF_LIMIT):
             return Outcome(FAILED, turns, error="The diff is too large.")
         return Outcome(COMPLETED, turns, shown.out)
 

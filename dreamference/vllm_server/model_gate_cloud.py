@@ -24,10 +24,13 @@ import json
 import os
 import re
 import secrets
+import stat
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
+
+from dreamference.remote.cloud_task_rules import bounded_text
 
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
@@ -44,6 +47,9 @@ TURN_LIMIT: Final[int] = 256 * 1024
 TURNS_MAX: Final[int] = 200
 TASKS_PER_USER: Final[int] = 200
 ACTIVE_PER_USER: Final[int] = 4
+STATE_LIMIT: Final[int] = 64 << 20
+CONFIG_LIMIT: Final[int] = 64 << 10
+CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
 LIST_MAX: Final[int] = 100
 LIST_DEFAULT: Final[int] = 20
@@ -110,10 +116,29 @@ class CloudTasks:
 
     # -- the file ---------------------------------------------------------------------------
 
+    @staticmethod
+    def read_document(path: Path, limit: int) -> Any:  # noqa: ANN401
+        """Read a bounded JSON document from the same regular file inspected before opening."""
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise ValueError("unusable cloud file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(before, opened) or opened.st_size > limit:
+                raise ValueError("cloud file changed")
+            data = stream.read(opened.st_size + 1)
+        if len(data) != opened.st_size:
+            raise ValueError("cloud file changed during read")
+        try:
+            return json.loads(data)
+        except RecursionError as error:
+            raise ValueError("cloud file nesting exceeds limit") from error
+
     def enabled(self) -> bool:
         """True only when `cloud.json` says `{"enabled": true}`; anything else is off."""
         try:
-            document = json.loads((self.state_dir / CLOUD_FILE).read_text(encoding="utf-8"))
+            document = self.read_document(self.state_dir / CLOUD_FILE, CONFIG_LIMIT)
         except (OSError, ValueError):
             return False
         return isinstance(document, dict) and document.get("enabled") is True
@@ -121,9 +146,10 @@ class CloudTasks:
     def load(self) -> dict[str, Any]:
         """The saved state; an absent file is empty, an unreadable one raises (fail closed)."""
         path = self.state_dir / STATE_FILE
-        if not path.exists():
+        try:
+            state = self.read_document(path, STATE_LIMIT)
+        except FileNotFoundError:
             return {"environments": {}, "tasks": {}}
-        state = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
             raise ValueError("cloud state is not usable")
         state.setdefault("environments", {})
@@ -135,9 +161,23 @@ class CloudTasks:
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         descriptor = os.open(temp, flags, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-        temp.replace(path)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                self.write_document(handle, state)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @staticmethod
+    def write_document(handle: BinaryIO, state: dict[str, Any]) -> None:
+        """Stream a bounded state snapshot into the exclusive temporary file."""
+        remaining = STATE_LIMIT
+        for chunk in json.JSONEncoder().iterencode(state):
+            data = chunk.encode()
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("cloud state exceeds limit")
+            handle.write(data)
 
     # -- environments -----------------------------------------------------------------------
 
@@ -145,7 +185,7 @@ class CloudTasks:
         """Add a named repository URL with its setup script; the id, or None when refused."""
         if not repo_url_ok(repo_url) or not label or len(label) > 100:  # noqa: PLR2004
             return None
-        if not isinstance(setup_script, str) or len(setup_script) > SETUP_LIMIT:
+        if not isinstance(setup_script, str) or not bounded_text(setup_script, SETUP_LIMIT):
             return None
         state = self.load()
         identifier = "env_" + secrets.token_hex(6)
@@ -240,7 +280,7 @@ class CloudTasks:
     @classmethod
     def owned(cls, user: str, state: dict[str, Any], identifier: str) -> dict[str, Any] | None:
         """The task when it is this user's; None for unknown, malformed and foreign ids alike."""
-        if not ID_RE.match(identifier):
+        if not ID_RE.fullmatch(identifier):
             return None
         task = state["tasks"].get(identifier)
         return task if isinstance(task, dict) and task.get("user") == user else None
@@ -272,24 +312,27 @@ class CloudTasks:
     ) -> tuple[int, dict[str, Any] | list[Any]]:
         """`POST /wham/tasks`: validate and store a pending task; `dispatch` places it."""
         try:
+            if len(body) > CREATE_LIMIT:
+                raise ValueError("body exceeds limit")
             document = json.loads(body)
-        except ValueError:
-            return self.bad("The body is not JSON.")
+        except (ValueError, RecursionError):
+            return self.bad("The body must be valid JSON within the size limit.")
         new_task = document.get("new_task") if isinstance(document, dict) else None
         items = document.get("input_items") if isinstance(document, dict) else None
         if not isinstance(new_task, dict) or not isinstance(items, list):
             return self.bad("Missing new_task or input_items.")
-        environment = state["environments"].get(new_task.get("environment_id"))
+        env_id = new_task.get("environment_id")
+        environment = state["environments"].get(env_id) if isinstance(env_id, str) else None
         branch = new_task.get("branch") or "main"
         if (
             environment is None
             or not isinstance(branch, str)
-            or not BRANCH_RE.match(branch)
+            or not BRANCH_RE.fullmatch(branch)
             or PARENT in branch
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt or len(prompt) > PROMPT_LIMIT:
+        if not prompt or not bounded_text(prompt, PROMPT_LIMIT):
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         if (
@@ -458,7 +501,7 @@ class CloudTasks:
         now = self.clock()
         changed = False
         for task in state["tasks"].values():
-            if task["status"] in (PENDING, RUNNING) and now - task["created_at"] > JOB_LIMIT_S:
+            if task["status"] in (PENDING, RUNNING) and now - task["created_at"] >= JOB_LIMIT_S:
                 task.update(
                     status=FAILED,
                     error="The node job did not finish in time.",
@@ -480,6 +523,7 @@ class CloudTasks:
                 node accepted it.
         """
         state = self.load()
+        self.expire(state)
         task = self.owned(user, state, identifier)
         if task is None or task["status"] != PENDING:
             return False
@@ -488,11 +532,12 @@ class CloudTasks:
         # No await between a load and its save below: a create or report saved while `place` or
         # `launch` ran is never overwritten, because each step reloads and changes this task only.
         state = self.load()
+        self.expire(state)
         task = self.owned(user, state, identifier)
         if task is None or task["status"] != PENDING or not environment:
             return False
         secret = task.get("secret")
-        if not (node and secret and isinstance(node, str) and ID_RE.match(node)):
+        if not (node and secret and isinstance(node, str) and ID_RE.fullmatch(node)):
             self.settle(user, identifier, FAILED)
             return False
         job = {
@@ -526,7 +571,9 @@ class CloudTasks:
     ) -> tuple[int, dict[str, Any]]:
         """A node's result for a task: accepted once, from the placed node, with the task's secret."""
         if not (
-            isinstance(node_id, str) and isinstance(secret, str) and ID_RE.match(identifier or "")
+            isinstance(node_id, str)
+            and isinstance(secret, str)
+            and ID_RE.fullmatch(identifier or "")
         ):
             return self.not_found("report")
         try:
@@ -571,7 +618,7 @@ class CloudTasks:
             not isinstance(turns, list)
             or len(turns) > TURNS_MAX
             or not isinstance(diff, str)
-            or len(diff) > DIFF_LIMIT
+            or not bounded_text(diff, DIFF_LIMIT)
         ):
             return None
         if error is not None and (not isinstance(error, str) or len(error) > 4096):  # noqa: PLR2004
@@ -583,7 +630,7 @@ class CloudTasks:
                 and turn.get("role") in ("user", "assistant")
                 and isinstance(turn.get("text"), str)
             )
-            if not ok or len(turn["text"]) > TURN_LIMIT:
+            if not ok or not bounded_text(turn["text"], TURN_LIMIT):
                 return None
             clean.append({"role": turn["role"], "text": turn["text"]})
         if document["status"] == FAILED and not error:
