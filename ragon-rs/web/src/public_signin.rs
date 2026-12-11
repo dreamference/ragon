@@ -119,6 +119,8 @@ pub struct Standing {
     /// Changes whenever the account's password changes or the account is reset, on any node
     /// listener: a session made under another epoch is ended.
     pub epoch: u64,
+    /// Local deny generation, independent of password changes on the primary.
+    pub deny_generation: u64,
 }
 
 /// The primary's account store as the listener needs it. The live one is a later row.
@@ -448,6 +450,12 @@ impl Service {
         n
     }
 
+    pub async fn end_before_deny(&self, account: &str, generation: u64) -> usize {
+        let n = lock(&self.store).end_before_deny(account, generation);
+        self.flush_revocations().await;
+        n
+    }
+
     /// `ragon-admin web public unlock <user>`.
     pub fn unlock(&self, account: &str) -> bool {
         lock(&self.limiter).unlock(account)
@@ -524,22 +532,27 @@ impl Service {
         match self.accounts.grant(&key, password).await {
             Grant::Granted(g) => {
                 let refresh = g.tokens.refresh.clone();
-                let made = lock(&self.store).create(
-                    NewSession { account: key.clone(), role: g.role.clone(), tokens: g.tokens, epoch: standing.epoch, must_change: g.must_change },
-                    self.now(),
-                );
+                let made = {
+                    let mut store = lock(&self.store);
+                    // The grant may have been in flight through a deny, allow, or password reset.
+                    // Check under the store lock so the sweep cannot run between this check and insertion.
+                    if let Some(j) = &self.journal && !j.add(&key, &refresh) {
+                        store.requeue(vec![g.tokens]);
+                        return (Reply::failure(401, None), Why::Journal);
+                    }
+                    if self.accounts.standing(&key) != Some(standing) {
+                        store.requeue(vec![g.tokens]);
+                        return (Reply::failure(401, None), Why::Barred);
+                    }
+                    store.create(NewSession {
+                        account: key.clone(), role: g.role.clone(), tokens: g.tokens,
+                        epoch: standing.epoch, deny_generation: standing.deny_generation, must_change: g.must_change,
+                    }, self.now())
+                };
                 let Ok((id, view)) = made else {
                     // The tokens were queued for revocation by the store.
                     return (Reply::failure(401, None), Why::StoreFull);
                 };
-                // The token is on disk before the cookie leaves; if it cannot be, the session is
-                // ended (its token queued for revocation) and nobody is signed in.
-                if let Some(j) = &self.journal
-                    && !j.add(&key, &refresh)
-                {
-                    lock(&self.store).end(&view.key);
-                    return (Reply::failure(401, None), Why::Journal);
-                }
                 let notice = lock(&self.limiter).record_success(addr, name, self.now());
                 let mut body = json!({ "username": view.account, "role": view.role, "csrf": view.csrf, "must_change": view.must_change });
                 if let Some(n) = notice {
@@ -574,7 +587,7 @@ impl Service {
         }
         let view = match found {
             Some(v) => match self.accounts.standing(&v.account) {
-                Some(s) if !s.barred && s.epoch == v.epoch => Some(v),
+                Some(s) if !s.barred && s.epoch == v.epoch && s.deny_generation == v.deny_generation => Some(v),
                 _ => {
                     lock(&self.store).end(&v.key);
                     lock(&self.limiter).end_session(&v.key);
@@ -877,6 +890,30 @@ async fn sessions_js() -> Response {
     asset("text/javascript; charset=utf-8", crate::assets::PUBLIC_SESSIONS_JS)
 }
 
+/// Enforce the configured limit on the bytes received, including requests without Content-Length.
+async fn body_size(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
+    let (limit, seconds) = {
+        let limiter = svc.limiter();
+        (limiter.config().body_max, limiter.config().body_secs)
+    };
+    let addr = client_addr(&request);
+    let (parts, body) = request.into_parts();
+    let declared = parts.headers.get(axum::http::header::CONTENT_LENGTH);
+    if declared.is_none_or(|h| h.to_str().ok().and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n <= limit)) {
+        let read = axum::body::to_bytes(body, usize::try_from(limit).unwrap_or(usize::MAX));
+        match tokio::time::timeout(std::time::Duration::from_secs(seconds), read).await {
+            Ok(Ok(bytes)) => return next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await,
+            Err(_) => {
+                svc.log_refusal(addr, parts.uri.path(), 408, None, "body_timeout");
+                return bare(StatusCode::REQUEST_TIMEOUT);
+            }
+            Ok(Err(_)) => {}
+        }
+    }
+    svc.log_refusal(addr, parts.uri.path(), 413, None, "body_too_large");
+    bare(StatusCode::PAYLOAD_TOO_LARGE)
+}
+
 /// The inner router of `public::public_router`: `POST /auth/login` is open, everything else needs a
 /// session, and `protected` (the pages and the API, later rows) is reached only through one.
 pub fn router(service: Arc<Service>, protected: Router) -> Router {
@@ -885,6 +922,7 @@ pub fn router(service: Arc<Service>, protected: Router) -> Router {
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
         .route("/signin.css", get(public_css))
+        .layer(axum::middleware::from_fn_with_state(service.clone(), body_size))
         .with_state(service.clone());
     let session = Router::new()
         .route("/auth/csrf", get(csrf_value))
@@ -898,6 +936,7 @@ pub fn router(service: Arc<Service>, protected: Router) -> Router {
         // `protected` is the fallback: this router's own pages (`/signin`, the sessions page) win over
         // a same-named path of the shared application instead of overlapping with it.
         .fallback_service(protected)
+        .layer(axum::middleware::from_fn_with_state(service.clone(), body_size))
         .layer(axum::middleware::from_fn_with_state(service, session_layer));
     open.merge(session)
 }

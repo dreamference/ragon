@@ -105,7 +105,7 @@ impl StandIn {
 
 impl Accounts for StandIn {
     fn standing(&self, account: &str) -> Option<Standing> {
-        self.inner.lock().unwrap().accounts.get(account).map(|a| Standing { barred: a.barred, epoch: a.epoch })
+        self.inner.lock().unwrap().accounts.get(account).map(|a| Standing { barred: a.barred, epoch: a.epoch, deny_generation: 0 })
     }
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
         Box::pin(async move {

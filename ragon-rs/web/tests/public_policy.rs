@@ -765,7 +765,7 @@ struct SessionAccounts;
 
 impl signin::Accounts for SessionAccounts {
     fn standing(&self, account: &str) -> Option<signin::Standing> {
-        matches!(account, "operator" | "member").then_some(signin::Standing { barred: false, epoch: 1 })
+        matches!(account, "operator" | "member").then_some(signin::Standing { barred: false, epoch: 1, deny_generation: 0 })
     }
 
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, signin::Grant> {
@@ -1455,7 +1455,7 @@ const ROSTER_PASSWORD: &str = "correct horse battery";
 
 impl ragon_web_server::public_signin::Accounts for Roster {
     fn standing(&self, account: &str) -> Option<ragon_web_server::public_signin::Standing> {
-        matches!(account, "account-a" | "account-b").then_some(ragon_web_server::public_signin::Standing { barred: false, epoch: 1 })
+        matches!(account, "account-a" | "account-b").then_some(ragon_web_server::public_signin::Standing { barred: false, epoch: 1, deny_generation: 0 })
     }
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
         Box::pin(async move {

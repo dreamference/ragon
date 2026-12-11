@@ -24,12 +24,6 @@ use std::task::Poll;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::Request;
-use axum::http::StatusCode;
-use axum::http::header;
-use axum::middleware::Next;
-use axum::response::IntoResponse;
-use axum::response::Response;
 use axum::serve::IncomingStream;
 use axum::serve::Listener;
 use rustls::pki_types::CertificateDer;
@@ -50,7 +44,6 @@ use crate::public_control::Deny;
 use crate::public_control::DenyAccounts;
 use crate::public_journal::FileJournal;
 use crate::public_journal::Journal;
-use crate::public_limits::Size;
 use crate::public_log::AccessLog;
 use crate::public_log::FileLog;
 use crate::public_signin::Accounts;
@@ -101,9 +94,9 @@ pub fn build(
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     timing: Arc<dyn Timing>,
 ) -> Result<Runtime, String> {
+    let deny = Deny::open(web_public_dir).map_err(|e| format!("the deny list: {e}"))?;
     let log = Arc::new(FileLog::open(web_public_dir, settings.log.retention_days, settings.log.max_file_bytes).map_err(|e| format!("the access log: {e}"))?);
     let journal: Arc<dyn Journal> = Arc::new(FileJournal::open(web_public_dir).map_err(|e| format!("the revocation journal: {e}"))?);
-    let deny = Deny::open(web_public_dir).map_err(|e| format!("the deny list: {e}"))?;
     let control = Control::new(web_public_dir, deny.clone()).map_err(|e| format!("the control directory: {e}"))?;
     let accounts: Arc<dyn Accounts> = Arc::new(DenyAccounts { inner: accounts, deny });
     let service = Service::with_parts(
@@ -118,25 +111,8 @@ pub fn build(
     )?;
     service.recover_journal();
     let inner = crate::public_signin::router(service.clone(), protected);
-    let body_limit = service.clone();
-    let inner = inner.layer(axum::middleware::from_fn(move |request: Request, next: Next| {
-        let service = body_limit.clone();
-        async move { body_size(service, request, next).await }
-    }));
     let router = public::public_router(settings.public.clone(), inner);
     Ok(Runtime { service, router, settings: settings.clone(), control, log })
-}
-
-/// A declared body over the limit is refused with 413 before any handler reads it (PW-39, §8).
-async fn body_size(service: Arc<Service>, request: Request, next: Next) -> Response {
-    let declared = request.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-    if let Some(len) = declared
-        && service.limiter().check_body(len) != Size::Ok
-    {
-        service.log_refusal(None, request.uri().path(), 413, None, "body_too_large");
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
-    next.run(request).await
 }
 
 impl Runtime {

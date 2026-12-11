@@ -16,6 +16,8 @@ name = "ragon_web_server"
 path = "src/lib.rs"
 
 [dependencies]
+cap-std = "3.4.5"
+cap-fs-ext = "3.4.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
 # Port 80 for several names hands a request to the router of its own name (public_names.rs).
 tower = { version = "0.5", default-features = false, features = ["util"] }

@@ -58,6 +58,7 @@ pub struct NewSession {
     pub tokens: Tokens,
     /// The account's password epoch when the password was checked (see `public_signin::Standing`).
     pub epoch: u64,
+    pub deny_generation: u64,
     /// AUTH §9: the page may only change the password (PW-5).
     pub must_change: bool,
 }
@@ -72,6 +73,7 @@ pub struct View {
     pub account: String,
     pub role: String,
     pub epoch: u64,
+    pub deny_generation: u64,
     pub must_change: bool,
     pub method: &'static str,
     pub created: u64,
@@ -222,6 +224,7 @@ impl Store {
             account: new.account,
             role: new.role,
             epoch: new.epoch,
+            deny_generation: new.deny_generation,
             must_change: new.must_change,
             method: METHOD_PASSWORD,
             created: now,
@@ -276,6 +279,26 @@ impl Store {
     /// Ends every session of the account (password change, reset, `deny`, removal); returns how many.
     pub fn end_account(&mut self, account: &str) -> usize {
         let keys: Vec<String> = self.sessions.iter().filter(|(_, e)| e.view.account == account).map(|(k, _)| k.clone()).collect();
+        for k in &keys {
+            self.drop_key(k);
+        }
+        keys.len()
+    }
+
+    /// Accounts with live sessions issued before the sampled cutoff (bounded by the store cap).
+    pub(crate) fn stale_accounts(&self, cutoff: impl Fn(&str) -> u64) -> std::collections::BTreeSet<String> {
+        self.sessions.values()
+            .filter(|entry| entry.view.deny_generation < cutoff(&entry.view.account))
+            .map(|entry| entry.view.account.clone())
+            .collect()
+    }
+
+    /// Ends sessions issued before the deny observed by the poll.
+    pub fn end_before_deny(&mut self, account: &str, generation: u64) -> usize {
+        let keys: Vec<_> = self.sessions.iter()
+            .filter(|(_, entry)| entry.view.account == account && entry.view.deny_generation < generation)
+            .map(|(key, _)| key.clone())
+            .collect();
         for k in &keys {
             self.drop_key(k);
         }
@@ -354,7 +377,7 @@ mod tests {
     }
 
     fn new(account: &str, n: &str) -> NewSession {
-        NewSession { account: account.into(), role: "user".into(), tokens: tokens(n), epoch: 1, must_change: false }
+        NewSession { account: account.into(), role: "user".into(), tokens: tokens(n), epoch: 1, deny_generation: 0, must_change: false }
     }
 
     fn store() -> Store {
