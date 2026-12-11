@@ -326,28 +326,47 @@ pub async fn start_bounded(
     close_route: CloseRoute,
     close_limit: Duration,
 ) -> Result<Option<Running>, String> {
-    start_for(home, tls_addr, http_addr, airgap_on, airgap_check, close_route, close_limit, None).await
+    let closed = Arc::new(move || airgap_on().then_some(AIRGAP_REFUSAL));
+    start_for(home, tls_addr, http_addr, closed, airgap_check, close_route, close_limit, None, public::bind_loopback).await
 }
+
+const AIRGAP_REFUSAL: &str = "/airgapped is on: the public page is closed and stays off until it is enabled again";
+const ROLE_REFUSAL: &str = "only a primary node can serve the public page";
+type BindListener = fn(SocketAddr) -> std::io::Result<tokio::net::TcpListener>;
 
 /// Runs the public listener alone for a signed-in primary. The argument selects an already enabled
 /// name. Only the persisted setting and the existing public-page gates can authorize a bind.
 pub async fn start_agent(home: &Path, name: &str, port: u16) -> Result<Option<Running>, String> {
+    start_agent_with(
+        home, name, port, ragon_node_locator::node_role,
+        || crate::server::user_airgap_level().level == ragon_airgapped::Level::On,
+        Arc::new(stop_tunnel_unit), public::bind_loopback,
+    ).await
+}
+
+async fn start_agent_with(
+    home: &Path, name: &str, port: u16, role: fn(&Path) -> ragon_node_locator::NodeRole,
+    airgap_on: fn() -> bool, close_route: CloseRoute, bind: BindListener,
+) -> Result<Option<Running>, String> {
     if port != TLS_PORT { return Err("unconfigured public port".into()); }
     let primary_home = home.to_path_buf();
     let closed = Arc::new(move || {
-        ragon_node_locator::node_role(&primary_home) != ragon_node_locator::NodeRole::Primary
-            || crate::server::user_airgap_level().level == ragon_airgapped::Level::On
+        if role(&primary_home) != ragon_node_locator::NodeRole::Primary {
+            Some(ROLE_REFUSAL)
+        } else {
+            airgap_on().then_some(AIRGAP_REFUSAL)
+        }
     });
     start_for(
         home, SocketAddr::from(([127, 0, 0, 1], port)), SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
-        closed, AIRGAP_CHECK, Arc::new(stop_tunnel_unit), ROUTE_CLOSE_TIMEOUT, Some(name),
+        closed, AIRGAP_CHECK, close_route, ROUTE_CLOSE_TIMEOUT, Some(name), bind,
     ).await
 }
 
 async fn start_for(
     home: &Path, tls_addr: SocketAddr, http_addr: SocketAddr,
-    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>, airgap_check: Duration,
-    close_route: CloseRoute, close_limit: Duration, expected_name: Option<&str>,
+    closed: Arc<dyn Fn() -> Option<&'static str> + Send + Sync>, airgap_check: Duration,
+    close_route: CloseRoute, close_limit: Duration, expected_name: Option<&str>, bind: BindListener,
 ) -> Result<Option<Running>, String> {
     let settings = match read_settings(&home.join(SETTINGS)) {
         Ok(Some(settings)) => settings,
@@ -361,10 +380,10 @@ async fn start_for(
     if expected_name.is_some_and(|name| name != settings.name) {
         return Err("the configured public name differs from the launch agent's name".into());
     }
-    if airgap_on() {
+    if let Some(reason) = closed() {
         // PW-55: the level closes the page for good; `off` does not reopen it.
         close_page(home, &close_route, close_limit).await;
-        return Err("/airgapped is on: the public page is closed and stays off until it is enabled again".to_string());
+        return Err(reason.to_owned());
     }
     if !notice_accepted(home) {
         close_route_bounded(&close_route, close_limit).await;
@@ -385,7 +404,7 @@ async fn start_for(
             None
         }
     };
-    let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
+    let http_listener = bind(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
     let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
     let http_listener = PlainListener::new(http_listener).map_err(|error| error.to_string())?;
     let (store, tls) = match serving {
@@ -395,7 +414,7 @@ async fn start_for(
     let tls_bound = match tls {
         Some(tls) => {
             let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
-            let listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
+            let listener = bind(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
             let bound = listener.local_addr().map_err(|e| e.to_string())?;
             let listener = match route_secret {
                 Some(secret) => PublicListener::with_route_secret(listener, tls, secret),
@@ -455,8 +474,8 @@ async fn start_for(
                 if stop_asked {
                     return;
                 }
-                if airgap_on() {
-                    eprintln!("/airgapped is on: the public page is closed");
+                if let Some(reason) = closed() {
+                    eprintln!("{reason}");
                     let _ = stop.send(true);
                     close_page(&home, &close_route, close_limit).await;
                     return;
@@ -478,7 +497,9 @@ async fn start_for(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use ragon_node_locator::NodeRole;
 
     fn file(dir: &Path, text: &str, mode: u32) -> PathBuf {
         let path = dir.join("web-public.toml");
@@ -490,7 +511,7 @@ mod tests {
 
     fn dir() -> PathBuf {
         let path = std::env::temp_dir().join(format!("ragon-pw3w-{}-{}", std::process::id(), rand::random::<u64>()));
-        std::fs::create_dir_all(&path).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         path
     }
 
@@ -519,5 +540,52 @@ mod tests {
     fn the_folder_follows_the_store_layout() {
         assert_eq!(name_folder(Path::new("/h"), "a.example.org", true), Path::new("/h/.config/dreamference/web-public/staging/a.example.org"));
         assert_eq!(name_folder(Path::new("/h"), "a.example.org", false), Path::new("/h/.config/dreamference/web-public/production/a.example.org"));
+    }
+
+    async fn assert_agent_refusal(
+        name: &str, role: fn(&Path) -> NodeRole, expected_error: &str, closes_page: bool,
+    ) {
+        let home = dir();
+        let config = home.join(SETTINGS).parent().unwrap().to_owned();
+        std::fs::create_dir_all(&config).unwrap();
+        let enabled = "enabled = true\nname = \"chat.example.org\"\nstaging = true\n";
+        let path = file(&config, enabled, 0o600);
+        let notice = home.join(ACCEPTED);
+        std::fs::write(&notice, format!("accepted {NOTICE_DIGEST}\n")).unwrap();
+        std::fs::set_permissions(notice, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let count = stops.clone();
+        let close = Arc::new(move || { count.fetch_add(1, Ordering::SeqCst); Ok(()) });
+        let result = start_agent_with(
+            &home, name, TLS_PORT, role, || false, close, |_| panic!("attempted to bind"),
+        ).await;
+        assert_eq!(result.unwrap_err(), expected_error);
+        assert_eq!(stops.load(Ordering::SeqCst), usize::from(closes_page));
+        if closes_page {
+            assert!(path.is_file());
+            assert_eq!(read_settings(&path).unwrap(), None);
+        } else {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), enabled);
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn launch_agent_with_a_stale_name_leaves_the_configured_page_alone() {
+        assert_agent_refusal(
+            "old.example.org", |_| NodeRole::Primary,
+            "the configured public name differs from the launch agent's name", false,
+        ).await;
+    }
+
+    #[tokio::test]
+    async fn launch_agent_on_a_non_primary_closes_the_configured_page() {
+        assert_agent_refusal(
+            "chat.example.org", |_| NodeRole::Secondary { primary_id: "other".into() },
+            "only a primary node can serve the public page", true,
+        ).await;
+        assert_agent_refusal(
+            "chat.example.org", |_| NodeRole::Single, "only a primary node can serve the public page", true,
+        ).await;
     }
 }

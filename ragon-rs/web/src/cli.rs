@@ -1172,9 +1172,11 @@ mod tests {
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(format!("ragon-web-cli-{tag}-{:016x}", rand::random::<u64>()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).unwrap();
         dir
     }
 
@@ -1209,10 +1211,6 @@ mod tests {
         let environment = Environment { home: home.clone(), codex_home: home.join("state"),
             ragon: home.join("ragon"), child_env: vec![] };
         assert_eq!(run_cli(&argv[1..], environment.clone()).await, 1, "disabled setting");
-        let path = home.join(crate::public_wiring::SETTINGS);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "enabled = true\nname = \"other.example.org\"\n").unwrap();
-        assert_eq!(run_cli(&argv[1..], environment.clone()).await, 1, "different configured name");
         assert!(!server_file(&environment.state_dir()).exists());
         std::fs::remove_dir_all(home).unwrap();
     }
