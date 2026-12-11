@@ -18,18 +18,11 @@ use tokio_rustls::TlsConnector;
 const DOMAIN: &str = "relay.test";
 const MARKER: &str = "zebra-quartz-7731-message-body";
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-relay-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("server")).unwrap();
-    std::fs::create_dir_all(dir.join("node")).unwrap();
-    Scratch(dir)
+fn scratch(tag: &str) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix(tag).tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("server")).unwrap();
+    std::fs::create_dir(dir.path().join("node")).unwrap();
+    dir
 }
 
 struct World {
@@ -130,7 +123,7 @@ fn status_line(reply: &[u8]) -> String {
 #[tokio::test]
 async fn a_message_reaches_a_node_with_no_relay_box_and_the_answer_comes_back() {
     let root = scratch("e2e");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let (handler, calls, seen) = counting(br#"{"version":"2.0","useCallback":true}"#);
     let _tunnel = relay_client::run(config.clone(), handler, w.client_tls.clone());
@@ -147,7 +140,7 @@ async fn a_message_reaches_a_node_with_no_relay_box_and_the_answer_comes_back() 
     assert_eq!((totals.requests, totals.refusals), (1, 0));
     // SR-4: the relay's disk holds the counters, never the text.
     w.relay.flush().unwrap();
-    for entry in std::fs::read_dir(root.0.join("server")).unwrap() {
+    for entry in std::fs::read_dir(root.path().join("server")).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
         assert!(!String::from_utf8_lossy(&bytes).contains(MARKER));
         assert!(!String::from_utf8_lossy(&bytes).contains(&config.secret));
@@ -157,7 +150,7 @@ async fn a_message_reaches_a_node_with_no_relay_box_and_the_answer_comes_back() 
 #[tokio::test]
 async fn only_the_node_secret_path_reaches_the_adapter_and_strangers_get_the_fixed_404() {
     let root = scratch("paths");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let (handler, calls, _) = counting(b"{}");
     let _tunnel = relay_client::run(config.clone(), handler, w.client_tls.clone());
@@ -183,9 +176,9 @@ async fn only_the_node_secret_path_reaches_the_adapter_and_strangers_get_the_fix
 #[tokio::test]
 async fn the_request_goes_only_to_the_tunnel_whose_name_was_called() {
     let root = scratch("two");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let first = opt_in(&w).await;
-    let second_dir = root.0.join("node2");
+    let second_dir = root.path().join("node2");
     std::fs::create_dir_all(&second_dir).unwrap();
     let (say, ask) = (|_: &str| {}, |_: &str| Some("yes".to_string()));
     relay_client::setup(&second_dir, Some(&w.endpoint), false, &w.client_tls, &say, &ask).await.unwrap();
@@ -208,7 +201,7 @@ async fn the_request_goes_only_to_the_tunnel_whose_name_was_called() {
 #[tokio::test]
 async fn setup_shows_the_sentence_and_refuses_without_a_typed_yes() {
     let root = scratch("consent");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     for reply in [None, Some(""), Some("y"), Some("YES"), Some("yes please"), Some("no")] {
         let shown = std::sync::Mutex::new(String::new());
         let say = |line: &str| shown.lock().unwrap().push_str(line);
@@ -239,7 +232,7 @@ async fn setup_shows_the_sentence_and_refuses_without_a_typed_yes() {
 #[tokio::test]
 async fn opting_out_frees_the_name_and_closes_the_door() {
     let root = scratch("off");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let (handler, calls, _) = counting(b"{}");
     let tunnel = relay_client::run(config.clone(), handler, w.client_tls.clone());
@@ -263,7 +256,7 @@ async fn opting_out_frees_the_name_and_closes_the_door() {
 #[tokio::test]
 async fn a_wrong_token_opens_no_tunnel_and_registrations_are_limited_per_source() {
     let root = scratch("auth");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let forged = ClientConfig { token: format!("{}.{}", config.name, "0".repeat(64)), ..config.clone() };
     let (handler, _, _) = counting(b"{}");
@@ -273,7 +266,7 @@ async fn a_wrong_token_opens_no_tunnel_and_registrations_are_limited_per_source(
     // one registration done; four more are allowed from this address, the next is refused
     let mut refused = 0;
     for i in 0..6 {
-        let dir = root.0.join(format!("more{i}"));
+        let dir = root.path().join(format!("more{i}"));
         std::fs::create_dir_all(&dir).unwrap();
         let result = relay_client::setup(&dir, Some(&w.endpoint), false, &w.client_tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
         refused += usize::from(matches!(result, Err(SetupError::Refused(_))));
@@ -285,7 +278,7 @@ async fn a_wrong_token_opens_no_tunnel_and_registrations_are_limited_per_source(
 #[tokio::test]
 async fn sixty_requests_a_minute_per_name_then_the_429() {
     let root = scratch("rate");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let (handler, calls, _) = counting(b"{}");
     let _t = relay_client::run(config.clone(), handler, w.client_tls.clone());
@@ -304,7 +297,7 @@ async fn sixty_requests_a_minute_per_name_then_the_429() {
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused_before_it_is_read() {
     let root = scratch("size");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let (handler, calls, _) = counting(b"{}");
     let _t = relay_client::run(config.clone(), handler, w.client_tls.clone());
@@ -318,7 +311,7 @@ async fn a_body_over_the_limit_is_refused_before_it_is_read() {
 #[tokio::test]
 async fn a_node_that_does_not_answer_in_time_gets_the_404_inside_the_deadline_and_the_tunnel_survives() {
     let root = scratch("slow");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let slow: Handler = Arc::new(|_| Box::pin(async {
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -336,17 +329,17 @@ async fn a_node_that_does_not_answer_in_time_gets_the_404_inside_the_deadline_an
 #[tokio::test]
 async fn no_tunnel_means_404_and_the_table_survives_a_restart() {
     let root = scratch("restart");
-    let state = root.0.join("server").join("names.json");
+    let state = root.path().join("server").join("names.json");
     let (name, secret, token);
     {
-        let w = world(&root.0, Some(&state)).await;
+        let w = world(root.path(), Some(&state)).await;
         let config = opt_in(&w).await;
         (name, secret, token) = (config.name.clone(), config.secret.clone(), config.token.clone());
         // registered but not connected: nothing to forward to
         assert!(status_line(&kakao(&w, &format!("{name}.{DOMAIN}"), &post(&format!("/kakao/{secret}"), b"{}")).await).contains("404"));
         w.relay.flush().unwrap();
     }
-    let w = world(&root.0, Some(&state)).await;
+    let w = world(root.path(), Some(&state)).await;
     assert_eq!(w.relay.names(), 1);
     let config = ClientConfig { endpoint: w.endpoint.clone(), name, token, secret };
     let (handler, _, _) = counting(b"{}");
@@ -368,19 +361,19 @@ fn the_node_config_is_private_and_a_world_readable_one_is_ignored() {
         token: "abc.def".to_string(),
         secret: "s".repeat(48),
     };
-    config.save(&root.0.join("node")).unwrap();
-    assert_eq!(ClientConfig::load(&root.0.join("node")), Some(config.clone()));
+    config.save(&root.path().join("node")).unwrap();
+    assert_eq!(ClientConfig::load(&root.path().join("node")), Some(config.clone()));
     assert_eq!(format!("{config:?}").matches("abc.def").count(), 0, "the token never prints");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let file = root.0.join("node").join(relay_client::CONFIG_FILE);
+        let file = root.path().join("node").join(relay_client::CONFIG_FILE);
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(ClientConfig::load(&root.0.join("node")).is_none());
+        assert!(ClientConfig::load(&root.path().join("node")).is_none());
     }
     let plain = ClientConfig { endpoint: Endpoint { url: "ws://relay.test:1".to_string(), ..config.endpoint.clone() }, ..config };
-    plain.save(&root.0.join("node")).unwrap();
-    assert!(ClientConfig::load(&root.0.join("node")).is_none(), "a plain ws:// address is never dialled");
+    plain.save(&root.path().join("node")).unwrap();
+    assert!(ClientConfig::load(&root.path().join("node")).is_none(), "a plain ws:// address is never dialled");
 }
 
 #[test]
@@ -418,9 +411,26 @@ fn the_unit_runs_as_its_own_user_and_touches_nothing_else() {
 /// the running client notices on its own, and it does not dial again although the relay would still
 /// accept the old token. The tunnel handle is NOT dropped.
 #[tokio::test]
+async fn removing_local_consent_blocks_the_next_request_on_the_open_tunnel() {
+    let root = scratch("withdrawn");
+    let w = world(root.path(), None).await;
+    let config = opt_in(&w).await;
+    let (handler, calls, _) = counting(b"{}");
+    let _tunnel = relay_client::run_watched(Some(w.dir.clone()), config.clone(), handler, w.client_tls.clone());
+    wait_for("the tunnel", || w.relay.tunnel_up(&config.name)).await;
+    let host = format!("{}.{DOMAIN}", config.name);
+    let request = post(&format!("/kakao/{}", config.secret), b"{}");
+    assert!(status_line(&kakao(&w, &host, &request).await).contains("200"));
+    ClientConfig::remove(&w.dir).unwrap();
+    let reply = kakao(&w, &host, &request).await;
+    assert!(!status_line(&reply).contains("200"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn a_failed_release_still_stops_the_live_tunnel_and_its_reconnects() {
     let root = scratch("failedoff");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     let (handler, calls, _) = counting(b"{}");
     let _tunnel = relay_client::run_watched(Some(w.dir.clone()), config.clone(), handler, w.client_tls.clone());
@@ -442,11 +452,44 @@ async fn a_failed_release_still_stops_the_live_tunnel_and_its_reconnects() {
 #[tokio::test]
 async fn an_opt_out_that_cannot_remove_the_setup_says_so() {
     let root = scratch("offfail");
-    let w = world(&root.0, None).await;
+    let w = world(root.path(), None).await;
     let config = opt_in(&w).await;
     std::fs::remove_file(w.dir.join(relay_client::CONFIG_FILE)).unwrap();
     // a folder where the file belongs: it cannot be loaded and cannot be unlinked as a file
     std::fs::create_dir(w.dir.join(relay_client::CONFIG_FILE)).unwrap();
     assert!(relay_client::off(&w.dir, &w.client_tls).await.is_err());
     assert!(w.relay.names() >= 1 && config.name.len() > 0);
+}
+
+#[test]
+fn separate_relay_scratch_roots_preserve_each_others_files() {
+    let first = scratch("same");
+    std::fs::write(first.path().join("marker"), b"keep").unwrap();
+    let second = scratch("same");
+    assert_ne!(first.path(), second.path());
+    drop(second);
+    assert_eq!(std::fs::read(first.path().join("marker")).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn relay_storage_refuses_oversized_and_linked_setup_and_preserves_a_staging_sentinel() {
+    use std::os::unix::fs::symlink;
+    let root = scratch("storage");
+    let dir = root.path().join("node");
+    let file = dir.join(relay_client::CONFIG_FILE);
+    let json = serde_json::json!({"url":"wss://relay.test", "domain":DOMAIN, "name":"n", "token":"key", "secret":"s".repeat(32)}).to_string();
+    relay::write_private(&file, &(json.clone() + &" ".repeat(16384))).unwrap();
+    assert!(ClientConfig::load(&dir).is_none());
+    let sentinel = root.path().join("sentinel");
+    relay::write_private(&sentinel, &json).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    symlink(&sentinel, &file).unwrap();
+    assert!(ClientConfig::load(&dir).is_none());
+    let state = root.path().join("names.json");
+    symlink(&sentinel, state.with_extension("tmp")).unwrap();
+    let mut registry = relay::Registry::open(&state).unwrap();
+    registry.register(1).unwrap();
+    registry.flush().unwrap();
+    assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), json);
 }

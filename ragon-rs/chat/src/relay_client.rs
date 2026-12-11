@@ -27,7 +27,7 @@ pub const CONFIG_FILE: &str = "kakao_relay.json";
 
 /// SR-3's sentence, in the spec's words. Setup shows it, `relay status` repeats it, the docs page
 /// carries it: a test compares all of them to this constant.
-pub const SENTENCE: &str = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. It stores none of them. Use your own relay box to keep them from it.";
+pub const SENTENCE: &str = crate::lines::KAKAO_SHARED_DISCLOSURE;
 
 const BACKOFF_FIRST: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
@@ -50,6 +50,14 @@ impl Endpoint {
         let url = chat_text(text, "kakao_relay_url")?;
         let domain = chat_text(text, "kakao_relay_domain")?.to_ascii_lowercase();
         (url.starts_with("wss://") && !domain.is_empty() && domain.contains('.') && !domain.contains('/')).then_some(Self { url, domain })
+    }
+}
+
+pub fn consent_language(config: &str) -> crate::lines::Lang {
+    match chat_text(config, "language").unwrap_or_default().to_ascii_lowercase().as_str() {
+        "ko" => crate::lines::Lang::Ko,
+        "zh" | "zh-cn" => crate::lines::Lang::Zh,
+        _ => crate::lines::Lang::En,
     }
 }
 
@@ -89,10 +97,8 @@ impl ClientConfig {
 
     pub fn load(dir: &Path) -> Option<Self> {
         let path = dir.join(CONFIG_FILE);
-        if !private(&path) {
-            return None;
-        }
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let text = relay::read_settings(&path, 16 * 1024, true).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
         let get = |k: &str| value.get(k).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let (url, domain) = (get("url")?, get("domain")?);
         let secret = get("secret")?;
@@ -115,17 +121,6 @@ impl ClientConfig {
             _ => Ok(()),
         }
     }
-}
-
-#[cfg(unix)]
-fn private(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).map(|m| m.is_file() && m.mode() & 0o077 == 0).unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn private(path: &Path) -> bool {
-    path.is_file()
 }
 
 /// Verifies the server against `tls`, or the system roots when None.
@@ -179,11 +174,15 @@ impl std::fmt::Display for SetupError {
 /// `ask` and goes on only for exactly `yes`; then registers one random name and saves the setup.
 /// `relay_box_configured` (hooks.json present) refuses first. Returns the skill URL.
 pub async fn setup(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> Result<String, SetupError> {
+    setup_in(dir, endpoint, relay_box_configured, tls, crate::lines::Lang::En, say, ask).await
+}
+
+pub async fn setup_in(dir: &Path, endpoint: Option<&Endpoint>, relay_box_configured: bool, tls: &Tls, lang: crate::lines::Lang, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> Result<String, SetupError> {
     if relay_box_configured {
         return Err(SetupError::RelayBoxConfigured);
     }
     let Some(endpoint) = endpoint else { return Err(SetupError::NotOffered) };
-    say(SENTENCE);
+    say(&crate::lines::render(&crate::lines::Line::ConsentKakaoShared, lang));
     if ask("Type yes to use the shared relay: ").as_deref().map(str::trim) != Some("yes") {
         return Err(SetupError::NotConfirmed);
     }
@@ -261,7 +260,7 @@ pub fn run(config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
 /// process.
 pub fn run_watched(dir: Option<std::path::PathBuf>, config: ClientConfig, handler: Handler, tls: Tls) -> Tunnel {
     let expected = config.clone();
-    let enabled = move || dir.as_ref().is_none_or(|d| ClientConfig::load(d).as_ref() == Some(&expected));
+    let enabled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || dir.as_ref().is_none_or(|d| ClientConfig::load(d).as_ref() == Some(&expected)));
     Tunnel(tokio::spawn(async move {
         let mut wait = BACKOFF_FIRST;
         loop {
@@ -271,7 +270,7 @@ pub fn run_watched(dir: Option<std::path::PathBuf>, config: ClientConfig, handle
             match connect(&config.endpoint, relay::TUNNEL_PATH, Some(&config.token), &tls).await {
                 Ok(socket) => {
                     wait = BACKOFF_FIRST;
-                    session(socket, &config, &handler, &enabled).await;
+                    session(socket, &config, &handler, enabled.clone()).await;
                 }
                 Err(err) => eprintln!("ragon chat: KakaoTalk relay: not connected ({err})"),
             }
@@ -281,13 +280,18 @@ pub fn run_watched(dir: Option<std::path::PathBuf>, config: ClientConfig, handle
     }))
 }
 
-async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, config: &ClientConfig, handler: &Handler, enabled: &(dyn Fn() -> bool + Send + Sync)) {
+async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, config: &ClientConfig, handler: &Handler, enabled: Arc<dyn Fn() -> bool + Send + Sync>) {
     let expected: Arc<str> = Arc::from(format!("{}{}", hooks::PATH_PREFIX, config.secret));
     let (mut write, mut read) = socket.split();
     let (out, mut outgoing) = tokio::sync::mpsc::channel::<Vec<u8>>(CONCURRENT * 2);
     let permits = Arc::new(Semaphore::new(CONCURRENT));
+    let writer_enabled = enabled.clone();
     let writer = tokio::spawn(async move {
         while let Some(frame) = outgoing.recv().await {
+            let frame = if writer_enabled() { frame } else {
+                let Some((id, _, _)) = relay::decode_frame(&frame) else { break };
+                relay::encode_frame(id, KIND_REFUSE, b"")
+            };
             if write.send(Message::Binary(frame.into())).await.is_err() {
                 break;
             }
@@ -296,8 +300,10 @@ async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::M
     let idle = Duration::from_secs(100);
     let mut watch = tokio::time::interval(Duration::from_secs(1));
     let mut heard = tokio::time::Instant::now();
+    let mut tasks = tokio::task::JoinSet::new();
     loop {
         let message = tokio::select! {
+            _ = tasks.join_next(), if !tasks.is_empty() => continue,
             _ = watch.tick() => {
                 if !enabled() || heard.elapsed() > idle {
                     break;
@@ -332,12 +338,16 @@ async fn session(socket: tokio_tungstenite::WebSocketStream<tokio_tungstenite::M
             let _ = out.send(relay::encode_frame(id, KIND_REFUSE, b"")).await;
             continue;
         };
-        let (handler, out) = (handler.clone(), out.clone());
-        tokio::spawn(async move {
+        let (handler, out, enabled) = (handler.clone(), out.clone(), enabled.clone());
+        tasks.spawn(async move {
             let _permit = permit;
+            if !enabled() {
+                let _ = out.send(relay::encode_frame(id, KIND_REFUSE, b"")).await;
+                return;
+            }
             let limit = hooks::DEADLINE.saturating_sub(Duration::from_millis(700));
             let frame = match tokio::time::timeout(limit, handler(body)).await {
-                Ok(Some(answer)) => relay::encode_frame(id, KIND_ANSWER, &answer),
+                Ok(Some(answer)) if enabled() && answer.len() <= hooks::MAX_BODY => relay::encode_frame(id, KIND_ANSWER, &answer),
                 _ => relay::encode_frame(id, KIND_REFUSE, b""),
             };
             let _ = out.send(frame).await;

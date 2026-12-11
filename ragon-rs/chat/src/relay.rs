@@ -142,10 +142,12 @@ impl Registry {
     /// so the relay does not start with a table it cannot trust).
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut registry = Self { path: Some(path.to_path_buf()), ..Self::default() };
-        match std::fs::read_to_string(path) {
+        match read_settings(path, 64 * 1024 * 1024, true) {
             Ok(text) => {
                 let value: Value = serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                for (name, item) in value.get("names").and_then(Value::as_object).into_iter().flatten() {
+                let names = value.get("names").and_then(Value::as_object).ok_or(io::ErrorKind::InvalidData)?;
+                if names.len() > MAX_NAMES { return Err(io::ErrorKind::InvalidData.into()); }
+                for (name, item) in names {
                     let (Some(hash), Some(created), Some(last)) = (
                         item.get("token_hash").and_then(Value::as_str),
                         item.get("created").and_then(Value::as_u64),
@@ -153,6 +155,12 @@ impl Registry {
                     ) else {
                         return Err(io::Error::new(io::ErrorKind::InvalidData, "the name table has a malformed entry"));
                     };
+                    if !valid_name(name) || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    if item.get("days").and_then(Value::as_object).is_some_and(|days| days.len() > 31) {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
                     let mut days = BTreeMap::new();
                     for (day, c) in item.get("days").and_then(Value::as_object).into_iter().flatten() {
                         let Ok(day) = day.parse::<u64>() else { continue };
@@ -162,9 +170,7 @@ impl Registry {
                             refusals: c.get("refusals").and_then(Value::as_u64).unwrap_or(0),
                         });
                     }
-                    if valid_name(name) {
-                        registry.entries.insert(name.clone(), Entry { token_hash: hash.to_string(), created, last_seen: last, days });
-                    }
+                    registry.entries.insert(name.clone(), Entry { token_hash: hash.to_string(), created, last_seen: last, days });
                 }
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -228,9 +234,9 @@ impl Registry {
         let Some(entry) = self.entries.get_mut(name) else { return };
         entry.last_seen = now;
         let day = entry.days.entry(now / 86_400).or_default();
-        day.requests += 1;
-        day.bytes += bytes as u64;
-        day.refusals += u64::from(refused);
+        day.requests = day.requests.saturating_add(1);
+        day.bytes = day.bytes.saturating_add(bytes as u64);
+        day.refusals = day.refusals.saturating_add(u64::from(refused));
         let oldest = (now.saturating_sub(KEEP_SECONDS)) / 86_400;
         entry.days.retain(|d, _| *d >= oldest);
         self.dirty = true;
@@ -239,9 +245,9 @@ impl Registry {
     pub fn totals(&self, name: &str) -> Counters {
         let mut sum = Counters::default();
         for c in self.entries.get(name).map(|e| e.days.values()).into_iter().flatten() {
-            sum.requests += c.requests;
-            sum.bytes += c.bytes;
-            sum.refusals += c.refusals;
+            sum.requests = sum.requests.saturating_add(c.requests);
+            sum.bytes = sum.bytes.saturating_add(c.bytes);
+            sum.refusals = sum.refusals.saturating_add(c.refusals);
         }
         sum
     }
@@ -271,24 +277,38 @@ impl Registry {
             names.insert(name.clone(), json!({"token_hash": e.token_hash, "created": e.created, "last_seen": e.last_seen, "days": days}));
         }
         let text = serde_json::to_string(&json!({"names": names}))?;
-        let temporary = path.with_extension("tmp");
-        write_private(&temporary, &text)?;
-        std::fs::rename(&temporary, &path)?;
+        write_private(&path, &text)?;
         self.dirty = false;
         Ok(())
     }
 }
 
+/// Check the opened file and bound the read, including files that grow after open.
+pub(crate) fn read_settings(path: &Path, limit: u64, private: bool) -> io::Result<String> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > limit { return Err(io::ErrorKind::InvalidData.into()); }
+    #[cfg(unix)]
+    if private && std::os::unix::fs::MetadataExt::mode(&meta) & 0o077 != 0 { return Err(io::ErrorKind::PermissionDenied.into()); }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit { return Err(io::ErrorKind::InvalidData.into()); }
+    Ok(text)
+}
+
 pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
     use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(text.as_bytes())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(text.as_bytes())?;
+    staged.persist(path)?;
     Ok(())
 }
 
@@ -340,6 +360,11 @@ pub struct RelayConfig {
 }
 
 impl RelayConfig {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        Self::parse(&read_settings(path, 64 * 1024, false).map_err(|e| e.to_string())?)
+    }
+
+
     /// Parses `key = value` lines. An unknown key or a missing one is an error (nothing starts).
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut values: HashMap<&str, &str> = HashMap::new();
@@ -389,6 +414,17 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(domain: String, registry: Registry) -> Self {
+        Self {
+            domain,
+            registry: Mutex::new(registry),
+            tunnels: Mutex::new(HashMap::new()),
+            per_name: Mutex::new(Window::new()),
+            per_source: Mutex::new(Window::new()),
+            generation: AtomicU64::new(1),
+        }
+    }
+
     /// The registered name a TLS server name (SNI) calls: exactly one label under the domain.
     fn name_of(&self, sni: &str) -> Option<String> {
         let sni = sni.to_ascii_lowercase();
@@ -462,14 +498,7 @@ pub async fn start(config: RelayConfig) -> io::Result<Relay> {
     let public = TcpListener::bind(config.public_listen).await?;
     let tunnel = TcpListener::bind(config.tunnel_listen).await?;
     let (public_address, tunnel_address) = (public.local_addr()?, tunnel.local_addr()?);
-    let shared = Arc::new(Shared {
-        domain: config.domain.to_ascii_lowercase(),
-        registry: Mutex::new(registry),
-        tunnels: Mutex::new(HashMap::new()),
-        per_name: Mutex::new(Window::new()),
-        per_source: Mutex::new(Window::new()),
-        generation: AtomicU64::new(1),
-    });
+    let shared = Arc::new(Shared::new(config.domain.to_ascii_lowercase(), registry));
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut tasks = Vec::new();
     {
@@ -639,7 +668,7 @@ async fn tunnel_connection(stream: TcpStream, source: IpAddr, acceptor: TlsAccep
             let _ = socket.send(Message::text(json!({"released": tell}).to_string())).await;
             let _ = socket.close(None).await;
         }
-        Route::Tunnel(name) => serve_tunnel(socket, name, shared).await,
+        Route::Tunnel(name) => serve_tunnel(socket, name, shared, MAX_PENDING).await,
     }
 }
 
@@ -652,7 +681,7 @@ fn expire_pending(pending: &mut HashMap<u32, (Instant, oneshot::Sender<Option<Ve
     pending.retain(|_, (since, reply)| !reply.is_closed() && since.elapsed() < DEADLINE);
 }
 
-async fn serve_tunnel<S>(mut socket: tokio_tungstenite::WebSocketStream<S>, name: String, shared: Arc<Shared>)
+async fn serve_tunnel<S>(mut socket: tokio_tungstenite::WebSocketStream<S>, name: String, shared: Arc<Shared>, max_pending: usize)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -675,7 +704,7 @@ where
             outgoing = incoming.recv() => {
                 let Some(outgoing) = outgoing else { break };
                 expire_pending(&mut pending);
-                if pending.len() >= MAX_PENDING {
+                if pending.len() >= max_pending {
                     let _ = outgoing.reply.send(None);
                     continue;
                 }
@@ -722,6 +751,50 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn expired_http_waiters_free_slots_on_the_same_tunnel() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let shared = Arc::new(Shared::new("relay.test".into(), Registry::default()));
+        let (server, client) = tokio::io::duplex(8192);
+        let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let session = tokio::spawn(serve_tunnel(server, "standin".into(), shared.clone(), 2));
+        let next_request = async |peer: &mut WebSocketStream<tokio::io::DuplexStream>| {
+            tokio::time::timeout(DEADLINE, async {
+                loop {
+                    if let Message::Binary(frame) = peer.next().await.unwrap().unwrap() {
+                        let (id, kind, _) = decode_frame(&frame).unwrap();
+                        assert_eq!(kind, KIND_REQUEST);
+                        return id;
+                    }
+                }
+            }).await.expect("request frame")
+        };
+        // Its first ping means the server has registered this very connection.
+        assert!(matches!(peer.next().await, Some(Ok(Message::Ping(_)))));
+        let request = || {
+            let shared = shared.clone();
+            tokio::spawn(async move {
+                let mut post = b"POST /kakao/test HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}".as_slice();
+                answer(&mut post, "standin", &shared, Instant::now()).await
+            })
+        };
+        let first = request();
+        next_request(&mut peer).await;
+        let second = request();
+        next_request(&mut peer).await;
+        assert_eq!(request().await.unwrap(), NOT_FOUND, "both pending slots are occupied");
+        assert_eq!(first.await.unwrap(), NOT_FOUND);
+        assert_eq!(second.await.unwrap(), NOT_FOUND);
+        let healthy = request();
+        let id = next_request(&mut peer).await;
+        peer.send(Message::Binary(encode_frame(id, KIND_ANSWER, b"healthy").into())).await.unwrap();
+        let reply = healthy.await.unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 200") && reply.ends_with(b"healthy"));
+        peer.close(None).await.unwrap();
+        session.await.unwrap();
+    }
 
     #[test]
     fn requests_nobody_waits_for_are_dropped_so_the_tunnel_takes_new_ones() {

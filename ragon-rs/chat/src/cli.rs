@@ -345,18 +345,18 @@ async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
         eprintln!("`ragon chat kakao relay on` asks for your consent at a terminal; run it in one.");
         return 1;
     }
-    let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
+    let text = crate::relay::read_settings(&environment.user_config(), 1024 * 1024, false).unwrap_or_default();
     let endpoint = crate::relay_client::Endpoint::from_config(&text);
     let relay_box = crate::hooks::HooksConfig::load(&environment.home).is_some();
     let say = |line: &str| println!("{line}\n");
     let ask = |prompt: &str| read_line(prompt, false);
-    kakao_consent(dir, endpoint.as_ref(), relay_box, &None, &say, &ask).await
+    kakao_consent(dir, endpoint.as_ref(), relay_box, &None, crate::relay_client::consent_language(&text), &say, &ask).await
 }
 
 /// The guarded consent step behind `kakao setup` and `kakao relay on`: with a relay box configured
 /// the shared relay is refused before anything is asked; otherwise SR-3's sentence and a typed `yes`.
-async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoint>, relay_box: bool, tls: &crate::relay_client::Tls, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> i32 {
-    match crate::relay_client::setup(dir, endpoint, relay_box, tls, say, ask).await {
+async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoint>, relay_box: bool, tls: &crate::relay_client::Tls, lang: crate::lines::Lang, say: &dyn Fn(&str), ask: &dyn Fn(&str) -> Option<String>) -> i32 {
+    match crate::relay_client::setup_in(dir, endpoint, relay_box, tls, lang, say, ask).await {
         Ok(url) => {
             println!("The shared relay is on. Paste this skill URL into the chatbot admin center (keep it private):\n{url}\nThen `ragon chat kakao pair` and `ragon chat start`.");
             0
@@ -1165,9 +1165,14 @@ mod tests {
         assert!(is_bridge_command(&words(&["kakao", "setup"])));
         assert!(has_extra_words(&words(&["kakao", "setup", "--yes"])));
         assert!(!has_extra_words(&words(&["kakao", "setup"])));
-        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-setup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let allocate = || tempfile::Builder::new().prefix("kakao-setup-").tempdir_in(parent.path()).unwrap();
+        let first = allocate();
+        std::fs::write(first.path().join("marker"), b"keep").unwrap();
+        let root = allocate();
+        assert_ne!(root.path(), first.path());
+        assert_eq!(std::fs::read(first.path().join("marker")).unwrap(), b"keep");
+        let dir = root.path();
         let endpoint = crate::relay_client::Endpoint { url: "wss://relay.invalid:1".to_string(), domain: "relay.invalid".to_string() };
         let asked = std::sync::atomic::AtomicBool::new(false);
         let ask = |_: &str| {
@@ -1177,13 +1182,18 @@ mod tests {
         // with a private relay box: refused, the sentence is never shown, nothing asked
         let shown = std::sync::Mutex::new(String::new());
         let say = |line: &str| shown.lock().unwrap().push_str(line);
-        assert_eq!(kakao_consent(&dir, Some(&endpoint), true, &None, &say, &ask).await, 1);
+        assert_eq!(kakao_consent(&dir, Some(&endpoint), true, &None, crate::lines::Lang::En, &say, &ask).await, 1);
         assert!(!asked.load(std::sync::atomic::Ordering::SeqCst) && shown.lock().unwrap().is_empty());
         // without one: the sentence and the typed reply; anything but `yes` leaves the relay off
-        assert_eq!(kakao_consent(&dir, Some(&endpoint), false, &None, &say, &ask).await, 1);
+        assert_eq!(kakao_consent(&dir, Some(&endpoint), false, &None, crate::lines::Lang::En, &say, &ask).await, 1);
         assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
         assert!(shown.lock().unwrap().contains(crate::relay_client::SENTENCE));
+        for (code, lang) in [("ko", crate::lines::Lang::Ko), ("zh", crate::lines::Lang::Zh)] {
+            shown.lock().unwrap().clear();
+            let config = format!("[chat]\nlanguage = \"{code}\"");
+            assert_eq!(kakao_consent(dir, Some(&endpoint), false, &None, crate::relay_client::consent_language(&config), &say, &ask).await, 1);
+            assert_eq!(*shown.lock().unwrap(), crate::lines::render(&crate::lines::Line::ConsentKakaoShared, lang));
+        }
         assert!(crate::relay_client::ClientConfig::load(&dir).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

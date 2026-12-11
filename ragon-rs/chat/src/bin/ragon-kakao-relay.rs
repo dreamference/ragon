@@ -7,7 +7,7 @@ async fn main() {
         eprintln!("Usage: ragon-kakao-relay <relay.conf>");
         std::process::exit(2);
     };
-    let config = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| ragon_chat::relay::RelayConfig::parse(&text)) {
+    let config = match ragon_chat::relay::RelayConfig::load(std::path::Path::new(&path)) {
         Ok(config) => config,
         Err(err) => {
             eprintln!("ragon-kakao-relay: configuration: {err}");
