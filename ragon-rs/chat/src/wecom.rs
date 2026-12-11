@@ -81,6 +81,10 @@ const PAIRING_ATTEMPTS_ALL: u32 = 50;
 const TOLD_GROUPS: usize = 256;
 /// A tagged group message goes into the model cut at this many characters (GR-12).
 pub const GROUP_TEXT_LIMIT: usize = 8_000;
+const MAX_FRAME: usize = 128 * 1024;
+const CALLBACK_QUEUE: usize = 64;
+const MAX_REPLY_CHATS: usize = 1024;
+const MAX_OPEN: usize = 16;
 
 /// Whether `url` is an address the Secret may be sent to: WeCom's fixed name, or a loopback stand-in
 /// (code-supplied, as the Discord Gateway's test address).
@@ -168,7 +172,7 @@ pub fn parse_callback(frame: &Value, bot_id: &str) -> Option<Incoming> {
     }
     let group = match body.get("chattype").and_then(Value::as_str)? {
         "single" => None,
-        "group" => Some(body.get("chatid").and_then(Value::as_str).filter(|id| valid_id(id))?.to_string()),
+        "group" if body["aibotid"].as_str() == Some(bot_id) => Some(body.get("chatid").and_then(Value::as_str).filter(|id| valid_id(id))?.to_string()),
         _ => return None,
     };
     let (text, unsupported) = match body.get("msgtype").and_then(Value::as_str)? {
@@ -176,7 +180,9 @@ pub fn parse_callback(frame: &Value, bot_id: &str) -> Option<Incoming> {
         "image" | "file" | "voice" | "video" | "mixed" => (String::new(), true),
         _ => return None,
     };
-    let msgid = body.get("msgid").and_then(Value::as_str).unwrap_or_default().to_string();
+    let msgid = body.get("msgid").and_then(Value::as_str).unwrap_or_default();
+    if msgid.len() > 256 { return None; }
+    let msgid = msgid.to_owned();
     Some(Incoming { req_id: req_id.to_string(), msgid, group, from: from.to_string(), text, unsupported })
 }
 
@@ -188,7 +194,7 @@ fn is_kick(frame: &Value) -> bool {
 /// The text of a group message that tags this bot, without the tag: WeCom puts the bot's `@name`
 /// first in the text it delivers, so the text must start with `@` and exactly `bot_name`, then end
 /// or continue after whitespace (a space, or the U+2005 WeCom inserts). A message that names
-/// another member or another bot (`@Alice`, `@Ragonx`), one that has no tag, and any message while
+/// another member or another bot (`@Member`, `@Ragonx`), one that has no tag, and any message while
 /// `bot_name` is not set are not tags (fail closed). Replies to the bot's messages are not recognised
 /// yet, since the callback's quote shape is a live finding (KW0).
 pub fn tag_rest<'a>(text: &'a str, bot_name: &str) -> Option<&'a str> {
@@ -275,12 +281,12 @@ impl Default for Timing {
 /// What the handler and the renderer answer through: the link's frame queue, behind the throttle.
 #[derive(Clone)]
 pub struct Replier {
-    frames: mpsc::UnboundedSender<Value>,
+    frames: mpsc::Sender<Value>,
     throttle: Arc<StdMutex<Throttle>>,
 }
 
 impl Replier {
-    pub fn new(frames: mpsc::UnboundedSender<Value>, timing: &Timing) -> Replier {
+    pub fn new(frames: mpsc::Sender<Value>, timing: &Timing) -> Replier {
         Replier { frames, throttle: Arc::new(StdMutex::new(Throttle::new(timing.rate_limit, timing.rate_window))) }
     }
 
@@ -294,7 +300,7 @@ impl Replier {
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
-        let _ = self.frames.send(frame);
+        let _ = self.frames.send(frame).await;
     }
 
     /// A frame that is only worth sending now (a draft): dropped when the chat has no slot.
@@ -302,8 +308,7 @@ impl Replier {
         if !self.throttle().try_take(chat, Instant::now()) {
             return false;
         }
-        let _ = self.frames.send(frame);
-        true
+        self.frames.try_send(frame).is_ok()
     }
 
     /// A finished one-frame answer.
@@ -341,7 +346,8 @@ async fn open(url: &str, bot_id: &str, secret: &str) -> Result<(WsStream, Subscr
     if !url_allowed(url) {
         return Err(());
     }
-    let (mut socket, _) = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url)).await {
+    let (mut socket, _) = match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME)).max_frame_size(Some(MAX_FRAME))), false)).await {
         Ok(Ok(pair)) => pair,
         _ => return Err(()),
     };
@@ -380,13 +386,13 @@ pub struct Link {
     pub url: String,
     pub dir: PathBuf,
     config: WecomConfig,
-    events: mpsc::UnboundedSender<Event>,
-    frames: mpsc::UnboundedReceiver<Value>,
+    events: mpsc::Sender<Event>,
+    frames: mpsc::Receiver<Value>,
     timing: Timing,
 }
 
 impl Link {
-    pub fn new(url: &str, config: &WecomConfig, dir: PathBuf, events: mpsc::UnboundedSender<Event>, frames: mpsc::UnboundedReceiver<Value>, timing: Timing) -> Link {
+    pub fn new(url: &str, config: &WecomConfig, dir: PathBuf, events: mpsc::Sender<Event>, frames: mpsc::Receiver<Value>, timing: Timing) -> Link {
         Link { url: url.to_string(), dir, config: config.clone(), events, frames, timing }
     }
 
@@ -475,7 +481,7 @@ impl Link {
                         break Ended::Stop;
                     }
                     if let Some(message) = parse_callback(&frame, &self.config.bot_id) {
-                        if self.events.send(Event::Message(message)).is_err() {
+                        if self.events.send(Event::Message(message)).await.is_err() {
                             break Ended::Stop;
                         }
                     }
@@ -576,6 +582,16 @@ pub struct Shared {
     approvals: HashMap<String, Vec<Open>>,
 }
 
+impl Shared {
+    fn record_route(&mut self, chat: &str, request: &str) -> bool {
+        if self.reqs.len() >= MAX_REPLY_CHATS && !self.reqs.contains_key(chat) {
+            return false;
+        }
+        self.reqs.insert(chat.to_owned(), request.to_owned());
+        true
+    }
+}
+
 pub type SharedRef = Arc<StdMutex<Shared>>;
 
 fn lock(shared: &SharedRef) -> std::sync::MutexGuard<'_, Shared> {
@@ -588,10 +604,21 @@ pub fn read_approval_reply(shared: &SharedRef, chat: &str, text: &str) -> Readin
     read_reply(text, &open)
 }
 
+fn read_group_reply(text: &str, open: &[Open]) -> Reading {
+    match read_reply(text, open) {
+        Reading::Forward(word) if matches!(word.to_ascii_lowercase().as_str(), "yes" | "no") => match open.last() {
+            Some(entry) if open.len() == 1 && entry.options == 2 => Reading::Answer { approval: entry.nonce.clone(), choice: usize::from(word.eq_ignore_ascii_case("no")) },
+            _ => Reading::Refused,
+        },
+        Reading::Forward(word) if word.len() == 4 && word.bytes().all(|b| b.is_ascii_digit()) => Reading::Refused,
+        reading => reading,
+    }
+}
+
 /// The handler: applies the rules above to each message, then gives the hub what passed.
 pub struct Handler {
     pub dir: PathBuf,
-    pub hub: mpsc::UnboundedSender<Inbound>,
+    pub hub: mpsc::Sender<Inbound>,
     pub shared: SharedRef,
     pub language: Option<Lang>,
     replier: Replier,
@@ -606,7 +633,7 @@ pub struct Handler {
 }
 
 impl Handler {
-    pub fn new(dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef, replier: Replier, accounts: bool) -> Handler {
+    pub fn new(dir: PathBuf, hub: mpsc::Sender<Inbound>, shared: SharedRef, replier: Replier, accounts: bool) -> Handler {
         Handler { dir, hub, shared, language: None, replier, bot_name: String::new(), accounts, seen: VecDeque::new(), told: HashSet::new(), wrong_codes: HashMap::new(), wrong_total: 0, refusal_every: REFUSAL_EVERY, refused: HashMap::new() }
     }
 
@@ -652,7 +679,7 @@ impl Handler {
         pick(text, self.language)
     }
 
-    pub async fn run(mut self, mut events: mpsc::UnboundedReceiver<Event>) {
+    pub async fn run(mut self, mut events: mpsc::Receiver<Event>) {
         while let Some(Event::Message(message)) = events.recv().await {
             self.handle(message).await;
         }
@@ -680,7 +707,7 @@ impl Handler {
         }
         let chat = chat_key(&message.from);
         let text = message.text.trim().to_string();
-        lock(&self.shared).reqs.insert(chat.clone(), message.req_id.clone());
+        if !lock(&self.shared).record_route(&chat, &message.req_id) { return; }
         if text.is_empty() {
             if message.unsupported && self.refusal_due(&format!("{chat}/{}", message.from)) {
                 self.replier.say_if_free(&chat, &message.req_id, &render(&Line::TextOnly, self.lang("")));
@@ -689,10 +716,10 @@ impl Handler {
         }
         match read_approval_reply(&self.shared, &chat, &text) {
             Reading::Forward(text) => {
-                let _ = self.hub.send(Inbound::Text { chat, text });
+                let _ = self.hub.send(Inbound::Text { chat, text }).await;
             }
             Reading::Answer { approval, choice } => {
-                let _ = self.hub.send(Inbound::Answer { chat, approval, choice });
+                let _ = self.hub.send(Inbound::Answer { chat, approval, choice }).await;
             }
             Reading::Refused => {
                 if self.refusal_due(&format!("{chat}/{}", message.from)) {
@@ -716,6 +743,7 @@ impl Handler {
         let Some(rest) = tag_rest(&message.text, &self.bot_name) else {
             return;
         };
+        let Ok(slot) = self.hub.clone().try_reserve_owned() else { return };
         let chat = group_key(group);
         let text: String = rest.trim().chars().take(GROUP_TEXT_LIMIT).collect();
         if !crate::groups::Groups::load(&self.dir).is_allowed(&chat) {
@@ -725,8 +753,24 @@ impl Handler {
         } else if text.is_empty() {
             return;
         }
-        lock(&self.shared).reqs.insert(chat.clone(), message.req_id.clone());
-        let _ = self.hub.send(Inbound::Group { chat, sender: message.from.clone(), tagged: true, text });
+        let reading = {
+            let mut shared = lock(&self.shared);
+            if !shared.record_route(&chat, &message.req_id) { return; }
+            let open = shared.approvals.get(&chat).map_or(&[][..], Vec::as_slice);
+            read_group_reply(&text, open)
+        };
+        let sender = message.from.clone();
+        let inbound = match reading {
+            Reading::Forward(text) => Inbound::Group { chat, sender, tagged: true, text },
+            Reading::Answer { approval, choice } => Inbound::GroupAnswer { chat, sender, approval, choice },
+            Reading::Refused => {
+                if self.refusal_due(&format!("{chat}/{sender}")) {
+                    self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NothingPending, self.lang(&text)));
+                }
+                return;
+            }
+        };
+        slot.send(inbound);
     }
 
     /// A one-to-one message from a member who is not paired: on a node with accounts a pairing code
@@ -854,7 +898,10 @@ impl Renderer {
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
             Outbound::Approval { id, text, options, .. } => {
-                let code = self.new_code(&chat);
+                let Some(code) = self.new_code(&chat) else {
+                    self.send(&chat, "Too many approvals are open. Finish a displayed request first.").await;
+                    return;
+                };
                 lock(&self.shared).approvals.entry(chat.clone()).or_default().push(Open { nonce: id, code: code.clone(), options: options.len() });
                 let lang = self.lang(&text);
                 let body = if options.len() == 2 {
@@ -913,15 +960,13 @@ impl Renderer {
     }
 
     /// A four-digit code no open approval of the chat has.
-    fn new_code(&self, chat: &str) -> String {
+    fn new_code(&self, chat: &str) -> Option<String> {
         let shared = lock(&self.shared);
-        let taken: Vec<&str> = shared.approvals.get(chat).map(|list| list.iter().map(|open| open.code.as_str()).collect()).unwrap_or_default();
-        loop {
-            let code = format!("{:04}", random_u64() % 10_000);
-            if !taken.contains(&code.as_str()) {
-                return code;
-            }
-        }
+        let taken = shared.approvals.get(chat).map_or(&[][..], Vec::as_slice);
+        if !shared.reqs.contains_key(chat) || taken.len() >= MAX_OPEN { return None; }
+        let start = random_u64() % 10_000;
+        (0..=taken.len()).map(|offset| format!("{:04}", (start + offset as u64) % 10_000))
+            .find(|code| taken.iter().all(|entry| entry.code != *code))
     }
 }
 
@@ -930,7 +975,7 @@ pub fn start(
     config: &WecomConfig,
     url: &str,
     dir: PathBuf,
-    hub: mpsc::UnboundedSender<Inbound>,
+    hub: mpsc::Sender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     accounts: bool,
     language: Option<Lang>,
@@ -944,14 +989,14 @@ pub fn start_with(
     config: &WecomConfig,
     url: &str,
     dir: PathBuf,
-    hub: mpsc::UnboundedSender<Inbound>,
+    hub: mpsc::Sender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     accounts: bool,
     language: Option<Lang>,
     timing: Timing,
 ) -> String {
-    let (frames_tx, frames_rx) = mpsc::unbounded_channel();
-    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (frames_tx, frames_rx) = mpsc::channel(CALLBACK_QUEUE);
+    let (events_tx, events_rx) = mpsc::channel(CALLBACK_QUEUE);
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
     tokio::spawn(Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).run(outbound));
@@ -987,7 +1032,7 @@ mod tests {
 
     #[test]
     fn a_group_key_never_equals_a_members() {
-        assert!(valid_id("zhangsan") && valid_id("a.b_c-d@e=") && !valid_id("~x") && !valid_id("") && !valid_id("a b") && !valid_id(&"a".repeat(129)));
+        assert!(valid_id("member1") && valid_id("a.b_c-d@e=") && !valid_id("~x") && !valid_id("") && !valid_id("a b") && !valid_id(&"a".repeat(129)));
         assert_eq!(group_of(&group_key("g1")), Some("g1"));
         assert_eq!(group_of(&chat_key("g1")), None);
         assert_eq!(group_of("wecom:~"), None);
@@ -1005,7 +1050,7 @@ mod tests {
 
     #[test]
     fn a_message_for_someone_else_or_with_no_bot_name_is_not_a_tag() {
-        assert_eq!(tag_rest("@Alice hi", "Ragon"), None);
+        assert_eq!(tag_rest("@Member hi", "Ragon"), None);
         assert_eq!(tag_rest("@Ragonx hi", "Ragon"), None);
         assert_eq!(tag_rest("@ragon hi", "Ragon"), None);
         assert_eq!(tag_rest("@My hi", "My Bot"), None);
@@ -1016,7 +1061,7 @@ mod tests {
     }
 
     fn callback(chattype: &str, chat: Option<&str>, from: &str, msgtype: &str) -> Value {
-        let mut body = json!({ "msgid": "m1", "chattype": chattype, "from": { "userid": from }, "msgtype": msgtype, "text": { "content": "hi" } });
+        let mut body = json!({ "msgid": "m1", "aibotid": "bot", "chattype": chattype, "from": { "userid": from }, "msgtype": msgtype, "text": { "content": "hi" } });
         if let Some(chat) = chat {
             body["chatid"] = json!(chat);
         }
@@ -1024,23 +1069,58 @@ mod tests {
     }
 
     #[test]
+    fn an_unqualified_group_reply_never_selects_between_two_approvals() {
+        let open: Vec<Open> = ["1234", "5678"].into_iter().map(|code| Open {
+            nonce: code.into(), code: code.into(), options: 2,
+        }).collect();
+        assert!(matches!(read_group_reply("yes", &open), Reading::Refused));
+        assert!(matches!(read_group_reply("no", &open), Reading::Refused));
+        assert!(matches!(read_group_reply("0000", &open), Reading::Refused));
+        assert!(matches!(read_group_reply("yes 1234", &open), Reading::Answer { approval, choice: 0 } if approval == "1234"));
+    }
+
+    #[test]
+    fn reply_routes_and_open_approval_codes_refuse_overflow() {
+        let shared: SharedRef = Arc::default();
+        let timing = Timing::default();
+        let (frames, _) = mpsc::channel(1);
+        let renderer = Renderer::new(PathBuf::new(), shared.clone(), Replier::new(frames, &timing), &timing);
+        let mut state = lock(&shared);
+        for index in 0..MAX_REPLY_CHATS {
+            assert!(state.record_route(&format!("room-{index}"), "request"));
+        }
+        assert!(!state.record_route("overflow", "new"));
+        assert!(!state.reqs.contains_key("overflow"));
+        assert!(state.record_route("room-0", "latest"));
+        for index in 0..MAX_OPEN {
+            state.approvals.entry("room-0".into()).or_default().push(Open {
+                nonce: index.to_string(), code: format!("{index:04}"), options: 2,
+            });
+        }
+        drop(state);
+        assert!(renderer.new_code("overflow").is_none());
+        assert!(renderer.new_code("room-0").is_none());
+        assert!(renderer.new_code("room-1").is_some());
+    }
+
+    #[test]
     fn callbacks_are_read_strictly() {
-        let single = parse_callback(&callback("single", None, "zhangsan", "text"), "bot").unwrap();
-        assert_eq!((single.group.as_deref(), single.from.as_str(), single.text.as_str(), single.unsupported), (None, "zhangsan", "hi", false));
-        let group = parse_callback(&callback("group", Some("g1"), "zhangsan", "text"), "bot").unwrap();
+        let single = parse_callback(&callback("single", None, "member1", "text"), "bot").unwrap();
+        assert_eq!((single.group.as_deref(), single.from.as_str(), single.text.as_str(), single.unsupported), (None, "member1", "hi", false));
+        let group = parse_callback(&callback("group", Some("g1"), "member1", "text"), "bot").unwrap();
         assert_eq!(group.group.as_deref(), Some("g1"));
-        assert!(parse_callback(&callback("single", None, "zhangsan", "image"), "bot").unwrap().unsupported);
+        assert!(parse_callback(&callback("single", None, "member1", "image"), "bot").unwrap().unsupported);
         // Dropped: the bot itself, a group with no or an odd chat id, an odd user id, an unknown chat or message type.
         assert!(parse_callback(&callback("single", None, "bot", "text"), "bot").is_none());
-        assert!(parse_callback(&callback("group", None, "zhangsan", "text"), "bot").is_none());
-        assert!(parse_callback(&callback("group", Some("a b"), "zhangsan", "text"), "bot").is_none());
+        assert!(parse_callback(&callback("group", None, "member1", "text"), "bot").is_none());
+        assert!(parse_callback(&callback("group", Some("a b"), "member1", "text"), "bot").is_none());
         assert!(parse_callback(&callback("single", None, "a/b", "text"), "bot").is_none());
-        assert!(parse_callback(&callback("channel", None, "zhangsan", "text"), "bot").is_none());
-        assert!(parse_callback(&callback("single", None, "zhangsan", "event"), "bot").is_none());
-        let mut no_req = callback("single", None, "zhangsan", "text");
+        assert!(parse_callback(&callback("channel", None, "member1", "text"), "bot").is_none());
+        assert!(parse_callback(&callback("single", None, "member1", "event"), "bot").is_none());
+        let mut no_req = callback("single", None, "member1", "text");
         no_req["headers"] = json!({});
         assert!(parse_callback(&no_req, "bot").is_none());
-        let mut other = callback("single", None, "zhangsan", "text");
+        let mut other = callback("single", None, "member1", "text");
         other["cmd"] = json!("aibot_event_callback");
         assert!(parse_callback(&other, "bot").is_none());
     }
