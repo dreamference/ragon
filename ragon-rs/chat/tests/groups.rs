@@ -30,6 +30,7 @@ struct Rig {
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
     dir: std::path::PathBuf,
+    clock: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Rig {
@@ -114,15 +115,17 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
     });
     let mut config = HubConfig::new(dir.clone());
     config.draft_interval = std::time::Duration::from_millis(10);
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let ticking = clock.clone();
     let air_for_hub = air.clone();
-    let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst)));
+    let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst))).with_clock(Box::new(move || ticking.load(std::sync::atomic::Ordering::SeqCst)));
     if accounts {
         let closed: Box<dyn Fn(&str) -> AgentHandle + Send + Sync> = Box::new(|_| AgentHandle::channel().0);
         hub = hub.with_user_links(closed);
     }
     let (tx, out) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tx);
-    Rig { air, level, hub, out, requests, responses, dir }
+    Rig { clock, air, level, hub, out, requests, responses, dir }
 }
 
 #[tokio::test]
@@ -345,6 +348,98 @@ async fn a_one_to_one_style_message_naming_a_group_key_is_dropped() {
     rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: "x".into(), choice: 0 }).await;
     assert!(rig.requests.lock().unwrap().is_empty());
     assert!(rig.shown().is_empty());
+}
+
+fn notices(shown: &[Outbound]) -> Vec<String> {
+    shown.iter().filter_map(|o| if let Outbound::Notice { text, .. } = o { Some(text.clone()) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn a_burst_of_strangers_questions_gets_one_line_an_hour() {
+    use std::sync::atomic::Ordering;
+    let mut rig = rig("rate", false);
+    rig.allow(&["42"]);
+    for _ in 0..10 {
+        rig.say("99", true, "question").await;
+    }
+    assert!(notices(&rig.shown()).is_empty(), "within the limit nothing is said");
+    rig.say("99", true, "one more").await;
+    rig.say("99", true, "and another").await;
+    let said = notices(&rig.shown());
+    assert_eq!(said.len(), 1, "one line for the burst: {said:?}");
+    // A named member's tasks are not counted against it.
+    rig.say("42", true, "do it").await;
+    assert_eq!(rig.texts("turn/start"), vec!["do it"]);
+    // An hour on the stranger is heard again, and a new burst is told again.
+    rig.clock.fetch_add(3700, Ordering::SeqCst);
+    for _ in 0..11 {
+        rig.say("99", true, "again").await;
+    }
+    assert_eq!(notices(&rig.shown()).len(), 1);
+    // Only the ten counted messages are stored; the ones over the limit are not (the log is bounded).
+    let stored = ragon_chat::grouplog::log_lines(&rig.dir, GROUP);
+    assert_eq!(stored.iter().filter(|l| l["sender"] == "99" && l["way"] == "in").count(), 10 + 10);
+    assert!(!stored.iter().any(|l| l["text"] == "one more" || l["text"] == "and another"));
+    let lines = ragon_chat::grouplog::admin_lines(&rig.dir, GROUP);
+    assert!(lines.iter().any(|l| l["kind"] == "rate-limit" && l["user"] == "99"));
+    assert!(!std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap().contains("question"));
+}
+
+#[tokio::test]
+async fn a_long_tagged_message_is_cut_before_the_model_and_logged_cut() {
+    let mut rig = rig("size", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, &"x".repeat(9000)).await;
+    assert_eq!(rig.texts("turn/start")[0].chars().count(), 4000, "telegram's own limit is the smaller");
+}
+
+#[tokio::test]
+async fn the_log_holds_tagged_messages_and_answers_only_and_ages_out_after_thirty_days() {
+    use std::sync::atomic::Ordering;
+    let mut rig = rig("log", false);
+    rig.allow(&["42"]);
+    rig.say("42", false, "chatter nobody tagged").await;
+    rig.say("42", true, "what is up").await;
+    rig.finish("th1", "all quiet").await;
+    rig.say("99", true, "stranger asks").await;
+    let log = ragon_chat::grouplog::log_lines(&rig.dir, GROUP);
+    let seen: Vec<(String, String, String, String)> = log
+        .iter()
+        .map(|l| (l["way"].as_str().unwrap().into(), l["sender"].as_str().unwrap().into(), l["role"].as_str().unwrap().into(), l["text"].as_str().unwrap().into()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("in".into(), "42".into(), "member".into(), "what is up".into()),
+            ("out".into(), "42".into(), "member".into(), "all quiet".into()),
+            ("in".into(), "99".into(), "answers-only".into(), "stranger asks".into()),
+        ]
+    );
+    assert!(!std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap().contains("chatter"));
+    // Thirty-one days on, the next tagged message runs the daily job and the old lines are gone.
+    rig.clock.fetch_add(31 * 24 * 3600, Ordering::SeqCst);
+    rig.say("42", true, "back again").await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap().contains("what is up") {
+            rig.hub.on_tick();
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let after = std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap();
+    assert!(!after.contains("what is up") && !after.contains("all quiet") && !after.contains("stranger asks"));
+    assert!(after.contains("back again"));
+}
+
+#[tokio::test]
+async fn a_refused_capability_is_a_line_the_admin_ui_reads_for_the_group() {
+    let mut rig = rig("refusal", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "run it").await;
+    let request = json!({ "id": 7, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1" } });
+    rig.hub.on_event(request).await;
+    let lines = ragon_chat::grouplog::admin_lines(&rig.dir, GROUP);
+    assert!(lines.iter().any(|l| l["change"] == "refusal" && l["kind"] == "capability-refused" && l["user"] == "42"));
+    assert!(lines.iter().any(|l| l["change"] == "member-add"), "role changes are in the same list");
 }
 
 /// Two messages queued behind a running turn; the policy changes before the first one's turn ends.

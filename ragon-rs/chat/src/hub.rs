@@ -238,6 +238,8 @@ struct Turn {
     started_ms: u64,
     /// The role of the person who sent the message that started it; `None` in a one-to-one chat.
     role: Option<Role>,
+    /// The id of the group member whose message started it (GR-14's log line for the answer).
+    sender: Option<String>,
 }
 
 impl Turn {
@@ -609,6 +611,11 @@ pub struct Hub {
     /// steer the running turn nor merge with each other, and each takes its sender's role when it
     /// starts, not when it arrived (GR-10).
     group_queue: HashMap<String, std::collections::VecDeque<(String, String, Value)>>,
+    /// Answers-only turn counts per user and group (GR-11), on this primary only.
+    limiter: crate::grouplog::Limiter,
+    /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
+    clock: Box<dyn Fn() -> u64 + Send>,
+    retention: crate::grouplog::Retention,
     /// The names the user's own attachments were saved under, per thread: never offered back.
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
@@ -699,6 +706,9 @@ impl Hub {
             turns: HashMap::new(),
             queued: HashMap::new(),
             group_queue: HashMap::new(),
+            limiter: crate::grouplog::Limiter::default(),
+            clock: Box::new(crate::store::now_secs),
+            retention: crate::grouplog::Retention::default(),
             approvals: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
@@ -721,6 +731,12 @@ impl Hub {
 
     /// How the hub learns which account owns this home (the signed-in user name); asked at every
     /// use, so a new sign-in counts at once. Without it no chat is the owner's.
+    /// Replaces the clock the group limits and the 30-day log read (seconds since the epoch).
+    pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
+        self.clock = clock;
+        self
+    }
+
     pub fn with_owner_account(mut self, owner: Box<dyn Fn() -> Option<String> + Send + Sync>) -> Hub {
         self.owner = Some(owner);
         self
@@ -935,12 +951,33 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
-        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
-        // until the answers-only profile (GR1) can run one without tools.
+        // Size (GR-12): the messenger's limit and 8,000 characters reach the model.
+        let text = crate::grouplog::cut_for_model(adapter_of(chat), text);
+        let text = text.as_str();
+        let now = (self.clock)();
+        self.retention.tick(&self.config.dir, now);
+        // Only tagged messages are logged (GR-14), with the sender's id and role.
         let role = self.group_role(chat, sender);
+        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
+        // until the answers-only profile (GR1) can run one without tools. Its tagged messages count
+        // against the rate limits (GR-11); a burst over them gets one line an hour.
         if role != Role::Member {
+            match self.limiter.admit(chat, sender, now) {
+                crate::grouplog::Admit::Yes => {
+                    crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, text);
+                    crate::grouplog::refusal(&self.config.dir, now, chat, sender, "answers-only-turn");
+                }
+                // A message over the limit is not stored: the limit bounds the log as well as the replies.
+                crate::grouplog::Admit::No { tell } => {
+                    crate::grouplog::refusal(&self.config.dir, now, chat, sender, "rate-limit");
+                    if tell {
+                        self.notice(chat, crate::grouplog::RATE_LIMITED);
+                    }
+                }
+            }
             return;
         }
+        crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, text);
         // The air gap holds in a group as in a chat (CHAT §3).
         if off_node(adapter_of(chat)) && self.airgapped {
             self.notice(chat, airgap_pause(adapter_of(chat)));
@@ -967,7 +1004,7 @@ impl Hub {
             self.notice(chat, "Noted: this goes in as soon as the current answer is done.");
             return;
         }
-        self.start_group_turn(chat, &thread, role, input).await;
+        self.start_group_turn(chat, &thread, role, sender, input).await;
     }
 
     /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
@@ -982,12 +1019,14 @@ impl Hub {
         Groups::load(&self.config.dir).role(chat, sender, self.is_owner(chat, sender))
     }
 
-    async fn start_group_turn(&mut self, chat: &str, thread: &str, role: Role, input: Value) {
+    async fn start_group_turn(&mut self, chat: &str, thread: &str, role: Role, sender: &str, input: Value) {
         self.start_turn(chat, thread, input).await;
         if let Some(turn) = self.turns.get_mut(thread) {
             turn.role = Some(role);
+            turn.sender = Some(sender.to_string());
         }
     }
+
 
     /// The group's one thread, on the node's own link (a group has no binding), named for the group.
     async fn ensure_group_thread(&mut self, chat: &str, name: &str) -> Result<String, String> {
@@ -1409,6 +1448,7 @@ impl Hub {
                 limit_reason: None,
                 started_ms: now_ms(),
                 role: None,
+                sender: None,
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
@@ -1515,6 +1555,12 @@ impl Hub {
         self.threads.chats.entry(chat.clone()).or_default().last_ms = Some(now_ms());
         self.save_threads(Some(&chat));
         let answer = turn.answer();
+        // A group's answer goes in the admin log beside the message that asked (GR-14).
+        if let (Some(role), Some(sender)) = (turn.role, turn.sender.as_deref()) {
+            if !answer.is_empty() {
+                crate::grouplog::record(&self.config.dir, (self.clock)(), &chat, sender, role.as_str(), crate::grouplog::Way::Out, &answer);
+            }
+        }
         let status = turn_value.get("status").and_then(Value::as_str).unwrap_or("completed");
         // Interrupted by its bounds (limits.rs): a final turn asks for the answer from what was found;
         // a final turn out of time too ends with what it wrote.
@@ -2294,7 +2340,7 @@ impl Hub {
                     }
                 }
             }
-            self.start_group_turn(&group, thread, role, input).await;
+            self.start_group_turn(&group, thread, role, &sender, input).await;
             if self.turns.contains_key(thread) {
                 return;
             }
@@ -2335,6 +2381,8 @@ impl Hub {
         // A group's turn asks no one: approvals in groups are GR2's, and until then every request
         // is declined, so a button in a group never runs anything for a stranger.
         if self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat) {
+            let who = self.turns.get(&thread).and_then(|t| t.sender.clone()).unwrap_or_default();
+            crate::grouplog::refusal(&self.config.dir, (self.clock)(), &chat, &who, "capability-refused");
             let payload = match method {
                 "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
                 "item/tool/requestUserInput" => json!({ "answers": {} }),
@@ -2557,6 +2605,9 @@ impl Hub {
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
+        let at = (self.clock)();
+        self.retention.tick(&self.config.dir, at);
+        self.limiter.sweep(at);
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();
@@ -2616,6 +2667,7 @@ mod tests {
             limit_reason: None,
             started_ms: 0,
             role: None,
+            sender: None,
         }
     }
 
