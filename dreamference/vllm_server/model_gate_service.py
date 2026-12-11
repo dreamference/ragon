@@ -1281,7 +1281,12 @@ class ModelGateService:
             await self.respond_placement_refusal(writer, decision)
             return
         await self.carry_session(
-            reader, writer, headers, (user, context[0]), (decision.target, decision.ticket)
+            reader,
+            writer,
+            headers,
+            (user, context[0]),
+            (decision.target, decision.ticket),
+            (config, decision.receipt),
         )
 
     async def decide_placement(
@@ -1356,7 +1361,9 @@ class ModelGateService:
                     ),
                 )
                 return
-        await self.carry_session(reader, writer, headers, (user, peer_address), route)
+        await self.carry_session(
+            reader, writer, headers, (user, peer_address), route, (config, None)
+        )
 
     async def respond_placement_refusal(
         self, writer: asyncio.StreamWriter, decision: "Decision"
@@ -1489,11 +1496,18 @@ class ModelGateService:
                 {"error": {"message": "Bad place request.", "code": "bad_request"}},
             )
             return
+        if gate_placement.ATTACHED in document:
+            receipt = document[gate_placement.ATTACHED]
+            accepted = isinstance(receipt, str) and self.placement.confirm(receipt, caller, user)
+            await self.respond(
+                writer, 200 if accepted else FORBIDDEN, "OK" if accepted else "Forbidden", {}
+            )
+            return
         decision = await self.placement.place(config, user, hint or {}, caller)
         if decision.kind == gate_placement.REFUSE:
             await self.respond_placement_refusal(writer, decision)
         elif decision.kind == gate_placement.LOCAL:
-            await self.respond(writer, 200, "OK", {"node": caller})
+            await self.respond(writer, 200, "OK", {"node": caller, "receipt": decision.receipt})
         else:
             await self.respond(
                 writer, 200, "OK", {"node": config.node_id, "ticket": decision.ticket}
@@ -1594,6 +1608,7 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         who: tuple[str, str],
         route: tuple["Target | None", str | None] = (None, None),
+        placement: tuple["Config | None", str | None] = (None, None),
     ) -> None:
         """Carries an admitted attach to the app-server's socket (or another node) and copies bytes.
 
@@ -1607,6 +1622,7 @@ class ModelGateService:
             headers: The client's upgrade headers.
             who: The user's name and the client's address.
             route: The other node and its ticket when the attach is forwarded; else both None.
+            placement: Configuration and primary receipt for recording a successful attach.
         """
         user, peer_address = who
         opened = await self.open_session(headers, route)
@@ -1622,6 +1638,19 @@ class ModelGateService:
             await writer.drain()
             if answer.split(b" ", 2)[1:2] != [str(HTTP_SWITCHING_PROTOCOLS).encode()]:
                 return
+            config, receipt = placement
+            if config is not None and config.role == gate_placement.PRIMARY:
+                self.placement.remember_last(user, route[0].node_id if route[0] else config.node_id)
+            elif config is not None and config.primary is not None and receipt:
+                with contextlib.suppress(OSError, ValueError):
+                    await self.placement.call(
+                        config.primary,
+                        "POST",
+                        gate_placement.PLACE_PATH,
+                        json.dumps({gate_placement.ATTACHED: receipt}).encode(),
+                        (config.key, config.node_id),
+                        self.auth.credential(headers),
+                    )
             self.log(f"session attached user={user} from {peer_address}")
             tasks = [
                 asyncio.ensure_future(self.pipe(reader, upstream_writer)),
