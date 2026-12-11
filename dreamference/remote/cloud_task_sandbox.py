@@ -3,10 +3,13 @@
 import os
 import sys
 from collections.abc import Callable
+from typing import Final
 
 from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_task_rules import IMAGE, KEPT_ENV, TASK_HOME, WINDOWS
 from dreamference.remote.cloud_task_space import Space
+
+MODEL_ENDPOINT: Final[str] = "RAGON_API_BASE"
 
 
 class Sandbox:
@@ -26,8 +29,7 @@ class Sandbox:
         Args:
             platform: `sys.platform`; Linux gets a container, macOS a Seatbelt profile, Windows
                 Ragon's Windows sandbox; any other platform is refused when a command is wrapped.
-            model_env: The model endpoint settings a task needs (`RAGON_*` names only); never a token
-                of the node's own.
+            model_env: The model endpoint for the task. Node credentials stay on the host.
             ragon: The `ragon` binary the Windows sandbox is started with (and the task runs).
             profile: The Windows sandbox's permission profile.
             windows_verified: True once the Windows sandbox's network denial was proven on a box.
@@ -41,15 +43,22 @@ class Sandbox:
         self.exists = exists
         self.windows_verified = windows_verified
         self.profile = profile
-        self.model_env = {k: v for k, v in (model_env or {}).items() if k.startswith("RAGON_")}
+        self.model_env = {k: v for k, v in (model_env or {}).items() if k == MODEL_ENDPOINT}
 
     def ready(self) -> bool:
         """Whether this platform's sandbox can wrap a task now (checked before anything is cloned)."""
         if self.linux:
             return True
-        if self.mac:
-            return bool(self.exists(plat.SANDBOX_EXEC))
-        return self.windows and self.windows_verified and plat.WINDOWS_NETWORK_DENIAL_PROVEN
+        try:
+            if self.mac:
+                plat.check_host_tool(plat.DARWIN, self.ragon)
+                return bool(self.exists(plat.SANDBOX_EXEC))
+            if self.windows:
+                plat.check_windows_sandbox(self.ragon, self.profile, self.windows_verified)
+                return True
+        except plat.SandboxUnavailableError:
+            return False
+        return False
 
     def environment(self, space: Space) -> dict[str, str]:
         """The scrubbed environment: a short allow list, the task's own home, the model settings."""
@@ -72,7 +81,7 @@ class Sandbox:
             return plat.seatbelt_argv(
                 space,
                 command,
-                port=plat.model_port(self.model_env.get("RAGON_API_BASE")),
+                port=plat.model_port(self.model_env.get(MODEL_ENDPOINT)),
                 tools=plat.tools_root(self.ragon),
                 exists=self.exists,
             )

@@ -9,7 +9,7 @@ a command run without its sandbox.
 import os
 import re
 from collections.abc import Callable
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -43,7 +43,7 @@ SEATBELT: Final[str] = (
     """(version 1)
 (deny default)
 (allow process-fork)
-(allow process-exec (subpath (param "WORK")) (subpath (param "TOOLS")) (subpath "/usr")
+(allow process-exec (subpath (param "WORK")) (literal (param "TOOLS")) (subpath "/usr")
   (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/opt/homebrew")
   (subpath "/Library/Developer") (subpath "/Applications/Xcode.app"))
 (allow signal (target self))
@@ -56,7 +56,7 @@ SEATBELT: Final[str] = (
 (allow file-read*
 """
     + "".join(f'  (subpath "{path}")\n' for path in SYSTEM_READ)
-    + """  (subpath (param "WORK")) (subpath (param "HOME")) (subpath (param "TOOLS")))
+    + """  (subpath (param "WORK")) (subpath (param "HOME")) (literal (param "TOOLS")))
 (allow file-write* (subpath (param "WORK")) (subpath (param "HOME"))
   (literal "/dev/null") (literal "/dev/dtracehelper"))
 (deny network*)
@@ -118,6 +118,29 @@ def seatbelt_argv(
     return [SANDBOX_EXEC, *flags, "-p", profile, *command]
 
 
+def check_host_tool(platform: str, ragon: str) -> None:
+    """Require a local executable path before a task gets a writable work folder."""
+    _clean(ragon)
+    if platform == WIN32:
+        path = PureWindowsPath(ragon)
+        drive = path.drive.removeprefix("\\\\?\\")
+        valid = path.is_absolute() and bool(re.fullmatch(r"[a-zA-Z]:", drive)) and bool(path.name)
+    else:
+        posix = PurePosixPath(ragon)
+        valid = ragon == RAGON_NAME or (posix.is_absolute() and bool(posix.name))
+    if not valid:
+        raise SandboxUnavailableError("The configured task tool is not a local executable path.")
+
+
+def check_windows_sandbox(ragon: str, profile: str, verified: bool) -> None:
+    """Check all Windows gates before the job is admitted and again at execution."""
+    if not (verified and WINDOWS_NETWORK_DENIAL_PROVEN):
+        raise SandboxUnavailableError("The Windows sandbox's network denial is not proven yet.")
+    if profile not in PROFILES:
+        raise SandboxUnavailableError("The permission profile is not usable.")
+    check_host_tool(WIN32, ragon)
+
+
 def windows_argv(
     space: Space, command: list[str], *, ragon: str, profile: str, verified: bool = False
 ) -> list[str]:
@@ -127,12 +150,9 @@ def windows_argv(
     profile's network denial was proven on a Windows box (a later box row); until then the task is
     refused, because nothing here limits a Windows task to the model endpoint.
     """
-    if not (verified and WINDOWS_NETWORK_DENIAL_PROVEN):
-        raise SandboxUnavailableError("The Windows sandbox's network denial is not proven yet.")
-    if profile not in PROFILES:
-        raise SandboxUnavailableError("The permission profile is not usable.")
+    check_windows_sandbox(ragon, profile, verified)
     return [
-        _clean(ragon), "-c", 'windows.sandbox="unelevated"', "sandbox", "-P", profile,
+        ragon, "-c", 'windows.sandbox="unelevated"', "sandbox", "-P", profile,
         "-C", _clean(str(space.work)), "--", *command,
     ]  # fmt: skip
 
@@ -148,9 +168,8 @@ def task_tool(platform: str, command: list[str], ragon: str) -> list[str]:
         return command
     if not command or command[0] != RAGON_NAME:
         return command
-    if not (Path(ragon).is_absolute() or PureWindowsPath(ragon).is_absolute()):
-        return command
-    return [_clean(ragon), *command[1:]]
+    check_host_tool(platform, ragon)
+    return [ragon, *command[1:]]
 
 
 def own_tmp(space: Space) -> dict[str, str]:

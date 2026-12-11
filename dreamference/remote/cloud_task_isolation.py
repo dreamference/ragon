@@ -54,6 +54,9 @@ class Isolation:
         folder = self.root / task_id
         try:
             folder.mkdir(mode=0o700)  # never exist_ok: a task id is used once
+        except OSError:
+            return None  # The folder was never ours.
+        try:
             work, home = folder / "work", folder / "home"
             work.mkdir(mode=0o700)
             home.mkdir(mode=0o700)
