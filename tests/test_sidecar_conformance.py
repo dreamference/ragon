@@ -249,7 +249,12 @@ def test_live_credential_and_invalid_case_remain_distinct():
     cases = DATA["sidecars"]["image"]["cases"]
     live = sc.LivePlatform("linux", image_token="test-node-value")
     assert live.headers(cases[1])["X-Ragon-Image-Token"] == "test-node-value"
-    assert live.headers(cases[2]).get("X-Ragon-Image-Token") != "test-node-value"
+    invalid = live.headers(cases[2])["X-Ragon-Image-Token"]
+    assert invalid and invalid != "test-node-value"
+    assert (
+        sc.LivePlatform("linux", image_token=invalid).headers(cases[2])["X-Ragon-Image-Token"]
+        != invalid
+    )
     with pytest.raises(ValueError, match="credential"):
         sc.LivePlatform("linux", image_token="").headers(cases[1])
 

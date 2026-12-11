@@ -169,12 +169,12 @@ def request(base: str, case: dict[str, Any], headers=None) -> tuple[int, Any]:
 def image_headers(case, token):
     if not case.get("auth"):
         return {}
-    if not token or len(token) > 1024:
+    if not token or len(token) > 1024 or not token.isascii() or not token.isprintable():
         raise ValueError("a configured test-node image credential is required")
     if case["auth"] == "authorized":
         return {"X-Ragon-Image-Token": token}
     if case["auth"] == "invalid":
-        return {}
+        return {"X-Ragon-Image-Token": "invalid" if token != "invalid" else "invalid-test-value"}
     raise ValueError("unknown authorization case")
 
 
