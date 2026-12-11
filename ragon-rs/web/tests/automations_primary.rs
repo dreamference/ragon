@@ -107,7 +107,7 @@ fn standalone_create(id: &str, cwd: &Path, node: Option<&str>) -> Value {
         "cwds": [cwd.to_string_lossy()],
     });
     if let Some(owner) = node {
-        body["sidecar"] = json!({ "node": owner });
+        body["sidecar"] = json!({ "node": owner, "placement": "node" });
     }
     body
 }

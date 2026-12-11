@@ -364,3 +364,71 @@ fn host_machine_dispatches_night_template_queue_and_night_window_in_separate_slo
     assert_eq!(settled_win.state, RunState::Done);
     assert!(settled_win.archived);
 }
+
+#[test]
+fn the_lsof_answer_of_a_mac_is_read_without_taking_the_lock() {
+    // A process id on stdout is a holder; exit 1 and nothing is "nobody has it open"; anything else cannot tell.
+    assert_eq!(host::lsof_lock_state(Some(0), "4242\n"), Some(true));
+    assert_eq!(host::lsof_lock_state(Some(0), "4242\n77\n"), Some(true));
+    assert_eq!(host::lsof_lock_state(Some(1), ""), Some(false));
+    assert_eq!(host::lsof_lock_state(Some(1), "\n"), Some(false));
+    assert_eq!(host::lsof_lock_state(Some(0), ""), None);
+    assert_eq!(host::lsof_lock_state(Some(0), "lsof: WARNING: can't stat() fuse\n"), None);
+    assert_eq!(host::lsof_lock_state(Some(2), "4242\n"), None);
+    assert_eq!(host::lsof_lock_state(Some(127), ""), None);
+    assert_eq!(host::lsof_lock_state(None, "4242\n"), None);
+}
+
+#[test]
+fn a_mac_also_watches_the_older_lock_file_its_bench_scripts_take() {
+    let home = std::path::Path::new("/home/u");
+    assert_eq!(host::gpu_lock_files(home, false), vec![home.join(".ragon-gpu.lock")]);
+    assert_eq!(host::gpu_lock_files(home, true), vec![home.join(".ragon-gpu.lock"), home.join("ragon-gpu.lock")]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn probing_a_free_lock_leaves_it_free_for_a_real_holder() {
+    use std::os::unix::io::AsRawFd;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join(".ragon-gpu.lock");
+    std::fs::File::create(&path).unwrap();
+    for _ in 0..50 {
+        assert_eq!(host::lock_held(&path), Some(false));
+        let holder = std::fs::File::open(&path).unwrap();
+        // SAFETY: flock on a descriptor this test owns.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "a probe must never make a real `flock -n` fail");
+    }
+}
+
+#[test]
+fn the_engines_session_total_is_read_from_its_metrics_gauge() {
+    let metrics = "# TYPE ragon:sessions gauge\nragon:sessions 12\nragon:sessions_resident 3\nragon:num_running_reqs 2\n";
+    assert_eq!(host::parse_session_total(metrics), Some(12));
+    assert_eq!(host::parse_session_total("ragon:sessions 12.0\n"), Some(12));
+    for bad in ["", "ragon:sessions_resident 3\n", "ragon:sessions 0\n", "ragon:sessions 2.5\n", "ragon:sessions 65\n", "ragon:sessions -1\n", "ragon:sessions nan\n", "sglang:sessions 4\n"] {
+        assert_eq!(host::parse_session_total(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn an_engine_that_answers_gives_its_total_and_one_that_does_not_gives_none() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for status in ["200 OK", "500 Internal Server Error"] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let read = stream.read(&mut request).unwrap();
+            assert!(String::from_utf8_lossy(&request[..read]).starts_with("GET /metrics "));
+            let body = "ragon:sessions 12\n";
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    assert_eq!(host::engine_session_total("127.0.0.1", port), Some(12));
+    assert_eq!(host::engine_session_total(&format!("http://127.0.0.1:{port}"), 1), None, "an error status is not a total");
+    server.join().unwrap();
+    assert_eq!(host::engine_session_total("127.0.0.1", port), None, "nothing listens any more");
+}
+

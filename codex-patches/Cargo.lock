@@ -10247,13 +10247,13 @@ dependencies = [
  "axum",
  "futures",
  "libc",
+ "png",
+ "qrcodegen",
  "ragon-airgapped",
  "ragon-node-locator",
  "ragon-web-server",
  "reqwest 0.12.28",
- "rusqlite",
  "rustls",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -10404,10 +10404,12 @@ name = "ragon-signal"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "libc",
  "pgp",
  "rand 0.9.3",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
 ]

@@ -267,6 +267,7 @@ mod tests {
             last_used: 0,
             kind: crate::auth::DeviceKind::Browser,
             scope: crate::auth::Scope::Control,
+            answers_generation: String::new(),
         }
     }
 

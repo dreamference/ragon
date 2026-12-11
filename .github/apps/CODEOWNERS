@@ -220,8 +220,8 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/chat/tests/group_suite/mod.rs           @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
-/ragon-rs/chat/src/group_history.rs              @dreamference/messengers
 /ragon-rs/src/chat.rs                            @dreamference/messengers
 /ragon-rs/src/signal.rs                          @dreamference/messengers
 /ragon-rs/src/threads.rs                         @dreamference/messengers
@@ -416,3 +416,5 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+
+/docs/dev/admin-api-0.9.11.md @dreamference/docs

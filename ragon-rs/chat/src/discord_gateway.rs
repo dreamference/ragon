@@ -29,6 +29,10 @@ pub const INTENTS: u64 = 1 | (1 << 12);
 /// arrive. Not the privileged message-content intent: the test bot mentions this bot, and a message
 /// that mentions the bot carries its content without it.
 pub const INTENTS_WITH_TEST_PEER: u64 = INTENTS | (1 << 9);
+/// [`INTENTS`] and `GUILD_MESSAGES` for guild channels (MESSENGER_GROUPS GR5): a message that does
+/// not mention the bot arrives with no content, a mention carries it, so the privileged
+/// message-content intent stays off.
+pub const INTENTS_WITH_GUILD_MESSAGES: u64 = INTENTS | (1 << 9);
 const IDENTIFY_LIMIT_MARK: &str = "connections in 24 hours";
 const BACKOFF_CAP: Duration = Duration::from_secs(300);
 /// Close codes after which reconnecting cannot help: authentication failed, an invalid shard,

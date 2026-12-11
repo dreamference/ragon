@@ -13,6 +13,12 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 publish = false
 
+# `stranger-dispatch` opens the answers-only link and runs a stranger's group tag on it (GR-9). It is
+# off in every build until the production stranger dispatch lands (GR9, native-tool isolation;
+# MESSENGER_GROUPS #145.2): a stranger's tag is dropped and no answers link is opened.
+[features]
+stranger-dispatch = []
+
 [lib]
 name = "ragon_signal"
 path = "src/lib.rs"
@@ -28,7 +34,11 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 pgp = { version = "0.21", default-features = false }
 rand = "0.9"
 serde_json = "1"
+tempfile = "3"
 # Setup compares the bridge binary it would install with the one installed, by SHA-256 (§18.8).
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"

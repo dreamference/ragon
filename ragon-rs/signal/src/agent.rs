@@ -50,6 +50,8 @@ pub fn device_name(instance: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
     OpenThread,
+    /// A thread opened for a Signal group (`group_turns`), never the owner's conversation.
+    OpenGroupThread { group: String },
     StartTurn { thread: String },
     /// The owner's follow-up steered into a turn: refused, it is asked next (§19.4).
     Steer { thread: String, text: String },
@@ -60,6 +62,8 @@ pub enum Pending {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Translated {
     Event(AgentEvent),
+    /// The answer to a group's `thread/start`: the thread, or why there is none.
+    GroupThread { group: String, result: Result<String, String> },
     /// A response to send at once: a server request the bridge never serves.
     Respond(Value),
 }
@@ -96,6 +100,15 @@ impl Translator {
                         None => vec![Translated::Event(AgentEvent::ThreadFailed { error: "the server named no thread".to_string() })],
                     },
                     (Pending::OpenThread, Some(error)) => vec![Translated::Event(AgentEvent::ThreadFailed { error })],
+                    (Pending::OpenGroupThread { group }, error) => {
+                        let thread = message.pointer("/result/thread/id").and_then(Value::as_str).map(str::to_string);
+                        let result = match (error, thread) {
+                            (None, Some(thread)) => Ok(thread),
+                            (Some(error), _) => Err(error),
+                            (None, None) => Err("the server named no thread".to_string()),
+                        };
+                        vec![Translated::GroupThread { group, result }]
+                    }
                     (Pending::StartTurn { thread }, Some(error)) => vec![Translated::Event(AgentEvent::TurnCompleted { thread, error: Some(error) })],
                     (Pending::Steer { thread, text }, Some(_)) => vec![Translated::Event(AgentEvent::SteerFailed { thread, text })],
                     _ => Vec::new(),
@@ -103,6 +116,15 @@ impl Translator {
             }
             // A server request: approvals are the owner's to answer; anything else is declined here.
             (Some(method), Some(id)) => {
+                if method == "item/tool/call" {
+                    return vec![Translated::Event(AgentEvent::ToolCall {
+                        id: id.clone(),
+                        thread: thread_of(&params).unwrap_or_default(),
+                        turn: params.get("turnId").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        tool: params.get("tool").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        arguments: params.get("arguments").cloned().unwrap_or(Value::Null),
+                    })];
+                }
                 let kind = match method {
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
@@ -206,10 +228,15 @@ fn activity(params: &Value) -> Option<String> {
 
 /// A raw HTTP/1.1 exchange on loopback; returns (status, headers, body).
 async fn http(port: u16, request: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    http_limited(port, request, 32 * 1024 * 1024).await
+}
+
+async fn http_limited(port: u16, request: &[u8], limit: usize) -> Result<(u16, String, Vec<u8>), String> {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
     stream.write_all(request).await.map_err(|err| err.to_string())?;
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.map_err(|err| err.to_string())?;
+    stream.take(limit as u64 + 1).read_to_end(&mut response).await.map_err(|err| err.to_string())?;
+    if response.len() > limit { return Err("bridge HTTP response too large".into()); }
     let split = response.windows(4).position(|w| w == b"\r\n\r\n").ok_or("ragon web sent no HTTP response")?;
     let head = String::from_utf8_lossy(&response[..split]).into_owned();
     let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).ok_or("ragon web sent no status")?;
@@ -363,7 +390,16 @@ pub async fn web_json(port: u16, cookie: &str, path: &str, body: Option<&Value>)
 /// A JSON request to `ragon web` with an explicit HTTP `method` (`GET`, `POST`, `PATCH`): 2xx
 /// answers return their JSON, and any other status returns its `error`.
 pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
-    let auth = credential_line(cookie);
+    web_request_confirmed(port, cookie, method, path, body, false).await
+}
+
+/// [`web_request`], with the owner's YES on it when `confirmed`: the header an automation create,
+/// edit or delete from the phone needs (AUTOMATIONS §3.3, §5).
+pub async fn web_request_confirmed(port: u16, cookie: &str, method: &str, path: &str, body: Option<&Value>, confirmed: bool) -> Result<Value, String> {
+    let mut auth = credential_line(cookie);
+    if confirmed {
+        auth.push_str("\r\nX-Ragon-Phone-Confirmed: yes");
+    }
     let request = if method == "GET" && body.is_none() {
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n")
     } else {
@@ -385,6 +421,8 @@ pub async fn web_request(port: u16, cookie: &str, method: &str, path: &str, body
 /// Where a bound bridge's conversation lives: the account's own home, through `ragon web`
 /// (`chat/bridges/<key>.json` there), never this bridge's folder.
 pub const CONVERSATION_PATH: &str = "/api/bridge/conversation";
+/// Where `ragon web` mints the answers-only session for a verified bridge.
+pub const ANSWERS_SESSION_PATH: &str = "/api/bridge/answers-session";
 
 /// What `ragon web` holds of this bridge's conversation: `Ok(None)` when it holds nothing yet,
 /// `Err((status, why))` when it did not answer (status 0) or refused.
@@ -397,6 +435,24 @@ pub async fn stored_conversation(port: u16, credential: &str) -> Result<Option<V
     }
     let value: Value = serde_json::from_slice(&raw).map_err(|_| (status, "ragon web answered without JSON".to_string()))?;
     Ok(value.get("conversation").filter(|stored| stored.is_object()).cloned())
+}
+
+/// Asks `ragon web` for the answers-only session of the group link (`POST /api/bridge/answers-session`,
+/// GR-9) with the bridge's own credential. The server verifies the caller as a phone bridge and
+/// issues the restricted session itself; the cookie it returns (`ragon_session=…`) is the only one the
+/// answers-only link ever uses. Anything but a 200 with a session cookie is an error: no link opens.
+pub async fn answers_session(port: u16, credential: &str) -> Result<String, String> {
+    let auth = credential_line(credential);
+    let request = format!("POST {ANSWERS_SESSION_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n{auth}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let (status, head, _) = http(port, request.as_bytes()).await?;
+    if status != 200 {
+        return Err(format!("ragon web did not open an answers-only session (HTTP {status})"));
+    }
+    header_value(&head, "set-cookie")
+        .into_iter()
+        .filter_map(|value| value.split(';').next().map(|pair| pair.trim().to_string()))
+        .find(|pair| pair.starts_with("ragon_session=") && pair.len() > "ragon_session=".len())
+        .ok_or_else(|| "ragon web sent no answers-only session".to_string())
 }
 
 /// Stores this bridge's conversation in the account's home, replacing it whole.
@@ -500,7 +556,7 @@ pub async fn thread_airgap(port: u16, cookie: &str, thread: &str) -> Result<bool
 async fn airgapped(port: u16, cookie: &str, path: &str) -> Result<Value, String> {
     let auth = credential_line(cookie);
     let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
-    let (status, _, body) = http(port, request.as_bytes()).await?;
+    let (status, _, body) = http_limited(port, request.as_bytes(), 64 * 1024).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the air-gap level (HTTP {status})"));
     }
@@ -538,6 +594,11 @@ pub enum Incoming {
 impl Connection {
     /// Opens `/ws` with the device cookie; the reader's frames arrive on the returned channel.
     pub async fn open(port: u16, cookie: &str) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
+        Self::open_link(port, cookie, false).await
+    }
+
+
+    async fn open_link(port: u16, cookie: &str, restricted: bool) -> Result<(Connection, tokio::sync::mpsc::UnboundedReceiver<Incoming>), String> {
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
         let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
         let headers = request.headers_mut();
@@ -550,7 +611,13 @@ impl Connection {
         let (sink, mut stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Some(Ok(frame)) = stream.next().await {
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    _ = tx.closed(), if restricted => break,
+                    frame = stream.next() => frame,
+                };
+                let Some(Ok(frame)) = frame else { break };
                 let Message::Text(text) = frame else {
                     if matches!(frame, Message::Close(_)) {
                         break;
@@ -669,6 +736,20 @@ mod tests {
         t.read(&message).into_iter().filter_map(|x| if let Translated::Event(e) = x { Some(e) } else { None }).collect()
     }
 
+    #[tokio::test]
+    async fn oversized_airgap_replies_never_authorize_a_turn() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = client.read(&mut request).await;
+            let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}{}", r#"{"thread":"t","level":"off"}"#, " ".repeat(64 * 1024));
+            let _ = client.write_all(response.as_bytes()).await;
+        });
+        assert!(thread_airgap(port, "test", "t").await.is_err());
+    }
+
     #[test]
     fn sync_notices_come_here_unless_the_settings_leave_signal_out() {
         assert!(ChatSettings::default().sync_notices);
@@ -679,6 +760,21 @@ mod tests {
         assert!(ChatSettings::from_json(&json!({ "syncNoticesTo": ["signal", "matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": ["matrix"] })).sync_notices);
         assert!(!ChatSettings::from_json(&json!({ "syncNoticesTo": [] })).sync_notices);
+    }
+
+    #[test]
+    fn a_tool_call_carries_its_turn_id_and_none_when_the_server_names_none() {
+        let mut t = Translator::default();
+        let mut call = |params: Value| events(&mut t, json!({"id": 5, "method": "item/tool/call", "params": params}));
+        assert_eq!(
+            call(json!({"threadId": "a", "turnId": "u7", "tool": "x", "arguments": {}})),
+            vec![AgentEvent::ToolCall { id: json!(5), thread: "a".to_string(), turn: "u7".to_string(), tool: "x".to_string(), arguments: json!({}) }]
+        );
+        // No turn id: an empty one, which the bridge never matches.
+        assert_eq!(
+            call(json!({"threadId": "a", "tool": "x", "arguments": {}})),
+            vec![AgentEvent::ToolCall { id: json!(5), thread: "a".to_string(), turn: String::new(), tool: "x".to_string(), arguments: json!({}) }]
+        );
     }
 
     #[test]

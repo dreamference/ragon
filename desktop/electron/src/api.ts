@@ -167,6 +167,8 @@ export type FromView =
   /** A link's folder checked, and a project's origin remote (DESKTOP §16 B19). */
   | { type: "folder/check"; dir: string }
   | { type: "git/origin"; dir: string }
+  /** Scheduled automations (`automations.ts`, AUTOMATIONS §4.1): `/api/automations*` through `ragon web` or the local store. */
+  | { type: "automations/request"; method: "GET" | "POST" | "PATCH" | "DELETE"; path: string; body?: unknown }
   | { type: "night/list" }
   | { type: "night/report"; name: string; archived?: boolean }
   | { type: "night/add"; repo: string; task: string; test: string | null; on?: string | null; bestOf?: number | null }
@@ -228,7 +230,7 @@ export type ForView =
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
-  | { channel: "link"; payload: { cwd: string | null; thread: string | null; prompt?: string | null; page?: string; plugin?: string; send?: boolean } }
+  | { channel: "link"; payload: { cwd: string | null; thread: string | null; prompt?: string | null; page?: string; plugin?: string; send?: boolean; settingsPage?: string; origin?: string; automationRun?: string } }
   /** Quick Entry's box was asked for (quick.ts): it clears and takes the focus. */
   | { channel: "quick://open"; payload: null }
   /** A bottom-panel task started, wrote output, or ended (tasks.ts). */

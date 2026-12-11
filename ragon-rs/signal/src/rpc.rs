@@ -7,6 +7,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use serde_json::Value;
@@ -69,8 +70,52 @@ pub fn deauthorized(line: &str) -> bool {
     DEAUTHORIZED_MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
+/// How many notifications, and how many bytes of them, may wait for the daemon. Past either the new
+/// notification is dropped and counted (`SignalCli::dropped`): replies share the pipe, so the
+/// reader never waits for room.
+pub const QUEUE_ITEMS: usize = 4096;
+pub const QUEUE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Whether a group is on the owner's allow list; asked in the reader, linked mode only.
+pub type GroupFilter = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The notifications waiting for the daemon, counted in bytes as they leave.
+pub struct Notifications {
+    rx: mpsc::Receiver<(Value, usize)>,
+    bytes: Arc<AtomicUsize>,
+}
+
+impl Notifications {
+    pub async fn recv(&mut self) -> Option<Value> {
+        let (value, size) = self.rx.recv().await?;
+        self.bytes.fetch_sub(size, Ordering::Relaxed);
+        Some(value)
+    }
+}
+
+/// A notification no handler would ever act on: receipts, typing, calls, stories, reactions and
+/// deletions, other sync messages, and (when `groups` is given) a message of a group the owner has
+/// not allowed. Such a notification is discarded in the reader, so a flood of them cannot push the
+/// owner's own messages out of the queue.
+pub fn is_noise(params: &Value, groups: Option<&GroupFilter>) -> bool {
+    let Some(envelope) = params.get("envelope") else { return true };
+    let message = envelope
+        .get("dataMessage")
+        .filter(|d| !d.is_null())
+        .or_else(|| envelope.pointer("/syncMessage/sentMessage").filter(|s| !s.is_null()));
+    let Some(message) = message else { return true };
+    if crate::envelope::is_group(message) {
+        let id = message.pointer("/groupInfo/groupId").or_else(|| message.pointer("/groupV2/id")).and_then(Value::as_str).unwrap_or_default();
+        return groups.is_some_and(|allowed| !allowed(id));
+    }
+    let active = |name: &str| message.get(name).is_some_and(|v| !v.is_null());
+    active("reaction") || active("remoteDelete")
+}
+
 /// A running signal-cli.
 pub struct SignalCli {
+    /// Notifications dropped because the queue was full; never silent (status.json, owner notice).
+    pub dropped: Arc<AtomicU64>,
     /// Set once signal-cli logs that this device is no longer on the account.
     pub deauthorized: Arc<std::sync::atomic::AtomicBool>,
     stdin: tokio::sync::Mutex<ChildStdin>,
@@ -104,16 +149,43 @@ pub fn classify(line: &str) -> Line {
         };
         return Line::Response { id, result };
     }
-    if value.get("method").and_then(Value::as_str) == Some("receive") {
+    if line.len() <= 128 * 1024 && value.get("method").and_then(Value::as_str) == Some("receive") {
         return Line::Receive(value.get("params").cloned().unwrap_or(Value::Null));
     }
     Line::Other
 }
 
+// Drain an oversized line through its newline before accepting another frame.
+async fn bounded_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut overflow = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok((!overflow && !line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned()));
+        }
+        let end = buf.iter().position(|&b| b == b'\n');
+        let n = end.unwrap_or(buf.len());
+        overflow |= n > limit - line.len();
+        if !overflow { line.extend_from_slice(&buf[..n]); }
+        reader.consume(n + usize::from(end.is_some()));
+        if end.is_some() {
+            if !overflow { return Ok(Some(String::from_utf8_lossy(&line).into_owned())); }
+            line.clear();
+            overflow = false;
+        }
+    }
+}
+
 impl SignalCli {
     /// Starts signal-cli; incoming `receive` params arrive on the returned channel, which closes when
     /// signal-cli exits.
-    pub fn spawn(launch: &Launch) -> std::io::Result<(SignalCli, mpsc::UnboundedReceiver<Value>)> {
+    pub fn spawn(launch: &Launch) -> std::io::Result<(SignalCli, Notifications)> {
+        Self::spawn_filtered(launch, None, QUEUE_ITEMS, QUEUE_BYTES)
+    }
+
+    /// `groups`: when given (linked mode), a message of a group it refuses is discarded unread.
+    pub fn spawn_filtered(launch: &Launch, groups: Option<GroupFilter>, max_items: usize, max_bytes: usize) -> std::io::Result<(SignalCli, Notifications)> {
         let mut command = Command::new(&launch.program);
         command.args(&launch.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         for (key, value) in &launch.env {
@@ -124,11 +196,14 @@ impl SignalCli {
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
         let stderr = child.stderr.take().ok_or_else(|| std::io::Error::other("no stderr"))?;
         let waiters: Waiters = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(max_items.max(1));
+        let queued = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicU64::new(0));
+        let (reader_queued, reader_dropped) = (queued.clone(), dropped.clone());
         let reader_waiters = waiters.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(stdout);
+            while let Ok(Some(line)) = bounded_line(&mut lines, 32 * 1024 * 1024).await {
                 match classify(&line) {
                     Line::Response { id, result } => {
                         let waiter = reader_waiters.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
@@ -137,7 +212,20 @@ impl SignalCli {
                         }
                     }
                     Line::Receive(params) => {
-                        let _ = tx.send(params);
+                        if is_noise(&params, groups.as_ref()) {
+                            continue;
+                        }
+                        // Replies share this pipe. Waiting on a full notification queue could deadlock an RPC call.
+                        let size = line.len();
+                        if reader_queued.load(Ordering::Relaxed).saturating_add(size) > max_bytes {
+                            reader_dropped.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        reader_queued.fetch_add(size, Ordering::Relaxed);
+                        if tx.try_send((params, size)).is_err() {
+                            reader_queued.fetch_sub(size, Ordering::Relaxed);
+                            reader_dropped.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     Line::Other => {}
                 }
@@ -152,8 +240,8 @@ impl SignalCli {
         tokio::spawn(async move {
             // signal-cli's own log goes to the journal, line by line; it never carries message text
             // at the default log level.
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(stderr);
+            while let Ok(Some(line)) = bounded_line(&mut lines, 64 * 1024).await {
                 if deauthorized(&line) {
                     flag.store(true, Ordering::Relaxed);
                 }
@@ -161,13 +249,14 @@ impl SignalCli {
             }
         });
         let cli = SignalCli {
+            dropped,
             deauthorized: deauthorized_flag,
             stdin: tokio::sync::Mutex::new(stdin),
             waiters,
             next_id: AtomicU64::new(1),
             child: tokio::sync::Mutex::new(child),
         };
-        Ok((cli, rx))
+        Ok((cli, Notifications { rx, bytes: queued }))
     }
 
     /// One request; waits for its response.
@@ -208,6 +297,16 @@ pub fn send_params(recipient: &str, message: &Styled, attachments: &[String]) ->
     }
     if !attachments.is_empty() {
         params["attachments"] = json!(attachments);
+    }
+    params
+}
+
+/// `send` params for one message into a group, by signal-cli's group id. The caller has already put
+/// the answer prefix on it (`group_turns::answer_parts`).
+pub fn group_send_params(group: &str, message: &Styled) -> Value {
+    let mut params = json!({ "groupId": group, "message": message.text });
+    if !message.styles.is_empty() {
+        params["textStyle"] = json!(message.style_arguments());
     }
     params
 }
@@ -294,6 +393,14 @@ mod tests {
     use super::*;
     use crate::format::render;
 
+    #[tokio::test]
+    async fn oversized_frames_are_discarded_through_their_newline() {
+        let mut lines = BufReader::with_capacity(3, &b"1234567890\nok\n"[..]);
+        assert_eq!(bounded_line(&mut lines, 8).await.unwrap().as_deref(), Some("ok"));
+        let frame = json!({"method":"receive","params":{"text":"x".repeat(128 * 1024)}}).to_string();
+        assert!(matches!(classify(&frame), Line::Other));
+    }
+
     #[test]
     fn lines_are_told_apart() {
         assert_eq!(classify(r#"{"jsonrpc":"2.0","result":{"timestamp":9},"id":4}"#), Line::Response { id: 4, result: Ok(json!({"timestamp": 9})) });
@@ -368,6 +475,85 @@ done
         assert_eq!((first["timestamp"].as_u64(), second["timestamp"].as_u64()), (Some(1), Some(2)));
         cli.kill().await;
         assert!(cli.call("send", json!({})).await.is_err());
+    }
+
+    fn flood_script(lines: &str) -> Launch {
+        Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("{lines}\nsleep 5")], env: vec![] }
+    }
+
+    const RECEIPT: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":1,"receiptMessage":{"type":"DELIVERY"}}}}'"#;
+    const TYPING: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":1,"typingMessage":{"action":"STARTED"}}}}'"#;
+    const STRANGER_GROUP: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":1,"dataMessage":{"message":"hi","groupInfo":{"groupId":"other"}}}}}'"#;
+    const ALLOWED_GROUP: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":2,"dataMessage":{"message":"hi","groupInfo":{"groupId":"mine"}}}}}'"#;
+    const OWNER_DM: &str = r#"echo '{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"o","timestamp":3,"dataMessage":{"message":"owner"}}}}'"#;
+
+    fn repeated(line: &str, n: usize) -> String {
+        std::iter::repeat_n(line, n).collect::<Vec<_>>().join("\n")
+    }
+
+    #[tokio::test]
+    async fn noise_cannot_push_the_owners_message_out_of_a_small_queue() {
+        // 200 receipts, typing indications and messages of a group nobody allowed, then the owner's
+        // message, with a queue of 4 and nobody reading meanwhile.
+        let script = format!("{}\n{}\n{}\n{OWNER_DM}", repeated(RECEIPT, 100), repeated(TYPING, 50), repeated(STRANGER_GROUP, 50));
+        let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), Some(filter), 4, QUEUE_BYTES).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let params = incoming.recv().await.unwrap();
+        assert_eq!(params.pointer("/envelope/dataMessage/message"), Some(&json!("owner")));
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 0, "noise is discarded, not counted as a loss");
+        cli.kill().await;
+    }
+
+    #[tokio::test]
+    async fn an_allowed_groups_message_is_kept_and_other_groups_are_not() {
+        let script = format!("{STRANGER_GROUP}\n{ALLOWED_GROUP}");
+        let filter: GroupFilter = Arc::new(|id: &str| id == "mine");
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), Some(filter), 4, QUEUE_BYTES).unwrap();
+        let params = incoming.recv().await.unwrap();
+        assert_eq!(params.pointer("/envelope/timestamp"), Some(&json!(2)));
+        cli.kill().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_group_filter_group_messages_pass_for_the_daemon_to_count() {
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(STRANGER_GROUP), None, 4, QUEUE_BYTES).unwrap();
+        assert!(incoming.recv().await.is_some());
+        cli.kill().await;
+    }
+
+    #[tokio::test]
+    async fn an_overflowing_queue_drops_the_newest_and_counts_every_drop() {
+        let script = repeated(OWNER_DM, 10);
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), None, 3, QUEUE_BYTES).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 7);
+        for _ in 0..3 {
+            assert!(incoming.recv().await.is_some());
+        }
+        cli.kill().await;
+    }
+
+    #[tokio::test]
+    async fn the_byte_budget_bounds_the_queue_whatever_the_item_count() {
+        let script = repeated(OWNER_DM, 10);
+        let one = OWNER_DM.len() - 7; // the line without `echo '` and the closing quote is close enough
+        let (cli, mut incoming) = SignalCli::spawn_filtered(&flood_script(&script), None, 1000, one * 2 + one / 2).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(cli.dropped.load(Ordering::Relaxed), 8);
+        assert!(incoming.recv().await.is_some() && incoming.recv().await.is_some());
+        // The budget is given back as the daemon reads: the next notification fits again.
+        cli.kill().await;
+    }
+
+    #[test]
+    fn only_receipts_and_the_like_are_noise_without_a_filter() {
+        let keep = json!({"envelope":{"timestamp":1,"dataMessage":{"message":"hi"}}});
+        let note = json!({"envelope":{"timestamp":1,"syncMessage":{"sentMessage":{"message":"hi","destinationUuid":"o"}}}});
+        let receipt = json!({"envelope":{"timestamp":1,"receiptMessage":{}}});
+        let reaction = json!({"envelope":{"timestamp":1,"dataMessage":{"reaction":{"emoji":"x"}}}});
+        assert!(!is_noise(&keep, None) && !is_noise(&note, None));
+        assert!(is_noise(&receipt, None) && is_noise(&reaction, None) && is_noise(&json!({}), None));
     }
 
     #[test]

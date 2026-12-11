@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.night_shift.archive_outcome import ArchiveOutcome
+from dreamference.night_shift.night_shift_automations import NightShiftAutomations
 from dreamference.night_shift.night_shift_queue import FINAL_STATUSES, NightShiftQueue
 
 #: How old, in weeks, a run is before ``night archive`` moves it when no ``--weeks`` is given.
@@ -83,6 +84,10 @@ class NightShiftArchive:
             moved_ids = cls._archive_tasks(night_dir, cutoff, outcome)
             cls._archive_logs(night_dir, cutoff, moved_ids, outcome)
             cls._archive_reports(night_dir, cutoff, outcome)
+            if moved_ids:
+                NightShiftAutomations.archive_task_runs(
+                    NightShiftAutomations.codex_home(night_dir), moved_ids
+                )
             return outcome
 
     @classmethod

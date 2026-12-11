@@ -6,12 +6,13 @@
 // `ragon-admin night run`, the runner, which gives way to a busy machine on its own. No Electron here.
 
 import { execFile, spawn } from "node:child_process";
-import { command } from "./platform";
-import { driverOverrides, gitEnv, gitProgram, hardenedArgs } from "./git";
 import fs from "node:fs";
 import path from "node:path";
-import * as userFs from "./userfs";
+import { parse as parseToml } from "smol-toml";
 import { CADENCES, type Cadence, cadenceArgs } from "./cadence";
+import { driverOverrides, gitEnv, gitProgram, hardenedArgs } from "./git";
+import { command } from "./platform";
+import * as userFs from "./userfs";
 
 export interface NightTask {
   id: string;
@@ -136,13 +137,57 @@ export async function addTask(ragon: string, repo: unknown, task: unknown, test:
 const TIMER = path.join(".config", "systemd", "user", "ragon-night.timer");
 const WINDOW_MARKER = "# Night Shift window: ";
 
+function windowFromNightAutomation(codexHome: string): { active: boolean; window: string | null } | null {
+  try {
+    const fileRaw = fs.readFileSync(path.join(codexHome, "automations", "night-shift", "automation.toml"), "utf8");
+    const scRaw = fs.readFileSync(path.join(codexHome, "ragon-automations", "night-shift", "ragon.toml"), "utf8");
+    const fileDoc = parseToml(fileRaw) as Record<string, unknown>;
+    const scDoc = parseToml(scRaw) as Record<string, unknown>;
+    if (
+      fileDoc.id !== "night-shift" ||
+      fileDoc.kind !== "cron" ||
+      scDoc.kind !== "night" ||
+      scDoc.role !== "window" ||
+      (fileDoc.status !== "ACTIVE" && fileDoc.status !== "PAUSED")
+    ) {
+      return null;
+    }
+    const rruleRaw = typeof fileDoc.rrule === "string" ? fileDoc.rrule.trim().replace(/^RRULE:/i, "").trim() : "";
+    let hour: number | null = null;
+    let minute: number | null = null;
+    for (const part of rruleRaw.split(";")) {
+      const [k, v] = part.split("=");
+      if (!k || v === undefined) continue;
+      const key = k.trim().toUpperCase();
+      const num = Number(v.trim());
+      if (key === "BYHOUR" && Number.isInteger(num) && num >= 0 && num <= 23) hour = num;
+      if (key === "BYMINUTE" && Number.isInteger(num) && num >= 0 && num <= 59) minute = num;
+    }
+    const endRaw = typeof scDoc.window_end === "string" ? scDoc.window_end.trim() : "";
+    const candidate =
+      hour !== null && minute !== null && /^\d{2}:\d{2}$/.test(endRaw)
+        ? `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}-${endRaw}`
+        : null;
+    return { active: fileDoc.status === "ACTIVE", window: candidate };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Whether Night Shift runs by itself, and in which window: the timer `ragon-admin night enable`
- * installs (dreamference/night_shift/night_shift_scheduler.py), read from its unit file as the
- * launcher's `/night list` reads it. Nothing is run. Elsewhere than Linux there is no timer.
+ * Whether Night Shift runs by itself, and in which window: reads the built-in `night-shift`
+ * automation (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §4.8) first and falls back to a legacy
+ * `ragon-night.timer` unit file (e.g. before migration or after `--undo`). Elsewhere than Linux
+ * there is no timer until Phase 12.
  */
-export async function nightStatus(home: string, platform: NodeJS.Platform = process.platform): Promise<{ timer: "on" | "off" | "unsupported"; window: string | null }> {
+export async function nightStatus(
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+  codexHome: string = path.join(home, ".ragon"),
+): Promise<{ timer: "on" | "off" | "unsupported"; window: string | null }> {
   if (platform !== "linux") return { timer: "unsupported", window: null };
+  const auto = windowFromNightAutomation(codexHome);
+  if (auto?.active) return { timer: "on", window: auto.window };
   let unit: string;
   try {
     unit = await fs.promises.readFile(path.join(home, TIMER), "utf8");
@@ -302,7 +347,7 @@ export interface RepeatingTask {
   lastError: string | null;
 }
 
-const TEMPLATE = /^r[0-9a-f]{12}$/;
+const TEMPLATE = /^(?!night-shift$)[A-Za-z0-9_-]{1,128}$/;
 
 /** Repeats a task in `repo` every night, every week on one day, on chosen weekdays, every N nights or on a day of the month (`ragon-admin night every add`); `cadence` and `options` are checked by cadence.ts. */
 export async function addRepeating(admin: string, repo: unknown, task: unknown, test: unknown, cadence: unknown, options: unknown): Promise<string> {

@@ -64,6 +64,17 @@ pub trait PromptSource: Send + Sync {
     fn is_bridge(&self) -> bool {
         false
     }
+    /// Whether the caller is a messenger group's answers-only link (`policy.json` `answersOnly`):
+    /// held to that profile whatever it sends. Fail closed: a source that cannot tell says no only
+    /// because it has no such caller.
+    fn is_answers_only(&self) -> bool {
+        false
+    }
+    /// True only when this connection opened the named answers thread.
+    fn owns_answers_thread(&self, _thread_id: &str) -> bool {
+        false
+    }
+
     /// Whether `cwd` is a folder a Work thread may work in: an existing directory, named by an
     /// absolute path, outside the Ask folders' root. A fork of an Ask thread may move there (a
     /// project's primary folder, DESKTOP §16 B33). An implementation that cannot tell answers false.
@@ -158,6 +169,28 @@ pub struct Policy {
     pub monitor_notices: MonitorNotices,
     /// Admin mode's action catalogue (`adminActions`), checked at parse time.
     pub admin_actions: AdminCatalogue,
+    /// The profile of a messenger group's answers-only link (GR-9).
+    pub answers_only: AnswersOnly,
+}
+
+/// The answers-only profile (`answersOnly`): what a stranger's tag in a messenger group may start.
+#[derive(Clone, Debug)]
+pub struct AnswersOnly {
+    pub allowed_requests: BTreeSet<String>,
+    /// The prompt its threads run (composed like any named prompt).
+    pub prompt: String,
+    /// The prefix of its threads' own Ask folders.
+    pub folder: String,
+    pub input_types: BTreeSet<String>,
+    pub thread_params: Map<String, Value>,
+    pub search_tool: Map<String, Value>,
+    pub thread_config: Map<String, Value>,
+}
+
+impl AnswersOnly {
+    pub(crate) fn owns_folder(&self, path: &std::path::Path) -> bool {
+        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&format!("{}-", self.folder)))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -328,9 +361,41 @@ impl Policy {
                 role: string(monitor_notices, "role")?,
             },
             admin_actions: AdminCatalogue::parse(value.get("adminActions"))?,
+            answers_only: {
+                let profile = value
+                    .get("answersOnly")
+                    .filter(|value| value.is_object())
+                    .ok_or_else(|| "policy.json: `answersOnly` must be an object".to_string())?;
+                let object = |key: &str| -> Result<Map<String, Value>, String> {
+                    profile.get(key).and_then(Value::as_object).cloned().ok_or_else(|| format!("policy.json: `answersOnly.{key}` must be an object"))
+                };
+                AnswersOnly {
+                    allowed_requests: strings(profile, "allowedRequests")?.into_iter().collect(),
+                    prompt: string(profile, "prompt")?,
+                    folder: string(profile, "folder")?,
+                    input_types: strings(profile, "inputTypes")?.into_iter().collect(),
+                    thread_params: object("threadParams")?,
+                    thread_config: object("threadConfig")?,
+                    search_tool: object("searchTool")?,
+                }
+            },
         };
+        if !policy.answers_only.allowed_requests.is_subset(&policy.bridge_allowed_requests) {
+            return Err("policy.json: every request an answers-only link may send must be one a phone bridge may send".to_string());
+        }
+        if !policy.named_prompts.contains(&policy.answers_only.prompt) || !policy.scratch_prompts.contains(&policy.answers_only.prompt) {
+            return Err("policy.json: the answers-only prompt must be a scratch prompt".to_string());
+        }
+        if policy.answers_only.folder.is_empty() || !policy.answers_only.folder.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Err("policy.json: `answersOnly.folder` must be lowercase letters".to_string());
+        }
         for (name, spec) in &policy.window_tools {
-            if spec.get("name").and_then(Value::as_str) != Some(name.as_str()) {
+            // A tool of a namespace (`automation_update` lives in `codex_app`) carries its own name inside.
+            let own_name = match spec.get("type").and_then(Value::as_str) {
+                Some("namespace") => spec.pointer("/tools/0/name"),
+                _ => spec.get("name"),
+            };
+            if own_name.and_then(Value::as_str) != Some(name.as_str()) {
                 return Err(format!("policy.json: the window tool `{name}` must carry its own name"));
             }
         }
@@ -414,6 +479,10 @@ impl Policy {
         let Value::Object(object) = message else {
             return Err("a message must be a JSON object".to_string());
         };
+        // The answers-only link is held to its own profile before any other rule is read.
+        if prompts.is_answers_only() {
+            return self.vet_answers_only(object, prompts);
+        }
         let mut object = object.clone();
         object.remove("jsonrpc");
         // The app-server also reads a list of params, field by field in declaration order, so a
@@ -509,6 +578,111 @@ impl Policy {
                 }
             }
             _ => Err("not a request, a notification or an answer".to_string()),
+        }
+    }
+
+    /// Whether `thread_id` is a thread of an answers-only folder (`<folder>-<hex>`).
+    fn answers_thread(&self, thread_id: &str, prompts: &dyn PromptSource) -> bool {
+        prompts.owns_answers_thread(thread_id) && prompts
+            .scratch_folder_of(thread_id)
+            .is_some_and(|folder| self.answers_only.owns_folder(std::path::Path::new(&folder)))
+    }
+
+    /// The answers-only profile (GR-9, GR-13). Nothing the caller wrote is forwarded as written: each
+    /// allowed request is rebuilt from the few fields it may carry, so a field this code does not
+    /// name (a `cwd`, a `sandbox`, a `config`, a `dynamicTools`, an `approvalPolicy`, a permissions
+    /// profile, a `baseInstructions`) cannot pass. Anything not a request in the profile is refused,
+    /// including every answer to a request of the server: an answers-only link approves nothing.
+    fn vet_answers_only(&self, object: &Map<String, Value>, prompts: &dyn PromptSource) -> Result<Value, String> {
+        let profile = &self.answers_only;
+        let empty = Map::new();
+        let params = match object.get("params") {
+            None | Some(Value::Null) => &empty,
+            Some(Value::Object(params)) => params,
+            Some(_) => return Err("a message's params must be a JSON object".to_string()),
+        };
+        let method = object.get("method").and_then(Value::as_str);
+        match (method, object.get("id")) {
+            (Some(method), Some(id)) => {
+                if !profile.allowed_requests.contains(method) || !self.allowed_requests.contains(method) {
+                    return Err(format!("an answers-only turn does not send {method}"));
+                }
+                let thread = params.get("threadId").and_then(Value::as_str);
+                let on_own_thread = || -> Result<&str, String> {
+                    thread.filter(|id| self.answers_thread(id, prompts)).ok_or_else(|| format!("{method} names no thread of an answers-only turn"))
+                };
+                let mut out = Map::new();
+                match method {
+                    // Only who the client says it is: its `capabilities` (experimental API, opt-outs) are not its to set.
+                    "initialize" => {
+                        let mut info = Map::new();
+                        for field in ["name", "title", "version"] {
+                            if let Some(value) = params.get("clientInfo").and_then(|info| info.get(field)).filter(|value| value.is_string() || value.is_null()) {
+                                info.insert(field.to_string(), value.clone());
+                            }
+                        }
+                        out.insert("clientInfo".to_string(), Value::Object(info));
+                    }
+                    "thread/start" => {
+                        if params.get(&self.prompt_field).and_then(Value::as_str) != Some(profile.prompt.as_str()) {
+                            return Err(format!("an answers-only thread runs the {} prompt", profile.prompt));
+                        }
+                        let mut config = profile.thread_config.clone();
+                        if prompts.airgapped_on(None) {
+                            config.extend(self.airgapped_thread_config.clone());
+                        }
+                        if !prompts.airgapped_on(None) {
+                            out.insert("dynamicTools".into(), serde_json::json!([profile.search_tool]));
+                        }
+                        let folder = prompts.new_scratch_folder(&profile.folder)?;
+                        out.insert("config".to_string(), Value::Object(config));
+                        out.insert("baseInstructions".to_string(), Value::String(prompts.composed(&profile.prompt)?));
+                        out.insert("cwd".to_string(), Value::String(folder));
+                        out.extend(profile.thread_params.clone());
+                    }
+                    "thread/name/set" => {
+                        out.insert("threadId".to_string(), Value::String(on_own_thread()?.to_string()));
+                        out.insert("name".to_string(), params.get("name").filter(|name| name.is_string()).cloned().ok_or("thread/name/set needs a name")?);
+                    }
+                    "turn/interrupt" => {
+                        out.insert("threadId".to_string(), Value::String(on_own_thread()?.to_string()));
+                        if let Some(turn) = params.get("turnId").filter(|turn| turn.is_string()) {
+                            out.insert("turnId".to_string(), turn.clone());
+                        }
+                    }
+                    "turn/start" => {
+                        let thread = on_own_thread()?.to_string();
+                        let input = params.get("input").and_then(Value::as_array).ok_or("turn/start needs its input")?;
+                        for item in input {
+                            let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
+                            let plain = item.as_object().is_some_and(|item| item.keys().all(|key| matches!(key.as_str(), "type" | "text" | "text_elements")));
+                            if !profile.input_types.contains(kind) || !plain {
+                                return Err(format!("an answers-only turn takes {} only, no file, image, skill or mention", profile.input_types.iter().cloned().collect::<Vec<_>>().join(", ")));
+                            }
+                        }
+                        // Search runs through the server’s fixed command, outside the model sandbox.
+                        out.insert("sandboxPolicy".to_string(), serde_json::json!({"type": "readOnly", "networkAccess": false}));
+                        if let Some(policy) = profile.thread_params.get("approvalPolicy") {
+                            out.insert("approvalPolicy".to_string(), policy.clone());
+                        }
+                        out.insert("threadId".to_string(), Value::String(thread));
+                        out.insert("input".to_string(), Value::Array(input.clone()));
+                    }
+                    _ => return Err(format!("an answers-only turn does not send {method}")),
+                }
+                let mut message = Map::new();
+                message.insert("id".to_string(), id.clone());
+                message.insert("method".to_string(), Value::String(method.to_string()));
+                message.insert("params".to_string(), Value::Object(out));
+                Ok(Value::Object(message))
+            }
+            (Some(method), None) if self.allowed_notifications.contains(method) => {
+                let mut message = Map::new();
+                message.insert("method".to_string(), Value::String(method.to_string()));
+                Ok(Value::Object(message))
+            }
+            (Some(method), None) => Err(format!("an answers-only turn does not send the notification {method}")),
+            (None, _) => Err("an answers-only link answers no request of the server: it approves nothing".to_string()),
         }
     }
 
@@ -1349,6 +1523,7 @@ mod tests {
         repo_threads: Mutex<BTreeMap<String, String>>,
         repo_full_access: Mutex<BTreeSet<String>>,
         bridge: std::sync::atomic::AtomicBool,
+        answers: std::sync::atomic::AtomicBool,
         workspace: Mutex<WorkspaceSandbox>,
     }
 
@@ -1362,7 +1537,7 @@ mod tests {
             Ok(format!("SCRATCH/{made}"))
         }
         fn scratch_folder_of(&self, thread_id: &str) -> Option<String> {
-            (thread_id.starts_with("ask-") || thread_id.starts_with("chat-")).then(|| format!("ASK/{thread_id}"))
+            (thread_id.starts_with("ask-") || thread_id.starts_with("chat-") || thread_id.starts_with("answers-")).then(|| format!("ASK/{thread_id}"))
         }
         fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
             self.airgapped.load(std::sync::atomic::Ordering::Relaxed)
@@ -1378,6 +1553,12 @@ mod tests {
         }
         fn is_bridge(&self) -> bool {
             self.bridge.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn owns_answers_thread(&self, id: &str) -> bool {
+            id == "answers-1"
+        }
+        fn is_answers_only(&self) -> bool {
+            self.answers.load(std::sync::atomic::Ordering::Relaxed)
         }
         fn work_folder(&self, cwd: &str) -> bool {
             cwd.starts_with("WORK/")
@@ -1468,6 +1649,27 @@ mod tests {
         assert!(Policy::parse(&file.to_string()).unwrap_err().contains("desktopAccount"));
     }
 
+    /// GR-9 beyond the shared cases: the profile is part of the file, and an answers-only caller that
+    /// is not a phone bridge is still held to it.
+    #[test]
+    fn the_answers_only_profile_is_required_and_narrower_than_a_phone_bridge() {
+        let policy = Policy::embedded();
+        assert!(policy.answers_only.allowed_requests.is_subset(&policy.bridge_allowed_requests));
+        // The model's own ways to run or read: off in the thread's config, whatever the caller sends.
+        for tool in ["shell_tool", "unified_exec", "js_repl", "code_mode", "view_image", "apply_patch_freeform", "plugins", "memories", "apps"] {
+            assert_eq!(policy.answers_only.thread_config.get(&format!("features.{tool}")), Some(&Value::Bool(false)), "{tool}");
+        }
+        for never in ["thread/resume", "thread/turns/list", "turn/steer", "thread/shellCommand", "command/exec", "fs/readFile"] {
+            assert!(!policy.answers_only.allowed_requests.contains(never), "{never}");
+        }
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        file.as_object_mut().unwrap().remove("answersOnly");
+        assert!(Policy::parse(&file.to_string()).unwrap_err().contains("answersOnly"));
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        file["answersOnly"]["allowedRequests"].as_array_mut().unwrap().push(Value::String("command/exec".to_string()));
+        assert!(Policy::parse(&file.to_string()).unwrap_err().contains("answers-only"));
+    }
+
     #[test]
     fn every_conformance_vector_holds() {
         let vectors: Value = serde_json::from_str(include_str!("../vectors/outgoing.json")).unwrap();
@@ -1479,10 +1681,13 @@ mod tests {
             repo_threads: Mutex::new(BTreeMap::new()),
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
+            answers: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
         };
         let cases = vectors["cases"].as_array().unwrap();
         assert!(cases.len() >= 25);
+        // The answers-only profile has its own cases, each of them refusing or pinning a capability.
+        assert!(cases.iter().filter(|case| case["profile"] == "answers").count() >= 100);
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let mut pending: HashSet<String> = case
@@ -1508,6 +1713,7 @@ mod tests {
                 .and_then(Value::as_array)
                 .map(|ids| ids.iter().map(|id| id.as_str().unwrap().to_string()).collect())
                 .unwrap_or_default();
+            stub.answers.store(case.get("profile").and_then(Value::as_str) == Some("answers"), std::sync::atomic::Ordering::Relaxed);
             stub.bridge.store(case.get("bridge").and_then(Value::as_bool).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
             let workspace = case.get("workspaceSandbox");
@@ -1592,6 +1798,7 @@ mod tests {
             repo_threads: Mutex::new(BTreeMap::new()),
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
+            answers: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
         };
         let vet = |method: &str, thread: &str, cwd: &str| {
