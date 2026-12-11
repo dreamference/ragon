@@ -422,3 +422,24 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+
+/docs/messengers-wechat-addon.md                          @dreamference/docs
+/dreamference/remote/remote_hooks.py                      @dreamference/nodes @dreamference/security
+/ragon-rs/chat/deploy/ragon-kakao-relay.service           @dreamference/messengers
+/ragon-rs/chat/deploy/relay.conf.example                  @dreamference/messengers
+/ragon-rs/chat/src/bin/ragon-kakao-relay.rs               @dreamference/messengers
+/ragon-rs/chat/src/hooks.rs                               @dreamference/messengers
+/ragon-rs/chat/src/kakao.rs                               @dreamference/messengers
+/ragon-rs/chat/src/lines.rs                               @dreamference/messengers
+/ragon-rs/chat/src/relay.rs                               @dreamference/messengers
+/ragon-rs/chat/src/relay_client.rs                        @dreamference/messengers
+/ragon-rs/chat/src/wechat_ilink.rs                        @dreamference/messengers
+/ragon-rs/chat/src/wechat_media.rs                        @dreamference/messengers
+/ragon-rs/chat/src/wecom.rs                               @dreamference/messengers
+/ragon-rs/chat/tests/hooks.rs                             @dreamference/messengers
+/ragon-rs/chat/tests/kakao.rs                             @dreamference/messengers
+/ragon-rs/chat/tests/lines.rs                             @dreamference/messengers
+/ragon-rs/chat/tests/relay.rs                             @dreamference/messengers
+/ragon-rs/chat/tests/wechat_ilink.rs                      @dreamference/messengers
+/ragon-rs/chat/tests/wecom.rs                             @dreamference/messengers
+/tests/test_remote_hooks.py                               @dreamference/quality
