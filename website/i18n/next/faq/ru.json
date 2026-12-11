@@ -1,7 +1,7 @@
 {
   "faq.title": "Частые вопросы",
   "faq.q1": "Нужна ли мне DGX Spark?",
-  "faq.a1": "Сейчас (0.9.9.2) модель запускает DGX Spark. Новое в 0.9.10 (выпуск 0.9.10 выходит 20 декабря 2026 года): Ragon также запускает модель с полной поддержкой на Mac с Apple silicon (M5 Max и M5 Pro, 64 GB или 128 GB), под Windows 11 с AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB) и под Linux с AMD Ryzen AI Max (64 GB или 128 GB); физические 32-GB машины отклоняются с сообщением в GiB. Любой компьютер с Linux, macOS или Windows 11 подключается как клиент (для Windows есть <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">скрипт установки PowerShell</a>).",
+  "faq.a1": "Сейчас (0.9.9.2) модель запускает DGX Spark. Новое в 0.9.10 (выпуск 0.9.10 выходит в декабре 2026 года): Ragon также запускает модель с полной поддержкой на Mac с Apple silicon (M5 Max и M5 Pro, 64 GB или 128 GB), под Windows 11 с AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB) и под Linux с AMD Ryzen AI Max (64 GB или 128 GB); физические 32-GB машины отклоняются с сообщением в GiB. Любой компьютер с Linux, macOS или Windows 11 подключается как клиент (для Windows есть <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">скрипт установки PowerShell</a>).",
   "faq.q2": "Это правда ничего не стоит?",
   "faq.a2": "Ничего за программу и модель. Ragon — открытый код под AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">читайте LICENSE на GitHub</a>), а веса модели свободны для использования. Вы платите за машину и электричество, которое она потребляет.",
   "faq.q3": "Что нужно, кроме машины?",

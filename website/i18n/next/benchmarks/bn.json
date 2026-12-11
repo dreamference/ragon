@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, 64 GB মেমরি",
   "benchmarks.mac.speed_note": "0.9.10-এ নতুন: ডিফল্ট Q4 প্রজেকশন ও Neural Engine-সহ macOS 26+-এ পূর্ণ সমর্থন; ওপরে সংক্ষিপ্ত লেখার গতি, M5 Max-এ 934 tok/s 32K রিড, M5 Pro-এ 4-স্ট্রিম প্রথম টোকেন 0.691 সেকেন্ড (পরিমাপ 6 ডিসেম্বর 2026; গতির পোর্ট ও চূড়ান্ত পুনর্মাপ চূড়ান্ত পরীক্ষায়)।",
   "benchmarks.mac.tasks_note": "M5 Max-এ Q4 মান যাচাই (পরিমাপ 6 ডিসেম্বর 2026); Metal স্ট্রাকচার্ড আউটপুট চূড়ান্ত পরীক্ষায়। 0.9.10-এ ছবি ইনপুট নেই (আসছে 0.9.11-এ)।",
-  "benchmarks.more.note": "0.9.10 আসছে 20 ডিসেম্বর 2026 তারিখে; --auto-prefix ডিফল্টভাবে বন্ধ থাকে। 0.9.7 রিলিজে DGX Spark-এ 4-স্ট্রিম প্রথম টোকেন ও ওয়ার্ম টার্নে SGLang এগিয়ে ছিল।",
+  "benchmarks.more.note": "0.9.10 আসছে ডিসেম্বর 2026-এ; --auto-prefix ডিফল্টভাবে বন্ধ থাকে। 0.9.7 রিলিজে DGX Spark-এ 4-স্ট্রিম প্রথম টোকেন ও ওয়ার্ম টার্নে SGLang এগিয়ে ছিল।",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

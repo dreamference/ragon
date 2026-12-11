@@ -1,7 +1,7 @@
 {
   "faq.title": "よくある質問",
   "faq.q1": "DGX Spark は必要ですか？",
-  "faq.a1": "現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月 20 日公開予定）：Ragon は Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でも完全サポートでモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell インストールスクリプト</a>を使用）。",
+  "faq.a1": "現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月公開予定）：Ragon は Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Windows 11（Strix Halo、64 GB または 128 GB）、AMD Ryzen AI Max 搭載 Linux（64 GB または 128 GB）でも完全サポートでモデルを実行します。物理 32 GB マシンは GiB 表示で拒否されます。任意の Linux、macOS、Windows 11 PC からクライアント接続できます（Windows は <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell インストールスクリプト</a>を使用）。",
   "faq.q2": "本当に費用はかからないのですか？",
   "faq.a2": "プログラムもモデルの重みも無料です。Ragon は AGPL のもとでオープンソースです（<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub で LICENSE を読む</a>）。費用はマシンと、その消費電力だけです。",
   "faq.q3": "マシン以外に何が必要ですか？",

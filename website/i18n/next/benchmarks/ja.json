@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro、64 GB メモリ",
   "benchmarks.mac.speed_note": "0.9.10 の新機能：既定で有効な Q4 射影と Neural Engine により macOS 26+ を完全サポート。短文書込は上記、M5 Max の 32K 読込 934 tok/s、M5 Pro の 4 ストリーム初回トークン 0.691 s（2026 年 12 月 6 日計測、高速化と最終再計測は最終テスト中）。",
   "benchmarks.mac.tasks_note": "M5 Max での Q4 品質確認（2026 年 12 月 6 日計測）。Metal の構造化出力は最終テスト中です。0.9.10 は画像入力非対応（0.9.11 で対応予定）。",
-  "benchmarks.more.note": "0.9.10 は 2026 年 12 月 20 日公開予定。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。",
+  "benchmarks.more.note": "0.9.10 は 2026 年 12 月公開予定。--auto-prefix は既定でオフのままです。0.9.7 の DGX Spark では 4 ストリーム初回トークンとウォームターン数で SGLang が先行していました。",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

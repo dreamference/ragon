@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro，64 GB 内存",
   "benchmarks.mac.speed_note": "0.9.10 新增：macOS 26+ 完整支持，默认启用 Q4 投影与 Neural Engine；短回答写入见上，M5 Max 的 32K 读取 934 tok/s，M5 Pro 的 4 路流首词元 0.691 s（2026 年 12 月 6 日实测；速度优化与最终复测正处于最终测试）。",
   "benchmarks.mac.tasks_note": "M5 Max 上的 Q4 质量测试（2026 年 12 月 6 日实测）；Metal 结构化输出正处于最终测试。0.9.10 不支持图片输入（将于 0.9.11 提供）。",
-  "benchmarks.more.note": "0.9.10 将于 2026 年 12 月 20 日发布；--auto-prefix 默认保持关闭。在 0.9.7 的 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上保持领先。",
+  "benchmarks.more.note": "0.9.10 将于 2026 年 12 月发布；--auto-prefix 默认保持关闭。在 0.9.7 的 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上保持领先。",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

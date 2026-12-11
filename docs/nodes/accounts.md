@@ -181,4 +181,4 @@ the egress audit); its key sits in a file under `~/.config/dreamference/`, reada
 and it cannot sign in at the screen. `ragon-admin node migrate` sets the accounts up on a node
 that is upgrading to 0.9.9.
 
-<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026): accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).
+<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026): accounts with the `admin` role also unlock **Admin** (**Ask / Work / Admin**) in `ragon web` and the desktop app — see [Admin mode](../apps/admin.md).

@@ -24,7 +24,7 @@ can differ.
 
 ### Admin mode in the browser
 
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026. When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**: Admin opens the fleet dashboard, durable jobs, node and account controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](admin.md).
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026. When signed in with an `admin` account, the top bar shows **Ask / Work / Admin**: Admin opens the fleet dashboard, durable jobs, node and account controls, sidecars and the air-gap switch, TLS key and certificate inventory, and scrubbed support bundles. See [Admin mode](admin.md).
 
 ### A phone or another computer
 

@@ -12,7 +12,7 @@ The everyday commands and flags:
 | `ragon login`, `ragon logout` | Sign in to or out of your local Ragon primary node ([Accounts](../nodes/accounts.md)) |
 | `ragon threads list`, `ragon threads show <id>` | Search and read your own account's earlier Ask and messenger threads (read-only, in 0.9.9.2) |
 | `ragon mcp`, `ragon sandbox`, `ragon completion` | MCP servers, sandbox, shell completion |
-| `ragon automations` | <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026) — manage and serve scheduled `RRULE` automations (`Night Shift` runs as the `night` kind) |
+| `ragon automations` | <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026) — manage and serve scheduled `RRULE` automations (`Night Shift` runs as the `night` kind) |
 | `ragon desk check`, `ragon desk undo` | <strong class="new-0910">New in 0.9.10</strong> — visual page check and workspace snapshot undo for offline `.docx`/`.xlsx`/`.pptx`/PDF work ([Your documents](../extend/documents.md)) |
 | `ragon ide install` | <strong class="new-0910">New in 0.9.10</strong> — install the `dreamference.ragon` VS Code extension ([Ragon in VS Code](../ide.md)) |
 | `ragon browser serve` | <strong class="new-0910">New in 0.9.10</strong> — controlled headless browser MCP server started by `ragon` (disabled at `/airgapped on`) |

@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>在您的平台上安装</h2>
-<p>在 0.9.10 打标签前，安装脚本会安装 0.9.9.2；0.9.10 将于 2026 年 12 月 20 日发布。安装页为每个平台提供独立章节，列出安装命令、后续步骤与首条运行命令。</p>
+<p>在 0.9.10 打标签前，安装脚本会安装 0.9.9.2；0.9.10 将于 2026 年 12 月发布。安装页为每个平台提供独立章节，列出安装命令、后续步骤与首条运行命令。</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>NVIDIA DGX Spark 节点</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">0.9.10 将于 2026 年 12 月 20 日发布；--auto-prefix 默认保持关闭。在 0.9.7 的 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上保持领先。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
+<p class="bench-note bench-foot">0.9.10 将于 2026 年 12 月发布；--auto-prefix 默认保持关闭。在 0.9.7 的 DGX Spark 上，SGLang 在 4 路流首词元时间与热轮次上保持领先。 <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">方法</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>与其他编程代理的比较</h2><p>关于其他产品的每个单元格都引用该产品自己的公开文档,阅读日期为 2026-12-01。页面未能确定某项事实时,单元格会注明。</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>常见问题</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>我需要 DGX Spark 吗？</summary><p>目前（0.9.9.2）由 DGX Spark 运行模型。0.9.10 新增（0.9.10 将于 2026 年 12 月 20 日发布）：Ragon 还完整支持在 Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）、搭载 AMD Ryzen AI Max 的 Windows 11（Strix Halo，64 GB 或 128 GB）以及搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；物理 32 GB 机器会以 GiB 提示拒绝。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用 <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell 安装脚本</a>）。</p></details>
+<details class="faq-item"><summary>我需要 DGX Spark 吗？</summary><p>目前（0.9.9.2）由 DGX Spark 运行模型。0.9.10 新增（0.9.10 将于 2026 年 12 月发布）：Ragon 还完整支持在 Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）、搭载 AMD Ryzen AI Max 的 Windows 11（Strix Halo，64 GB 或 128 GB）以及搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；物理 32 GB 机器会以 GiB 提示拒绝。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用 <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell 安装脚本</a>）。</p></details>
 <details class="faq-item"><summary>真的完全免费吗？</summary><p>程序和模型都不收费。Ragon 是基于 AGPL 的开源软件（<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">在 GitHub 上阅读 LICENSE</a>），模型权重可免费使用。您需要支付机器本身及其耗电的费用。</p></details>
 <details class="faq-item"><summary>除了机器，我还需要什么？</summary><p>在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。0.9.10 新增：AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 显存划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 26 或更新版本；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell（无需 Docker）。<code>ragon-admin host check</code> 会提示缺少的组件。</p></details>
 <details class="faq-item"><summary>有什么内容会发送到互联网吗？</summary><p>只有您或助手请求的内容：通过运行在您自己机器上的搜索服务进行网页搜索，以及首次使用时的下载。使用 <code>/airgapped on</code> 后，这些全部关闭。</p></details>

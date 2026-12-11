@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Sakinisha kwenye jukwaa lako",
-  "platforms.lead": "Kisakinishi husakinisha 0.9.9.2 hadi 0.9.10 iwekwe lebo; 0.9.10 inakuja tarehe 20 Desemba 2026. Kila jukwaa lina sehemu yake kwenye ukurasa wa usakinishaji ikiwa na amri, hatua inayofuata na amri ya kwanza ya kuendesha.",
+  "platforms.lead": "Kisakinishi husakinisha 0.9.9.2 hadi 0.9.10 iwekwe lebo; 0.9.10 inakuja mnamo Desemba 2026. Kila jukwaa lina sehemu yake kwenye ukurasa wa usakinishaji ikiwa na amri, hatua inayofuata na amri ya kwanza ya kuendesha.",
   "platforms.tile_node": "Nodi ya NVIDIA DGX Spark",
   "platforms.tile_linux": "Mteja wa Linux · nodi ya AMD (Mpya katika 0.9.10)",
   "platforms.tile_mac": "Mteja wa Mac · nodi ya Mac (Mpya katika 0.9.10)",

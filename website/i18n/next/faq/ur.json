@@ -1,7 +1,7 @@
 {
   "faq.title": "عمومی سوالات",
   "faq.q1": "کیا مجھے DGX Spark چاہیے؟",
-  "faq.a1": "آج (0.9.9.2) ماڈل DGX Spark پر چلتا ہے۔ 0.9.10 میں نیا (0.9.10 کی آمد 20 دسمبر 2026 کو ہو رہی ہے): Ragon مکمل سپورٹ کے ساتھ Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB)، AMD Ryzen AI Max والے Windows 11 (Strix Halo، 64 GB یا 128 GB) اور AMD Ryzen AI Max والے Linux (64 GB یا 128 GB) پر بھی ماڈل چلاتا ہے؛ طبعی 32 GB مشینیں GiB پیغام کے ساتھ مسترد ہوتی ہیں۔ کوئی بھی Linux، macOS یا Windows 11 کمپیوٹر بطور کلائنٹ جڑ سکتا ہے (Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell انسٹال اسکرپٹ</a> استعمال کرتا ہے)۔",
+  "faq.a1": "آج (0.9.9.2) ماڈل DGX Spark پر چلتا ہے۔ 0.9.10 میں نیا (0.9.10 کی آمد دسمبر 2026 میں ہو رہی ہے): Ragon مکمل سپورٹ کے ساتھ Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB)، AMD Ryzen AI Max والے Windows 11 (Strix Halo، 64 GB یا 128 GB) اور AMD Ryzen AI Max والے Linux (64 GB یا 128 GB) پر بھی ماڈل چلاتا ہے؛ طبعی 32 GB مشینیں GiB پیغام کے ساتھ مسترد ہوتی ہیں۔ کوئی بھی Linux، macOS یا Windows 11 کمپیوٹر بطور کلائنٹ جڑ سکتا ہے (Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell انسٹال اسکرپٹ</a> استعمال کرتا ہے)۔",
   "faq.q2": "کیا واقعی اس پر کچھ خرچ نہیں ہوتا؟",
   "faq.a2": "پروگرام یا ماڈل کے لیے کچھ نہیں۔ Ragon AGPL کے تحت اوپن سورس ہے (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub پر LICENSE پڑھیں</a>)، اور ماڈل کے وزن استعمال کے لیے مفت ہیں۔ آپ مشین اور اس کی بجلی کی قیمت ادا کرتے ہیں۔",
   "faq.q3": "مشین کے علاوہ مجھے اور کیا چاہیے؟",

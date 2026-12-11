@@ -1,7 +1,7 @@
 {
   "faq.title": "Maswali yanayoulizwa sana",
   "faq.q1": "Je, ninahitaji DGX Spark?",
-  "faq.a1": "Leo (0.9.9.2), DGX Spark huendesha modeli. Mpya katika 0.9.10 (0.9.10 inakuja tarehe 20 Desemba 2026): Ragon pia huendesha modeli kwa usaidizi kamili kwenye Mac za Apple silicon (M5 Max na M5 Pro, 64 GB au 128 GB), kwenye Windows 11 yenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB) na kwenye Linux yenye AMD Ryzen AI Max (64 GB au 128 GB); mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Kompyuta yoyote ya Linux, macOS au Windows 11 huunganishwa kama mteja (Windows hutumia <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">hati ya usakinishaji ya PowerShell</a>).",
+  "faq.a1": "Leo (0.9.9.2), DGX Spark huendesha modeli. Mpya katika 0.9.10 (0.9.10 inakuja mnamo Desemba 2026): Ragon pia huendesha modeli kwa usaidizi kamili kwenye Mac za Apple silicon (M5 Max na M5 Pro, 64 GB au 128 GB), kwenye Windows 11 yenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB) na kwenye Linux yenye AMD Ryzen AI Max (64 GB au 128 GB); mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Kompyuta yoyote ya Linux, macOS au Windows 11 huunganishwa kama mteja (Windows hutumia <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">hati ya usakinishaji ya PowerShell</a>).",
   "faq.q2": "Je, kweli haigharimu chochote?",
   "faq.a2": "Hakuna kwa programu wala modeli. Ragon ni chanzo huria chini ya AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">soma LICENSE kwenye GitHub</a>), na uzito wa modeli ni bure kutumia. Unalipa mashine na umeme inaotumia.",
   "faq.q3": "Nahitaji nini mbali na mashine?",

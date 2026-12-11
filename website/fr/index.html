@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>Installer sur votre plateforme</h2>
-<p>L'installateur installe 0.9.9.2 jusqu'au marquage de 0.9.10 ; la version 0.9.10 arrive le 20 décembre 2026. Chaque plateforme dispose de sa propre section sur la page d'installation, avec la commande, la suite des étapes et la première commande à lancer.</p>
+<p>L'installateur installe 0.9.9.2 jusqu'au marquage de 0.9.10 ; la version 0.9.10 arrive en décembre 2026. Chaque plateforme dispose de sa propre section sur la page d'installation, avec la commande, la suite des étapes et la première commande à lancer.</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>Nœud NVIDIA DGX Spark</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">La version 0.9.10 arrive le 20 décembre 2026 ; --auto-prefix reste désactivé par défaut. Sur DGX Spark en 0.9.7, SGLang restait devant sur le premier jeton à 4 flux et les tours servis à chaud. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Méthode</a></p>
+<p class="bench-note bench-foot">La version 0.9.10 arrive en décembre 2026 ; --auto-prefix reste désactivé par défaut. Sur DGX Spark en 0.9.7, SGLang restait devant sur le premier jeton à 4 flux et les tours servis à chaud. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Méthode</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Comparaison avec d'autres agents de programmation</h2><p>Chaque cellule concernant un autre produit cite la documentation publique de ce produit, lue le 2026-12-01. Lorsque la page ne tranche pas un fait, la cellule l'indique.</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Questions fréquentes</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Ai-je besoin d'un DGX Spark ?</summary><p>Aujourd'hui (0.9.9.2), un DGX Spark exécute le modèle. Nouveau dans 0.9.10 (0.9.10 arrive le 20 décembre 2026) : Ragon exécute aussi le modèle avec prise en charge complète sur Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB), sous Windows 11 avec AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB) et sous Linux avec AMD Ryzen AI Max (64 GB ou 128 GB) ; les machines physiques de 32 GB sont refusées avec un message clair en GiB. Tout ordinateur sous Linux, macOS ou Windows 11 peut s'y connecter comme client (Windows utilise <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">le script d'installation PowerShell</a>).</p></details>
+<details class="faq-item"><summary>Ai-je besoin d'un DGX Spark ?</summary><p>Aujourd'hui (0.9.9.2), un DGX Spark exécute le modèle. Nouveau dans 0.9.10 (0.9.10 arrive en décembre 2026) : Ragon exécute aussi le modèle avec prise en charge complète sur Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB), sous Windows 11 avec AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB) et sous Linux avec AMD Ryzen AI Max (64 GB ou 128 GB) ; les machines physiques de 32 GB sont refusées avec un message clair en GiB. Tout ordinateur sous Linux, macOS ou Windows 11 peut s'y connecter comme client (Windows utilise <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">le script d'installation PowerShell</a>).</p></details>
 <details class="faq-item"><summary>Est-ce vraiment gratuit ?</summary><p>Rien pour le programme ni pour le modèle. Ragon est open source sous licence AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">lire LICENSE sur GitHub</a>), et les poids du modèle sont libres d'usage. Vous payez la machine et l'électricité qu'elle consomme.</p></details>
 <details class="faq-item"><summary>De quoi ai-je besoin en plus de la machine ?</summary><p>Sur DGX Spark : DGX OS 7 ou Ubuntu 24.04, Docker avec NVIDIA Container Toolkit, Python 3 et Git. Nouveau dans 0.9.10 : sous Linux avec AMD Ryzen AI Max, Ubuntu 24.04 avec réservation mémoire GPU dans le firmware et Docker ; sur Mac Apple silicon, macOS 26 ou ultérieur ; sous Windows 11 avec AMD Ryzen AI Max, PowerShell (sans Docker). <code>ragon-admin host check</code> indique ce qu'il manque.</p></details>
 <details class="faq-item"><summary>Quelque chose part-il sur Internet ?</summary><p>Seulement ce que vous ou l'assistant demandez : une recherche web passant par un service de recherche qui tourne sur votre propre machine, et les téléchargements à la première utilisation. Avec <code>/airgapped on</code>, tout cela est coupé.</p></details>

@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>ثبّت على منصتك</h2>
-<p>يثبّت المثبّت الإصدار 0.9.9.2 حتى يُوسم 0.9.10؛ سيصدر الإصدار 0.9.10 في 20 ديسمبر 2026. لكل منصة قسمها في صفحة التثبيت مع الأمر وما يحدث بعده وأول أمر للتشغيل.</p>
+<p>يثبّت المثبّت الإصدار 0.9.9.2 حتى يُوسم 0.9.10؛ سيصدر الإصدار 0.9.10 في ديسمبر 2026. لكل منصة قسمها في صفحة التثبيت مع الأمر وما يحدث بعده وأول أمر للتشغيل.</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>عقدة NVIDIA DGX Spark</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">سيصدر الإصدار 0.9.10 في 20 ديسمبر 2026؛ يبقى الخيار --auto-prefix متوقفاً افتراضياً. على DGX Spark في الإصدار 0.9.7 تقدّم SGLang في زمن أول رمز لـ 4 مسارات وفي الأدوار الدافئة. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
+<p class="bench-note bench-foot">سيصدر الإصدار 0.9.10 في ديسمبر 2026؛ يبقى الخيار --auto-prefix متوقفاً افتراضياً. على DGX Spark في الإصدار 0.9.7 تقدّم SGLang في زمن أول رمز لـ 4 مسارات وفي الأدوار الدافئة. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">الطريقة</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>مقارنة مع وكلاء برمجة آخرين</h2><p>كل خلية عن منتج آخر تقتبس من التوثيق العام لذلك المنتج، كما قُرئ في 2026-12-01. وحيث لا تحسم الصفحة حقيقة ما، تذكر الخلية ذلك.</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>الأسئلة الشائعة</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>هل أحتاج إلى جهاز DGX Spark؟</summary><p>اليوم (0.9.9.2) يشغّل DGX Spark النموذج. جديد في 0.9.10 (سيصدر 0.9.10 في 20 ديسمبر 2026): يشغّل Ragon النموذج أيضاً بدعم كامل على أجهزة Mac بشريحة Apple silicon (M5 Max وM5 Pro بسعة 64 GB أو 128 GB) وعلى Windows 11 بمعالج AMD Ryzen AI Max (Strix Halo بسعة 64 GB أو 128 GB) وعلى Linux بمعالج AMD Ryzen AI Max (بسعة 64 GB أو 128 GB)؛ وتُرفض الأجهزة ذات الذاكرة الفعلية 32 GB برسالة واضحة بوحدة GiB. ويمكن لأي حاسوب بنظام Linux أو macOS أو Windows 11 الاتصال كعميل (يستخدم Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">نص التثبيت لـ PowerShell</a>).</p></details>
+<details class="faq-item"><summary>هل أحتاج إلى جهاز DGX Spark؟</summary><p>اليوم (0.9.9.2) يشغّل DGX Spark النموذج. جديد في 0.9.10 (سيصدر 0.9.10 في ديسمبر 2026): يشغّل Ragon النموذج أيضاً بدعم كامل على أجهزة Mac بشريحة Apple silicon (M5 Max وM5 Pro بسعة 64 GB أو 128 GB) وعلى Windows 11 بمعالج AMD Ryzen AI Max (Strix Halo بسعة 64 GB أو 128 GB) وعلى Linux بمعالج AMD Ryzen AI Max (بسعة 64 GB أو 128 GB)؛ وتُرفض الأجهزة ذات الذاكرة الفعلية 32 GB برسالة واضحة بوحدة GiB. ويمكن لأي حاسوب بنظام Linux أو macOS أو Windows 11 الاتصال كعميل (يستخدم Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">نص التثبيت لـ PowerShell</a>).</p></details>
 <details class="faq-item"><summary>هل هو مجاني فعلًا؟</summary><p>مجاني تمامًا للبرنامج وللنموذج. Ragon برنامج مفتوح المصدر بترخيص AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">اقرأ LICENSE على GitHub</a>)، وأوزان النموذج متاحة للاستخدام مجانًا. أنت تدفع ثمن الجهاز والكهرباء التي يستهلكها.</p></details>
 <details class="faq-item"><summary>ما الذي أحتاجه إلى جانب الجهاز؟</summary><p>على DGX Spark: نظام DGX OS 7 أو Ubuntu 24.04، وDocker مع NVIDIA Container Toolkit، وPython 3 وGit. جديد في 0.9.10: على Linux بمعالج AMD Ryzen AI Max يلزم Ubuntu 24.04 مع تخصيص ذاكرة الرسوميات في البرنامج الثابت وDocker؛ وعلى أجهزة Apple silicon يلزم macOS 26 أو أحدث؛ وعلى Windows 11 بمعالج AMD Ryzen AI Max يلزم PowerShell (بلا حاجة إلى Docker). يخبرك الأمر <code>ragon-admin host check</code> بما ينقص.</p></details>
 <details class="faq-item"><summary>هل يُرسَل أي شيء إلى الإنترنت؟</summary><p>فقط ما تطلبه أنت أو المساعد: بحث على الويب عبر خدمة بحث تعمل على جهازك، والتنزيلات عند أول استخدام. مع <code>/airgapped on</code> يتوقف كل ذلك.</p></details>

@@ -1,7 +1,7 @@
 {
   "faq.title": "الأسئلة الشائعة",
   "faq.q1": "هل أحتاج إلى جهاز DGX Spark؟",
-  "faq.a1": "اليوم (0.9.9.2) يشغّل DGX Spark النموذج. جديد في 0.9.10 (سيصدر 0.9.10 في 20 ديسمبر 2026): يشغّل Ragon النموذج أيضاً بدعم كامل على أجهزة Mac بشريحة Apple silicon (M5 Max وM5 Pro بسعة 64 GB أو 128 GB) وعلى Windows 11 بمعالج AMD Ryzen AI Max (Strix Halo بسعة 64 GB أو 128 GB) وعلى Linux بمعالج AMD Ryzen AI Max (بسعة 64 GB أو 128 GB)؛ وتُرفض الأجهزة ذات الذاكرة الفعلية 32 GB برسالة واضحة بوحدة GiB. ويمكن لأي حاسوب بنظام Linux أو macOS أو Windows 11 الاتصال كعميل (يستخدم Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">نص التثبيت لـ PowerShell</a>).",
+  "faq.a1": "اليوم (0.9.9.2) يشغّل DGX Spark النموذج. جديد في 0.9.10 (سيصدر 0.9.10 في ديسمبر 2026): يشغّل Ragon النموذج أيضاً بدعم كامل على أجهزة Mac بشريحة Apple silicon (M5 Max وM5 Pro بسعة 64 GB أو 128 GB) وعلى Windows 11 بمعالج AMD Ryzen AI Max (Strix Halo بسعة 64 GB أو 128 GB) وعلى Linux بمعالج AMD Ryzen AI Max (بسعة 64 GB أو 128 GB)؛ وتُرفض الأجهزة ذات الذاكرة الفعلية 32 GB برسالة واضحة بوحدة GiB. ويمكن لأي حاسوب بنظام Linux أو macOS أو Windows 11 الاتصال كعميل (يستخدم Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">نص التثبيت لـ PowerShell</a>).",
   "faq.q2": "هل هو مجاني فعلًا؟",
   "faq.a2": "مجاني تمامًا للبرنامج وللنموذج. Ragon برنامج مفتوح المصدر بترخيص AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">اقرأ LICENSE على GitHub</a>)، وأوزان النموذج متاحة للاستخدام مجانًا. أنت تدفع ثمن الجهاز والكهرباء التي يستهلكها.",
   "faq.q3": "ما الذي أحتاجه إلى جانب الجهاز؟",

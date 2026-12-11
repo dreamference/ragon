@@ -1,6 +1,6 @@
 # Will it run on your machine?
 
-<p><span class="new-0910">New in 0.9.10</span> The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset starting in 0.9.10 (0.9.10 is coming on 20 December 2026; today's 0.9.9.2 installer covers DGX Spark nodes and clients).</p>
+<p><span class="new-0910">New in 0.9.10</span> The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset starting in 0.9.10 (0.9.10 is coming in December 2026; today's 0.9.9.2 installer covers DGX Spark nodes and clients).</p>
 
 The fit check reads your chip, memory, graphics, operating system and free disk before you install Ragon. It tells you in a few seconds whether the machine can run the model itself or should use Ragon as a client.
 

@@ -1,7 +1,7 @@
 {
   "faq.title": "SSS",
   "faq.q1": "DGX Spark gerekli mi?",
-  "faq.a1": "Bugün (0.9.9.2) modeli DGX Spark çalıştırır. 0.9.10'da yeni (0.9.10 sürümü 20 Aralık 2026'da geliyor): Ragon modeli tam destekle Apple silicon Mac'lerde (M5 Max ve M5 Pro, 64 GB veya 128 GB), AMD Ryzen AI Max'li Windows 11'de (Strix Halo, 64 GB veya 128 GB) ve AMD Ryzen AI Max'li Linux'ta (64 GB veya 128 GB) da çalıştırır; fiziksel 32 GB makineler GiB iletisiyle reddedilir. Herhangi bir Linux, macOS veya Windows 11 bilgisayar istemci olarak bağlanabilir (Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell kurulum betiğini</a> kullanır).",
+  "faq.a1": "Bugün (0.9.9.2) modeli DGX Spark çalıştırır. 0.9.10'da yeni (0.9.10 sürümü Aralık 2026'da geliyor): Ragon modeli tam destekle Apple silicon Mac'lerde (M5 Max ve M5 Pro, 64 GB veya 128 GB), AMD Ryzen AI Max'li Windows 11'de (Strix Halo, 64 GB veya 128 GB) ve AMD Ryzen AI Max'li Linux'ta (64 GB veya 128 GB) da çalıştırır; fiziksel 32 GB makineler GiB iletisiyle reddedilir. Herhangi bir Linux, macOS veya Windows 11 bilgisayar istemci olarak bağlanabilir (Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell kurulum betiğini</a> kullanır).",
   "faq.q2": "Gerçekten hiçbir maliyeti yok mu?",
   "faq.a2": "Program için de model için de hiçbir ücret yok. Ragon, AGPL altında açık kaynaktır (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">LICENSE dosyasını GitHub'da okuyun</a>), modelin ağırlıkları ise kullanım için ücretsizdir. Makineyi ve onun kullandığı elektriği ödersiniz.",
   "faq.q3": "Makineden başka neye ihtiyacım var?",

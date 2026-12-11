@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>Cài đặt trên nền tảng của bạn</h2>
-<p>Trình cài đặt sẽ cài bản 0.9.9.2 cho đến khi 0.9.10 được gắn thẻ; bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026. Mỗi nền tảng có mục riêng trên trang cài đặt kèm câu lệnh, bước tiếp theo và lệnh đầu tiên cần chạy.</p>
+<p>Trình cài đặt sẽ cài bản 0.9.9.2 cho đến khi 0.9.10 được gắn thẻ; bản 0.9.10 sẽ ra mắt vào tháng 12 năm 2026. Mỗi nền tảng có mục riêng trên trang cài đặt kèm câu lệnh, bước tiếp theo và lệnh đầu tiên cần chạy.</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>Nút NVIDIA DGX Spark</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">Bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026; --auto-prefix mặc định vẫn tắt. Trên DGX Spark ở bản 0.9.7, SGLang dẫn trước về token đầu với 4 luồng và số lượt ấm. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Phương pháp</a></p>
+<p class="bench-note bench-foot">Bản 0.9.10 sẽ ra mắt vào tháng 12 năm 2026; --auto-prefix mặc định vẫn tắt. Trên DGX Spark ở bản 0.9.7, SGLang dẫn trước về token đầu với 4 luồng và số lượt ấm. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Phương pháp</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>So sánh với các tác tử lập trình khác</h2><p>Mỗi ô về một sản phẩm khác trích dẫn tài liệu công khai của chính sản phẩm đó, đọc ngày 2026-12-01. Khi trang không xác định một thông tin, ô sẽ nêu rõ.</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Câu hỏi thường gặp</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Tôi có cần DGX Spark không?</summary><p>Hiện nay (0.9.9.2), DGX Spark chạy mô hình. Mới trong 0.9.10 (bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026): Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Mac dùng Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB), trên Windows 11 dùng AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB) và trên Linux dùng AMD Ryzen AI Max (64 GB hoặc 128 GB); máy vật lý 32 GB bị từ chối kèm thông báo GiB. Mọi máy tính Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">kịch bản cài đặt PowerShell</a>).</p></details>
+<details class="faq-item"><summary>Tôi có cần DGX Spark không?</summary><p>Hiện nay (0.9.9.2), DGX Spark chạy mô hình. Mới trong 0.9.10 (bản 0.9.10 sẽ ra mắt vào tháng 12 năm 2026): Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Mac dùng Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB), trên Windows 11 dùng AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB) và trên Linux dùng AMD Ryzen AI Max (64 GB hoặc 128 GB); máy vật lý 32 GB bị từ chối kèm thông báo GiB. Mọi máy tính Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">kịch bản cài đặt PowerShell</a>).</p></details>
 <details class="faq-item"><summary>Thật sự không tốn gì sao?</summary><p>Không tốn gì cho chương trình hay mô hình. Ragon là mã nguồn mở theo AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">đọc LICENSE trên GitHub</a>), và trọng số mô hình được dùng miễn phí. Bạn trả tiền cho máy và điện mà nó tiêu thụ.</p></details>
 <details class="faq-item"><summary>Ngoài máy ra tôi cần gì?</summary><p>Trên DGX Spark: DGX OS 7 hoặc Ubuntu 24.04, Docker kèm NVIDIA Container Toolkit, Python 3 và Git. Mới trong 0.9.10: trên Linux dùng AMD Ryzen AI Max cần Ubuntu 24.04 đã cấp phát bộ nhớ GPU trong firmware và Docker; trên Mac dùng Apple silicon cần macOS 26 trở lên; trên Windows 11 dùng AMD Ryzen AI Max cần PowerShell (không cần Docker). Lệnh <code>ragon-admin host check</code> sẽ cho biết còn thiếu gì.</p></details>
 <details class="faq-item"><summary>Có gì được gửi ra internet không?</summary><p>Chỉ những gì bạn hoặc trợ lý yêu cầu: tìm kiếm web qua một dịch vụ tìm kiếm chạy trên máy của bạn, và các tệp tải về lần đầu sử dụng. Với <code>/airgapped on</code>, tất cả đều tắt.</p></details>

@@ -116,7 +116,7 @@ other untrusted input.
 
 Ragon uses **local accounts** stored on your primary node, with no cloud server and no email address ([Accounts](../nodes/accounts.md)). Passwords and `sk-ragon-` API keys are stored only as hashes on that primary node; paired phones and sessions belong to a single account so two people sharing a node never see each other's threads or files.
 
-<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026, when the [Admin mode](../apps/admin.md) view arrives): Admin mode checks `admin` roles live on the primary node, requires step-up password confirmation for destructive actions, records every administrative action in `ragon-admin node user log --admin`, and scrubs keys, tokens and conversation text before downloading a support bundle.
+<strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026, when the [Admin mode](../apps/admin.md) view arrives): Admin mode checks `admin` roles live on the primary node, requires step-up password confirmation for destructive actions, records every administrative action in `ragon-admin node user log --admin`, and scrubs keys, tokens and conversation text before downloading a support bundle.
 
 ## This website {#this-website}
 

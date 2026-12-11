@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, 64 GB bellek",
   "benchmarks.mac.speed_note": "0.9.10'da yeni: varsayılan Q4 projeksiyonları ve Neural Engine ile macOS 26+ üzerinde tam destek; kısa yazma yukarıda, M5 Max'te 934 tok/s 32K okuma, M5 Pro'da 4 akış ilk jeton 0.691 sn (6 Aralık 2026 ölçümü; hız aktarımları ve son ölçüm test aşamasında).",
   "benchmarks.mac.tasks_note": "M5 Max üzerinde Q4 kalite kontrolü (6 Aralık 2026 ölçümü); Metal yapılandırılmış çıktısı son test aşamasındadır. 0.9.10'da görsel girişi yoktur (0.9.11'de gelir).",
-  "benchmarks.more.note": "0.9.10 sürümü 20 Aralık 2026'da geliyor; --auto-prefix varsayılan olarak kapalı kalır. 0.9.7'de DGX Spark üzerinde 4 akış ilk jetonda ve sıcak turlarda SGLang öndeydi.",
+  "benchmarks.more.note": "0.9.10 sürümü Aralık 2026'da geliyor; --auto-prefix varsayılan olarak kapalı kalır. 0.9.7'de DGX Spark üzerinde 4 akış ilk jetonda ve sıcak turlarda SGLang öndeydi.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

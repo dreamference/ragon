@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>Установка на вашей платформе</h2>
-<p>Установщик ставит 0.9.9.2 до выхода тега 0.9.10; выпуск 0.9.10 выходит 20 декабря 2026 года. Для каждой платформы на странице установки есть свой раздел с командой, описанием шагов и первой командой запуска.</p>
+<p>Установщик ставит 0.9.9.2 до выхода тега 0.9.10; выпуск 0.9.10 выходит в декабре 2026 года. Для каждой платформы на странице установки есть свой раздел с командой, описанием шагов и первой командой запуска.</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>Узел NVIDIA DGX Spark</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">Выпуск 0.9.10 выходит 20 декабря 2026 года; --auto-prefix выключен по умолчанию. На DGX Spark в 0.9.7 SGLang опережал по первому токену в 4 потоках и тёплым ходам. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
+<p class="bench-note bench-foot">Выпуск 0.9.10 выходит в декабре 2026 года; --auto-prefix выключен по умолчанию. На DGX Spark в 0.9.7 SGLang опережал по первому токену в 4 потоках и тёплым ходам. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Метод</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Сравнение с другими агентами для программирования</h2><p>Каждая ячейка о другом продукте цитирует его собственную публичную документацию, прочитанную 2026-12-01. Если страница не устанавливает факт, ячейка сообщает об этом.</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Частые вопросы</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Нужна ли мне DGX Spark?</summary><p>Сейчас (0.9.9.2) модель запускает DGX Spark. Новое в 0.9.10 (выпуск 0.9.10 выходит 20 декабря 2026 года): Ragon также запускает модель с полной поддержкой на Mac с Apple silicon (M5 Max и M5 Pro, 64 GB или 128 GB), под Windows 11 с AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB) и под Linux с AMD Ryzen AI Max (64 GB или 128 GB); физические 32-GB машины отклоняются с сообщением в GiB. Любой компьютер с Linux, macOS или Windows 11 подключается как клиент (для Windows есть <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">скрипт установки PowerShell</a>).</p></details>
+<details class="faq-item"><summary>Нужна ли мне DGX Spark?</summary><p>Сейчас (0.9.9.2) модель запускает DGX Spark. Новое в 0.9.10 (выпуск 0.9.10 выходит в декабре 2026 года): Ragon также запускает модель с полной поддержкой на Mac с Apple silicon (M5 Max и M5 Pro, 64 GB или 128 GB), под Windows 11 с AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB) и под Linux с AMD Ryzen AI Max (64 GB или 128 GB); физические 32-GB машины отклоняются с сообщением в GiB. Любой компьютер с Linux, macOS или Windows 11 подключается как клиент (для Windows есть <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">скрипт установки PowerShell</a>).</p></details>
 <details class="faq-item"><summary>Это правда ничего не стоит?</summary><p>Ничего за программу и модель. Ragon — открытый код под AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">читайте LICENSE на GitHub</a>), а веса модели свободны для использования. Вы платите за машину и электричество, которое она потребляет.</p></details>
 <details class="faq-item"><summary>Что нужно, кроме машины?</summary><p>На DGX Spark: DGX OS 7 или Ubuntu 24.04, Docker с NVIDIA Container Toolkit, Python 3 и Git. Новое в 0.9.10: на Linux с AMD Ryzen AI Max нужны Ubuntu 24.04 с выделением GPU-памяти в прошивке и Docker; на Mac с Apple silicon — macOS 26 или новее; на Windows 11 с AMD Ryzen AI Max — PowerShell (Docker не нужен). <code>ragon-admin host check</code> покажет, чего не хватает.</p></details>
 <details class="faq-item"><summary>Что-нибудь уходит в интернет?</summary><p>Только то, о чём вы или помощник попросили: веб-поиск через поисковый сервис, работающий на вашей машине, и загрузки при первом использовании. С <code>/airgapped on</code> всё это выключено.</p></details>

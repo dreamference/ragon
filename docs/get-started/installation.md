@@ -4,7 +4,7 @@ Ragon runs AI on your own machine: no cloud account is needed. Pick your system 
 one command, what happens next, and the first command to run.
 
 !!! note "Release version today"
-    0.9.10 is coming on 20 December 2026; until it is tagged, the installer installs 0.9.9.2. Sections and options that arrive with 0.9.10 carry a <span class="new-0910">New in 0.9.10</span> badge below.
+    0.9.10 is coming in December 2026; until it is tagged, the installer installs 0.9.9.2. Sections and options that arrive with 0.9.10 carry a <span class="new-0910">New in 0.9.10</span> badge below.
 
 !!! info "Before you paste a command"
     - **Signed checksums.** `install.sh` and `install.ps1` verify an Ed25519 signature on the release's
@@ -72,7 +72,7 @@ What happens next:
 
 ### Mac, Windows and Linux on AMD nodes: Coming in 0.9.10 {#install-coming}
 
-<span class="new-0910">New in 0.9.10</span> Coming in 0.9.10 (0.9.10 is coming on 20 December 2026): serving the model from an Apple silicon Mac, a Windows 11 machine on AMD Ryzen AI Max, or Ubuntu 24.04 on AMD Ryzen AI Max. Until 0.9.10 is tagged, the release installer gives 0.9.9.2, where you install the client on those systems and point it at a DGX Spark node.
+<span class="new-0910">New in 0.9.10</span> Coming in 0.9.10 (0.9.10 is coming in December 2026): serving the model from an Apple silicon Mac, a Windows 11 machine on AMD Ryzen AI Max, or Ubuntu 24.04 on AMD Ryzen AI Max. Until 0.9.10 is tagged, the release installer gives 0.9.9.2, where you install the client on those systems and point it at a DGX Spark node.
 
 Before installing a node in 0.9.10, you can check your hardware offline with `fit.sh` or `fit.ps1`: see [Will it run on your machine?](will-it-run.md). Machines with **32 GiB** of memory are client-only; starting the model server there exits with a plain-words refusal naming the installed memory, the host reserve and what the model requires.
 
@@ -95,7 +95,7 @@ The steps below install from a checkout, which is what you want for changing Rag
   Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node. <span class="new-0910">New in 0.9.10</span> (coming on 20 December 2026): Apple silicon Macs (M5 Max and M5 Pro, 64 GB+), Windows 11 on AMD Ryzen AI Max (64 GB+), and Linux on AMD Ryzen AI Max (64 GB+, [setup guide](../nodes/amd-linux.md)).
+  cannot be a Ragon node. <span class="new-0910">New in 0.9.10</span> (coming in December 2026): Apple silicon Macs (M5 Max and M5 Pro, 64 GB+), Windows 11 on AMD Ryzen AI Max (64 GB+), and Linux on AMD Ryzen AI Max (64 GB+, [setup guide](../nodes/amd-linux.md)).
 - **Docker with the NVIDIA Container Toolkit** (on DGX Spark; plain Docker Engine on Linux on AMD). On Linux nodes the model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
   with bubblewrap and Avahi, among what to install. macOS and Windows nodes run `ragon-serve` natively without Docker.
