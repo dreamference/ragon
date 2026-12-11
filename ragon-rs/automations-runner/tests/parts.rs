@@ -178,3 +178,80 @@ fn contained_sandbox_needs_the_network_off() {
     assert!(!policy_is_contained(&json!({"type": "readOnly", "networkAccess": true})));
     assert!(!policy_is_contained(&json!({"type": "dangerFullAccess"})));
 }
+
+#[test]
+fn the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs() {
+    use ragon_automations_runner::run::{Host, SystemHost};
+    use std::ffi::OsStr;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    const CHILD: &str = "RAGON_AUTOMATION_READER_FIXTURE";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        assert_eq!(SystemHost.airgapped_on(Path::new(".")), expected == "on");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let check = |environment: Option<&OsStr>, expected: &str| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "the_production_air_gap_reader_refuses_invalid_or_unbounded_inputs",
+        ])
+        .current_dir(dir.path())
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env(CHILD, expected);
+        if let Some(value) = environment {
+            cmd.env(ragon_airgapped::ENV_VAR, value);
+        }
+        let child = ragon_safegit::run(cmd, Duration::from_secs(3))
+            .expect("the reader must return promptly");
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+    };
+    check(None, "off");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        check(Some(OsStr::from_bytes(&[0xff])), "on");
+    }
+    check(Some(OsStr::new(&" ".repeat(257))), "on");
+    let path = dir.path().join("dreamference.toml");
+    let mut text = String::from("ragon_airgapped = \"off\"\n#");
+    text.push_str(&" ".repeat(ragon_airgapped::AUTOMATION_CONFIG_LIMIT - text.len()));
+    std::fs::write(&path, &text).unwrap();
+    check(None, "off");
+    text.push(' ');
+    std::fs::write(&path, text).unwrap();
+    check(None, "on");
+    check(Some(OsStr::new("off")), "off");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    check(None, "on");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, [0xff]).unwrap();
+    check(None, "on");
+    std::fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let other = dir.path().join("other.toml");
+        std::fs::write(&other, "ragon_airgapped = \"off\"").unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        check(None, "on");
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        check(None, "on");
+    }
+}

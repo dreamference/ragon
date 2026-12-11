@@ -91,7 +91,7 @@ pub fn ragon_program_with(
 impl Host for SystemHost {
     fn airgapped_on(&self, cwd: &Path) -> bool {
         // The one reader (`ragon-airgapped`), asked in process, for the folder the run works in.
-        let resolved = ragon_airgapped::resolve_in(&[], std::env::var(ragon_airgapped::ENV_VAR).ok(), cwd);
+        let resolved = ragon_airgapped::resolve_automation_in(cwd);
         level_counts_as_on(&resolved)
     }
 
