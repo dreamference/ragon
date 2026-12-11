@@ -121,7 +121,12 @@ impl WechatConfig {
     /// checked `load` and which only asks whether WeChat is still on and who is paired (tests build
     /// it against a loopback stand-in).
     pub fn load_unchecked(dir: &Path) -> Option<WechatConfig> {
-        let value = read_json(&Self::path(dir));
+        Self::read_from(&crate::private_file::Directory::open(dir, false).ok()?)
+    }
+
+    pub(crate) fn read_from(dir: &crate::private_file::Directory) -> Option<WechatConfig> {
+        let bytes = dir.read("wechat.json").ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
         let text = |key: &str| value.get(key).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
         let config = WechatConfig {
             bot_token: text("bot_token")?,
@@ -144,13 +149,13 @@ impl WechatConfig {
             "consented": self.consented,
             "users": self.users,
         });
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default())
+        crate::private_file::PrivateFile::write(crate::private_file::Directory::open(dir, true)?, "tmp", &serde_json::to_vec_pretty(&text)?)?.publish("wechat.json")
     }
 }
 
 /// `wechat-state.json`: the long poll's cursor, when the one-hour pause (`errcode -14`) ends, and
 /// whether the server refused this client version, for `ragon chat status`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct WechatState {
     pub cursor: String,
     pub paused_until: u64,
@@ -163,12 +168,16 @@ impl WechatState {
     }
 
     pub fn load(dir: &Path) -> WechatState {
-        let value = read_json(&Self::path(dir));
-        WechatState {
-            cursor: value.get("cursor").and_then(Value::as_str).unwrap_or_default().to_string(),
-            paused_until: value.get("paused_until").and_then(Value::as_u64).unwrap_or(0),
-            version_refused: value.get("version_refused") == Some(&Value::Bool(true)),
-        }
+        Self::read(dir).unwrap_or_default()
+    }
+
+    pub(crate) fn read(dir: &Path) -> std::io::Result<WechatState> {
+        let bytes = match crate::private_file::Directory::open(dir, false).and_then(|dir| dir.read("wechat-state.json")) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(err),
+        };
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Changes the state under this process's lock, on what the file holds now: the poller, the
@@ -176,7 +185,7 @@ impl WechatState {
     /// poll must not undo what another writer saved meanwhile.
     pub fn update(dir: &Path, change: impl FnOnce(&mut WechatState)) {
         let _guard = WECHAT_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut state = Self::load(dir);
+        let Ok(mut state) = Self::read(dir) else { return };
         let before = state.clone();
         change(&mut state);
         if state != before {
@@ -185,8 +194,10 @@ impl WechatState {
     }
 
     pub fn save(&self, dir: &Path) {
-        let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused });
-        let _ = write_private(&Self::path(dir), &serde_json::to_string_pretty(&text).unwrap_or_default());
+        let text = json!({ "cursor": self.cursor, "paused_until": self.paused_until, "version_refused": self.version_refused }).to_string();
+        let _ = crate::private_file::Directory::open(dir, true)
+            .and_then(|dir| crate::private_file::PrivateFile::write(dir, "tmp", text.as_bytes()))
+            .and_then(|file| file.publish("wechat-state.json"));
     }
 }
 

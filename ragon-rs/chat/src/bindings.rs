@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use crate::private_file::{Directory, PrivateFile};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
 pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
@@ -28,7 +29,8 @@ pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
 
 /// One bound chat identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Binding {
     /// The node user's name.
     pub username: String,
@@ -39,9 +41,14 @@ pub struct Binding {
 }
 
 /// The bindings of one bridge, as `bindings.json` holds them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Bindings {
+    #[serde(rename = "bindings", with = "serde_with::rust::maps_duplicate_key_is_error")]
     map: BTreeMap<String, Binding>,
+    /// Digest of the exact document that this update was based on.
+    #[serde(skip)]
+    revision: Option<String>,
 }
 
 fn identity_key(kind: &str, identity: &str) -> String {
@@ -69,21 +76,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 impl Bindings {
     /// Reads `bindings.json`; empty when there is none.
     pub fn load(dir: &Path) -> Bindings {
-        let value: Value = std::fs::read_to_string(path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
-        Self::from_value(&value)
-    }
-
-    fn from_value(value: &Value) -> Bindings {
-        let mut map = BTreeMap::new();
-        if let Some(items) = value.get("bindings").and_then(Value::as_object) {
-            for (id, item) in items {
-                let field = |name: &str| item.get(name).and_then(Value::as_str).map(str::to_string);
-                if let (Some(username), Some(key)) = (field("username"), field("key")) {
-                    map.insert(id.clone(), Binding { username, key, chat: field("chat").unwrap_or_default() });
-                }
-            }
-        }
-        Bindings { map }
+        Self::load_strict(dir).unwrap_or_default()
     }
 
     /// Reads `bindings.json` strictly: no file is an empty set, a file that cannot be read or
@@ -92,29 +85,83 @@ impl Bindings {
     /// # Errors
     /// The file exists but cannot be read, or is not a bindings document.
     pub fn load_strict(dir: &Path) -> std::io::Result<Bindings> {
-        let text = match std::fs::read_to_string(path(dir)) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Bindings { map: BTreeMap::new() }),
+        match Directory::open(dir, false) {
+            Ok(dir) => Self::read_from(&dir),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(crate) fn read_from(dir: &Directory) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        let bytes = match dir.read("bindings.json") {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(err) => return Err(err),
         };
-        let value: Value = serde_json::from_str(&text).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        if value.get("bindings").is_some_and(|b| !b.is_object()) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "bindings is not an object"));
+        // Struct deserialization also accepts positional arrays. On disk these records must be objects.
+        let shape: Value = serde_json::from_slice(&bytes)?;
+        if !shape.get("bindings").and_then(Value::as_object).is_some_and(|items| items.values().all(Value::is_object)) {
+            return Err(Error::new(ErrorKind::InvalidData, "expected a bindings object with named entries"));
         }
-        Ok(Self::from_value(&value))
+        let mut bindings: Self = serde_json::from_slice(&bytes)?;
+        bindings.validate()?;
+        let text = std::str::from_utf8(&bytes).map_err(Error::other)?;
+        bindings.revision = (!bindings.is_empty()).then(|| ragon_web_server::auth::sha256_hex(text));
+        Ok(bindings)
+    }
+
+    fn validate(&self) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        for (id, binding) in &self.map {
+            let Some((kind, identity)) = id.split_once(':') else {
+                return Err(Error::new(ErrorKind::InvalidData, "invalid binding identity"));
+            };
+            let valid_chat = binding.chat.split_once(':').is_some_and(|(prefix, chat)| prefix == kind && !chat.trim().is_empty());
+            if !KINDS.contains(&kind) || identity.trim().is_empty() || binding.username.trim().is_empty() || binding.key.trim().is_empty() || !valid_chat {
+                return Err(Error::new(ErrorKind::InvalidData, "invalid chat binding"));
+            }
+        }
+        Ok(())
     }
 
     /// Saves the bindings, mode 0600.
     ///
     /// # Errors
     /// The file cannot be written.
-    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+    pub fn save(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.save_to(&Directory::open(dir, true)?)
+    }
+
+    fn save_to(&mut self, dir: &Directory) -> std::io::Result<()> {
+        let _lock = dir.lock_bindings()?;
+        if Self::read_from(dir)?.revision != self.revision {
+            return Err(std::io::Error::other("pairings changed concurrently; retry"));
+        }
+        self.write_locked(dir)
+    }
+
+    /// Validate and update the latest file while no other bridge or CLI writer can publish.
+    pub(crate) fn change(dir: &Directory, edit: impl FnOnce(&mut Bindings) -> std::io::Result<bool>) -> std::io::Result<()> {
+        let _lock = dir.lock_bindings()?;
+        let mut bindings = Self::read_from(dir)?;
+        if edit(&mut bindings)? {
+            bindings.write_locked(dir)?;
+        }
+        Ok(())
+    }
+
+    fn write_locked(&mut self, dir: &Directory) -> std::io::Result<()> {
+        self.validate()?;
         let items: serde_json::Map<String, Value> = self
             .map
             .iter()
             .map(|(id, b)| (id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })))
             .collect();
-        write_private(&path(dir), &serde_json::to_string_pretty(&json!({ "bindings": items }))?)
+        let text = serde_json::to_string_pretty(&json!({ "bindings": items }))?;
+        PrivateFile::write(dir.clone(), "tmp", text.as_bytes())?.publish("bindings.json")?;
+        self.revision = (!self.is_empty()).then(|| ragon_web_server::auth::sha256_hex(&text));
+        Ok(())
     }
 
     /// Binds (or moves) an identity: one identity maps to exactly one user.
@@ -252,7 +299,15 @@ pub const REPAIRED_MARKER: &str = "bindings.v2.dropped-0.9.8";
 /// or the accounts marker is there), so a wrong answer cannot hand a bound node back to the
 /// unauthenticated 0.9.7 pairing.
 pub fn accounts_mode(dir: &Path, gate: Option<bool>) -> bool {
-    gate == Some(true) || marker_text(dir).as_deref() == Some(ACCOUNTS_MARKER.trim()) || !Bindings::load(dir).is_empty()
+    gate == Some(true) || accounts_marker(dir).unwrap_or(true) || Bindings::load_strict(dir).map_or(true, |bindings| !bindings.is_empty())
+}
+
+pub(crate) fn accounts_marker(path: &Path) -> std::io::Result<bool> {
+    match Directory::open(path, false).and_then(|dir| dir.read("bindings.v2")) {
+        Ok(bytes) => Ok(std::str::from_utf8(&bytes).map(str::trim) != Ok(RELEASE_098_MARKER)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn marker_text(dir: &Path) -> Option<String> {
@@ -403,8 +458,8 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
         if status.is_success() {
+            let value = crate::bounded_json(response).await.map_err(|_| Refused::Unreachable)?;
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
                 (Some(username), Some(key)) => Ok(Redeemed { username, key }),
@@ -449,7 +504,7 @@ impl Primary {
         if !response.status().is_success() {
             return Err(Refused::Unreachable);
         }
-        let value: Value = response.json().await.map_err(|_| Refused::Unreachable)?;
+        let value = crate::bounded_json(response).await.map_err(|_| Refused::Unreachable)?;
         let text = |item: &Value, name: &str| item.get(name).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default();
         Ok(value
             .get("bindings")
@@ -471,11 +526,22 @@ impl Primary {
 /// # Errors
 /// [`Refused`], or `Unreachable` when the binding could not be saved.
 pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &str, chat: &str) -> Result<(Redeemed, String), Refused> {
+    let consent = if kind == "wechat" {
+        Some(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Unreachable)?)
+    } else {
+        None
+    };
+    let folder = Directory::open(dir, false).map_err(|_| Refused::Unreachable)?;
+    Bindings::read_from(&folder).map_err(|_| Refused::Unreachable)?;
     let primary = Primary::load(dir, home).ok_or(Refused::Unreachable)?;
     let redeemed = primary.redeem(code, kind, identity).await?;
-    let mut bindings = Bindings::load(dir);
-    bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
-    bindings.save(dir).map_err(|_| Refused::Unreachable)?;
+    Bindings::change(&folder, |bindings| {
+        if consent.is_some() && crate::store::WechatConfig::read_from(&folder) != consent {
+            return Err(std::io::Error::other("WeChat consent changed during pairing"));
+        }
+        bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
+        Ok(true)
+    }).map_err(|_| Refused::Unreachable)?;
     let line = whoami(&redeemed.username, &primary.node);
     Ok((redeemed, line))
 }
@@ -514,6 +580,95 @@ mod tests {
         fn mode_bits(&self) -> u32 {
             std::os::unix::fs::PermissionsExt::mode(self) & 0o777
         }
+    }
+
+    // A junction is a directory reparse point that needs no special Windows privilege.
+    fn linked_directory() -> PathBuf {
+        let root = dir();
+        std::fs::create_dir(root.join("real")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("real", root.join("linked")).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .current_dir(&root)
+            .args(["/d", "/c", "mklink", "/J", "linked", "real"])
+            .status().unwrap().success());
+        root
+    }
+
+    #[test]
+    fn bindings_load_and_save_through_a_linked_ancestor() {
+        let root = linked_directory();
+        let chat = root.join("real/config/chat");
+        let alias = root.join("linked/config/chat");
+        let mut original = Bindings::default();
+        original.bind("matrix", "m", Binding { username: "acct".into(), key: "key".into(), chat: "matrix:r".into() });
+        original.save(&chat).unwrap();
+
+        let mut loaded = Bindings::load_strict(&alias).unwrap();
+        assert_eq!(loaded, original);
+        loaded.remove_kind("matrix");
+        loaded.save(&alias).unwrap();
+        assert!(Bindings::load_strict(&chat).unwrap().is_empty());
+
+        // First setup also creates missing private directories beneath an existing alias.
+        let mut fresh = Bindings::default();
+        fresh.bind("wechat", "w", Binding { username: "acct".into(), key: "key".into(), chat: "wechat:w".into() });
+        fresh.save(&root.join("linked/new/chat")).unwrap();
+        assert_eq!(Bindings::load_strict(&root.join("real/new/chat")).unwrap(), fresh);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bindings_refuse_a_linked_final_directory_without_changing_the_target() {
+        let root = linked_directory();
+        let real = root.join("real");
+        let linked = root.join("linked");
+        let mut current = Bindings::default();
+        current.bind("wechat", "w", Binding { username: "acct".into(), key: "key".into(), chat: "wechat:w".into() });
+        current.save(&real).unwrap();
+        let before = std::fs::read(path(&real)).unwrap();
+
+        assert!(Bindings::load_strict(&linked).is_err());
+        current.remove_kind("wechat");
+        assert!(current.save(&linked).is_err());
+        assert_eq!(std::fs::read(path(&real)).unwrap(), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bindings_refuse_parent_traversal_before_resolving_the_config_prefix() {
+        let root = dir();
+        std::fs::create_dir(root.join("config")).unwrap();
+        let chat = root.join("config/../chat");
+        assert!(Bindings::load_strict(&chat).is_err());
+        assert!(Bindings::default().save(&chat).is_err());
+        assert!(!root.join("chat").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_writers_cannot_restore_revoked_pairings_or_discard_other_messengers() {
+        let dir = dir();
+        let entry = |chat: &str| Binding { username: "acct".into(), key: "key".into(), chat: chat.into() };
+        let mut current = Bindings::default();
+        current.bind("wechat", "u", entry("wechat:u"));
+        current.save(&dir).unwrap();
+        let mut stale = Bindings::load_strict(&dir).unwrap();
+        current.remove_kind("wechat");
+        current.bind("matrix", "m", entry("matrix:r"));
+        current.save(&dir).unwrap();
+        stale.bind("kakao", "k", entry("kakao:k"));
+        assert!(stale.save(&dir).is_err());
+        assert_eq!(Bindings::load_strict(&dir).unwrap(), current);
+        let location = Directory::open(&dir, false).unwrap();
+        let guard = location.lock_bindings().unwrap();
+        current.bind("kakao", "k", entry("kakao:k"));
+        assert!(current.save(&dir).is_err());
+        assert!(Bindings::load_strict(&dir).unwrap().get("kakao", "k").is_none());
+        drop(guard);
+        current.save(&dir).unwrap();
+        assert_eq!(Bindings::load_strict(&dir).unwrap(), current);
     }
 
     #[test]

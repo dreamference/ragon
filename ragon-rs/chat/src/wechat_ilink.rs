@@ -177,7 +177,7 @@ impl IlinkApi {
         if !status.is_success() {
             return Err(ApiError::plain(format!("HTTP {}", status.as_u16())));
         }
-        let value: Value = response.json().await.map_err(|err| ApiError::plain(without_url(&err)))?;
+        let value = crate::bounded_json(response).await.map_err(ApiError::plain)?;
         // Either field equal to -14 is the pause; else the first non-zero one.
         let codes: Vec<i64> = ["errcode", "ret"].iter().filter_map(|key| value.get(*key).and_then(Value::as_i64)).filter(|code| *code != 0).collect();
         let code = codes.iter().copied().find(|code| *code == -14).or_else(|| codes.first().copied());
@@ -282,7 +282,7 @@ pub trait SetupIo {
     /// A line of input after `prompt`; None at the end of input.
     fn ask(&mut self, prompt: &str, secret: bool) -> Option<String>;
     /// Shows the QR code for `content` where the user can scan it.
-    fn show_qr(&mut self, content: &str);
+    fn show_qr(&mut self, content: &str) -> std::io::Result<()>;
 }
 
 /// How setup ended.
@@ -331,7 +331,7 @@ pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, tim
         Err(err) => return SetupResult::Failed(format!("WeChat did not give a QR code: {err}")),
     };
     io.say("Scan this code in WeChat: Me → Settings → Plugins → ClawBot. Enter the PIN here if WeChat asks for it.");
-    io.show_qr(&content);
+    if let Err(err) = io.show_qr(&content) { return SetupResult::Failed(format!("Could not display the private QR code: {err}")) }
     let deadline = std::time::Instant::now() + timing.deadline;
     loop {
         if std::time::Instant::now() >= deadline {
@@ -369,7 +369,7 @@ pub async fn setup(dir: &Path, root: &str, check: RootCheck<'_>, lang: Lang, tim
                 match api.bot_qrcode().await {
                     Ok((code, content)) => {
                         qrcode = code;
-                        io.show_qr(&content);
+                        if let Err(err) = io.show_qr(&content) { return SetupResult::Failed(format!("Could not display the private QR code: {err}")) }
                     }
                     Err(err) => return SetupResult::Failed(format!("WeChat did not give a new QR code: {err}")),
                 }
@@ -448,24 +448,43 @@ pub fn parse_updates(response: &Value, bot_id: &str) -> Vec<Incoming> {
     out
 }
 
-/// The iLink users that may be written to or listened to right now: the bound ones on a node
-/// with accounts, `wechat.json`'s `users` otherwise. A missing config (after `wechat remove`)
-/// or an unreadable binding file gives nobody.
-fn paired_users(dir: &Path, accounts: bool) -> Vec<String> {
-    if accounts {
-        // The binding alone is not enough: a removed config (consent withdrawn) pairs nobody.
-        if WechatConfig::load_unchecked(dir).is_none() {
-            return Vec::new();
-        }
-        crate::bindings::Bindings::load(dir).identities("wechat")
-    } else {
-        WechatConfig::load_unchecked(dir).map(|config| config.users).unwrap_or_default()
-    }
+/// The consent and (on an accounts node) the exact binding that admitted a conversation.
+#[derive(Clone, PartialEq, Eq)]
+struct Pairing {
+    consented: u64,
+    binding: Option<crate::bindings::Binding>,
 }
 
-/// Whether `user` is still paired, read fresh from disk.
-fn still_paired(dir: &Path, accounts: bool, user: &str) -> bool {
-    paired_users(dir, accounts).iter().any(|paired| paired == user)
+fn active_config(dir: &Path, api: &IlinkApi) -> Option<WechatConfig> {
+    WechatConfig::load_unchecked(dir).filter(|config| config.bot_token == api.token && config.baseurl == api.root)
+}
+
+/// A valid but unpaired account may enter its pairing code. Damaged or revoked configuration
+/// never reaches that path.
+fn pairing(dir: &Path, api: &IlinkApi, accounts: bool, user: &str) -> Result<Option<Pairing>, ()> {
+    let config = active_config(dir, api).ok_or(())?;
+    let bindings = crate::bindings::Bindings::load_strict(dir).map_err(|_| ())?;
+    let binding = if accounts || !bindings.is_empty() || crate::bindings::accounts_marker(dir).map_err(|_| ())? {
+        let Some(binding) = bindings.get("wechat", user) else { return Ok(None) };
+        if binding.chat != chat_key(user) { return Err(()) }
+        Some(binding.clone())
+    } else {
+        if !config.users.iter().any(|id| id == user) { return Ok(None) }
+        None
+    };
+    Ok(Some(Pairing { consented: config.consented, binding }))
+}
+
+#[derive(Clone)]
+struct Conversation {
+    token: String,
+    pairing: Pairing,
+}
+
+impl Conversation {
+    fn active(&self, dir: &Path, api: &IlinkApi, accounts: bool, user: &str) -> bool {
+        !paused(dir) && pairing(dir, api, accounts, user).ok().flatten().as_ref() == Some(&self.pairing)
+    }
 }
 
 /// The hub's chat key for an iLink user.
@@ -498,7 +517,7 @@ impl Open {
 /// the open approvals with their codes.
 #[derive(Default)]
 pub struct Shared {
-    contexts: HashMap<String, String>,
+    contexts: HashMap<String, Conversation>,
     approvals: HashMap<String, Vec<Open>>,
 }
 
@@ -610,12 +629,6 @@ impl Poller {
         self
     }
 
-    /// The identities that may talk: the bound ones on a node with accounts, `wechat.json`'s
-    /// `users` otherwise. Read at every message, so `wechat remove` takes effect at once.
-    fn paired(&self) -> Vec<String> {
-        paired_users(&self.dir, self.accounts)
-    }
-
     pub async fn run(mut self) {
         loop {
             match self.step().await {
@@ -628,16 +641,17 @@ impl Poller {
 
     /// One round: honours a pause, polls once, handles the answer, keeps the cursor.
     pub async fn step(&mut self) -> Step {
-        if WechatConfig::load_unchecked(&self.dir).is_none() {
+        if active_config(&self.dir, &self.api).is_none() {
             return Step::Stop;
         }
-        let state = WechatState::load(&self.dir);
+        let Ok(state) = WechatState::read(&self.dir) else { return Step::Again(Duration::from_secs(60)) };
         let now = store::now_secs();
         if state.paused_until > now {
             return Step::Again(Duration::from_secs((state.paused_until - now).min(60)));
         }
         match self.api.get_updates(&state.cursor).await {
             Ok(response) => {
+                if active_config(&self.dir, &self.api).is_none() { return Step::Stop }
                 self.backoff = Duration::from_secs(1);
                 for message in parse_updates(&response, &self.bot_id) {
                     self.handle(message).await;
@@ -673,6 +687,7 @@ impl Poller {
     }
 
     async fn reply(&self, to: &str, context: &str, text: &str) {
+        if paused(&self.dir) || active_config(&self.dir, &self.api).is_none() { return }
         let _ = self.api.send_text(to, text, context).await;
     }
 
@@ -691,21 +706,28 @@ impl Poller {
                 self.seen.pop_front();
             }
         }
-        let paired = self.paired();
-        if !paired.contains(&message.from) {
+        let Ok(current) = pairing(&self.dir, &self.api, self.accounts, &message.from) else { return };
+        let Some(current) = current else {
             // iLink delivers only the binder's direct messages, but the check stays. Anyone else is
             // ignored without an answer; the binder of an accounts node may redeem a pairing code.
             if self.accounts && message.from == self.binder {
                 self.unpaired(&message).await;
             }
             return;
-        }
+        };
         let chat = chat_key(&message.from);
         let Some(context) = message.context.clone() else {
             // Without the conversation's token there is nothing to answer into.
             return;
         };
-        lock(&self.shared).contexts.insert(chat.clone(), context.clone());
+        {
+            let mut shared = lock(&self.shared);
+            if !shared.contexts.contains_key(&chat) && shared.contexts.len() >= 256 { return }
+            if shared.contexts.get(&chat).is_some_and(|previous| previous.pairing != current) {
+                shared.approvals.remove(&chat);
+            }
+            shared.contexts.insert(chat.clone(), Conversation { token: context.clone(), pairing: current });
+        }
         let text = message.text.trim().to_string();
         if text.is_empty() {
             if message.unsupported {
@@ -764,7 +786,7 @@ pub fn until_text(secs: u64) -> String {
 
 /// Whether the one-hour pause (`errcode -14`) is running: nothing is sent to iLink meanwhile.
 pub fn paused(dir: &Path) -> bool {
-    WechatState::load(dir).paused_until > store::now_secs()
+    WechatState::read(dir).map_or(true, |state| state.paused_until > store::now_secs())
 }
 
 /// What `ragon chat status` says of the adapter's health, from `wechat-state.json`.
@@ -824,7 +846,7 @@ impl Renderer {
         }
     }
 
-    fn context(&self, chat: &str) -> Option<String> {
+    fn context(&self, chat: &str) -> Option<Conversation> {
         lock(&self.shared).contexts.get(chat).cloned()
     }
 
@@ -833,15 +855,12 @@ impl Renderer {
     /// iLink is reply-only (spec §6.2).
     async fn send(&self, chat: &str, text: &str) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
-        if paused(&self.dir) || !still_paired(&self.dir, self.accounts, user) {
-            return;
-        }
         for part in crate::render::split(text, MESSAGE_LIMIT) {
             // Pairing and consent are read again before every part: a removal between parts stops the rest.
-            if paused(&self.dir) || !still_paired(&self.dir, self.accounts, user) {
+            if !context.active(&self.dir, &self.api, self.accounts, user) {
                 return;
             }
-            match self.api.send_text(user, &part, &context).await {
+            match self.api.send_text(user, &part, &context.token).await {
                 Ok(()) => {}
                 Err(err) => {
                     if err.is_pause() {
@@ -866,12 +885,12 @@ impl Renderer {
         let (Some(user), Some(context)) = (target(chat).map(str::to_string), self.context(chat)) else { return };
         let (api, every, dir, accounts) = (self.api.clone(), self.typing_every, self.dir.clone(), self.accounts);
         let task = tokio::spawn(async move {
-            if paused(&dir) || !still_paired(&dir, accounts, &user) {
+            if !context.active(&dir, &api, accounts, &user) {
                 return;
             }
-            let Some(ticket) = api.typing_ticket(&user, &context).await else { return };
+            let Some(ticket) = api.typing_ticket(&user, &context.token).await else { return };
             loop {
-                if paused(&dir) || !still_paired(&dir, accounts, &user) {
+                if !context.active(&dir, &api, accounts, &user) {
                     return;
                 }
                 api.send_typing(&user, &ticket, 1).await;
@@ -899,6 +918,8 @@ impl Renderer {
             // Repository work happens in the app; nothing about a repository goes to Tencent.
             Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
             Outbound::Approval { id, text, options, .. } => {
+                let (Some(user), Some(context)) = (target(&chat), self.context(&chat)) else { return };
+                if !context.active(&self.dir, &self.api, self.accounts, user) || lock(&self.shared).approvals.get(&chat).is_some_and(|open| open.len() >= 32) { return }
                 let code = self.new_code(&chat);
                 {
                     let mut shared = lock(&self.shared);

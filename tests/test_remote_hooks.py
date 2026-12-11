@@ -600,7 +600,9 @@ def test_reopen_with_no_name_on_changes_nothing_and_a_refusing_box_leaves_it_clo
     world.events.clear()
     world.fail.add("box")
     assert RemoteHooks.reopen(_record()) is False
-    assert "tunnel:hooks" not in world.events, "the tunnel's second port is not opened without the box's rule"
+    assert "tunnel:hooks" not in world.events, (
+        "the tunnel's second port is not opened without the box's rule"
+    )
     assert "stays closed" in capsys.readouterr().out
 
 
