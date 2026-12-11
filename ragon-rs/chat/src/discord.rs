@@ -34,6 +34,8 @@ pub const API_ROOT: &str = "https://discord.com/api/v10";
 pub const MESSAGE_LIMIT: usize = 1900;
 /// An approval's text, at most (the buttons carry the choice).
 const APPROVAL_TEXT_LIMIT: usize = 1000;
+/// The most message parts a long approval may take before no buttons are offered.
+const APPROVAL_PARTS_LIMIT: usize = 4;
 /// The largest attachment the bridge downloads.
 pub const DOWNLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 /// Where attachments may come from: Discord's own CDN, fetched without the token.
@@ -981,6 +983,29 @@ impl Renderer {
         .filter(|url| url.len() <= 512)
     }
 
+    /// The text of an approval's card. A question longer than the card allows is sent whole, in
+    /// parts, before the card, and the buttons are offered only when every part arrived: the
+    /// owner never answers on a body whose tail they did not see. `None` offers no buttons.
+    async fn approval_card(&self, chat: &str, channel: &str, text: &str) -> Option<String> {
+        let card = to_discord(text);
+        if text.chars().count() <= APPROVAL_TEXT_LIMIT {
+            return Some(card);
+        }
+        let parts = render::split(&card, MESSAGE_LIMIT);
+        if parts.len() > APPROVAL_PARTS_LIMIT {
+            eprintln!("ragon chat: an approval is too long to show in full; no buttons offered");
+            let _ = self.send(chat, channel, message("A request is too long to approve here. Open the app to review it.")).await;
+            return None;
+        }
+        for part in parts {
+            if self.send(chat, channel, message(&part)).await.is_err() {
+                eprintln!("ragon chat: Discord refused the full approval text; no buttons offered");
+                return None;
+            }
+        }
+        Some("Approve the request shown above?".to_string())
+    }
+
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
         let Some(channel) = chat.strip_prefix("discord:").filter(|channel| is_snowflake(channel)).map(str::to_string) else { return };
@@ -1016,7 +1041,8 @@ impl Renderer {
                 let _ = self.send(&chat, &channel, with_buttons("Repo work happens in the app.", buttons)).await;
             }
             Outbound::Approval { id, text, options, .. } => {
-                let mut body = message(&to_discord(&cut(&text, APPROVAL_TEXT_LIMIT)));
+                let Some(card) = self.approval_card(&chat, &channel, &text).await else { return };
+                let mut body = message(&card);
                 body["components"] = approval_rows(&id, &options);
                 match self.api.send(&channel, body).await {
                     Ok(sent) => {
