@@ -20,3 +20,18 @@ step codesign --force --sign "${MAC_SIGN_IDENTITY:-IDENTITY}" --keychain "${MAC_
 step codesign --verify --strict --verbose=2 -R="$requirement" "$out/forgejo"
 step ditto -c -k --keepParent "$out/forgejo" "$out/forgejo.zip"
 step "$here/../notarize.sh" "$out/forgejo.zip"
+
+# The reproducibility gate checks the unsigned builds. Publish the digest of
+# the executable actually shipped after codesign has modified it.
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+    echo "+ generate and verify forgejo.sha256 for the signed executable"
+else
+    (
+        cd "$out"
+        digest=$(mktemp .forgejo.sha256.XXXXXXXX)
+        trap 'rm -f -- "$digest"' EXIT
+        shasum -a 256 forgejo > "$digest"
+        shasum -a 256 -c "$digest"
+        mv -f "$digest" forgejo.sha256
+    )
+fi
