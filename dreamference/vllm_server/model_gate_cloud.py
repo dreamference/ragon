@@ -359,7 +359,7 @@ class CloudTasks:
         ):
             return self.bad("Unknown environment or bad branch.")
         prompt = self.prompt_of(items)
-        if not prompt.strip() or len(prompt) > PROMPT_LIMIT:
+        if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
             return self.bad("The prompt is missing or too long.")
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
         if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
@@ -675,7 +675,8 @@ class CloudTasks:
             and bool(BRANCH_RE.fullmatch(branch))
             and PARENT not in branch
             and isinstance(prompt, str)
-            and 0 < len(prompt) <= PROMPT_LIMIT
+            and bool(prompt)
+            and bounded_text(prompt, PROMPT_LIMIT)
             and isinstance(setup, str)
             and len(setup) <= SETUP_LIMIT
             and isinstance(secret, str)

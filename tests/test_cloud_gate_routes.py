@@ -592,3 +592,43 @@ def test_a_planted_symlink_marker_is_never_followed(tmp_path):
     (spool / "a1.seen").symlink_to(target)
     assert not c.spool({**JOB, "task_id": "a1"})
     assert target.read_text() == "keep" and not (spool / "a1.json").exists()
+
+
+EMOJI = "\U0001f600"  # four UTF-8 bytes in one character
+HOSTILE_PROMPTS = {
+    "over-bytes": EMOJI * 20000,  # 20000 characters but 80000 bytes
+    "lone-surrogate": "add y \ud800",
+}
+
+
+def task_with_prompt(store, prompt):
+    request = json.loads(json.dumps(CREATE))
+    request["new_task"]["environment_id"] = store.add_environment("acme", REPO)
+    request["input_items"][0]["content"][0]["text"] = prompt
+    return store.answer("user", "POST", "wham/tasks", {}, json.dumps(request).encode())
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE_PROMPTS))
+def test_a_prompt_over_the_byte_bound_or_not_utf8_creates_no_task(tmp_path, case):
+    store = CloudTasks(str(tmp_path))
+    code, _ = task_with_prompt(store, HOSTILE_PROMPTS[case])
+    assert code == 400
+    assert store.load()["tasks"] == {}
+
+
+def test_a_prompt_exactly_at_the_byte_bound_is_still_accepted(tmp_path):
+    store = CloudTasks(str(tmp_path))
+    code, _ = task_with_prompt(store, EMOJI * (mgc.PROMPT_LIMIT // 4))
+    assert code != 400
+    assert len(store.load()["tasks"]) == 1
+
+
+@pytest.mark.parametrize("case", sorted(HOSTILE_PROMPTS))
+def test_a_secondary_refuses_a_job_whose_prompt_is_over_the_byte_bound(tmp_path, case):
+    job = {**valid_job(), "prompt": HOSTILE_PROMPTS[case]}
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+    assert CloudTasks(str(tmp_path)).spool(valid_job())  # control: the gate is on and takes a good job
+    assert not CloudTasks.job_ok(job)
+    assert not CloudTasks(str(tmp_path)).spool({**job, "task_id": "task_y"})
+    kept = {f.stem for f in (tmp_path / mgc.SPOOL_DIR).iterdir()}
+    assert kept == {"task_x"}  # the control job only: nothing was written for the hostile one
