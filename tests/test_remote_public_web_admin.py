@@ -1,11 +1,12 @@
 """`ragon-admin web public enable|status|renew` (PUBLIC_WEB row PW3 wiring).
 
-A stand-in authority, a fake `systemctl`, a fake monitor and a fake clock; no socket.
+A stand-in authority, a fake `systemctl`, a fake monitor and a fake clock, and loopback sockets.
 """
 
 import contextlib
 import ipaddress
 import socket
+import socketserver
 import stat
 import subprocess
 import threading
@@ -16,6 +17,7 @@ import pytest
 
 from dreamference.audit.egress_audit import EgressAudit
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.config.file_lock import FileLock
 from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_admin import PublicWebAdmin
@@ -116,7 +118,11 @@ def staging_service(folder: Path):
         path = request.split(b" ", 2)[1].decode()
         name = path.rsplit("/", 1)[-1]
         target = folder / name
-        if path.startswith("/.well-known/acme-challenge/") and name.replace('-', '').replace('_', '').isalnum() and target.is_file():
+        if (
+            path.startswith("/.well-known/acme-challenge/")
+            and name.replace("-", "").replace("_", "").isalnum()
+            and target.is_file()
+        ):
             body = target.read_bytes()
             conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         else:
@@ -127,7 +133,7 @@ def staging_service(folder: Path):
 
 def free_port() -> int:
     with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
+        probe.bind((LOOPBACK, 0))
         return int(probe.getsockname()[1])
 
 
@@ -136,7 +142,7 @@ def proxied_get(
 ) -> tuple[int, bytes]:
     """One request over a real loopback socket, with the box's PROXY v2 header first (or without it)."""
     head = RemotePublicRoute.proxy_v2((CLIENT, 40000), (LOOPBACK, port)) if proxy else b""
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+    with socket.create_connection((LOOPBACK, port), timeout=5) as sock:
         sock.settimeout(5)
         sock.sendall(
             head + f"{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()
@@ -214,7 +220,7 @@ def test_first_enable_answers_the_challenge_over_loopback_and_closes_the_respond
     assert setup.admin.enable(NAME, staging=True) == 0
     assert len(setup.fetched) == 1 and setup.fetched[0]
     with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", setup.admin.responder_port), timeout=1)
+        socket.create_connection((LOOPBACK, setup.admin.responder_port), timeout=1)
 
 
 def test_a_failed_issuance_closes_the_responder_and_leaves_the_page_off(setup: Setup) -> None:
@@ -232,34 +238,54 @@ def test_a_failed_issuance_closes_the_responder_and_leaves_the_page_off(setup: S
     assert during == [404], "the responder was answering while the attempt ran"
     assert not setup.settings.path.exists()
     with pytest.raises(OSError):
-        socket.create_connection(("127.0.0.1", setup.admin.responder_port), timeout=1)
+        socket.create_connection((LOOPBACK, setup.admin.responder_port), timeout=1)
 
 
-def test_on_or_unreadable_air_gap_never_binds_the_port(setup: Setup, capsys) -> None:
-    from dreamference.remote import remote_public_web_bounded_server as module
+def test_air_gap_closed_during_issuance_withholds_the_start_permission(setup: Setup) -> None:
+    obtain = setup.rig.certificate.obtain
 
-    bound: list[int] = []
-    real = module.BoundedServer.__init__
-
-    def spy(self, *args, **kwargs):
-        bound.append(1)
-        real(self, *args, **kwargs)
-
-    module.BoundedServer.__init__ = spy  # type: ignore[method-assign]
-    try:
+    def close_after_issuance(*args, **kwargs):
+        issued = obtain(*args, **kwargs)
         setup.rig.airgap = "on"
-        assert setup.admin.enable(NAME, staging=True) == 1
+        return issued
 
-        def unreadable() -> str:
-            raise OSError("no")
+    setup.rig.certificate.obtain = close_after_issuance
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert setup.settings.read() is None
+    assert not setup.settings.path.with_suffix(".resume").exists()
 
-        setup.rig.certificate.airgapped = unreadable  # type: ignore[assignment]
-        assert setup.admin.enable(NAME, staging=True) == 1
-    finally:
-        module.BoundedServer.__init__ = real  # type: ignore[method-assign]
+
+def test_on_or_unreadable_air_gap_never_binds_the_port(setup: Setup, capsys, monkeypatch) -> None:
+    bound: list[int] = []
+    real = socketserver.TCPServer.server_bind
+
+    def spy(server):
+        bound.append(1)
+        real(server)
+
+    monkeypatch.setattr(socketserver.TCPServer, "server_bind", spy)
+    setup.rig.airgap = "on"
+    assert setup.admin.enable(NAME, staging=True) == 1
+
+    def unreadable() -> str:
+        raise OSError("no")
+
+    setup.rig.certificate.airgapped = unreadable
+    assert setup.admin.enable(NAME, staging=True) == 1
     assert bound == [] and setup.rig.authority.log == []
     assert not setup.settings.path.exists()
     assert "air-gap level cannot be read" in capsys.readouterr().out
+
+
+def test_an_insecure_challenge_folder_is_refused_before_binding(setup: Setup, monkeypatch) -> None:
+    folder = setup.rig.store.challenge_folder()
+    setup.rig.store.prepare(NAME, staging=True)
+    folder.chmod(0o755)
+    bound = []
+    monkeypatch.setattr(socketserver.TCPServer, "server_bind", lambda _: bound.append(True))
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert bound == []
+    assert setup.rig.authority.log == []
 
 
 def test_the_responder_answers_only_the_challenge_and_only_on_loopback(setup: Setup) -> None:
@@ -273,7 +299,7 @@ def test_the_responder_answers_only_the_challenge_and_only_on_loopback(setup: Se
         for path in ("/", "/.well-known/acme-challenge/nope", "/.well-known/acme-challenge/../x"):
             assert proxied_get(port, path)[0] == 404, path
         assert proxied_get(port, "/", method="POST")[0] == 405
-        assert responder._server.server_address[0] == "127.0.0.1"  # type: ignore[union-attr]
+        assert responder._server.server_address[0] == LOOPBACK  # type: ignore[union-attr]
         # PW-10: no PROXY header, no answer, not even for a good token.
         assert proxied_get(port, "/.well-known/acme-challenge/tok_1", proxy=False) == (0, b"")
 
@@ -282,48 +308,43 @@ def test_a_bad_proxy_header_is_closed_unanswered(setup: Setup) -> None:
     folder = setup.rig.store.challenge_folder()
     folder.mkdir(parents=True, exist_ok=True)
     with ChallengeResponder(folder, 0) as responder:
-        good = RemotePublicRoute.proxy_v2(("203.0.113.9", 1), ("127.0.0.1", 80))
+        good = RemotePublicRoute.proxy_v2((CLIENT, 1), (LOOPBACK, 80))
         for head in (
             b"\x00" * 16,
             good[:12] + b"\x20" + good[13:],
             good[:15] + b"\x01" + good[16:],
         ):
-            with socket.create_connection(("127.0.0.1", responder.port), timeout=5) as sock:
+            with socket.create_connection((LOOPBACK, responder.port), timeout=5) as sock:
                 sock.settimeout(5)
                 sock.sendall(head + b"GET / HTTP/1.1\r\n\r\n")
                 assert sock.recv(100) == b""
 
 
 def test_the_responder_bounds_connections_and_deadlines_and_closes_sockets_on_exit(
-    setup: Setup, monkeypatch
+    setup: Setup,
 ) -> None:
-    from dreamference.remote import remote_public_web_bounded_server as server
-    from dreamference.remote import remote_public_web_proxied_handler as handler
-    from dreamference.remote import remote_public_web_responder as module
-
-    monkeypatch.setattr(server, "MAX_CONNECTIONS", 2)
-    monkeypatch.setattr(handler, "DEADLINE_S", 0.5)
     folder = setup.rig.store.challenge_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    idle: list[socket.socket] = []
-    with module.ChallengeResponder(folder, 0) as responder:
-        for _ in range(2):  # two silent connections take both slots
-            idle.append(socket.create_connection(("127.0.0.1", responder.port), timeout=5))
-        third = socket.create_connection(("127.0.0.1", responder.port), timeout=5)
-        third.settimeout(3)
-        assert third.recv(10) == b"", "over the bound: closed at accept"
-        for sock in idle:  # the read deadline cuts a connection that says nothing
-            sock.settimeout(3)
-            assert sock.recv(10) == b""
-        # A slot is free again after the deadline.
-        assert proxied_get(responder.port, "/")[0] == 404
-        stuck = socket.create_connection(("127.0.0.1", responder.port), timeout=5)
-        handler.DEADLINE_S = 60  # type: ignore[misc]
-    stuck.settimeout(3)
-    with contextlib.suppress(ConnectionResetError):  # a reset is a close too
-        assert stuck.recv(10) == b"", "an accepted socket is closed when the responder exits"
-    for sock in (*idle, third, stuck):
-        sock.close()
+    with contextlib.ExitStack() as sockets:
+        with ChallengeResponder(folder, 0) as responder:
+
+            def connect() -> socket.socket:
+                return sockets.enter_context(
+                    socket.create_connection((LOOPBACK, responder.port), timeout=5)
+                )
+
+            idle = [connect() for _ in range(16)]
+            excess = connect()
+            assert excess.recv(10) == b"", "a seventeenth idle connection is closed at accept"
+            for sock in idle:
+                sock.settimeout(13)
+                assert sock.recv(10) == b"", "a silent connection is closed by the request deadline"
+            assert proxied_get(responder.port, "/")[0] == 404
+            stuck = connect()
+            stuck.sendall(_V2)
+        stuck.settimeout(2)
+        with contextlib.suppress(ConnectionResetError):
+            assert stuck.recv(10) == b"", "leaving the context closes accepted connections"
 
 
 def test_a_port_held_by_the_nodes_own_responder_is_reused_and_any_other_holder_refused(
@@ -331,51 +352,64 @@ def test_a_port_held_by_the_nodes_own_responder_is_reused_and_any_other_holder_r
 ) -> None:
     setup.rig.store.prepare(NAME, staging=True)  # what the earlier staging enable left behind
     folder = setup.rig.store.challenge_folder()
-    with staging_service(folder) as owner:  # stands in for `ragon web serve`'s own responder
+    setup.settings.write(NAME, staging=True)
+    permit = setup.settings.path.with_suffix(".resume")
+    with staging_service(folder) as owner, permit.open("r+b", buffering=0) as active:
+        FileLock.lock(active)
+        active.truncate(0)  # the staging service spent its start permission before binding
         setup.admin.responder_port = owner.port
         setup.over_loopback = True
         assert setup.admin.enable(NAME, staging=False) == 0
         assert len(setup.fetched) == 1
         assert owner.thread.is_alive(), "the existing service was left running"
         assert list(folder.iterdir()) == [] or all(len(p.name) != 32 for p in folder.iterdir())
+        assert active.read() == b"", "a live upgrade must leave the permission spent"
+        assert setup.settings.read() == (NAME, False)
+    assert setup.settings.read() is None, "a service exiting without clean shutdown stays off"
     calls = len(setup.rig.authority.log)
     # A stranger that answers 200 to anything, with the wrong body, is refused: nothing is issued.
+    answered = threading.Event()
+
     def wrong(conn: socket.socket) -> None:
-        conn.recv(4096)
+        _read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwrong")
+        answered.set()
 
     with Listener(wrong) as stranger:
         setup.admin.responder_port = stranger.port
         assert setup.admin.enable(NAME, staging=False) == 1
+    assert answered.is_set()
     assert len(setup.rig.authority.log) == calls
     assert "cannot listen" in capsys.readouterr().out
 
 
-def test_a_holder_that_dribbles_its_answer_is_cut_by_one_total_deadline(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from dreamference.remote import remote_public_web_responder as module
-
-    monkeypatch.setattr(module, "PROBE_S", 0.5)
+def test_a_holder_that_dribbles_its_answer_is_cut_by_one_total_deadline(setup: Setup) -> None:
+    setup.rig.store.prepare(NAME, staging=True)
+    setup.rig.store.challenge_folder().mkdir(exist_ok=True)
+    sent = threading.Event()
 
     def dribble(conn: socket.socket) -> None:
-        conn.recv(4096)
+        _read_request(conn)
         conn.sendall(b"HTTP/1.1 200 OK\r\n")
-        for _ in range(40):  # one byte every 0.2 s: each read is within a per-read timeout
+        sent.set()
+        for _ in range(40):
             conn.sendall(b"x")
             time.sleep(0.2)
 
     with Listener(dribble) as holder:
+        setup.admin.responder_port = holder.port
         started = time.monotonic()
-        assert module._fetch_answer(holder.port, "a" * 32) is None
-        assert time.monotonic() - started < 3, "the whole answer is bounded, not each read"
+        assert setup.admin.enable(NAME, staging=False) == 1
+        assert sent.is_set(), "the holder received the ownership probe"
+        assert time.monotonic() - started < 5, "the whole answer is bounded"
+    assert setup.rig.authority.log == []
 
 
 def test_a_taken_port_refuses_the_enable_instead_of_skipping_the_responder(
     setup: Setup, capsys
 ) -> None:
     with socket.socket() as held:
-        held.bind(("127.0.0.1", 0))
+        held.bind((LOOPBACK, 0))
         held.listen()
         setup.admin.responder_port = held.getsockname()[1]
         assert setup.admin.enable(NAME, staging=True) == 1
@@ -437,6 +471,38 @@ def test_the_setting_is_read_strictly(tmp_path: Path) -> None:
         PublicWebSettings(link).read()
     with pytest.raises(PublicRouteError):
         settings.write("not a name", staging=False)
+
+
+def test_stale_settings_cannot_authorize_renewal_until_explicit_enable(setup: Setup) -> None:
+    setup.settings.write(NAME, staging=True)
+    permit = setup.settings.path.with_suffix(".resume")
+    permit.write_bytes(b"")  # a stopped process consumed the previous permission
+    assert setup.settings.read() is None
+    assert setup.admin.renew() == 0
+    assert setup.rig.authority.log == []
+    assert setup.admin.enable(NAME, staging=True) == 0
+    assert permit.read_bytes() == b"1"
+    assert setup.settings.read() == (NAME, True)
+
+
+def test_an_untrusted_permission_is_never_followed_or_replaced(
+    setup: Setup, tmp_path: Path
+) -> None:
+    target = tmp_path / "unrelated"
+    target.write_bytes(b"untouched")
+    setup.settings.path.with_suffix(".resume").symlink_to(target)
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert target.read_bytes() == b"untouched"
+    assert setup.settings.read() is None
+
+
+def test_a_setting_writable_by_others_never_authorizes_renewal(setup: Setup) -> None:
+    setup.settings.write(NAME, staging=True)
+    setup.settings.path.chmod(0o666)
+    assert setup.admin.renew() == 0
+    assert setup.rig.authority.log == []
+    with pytest.raises(PublicRouteError):
+        setup.settings.read()
 
 
 def test_status_says_off_when_the_setting_is_unusable(setup: Setup, capsys) -> None:
