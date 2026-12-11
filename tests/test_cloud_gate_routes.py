@@ -174,8 +174,8 @@ def test_the_node_routes_exist_for_their_role_only_and_only_with_cloud_on(tmp_pa
     assert status(wrong_method) == 405
 
 
-def test_a_secondary_keeps_a_job_only_from_its_primary_and_only_a_good_one(tmp_path):
-    job = {
+def valid_job():
+    return {
         "task_id": "task_x",
         "repo_url": REPO,
         "branch": "main",
@@ -183,6 +183,10 @@ def test_a_secondary_keeps_a_job_only_from_its_primary_and_only_a_good_one(tmp_p
         "prompt": "p",
         "report_secret": "s" * 30,
     }
+
+
+def test_a_secondary_keeps_a_job_only_from_its_primary_and_only_a_good_one(tmp_path):
+    job = valid_job()
 
     async def go():
         async with cluster(tmp_path) as c:
@@ -421,22 +425,170 @@ def test_a_failed_spool_write_leaves_no_marker_so_the_retry_is_taken(tmp_path, m
 
 
 def test_a_cleanup_failure_after_the_final_link_keeps_the_marker_and_the_job(tmp_path, monkeypatch):
-    from pathlib import Path
-
     c = plain_cloud(tmp_path)
-    real = Path.unlink
+    real = os.unlink
 
-    def failing(self, *args, **kwargs):
-        if self.suffix == ".tmp":
+    def failing(path, *args, **kwargs):
+        if str(path).endswith(".tmp"):
             raise OSError("cleanup failed")
-        return real(self, *args, **kwargs)
+        return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "unlink", failing)
+    monkeypatch.setattr(mgc.os, "unlink", failing)
     assert c.spool({**JOB, "task_id": "t1"}) is True  # the link was the publication
     spool = tmp_path / mgc.SPOOL_DIR
     assert (spool / "t1.json").exists()
     assert (spool / "t1.seen").exists()
-    monkeypatch.setattr(Path, "unlink", real)
-    (spool / "t1.tmp").unlink()  # cleanup recovered; only the replay marker will remain
+    monkeypatch.setattr(mgc.os, "unlink", real)
+    for leftover in spool.glob("*.tmp"):  # cleanup recovered; only the replay marker will remain
+        leftover.unlink()
     (spool / "t1.json").unlink()  # the runner took the job
     assert c.spool({**JOB, "task_id": "t1"}) is False  # the replay is still refused
+
+
+@pytest.mark.parametrize("kind", ["symlink", "oversize", "deep"])
+def test_cloud_switch_requires_a_bounded_regular_file(tmp_path, kind):
+    switch = tmp_path / mgc.CLOUD_FILE
+    value = '{"enabled":true}'
+    if kind == "symlink":
+        (tmp_path / "other").write_text(value)
+        switch.symlink_to(tmp_path / "other")
+    else:
+        switch.write_text(" " * 65536 + value if kind == "oversize" else "[" * 1100 + "]" * 1100)
+    assert not CloudTasks(str(tmp_path)).enabled()
+
+
+def test_spool_checks_capacity_under_an_exclusive_directory_lock(tmp_path):
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled":true}')
+    folder = tmp_path / mgc.SPOOL_DIR
+    folder.mkdir(mode=0o700)
+    fcntl = pytest.importorskip("fcntl")
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        assert not CloudTasks(str(tmp_path)).spool(valid_job())
+        assert not list(folder.iterdir())
+    finally:
+        os.close(descriptor)
+
+
+def test_spool_publication_stays_in_the_checked_directory(tmp_path, monkeypatch):
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled":true}')
+    folder = tmp_path / mgc.SPOOL_DIR
+    original = tmp_path / "original"
+    other = tmp_path / "other"
+    other.mkdir(mode=0o700)
+    link = os.link
+
+    def move_before_publish(*args, **kwargs):
+        folder.rename(original)
+        folder.symlink_to(other, target_is_directory=True)
+        return link(*args, **kwargs)
+
+    monkeypatch.setattr(mgc.os, "link", move_before_publish)
+    assert CloudTasks(str(tmp_path)).spool(valid_job())
+    assert not list(other.iterdir())
+    assert sorted(entry.name for entry in original.iterdir()) == ["task_x.json", "task_x.seen"]
+
+
+def test_a_disabled_primary_neither_selects_nor_dispatches(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c:
+            gate = c.nodes["P"]["gate"]
+
+            async def never_called(*args):
+                pytest.fail("disabled primary contacted a secondary")
+
+            monkeypatch.setattr(gate.placement, "views", never_called)
+            monkeypatch.setattr(gate.placement, "call", never_called)
+            assert await gate.cloud_place("user") is None
+            assert not await gate.cloud_launch("S", valid_job())
+
+    run(go())
+
+
+@pytest.mark.parametrize("lengths", [[b"2", b"2"], [b"+2"], [b"0_2"]])
+def test_ambiguous_body_framing_is_refused_before_reading(tmp_path, lengths):
+    async def go():
+        async with cluster(tmp_path) as c:
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"{}")
+            reader.feed_eof()
+            headers = [(b"content-length", value) for value in lengths]
+            assert await c.nodes["P"]["gate"].read_capped_body(reader, headers, 20) is None
+            assert await reader.read() == b"{}"
+
+    run(go())
+
+
+@pytest.mark.parametrize("field", ["branch", "task_id"])
+def test_a_job_identifier_must_match_through_the_last_character(tmp_path, field):
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled":true}')
+    job = valid_job()
+    job[field] += "\n"
+    assert not CloudTasks(str(tmp_path)).spool(job)
+    assert not (tmp_path / mgc.SPOOL_DIR).exists()
+
+
+def test_malformed_report_identity_is_refused_before_reading_state(tmp_path):
+    cloud = CloudTasks(str(tmp_path))
+    code, _ = cloud.report_call(
+        "S", json.dumps(report_doc({**valid_job(), "task_id": ["x"]})).encode()
+    )
+    assert code == 404 and not (tmp_path / mgc.STATE_FILE).exists()
+
+
+@pytest.mark.parametrize("case", ["capacity", "foreign", "directory-link", "occupied-file"])
+def test_spool_refuses_an_unusable_destination_without_writing(tmp_path, monkeypatch, case):
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled":true}')
+    folder = tmp_path / mgc.SPOOL_DIR
+    target = tmp_path / "target"
+    target.mkdir(mode=0o700)
+    if case == "directory-link":
+        folder.symlink_to(target, target_is_directory=True)
+    else:
+        folder.mkdir(mode=0o700)
+    if case == "capacity":
+        for i in range(mgc.SPOOL_MAX):
+            (folder / f"{i}.tmp").touch()
+    if case == "foreign":
+        monkeypatch.setattr(mgc.os, "geteuid", lambda: folder.stat().st_uid + 1)
+    if case == "occupied-file":
+        (folder / "task_x.json").symlink_to(target / "absent")
+    before = set(folder.iterdir())
+    assert not CloudTasks(str(tmp_path)).spool(valid_job())
+    assert set(folder.iterdir()) == before and not list(target.iterdir())
+
+
+@pytest.mark.parametrize("case", ["environment", "whitespace", "branch"])
+def test_malformed_task_input_creates_no_task(tmp_path, case):
+    store = CloudTasks(str(tmp_path))
+    identifier = store.add_environment("acme", REPO)
+    request = json.loads(json.dumps(CREATE))
+    request["new_task"]["environment_id"] = [] if case == "environment" else identifier
+    if case == "whitespace":
+        request["input_items"][0]["content"][0]["text"] = " "
+    if case == "branch":
+        request["new_task"]["branch"] = "main\n"
+    code, _ = store.answer("user", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    assert code == 400
+    assert store.load()["tasks"] == {}
+
+
+def test_a_full_marker_table_refuses_the_spool_and_nothing_is_written(tmp_path, monkeypatch):
+    c = plain_cloud(tmp_path)
+    monkeypatch.setattr(mgc, "SEEN_MAX", 2)
+    assert c.spool({**JOB, "task_id": "a1"})
+    assert c.spool({**JOB, "task_id": "a2"})
+    assert not c.spool({**JOB, "task_id": "a3"})
+    assert not (tmp_path / mgc.SPOOL_DIR / "a3.json").exists()
+
+
+def test_a_planted_symlink_marker_is_never_followed(tmp_path):
+    c = plain_cloud(tmp_path)
+    assert c.spool({**JOB, "task_id": "a0"})  # makes the folder
+    spool = tmp_path / mgc.SPOOL_DIR
+    target = tmp_path / "victim"
+    target.write_text("keep")
+    (spool / "a1.seen").symlink_to(target)
+    assert not c.spool({**JOB, "task_id": "a1"})
+    assert target.read_text() == "keep" and not (spool / "a1.json").exists()
