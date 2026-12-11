@@ -4,9 +4,12 @@
 use crate::dns::DnsZone;
 use crate::service::{MAX_BODY, Request, Service};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const MAX_CONNECTIONS: usize = 64;
 
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -28,58 +31,186 @@ fn reason(status: u16) -> &'static str {
 }
 
 /// Reads one request; `None` for anything malformed or too large (the connection is dropped).
-fn read_request(stream: &TcpStream) -> Option<(String, String, String)> {
-    let mut r = BufReader::new(stream.try_clone().ok()?);
+fn read_request<R: Read>(r: &mut BufReader<R>) -> Option<(String, String, String)> {
     let mut line = String::new();
     r.by_ref().take(2048).read_line(&mut line).ok()?;
+    if !line.ends_with("\r\n") { return None; }
     let mut parts = line.split_whitespace();
     let method = parts.next()?.to_string();
     let path = parts.next()?.to_string();
-    let mut len = 0usize;
+    if parts.next()? != "HTTP/1.1" || parts.next().is_some() { return None; }
+    let mut total = 0;
+    let mut len = None;
     for _ in 0..64 {
         let mut h = String::new();
         r.by_ref().take(4096).read_line(&mut h).ok()?;
-        let h = h.trim_end();
+        total += h.len();
+        if total > 16384 || !h.ends_with("\r\n") { return None; }
+        let h = h.strip_suffix("\r\n")?;
         if h.is_empty() {
-            let mut body = vec![0u8; len];
+            let mut body = vec![0u8; len.unwrap_or(0)];
             r.read_exact(&mut body).ok()?;
             return Some((method, path, String::from_utf8(body).ok()?));
         }
-        if let Some((k, v)) = h.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                len = v.trim().parse().ok()?;
-                if len > MAX_BODY {
-                    return None;
-                }
-            }
+        let (key, value) = h.split_once(':')?;
+        if key.trim() != key || key.eq_ignore_ascii_case("transfer-encoding") { return None; }
+        if key.eq_ignore_ascii_case("content-length") {
+            let size = value.trim().parse().ok()?;
+            if len.replace(size).is_some() || size > MAX_BODY { return None; }
         }
     }
     None
 }
 
-/// Serves one connection with the shared service.
-pub fn serve_one<Z: DnsZone>(stream: TcpStream, svc: &Arc<Mutex<Service<Z>>>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let Ok(peer) = stream.peer_addr() else { return };
-    let Some((method, path, body)) = read_request(&stream) else { return };
-    let resp = svc.lock().unwrap().handle(&Request { method, path, body, peer: peer.ip() }, now_secs());
-    let mut s = stream;
-    let _ = write!(
-        s,
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        resp.status,
-        reason(resp.status),
-        resp.body.len(),
-        resp.body
-    );
+/// Answers one request on any stream (public so a test can drive a stand-in stream); `peer` is the TCP peer, taken before any wrapping.
+pub fn handle_stream<Z: DnsZone, S: Read + Write>(stream: S, peer: IpAddr, svc: &Arc<Mutex<Service<Z>>>) -> S {
+    let mut r = BufReader::new(stream);
+    if let Some((method, path, body)) = read_request(&mut r) {
+        let resp = svc.lock().unwrap().handle(&Request { method, path, body, peer }, now_secs());
+        let _ = write!(
+            r.get_mut(),
+            "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp.status,
+            reason(resp.status),
+            resp.body.len(),
+            resp.body
+        );
+        let _ = r.get_mut().flush();
+    }
+    r.into_inner()
 }
 
-/// Accepts connections until the listener fails; one thread per connection (reads time out).
-pub fn serve<Z: DnsZone + 'static>(listener: TcpListener, svc: Arc<Mutex<Service<Z>>>) {
+/// The most one connection may last, handshake and request together (an absolute deadline: a peer
+/// that makes slow progress on every read still loses its slot when this has passed).
+pub const CONNECTION_DEADLINE: Duration = Duration::from_secs(10);
+/// The longest single socket operation inside that deadline.
+const OP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Time since a connection began; a test injects a controlled one.
+pub trait Clock {
+    fn elapsed(&self) -> Duration;
+}
+
+pub struct RealClock(Instant);
+impl RealClock {
+    pub fn start() -> Self {
+        RealClock(Instant::now())
+    }
+}
+impl Clock for RealClock {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// A stream whose sockets can be given a per-operation timeout.
+pub trait SetTimeouts {
+    fn set_timeouts(&self, t: Duration) -> std::io::Result<()>;
+}
+impl SetTimeouts for TcpStream {
+    fn set_timeouts(&self, t: Duration) -> std::io::Result<()> {
+        self.set_read_timeout(Some(t))?;
+        self.set_write_timeout(Some(t))
+    }
+}
+
+/// Every read and write first checks the absolute deadline (a `TimedOut` error once it has passed)
+/// and caps the socket's own timeout at what is left of it.
+pub struct Deadline<S, C> {
+    inner: S,
+    clock: C,
+    limit: Duration,
+}
+impl<S: SetTimeouts, C: Clock> Deadline<S, C> {
+    pub fn new(inner: S, clock: C, limit: Duration) -> Self {
+        Deadline { inner, clock, limit }
+    }
+    fn arm(&self) -> std::io::Result<()> {
+        let left = self.limit.saturating_sub(self.clock.elapsed());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "connection deadline passed"));
+        }
+        self.inner.set_timeouts(left.min(OP_TIMEOUT))
+    }
+}
+impl<S: Read + SetTimeouts, C: Clock> Read for Deadline<S, C> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.inner.read(buf)
+    }
+}
+impl<S: Write + SetTimeouts, C: Clock> Write for Deadline<S, C> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.arm()?;
+        self.inner.flush()
+    }
+}
+
+/// Serves one plain connection with the shared service.
+pub fn serve_one<Z: DnsZone>(stream: TcpStream, svc: &Arc<Mutex<Service<Z>>>) {
+    let Ok(peer) = stream.peer_addr() else { return };
+    handle_stream(Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE), peer.ip(), svc);
+}
+
+struct Slot(Arc<AtomicUsize>);
+impl Slot {
+    fn take(count: &Arc<AtomicUsize>) -> Option<Slot> {
+        if count.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            count.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Slot(count.clone()))
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Plain HTTP is for loopback (a test, or a local TLS-terminating proxy) and nothing else.
+pub fn is_loopback_listener(l: &TcpListener) -> bool {
+    l.local_addr().is_ok_and(|a| a.ip().is_loopback())
+}
+
+fn accept_loop<F>(listener: TcpListener, serve: F)
+where
+    F: Fn(TcpStream) + Send + Sync + 'static,
+{
+    let serve = Arc::new(serve);
+    let count = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
-        let svc = svc.clone();
-        std::thread::spawn(move || serve_one(stream, &svc));
+        let Some(slot) = Slot::take(&count) else { continue };
+        let serve = serve.clone();
+        std::thread::spawn(move || {
+            let _slot = slot;
+            serve(stream);
+        });
+    }
+}
+
+/// Accepts plain connections until the listener fails. A listener that is not on loopback is
+/// refused (returns at once): the service is never offered unencrypted to a network.
+pub fn serve<Z: DnsZone + 'static>(listener: TcpListener, svc: Arc<Mutex<Service<Z>>>) {
+    if !is_loopback_listener(&listener) {
+        return;
+    }
+    let weak = Arc::downgrade(&svc);
+    std::thread::spawn(move || sweep_on_ticks(weak, || {
+        std::thread::sleep(Duration::from_secs(60));
+        Some(now_secs())
+    }));
+    accept_loop(listener, move |s| serve_one(s, &svc));
+}
+
+fn sweep_on_ticks<Z: DnsZone>(service: std::sync::Weak<Mutex<Service<Z>>>, mut tick: impl FnMut() -> Option<u64>) {
+    while let Some(now) = tick() {
+        let Some(service) = service.upgrade() else { break };
+        service.lock().unwrap().sweep(now);
     }
 }
 
@@ -93,23 +224,94 @@ pub fn post(base: &str, path: &str, body: &str) -> Result<(u16, String), String>
         }
     })?;
     let hostport = hostport.trim_end_matches('/');
-    let mut s = TcpStream::connect(hostport).map_err(|e| format!("cannot reach the name service: {e}"))?;
-    s.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
-    s.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+    let stream = TcpStream::connect(hostport).map_err(|e| format!("cannot reach the name service: {e}"))?;
+    let mut s = Deadline::new(stream, RealClock::start(), CONNECTION_DEADLINE);
     write!(
         s,
         "POST {path} HTTP/1.1\r\nHost: {hostport}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
     .map_err(|e| e.to_string())?;
+    read_response(s)
+}
+
+fn read_response(stream: impl Read) -> Result<(u16, String), String> {
     let mut raw = Vec::new();
-    s.take(64 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&raw);
+    stream.take(64 * 1024 + 1).read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    if raw.len() > 64 * 1024 { return Err("service response is too large".into()); }
+    let text = std::str::from_utf8(&raw).map_err(|e| e.to_string())?;
     let (head, body) = text.split_once("\r\n\r\n").ok_or("the name service sent no answer")?;
+    let mut declared = None;
+    for line in head.lines().skip(1) {
+        let (key, value) = line.split_once(':').ok_or("bad response header")?;
+        if key.trim() != key || key.eq_ignore_ascii_case("transfer-encoding") { return Err("unsupported response framing".into()); }
+        if key.eq_ignore_ascii_case("content-length") && declared.replace(value.trim().parse::<usize>().map_err(|_| "bad response length")?).is_some() {
+            return Err("duplicate response length".into());
+        }
+    }
+    if declared.is_some_and(|n| n != body.len()) { return Err("incomplete response".into()); }
     let status = head
         .split_whitespace()
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or("the name service sent a bad answer")?;
     Ok((status, body.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dns::MemoryZone, service::Config, store::{Record, Store}};
+    use std::io::Cursor;
+
+    #[test]
+    fn idle_ticks_retire_stale_dns_without_requests() {
+        let zone = MemoryZone::new();
+        let mut service = Service::new(Config::new("names.test"), Store::in_memory(), zone.clone());
+        service.cfg.expiry_secs = 60;
+        for (name, updated) in [("stale", 1), ("active", 59)] {
+            service.store.put(Record { name: name.into(), address: std::net::Ipv4Addr::LOCALHOST.to_string(),
+                public_key: String::new(), updated }).unwrap();
+        }
+        service.restore_zone(61).unwrap();
+        assert!(zone.lookup("stale").is_none());
+        assert!(zone.lookup("active").is_some());
+        let service = Arc::new(Mutex::new(service));
+        let mut ticks = [118, 119].into_iter();
+        sweep_on_ticks(Arc::downgrade(&service), || ticks.next());
+        assert!(zone.lookup("active").is_none());
+        assert!(service.lock().unwrap().store.is_empty());
+    }
+
+    impl SetTimeouts for Cursor<Vec<u8>> {
+            fn set_timeouts(&self, _: Duration) -> std::io::Result<()> { Ok(()) }
+        }
+
+    #[test]
+    fn worker_slots_and_absolute_deadlines_refuse_excess_work() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<_> = (0..MAX_CONNECTIONS).map(|_| Slot::take(&count).unwrap()).collect();
+        assert!(Slot::take(&count).is_none());
+        drop(slots);
+        assert!(Slot::take(&count).is_some());
+        struct End;
+        impl Clock for End { fn elapsed(&self) -> Duration { CONNECTION_DEADLINE } }
+        let mut stream = Deadline::new(Cursor::new(vec![1]), End, CONNECTION_DEADLINE);
+        assert_eq!(stream.read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn oversized_responses_never_yield_partial_success() {
+        let mut bytes = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        bytes.resize(65537, b' ');
+        assert!(read_response(bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_request_framing_is_refused() {
+        for header in ["Content-Length: 1\r\nContent-Length: 1\r\n\r\na", "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "X-Test: value", "Content-Length: 4097\r\n\r\n"] {
+            let input = format!("POST /v1/claim HTTP/1.1\r\n{header}");
+            assert!(read_request(&mut BufReader::new(input.as_bytes())).is_none());
+        }
+    }
 }

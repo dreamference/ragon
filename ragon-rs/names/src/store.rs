@@ -28,9 +28,10 @@ impl Store {
 
     /// Opens (or starts) the store file. A file that does not parse is an error, never silently emptied.
     pub fn open(path: PathBuf) -> Result<Store, String> {
-        let records = match std::fs::read_to_string(&path) {
+        let records = match read_private(&path, STORE_BYTES) {
             Ok(text) => {
-                let list: Vec<Record> = serde_json::from_str(&text).map_err(|e| format!("store file: {e}"))?;
+                let mut list: Vec<Record> = serde_json::from_str(&text).map_err(|e| format!("store file: {e}"))?;
+                for record in &mut list { record.public_key.make_ascii_lowercase(); }
                 list.into_iter().map(|r| (r.name.clone(), r)).collect()
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
@@ -60,7 +61,8 @@ impl Store {
     }
 
     /// Inserts or replaces a record and persists. On a write error the table is left as it was.
-    pub fn put(&mut self, record: Record) -> Result<(), String> {
+    pub fn put(&mut self, mut record: Record) -> Result<(), String> {
+        record.public_key.make_ascii_lowercase();
         let old = self.records.insert(record.name.clone(), record.clone());
         if let Err(e) = self.persist() {
             match old {
@@ -87,23 +89,58 @@ impl Store {
         let Some(path) = &self.path else { return Ok(()) };
         let list: Vec<&Record> = self.records.values().collect();
         let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+        if text.len() as u64 > STORE_BYTES { return Err("name store is full".into()); }
         write_private(path, text.as_bytes())
     }
 }
 
-/// Writes through a temporary file and a rename; the file is private to its owner.
-pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let tmp = path.with_extension("tmp");
+const STORE_BYTES: u64 = 8 * 1024 * 1024;
+
+pub(crate) fn private_options() -> std::fs::OpenOptions {
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
+    #[cfg(unix)] {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(bytes).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    #[cfg(windows)] {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    opts
+}
+
+pub(crate) fn regular(file: &std::fs::File) -> std::io::Result<()> {
+    let info = file.metadata()?;
+    #[cfg(windows)] {
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes() & 0x400 != 0 { return Err(std::io::Error::other("reparse point")); }
+    }
+    if !info.is_file() { return Err(std::io::Error::other("expected a regular file")); }
+    Ok(())
+}
+
+pub(crate) fn read_private(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    use std::io::Read;
+    let file = private_options().read(true).open(path)?;
+    regular(&file)?;
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit { return Err(std::io::Error::other("file is too large")); }
+    Ok(text)
+}
+
+pub(crate) fn publish(path: &std::path::Path, bytes: &[u8], exclusive: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    if exclusive { tmp.persist_noclobber(path)?; } else { tmp.persist(path)?; }
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    publish(path, bytes, false).map_err(|e| e.to_string())
 }

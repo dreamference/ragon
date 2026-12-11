@@ -70,6 +70,7 @@ impl Counters {
         }
         let list = self.events.entry((kind, subject.to_string())).or_default();
         Self::prune(list, now);
+        if list.len() >= 8192 { return false; }
         list.push(now);
         true
     }
