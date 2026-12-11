@@ -149,13 +149,13 @@ fn ragon_program_prefers_sibling_beside_runner_before_home_link() {
 }
 
 #[test]
-fn the_browser_declaration_names_the_server_the_log_and_the_home_before_app_server() {
+fn the_browser_declaration_names_the_server_the_mode_and_the_home_before_app_server() {
     use ragon_automations_runner::cli::app_server_command_with;
     use ragon_automations_runner::env::{BROWSER_LOG, browser_declaration};
     // The browser crate's `unattended::LOG_ENV` is this literal; its own test pins the same one.
     assert_eq!(BROWSER_LOG, "RAGON_BROWSER_UNATTENDED_LOG");
     let program = Path::new("/opt/ragon/ragon");
-    let flags = browser_declaration(program, Path::new("/h/log.jsonl"), Path::new("/h"));
+    let flags = browser_declaration(program, Path::new("/h"));
     let text: Vec<String> = flags.iter().map(|f| f.to_string_lossy().into_owned()).collect();
     assert_eq!(text.len(), 8);
     for pair in text.chunks(2) {
@@ -163,7 +163,7 @@ fn the_browser_declaration_names_the_server_the_log_and_the_home_before_app_serv
     }
     assert_eq!(text[1], r#"mcp_servers.ragon_browser.command="/opt/ragon/ragon""#);
     assert_eq!(text[3], r#"mcp_servers.ragon_browser.args=["browser", "serve"]"#);
-    assert_eq!(text[5], r#"mcp_servers.ragon_browser.env.RAGON_BROWSER_UNATTENDED_LOG="/h/log.jsonl""#);
+    assert_eq!(text[5], r#"mcp_servers.ragon_browser.env.RAGON_BROWSER_UNATTENDED_LOG="1""#);
     assert_eq!(text[7], r#"mcp_servers.ragon_browser.env.CODEX_HOME="/h""#);
 
     let limits = Limits::new(None, None);
@@ -173,24 +173,4 @@ fn the_browser_declaration_names_the_server_the_log_and_the_home_before_app_serv
     assert_eq!(argv[9], "app-server");
     // No flags: exactly the plain command, so an airgapped run has no browser.
     assert_eq!(app_server_command_with(program, &[], &limits, None), app_server_command(program, &limits, None));
-}
-
-#[test]
-fn a_hostile_log_is_capped_cleaned_and_consumed() {
-    use ragon_automations_runner::env::{MAX_DENIALS, take_browser_denials};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("log.jsonl");
-    let mut text = String::new();
-    for i in 0..(MAX_DENIALS + 50) {
-        text.push_str(&format!("{}\n", json!({"line": format!("denied {i}\u{7}")})));
-    }
-    text.push_str(&format!("{}\n", json!({"line": "x".repeat(1000)})));
-    std::fs::write(&path, text).unwrap();
-    let lines = take_browser_denials(&path);
-    assert_eq!(lines.len(), MAX_DENIALS);
-    assert_eq!(lines[0], "denied 0 ");
-    assert!(!path.exists());
-    assert!(take_browser_denials(&path).is_empty());
-    std::fs::write(&path, format!("{}\n", json!({"line": "y".repeat(1000)}))).unwrap();
-    assert!(take_browser_denials(&path)[0].chars().count() <= 303);
 }

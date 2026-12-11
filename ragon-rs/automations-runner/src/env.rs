@@ -43,82 +43,23 @@ pub fn run_env(
     env
 }
 
-/// The variable that turns the browser server into the unattended read-only one (BROWSER_USE
-/// BR-2); its value is the denial log. The same name as `ragon_browser::unattended::LOG_ENV`,
-/// pinned by a test in the browser crate's consumer (`tests/browser.rs`).
+/// Nonempty read-only mode marker. The historic name also works with older declarations.
 pub const BROWSER_LOG: &str = "RAGON_BROWSER_UNATTENDED_LOG";
 
-/// Entries read back from a denial log, and the length of each.
-pub const MAX_DENIALS: usize = 101;
-const MAX_DENIAL_CHARS: usize = 300;
-
-/// Where a run's browser denial log lives: beside the automation's sidecar, not in its `runs`
-/// folder, which the engine lists.
-pub fn browser_log_path(store: &ragon_automations::AutomationStore, automation_id: &str, run_id: &str) -> std::path::PathBuf {
-    store
-        .sidecar_dir(automation_id)
-        .join("browser-denials")
-        .join(format!("{run_id}.jsonl"))
-}
-
-/// Makes the folder and removes an old log of the same run, so a rerun never inherits denials.
-pub fn prepare_browser_log(path: &Path) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
 /// The server's `-c` flags that declare the browser tools for an unattended run (BR-2): the
-/// current executable as `browser serve`, the denial log, and `CODEX_HOME`. They go before the
+/// current executable as `browser serve`, the read-only mode marker, and `CODEX_HOME`. They go before the
 /// `app-server` subcommand. No flag is given when `/airgapped` is on: that run has no browser.
-pub fn browser_declaration(program: &Path, log: &Path, codex_home: &Path) -> Vec<std::ffi::OsString> {
+pub fn browser_declaration(program: &Path, codex_home: &Path) -> Vec<std::ffi::OsString> {
     let q = |p: &Path| serde_json::Value::String(p.to_string_lossy().into_owned()).to_string();
     let mut out = Vec::new();
     for setting in [
         format!("mcp_servers.ragon_browser.command={}", q(program)),
         "mcp_servers.ragon_browser.args=[\"browser\", \"serve\"]".to_owned(),
-        format!("mcp_servers.ragon_browser.env.{BROWSER_LOG}={}", q(log)),
+        format!(r#"mcp_servers.ragon_browser.env.{BROWSER_LOG}="1""#),
         format!("mcp_servers.ragon_browser.env.{CODEX_HOME}={}", q(codex_home)),
     ] {
         out.push("-c".into());
         out.push(setting.into());
-    }
-    out
-}
-
-/// Reads the denial log back as report lines and removes it. The log is a file the model could
-/// have reached, so every line is cleaned again, and the count is capped.
-pub fn take_browser_denials(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let _ = std::fs::remove_file(path);
-    text.lines()
-        .take(MAX_DENIALS)
-        .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .filter_map(|v| v.get("line").and_then(|l| l.as_str()).map(clean_line))
-        .filter(|line| !line.trim().is_empty())
-        .collect()
-}
-
-fn clean_line(text: &str) -> String {
-    let mut out: String = text
-        .chars()
-        .map(|c| {
-            if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    if out.chars().count() > MAX_DENIAL_CHARS {
-        out = out.chars().take(MAX_DENIAL_CHARS).collect();
-        out.push_str("...");
     }
     out
 }

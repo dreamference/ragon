@@ -8137,8 +8137,6 @@ mod unattended_tests {
         )
         .unwrap();
         let gate = ConfigNavigationGate::new(home, dir.path().join("requirements.toml"));
-        let log_path = dir.path().join("denials.jsonl");
-        let log = Arc::new(crate::unattended::DenialLog::new(log_path.clone()));
         let info = crate::downloads::DownloadInfo {
             url: "http://127.0.0.1:8080/files/report.zip".to_owned(),
             filename: "report.zip".to_owned(),
@@ -8149,15 +8147,16 @@ mod unattended_tests {
         let input = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_open", "arguments": {}}}).to_string() + "\n";
         let refused = std::sync::atomic::AtomicBool::new(false);
         let mut out = Vec::new();
-        run_unattended(input.as_bytes(), &mut out, log, |_, _, call| {
+        run_unattended(input.as_bytes(), &mut out, |_, _, call| {
             let verdict = gate.check_download(&target, &info, call);
             refused.store(verdict.is_err(), std::sync::atomic::Ordering::SeqCst);
             ToolOutput::ok("done")
         })
         .unwrap();
         assert!(refused.load(std::sync::atomic::Ordering::SeqCst));
-        let lines = crate::unattended::read_lines(&log_path);
+        let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let lines = reply["result"]["_meta"]["ragon/browserDenials"].as_array().unwrap();
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("download on http://127.0.0.1:8080"), "{lines:?}");
+        assert!(lines[0].as_str().unwrap().contains(&format!("download on {}", target.frame_origin())), "{lines:?}");
     }
 }

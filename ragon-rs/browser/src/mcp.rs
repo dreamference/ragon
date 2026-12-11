@@ -216,10 +216,8 @@ fn serve_stdio() -> io::Result<()> {
     let requirements = system_requirements_file();
     let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
     enabled()?;
-    // BR-2: a run with nobody to answer and a denial log named by the runner browses read-only.
-    #[cfg(unix)]
-    let unattended_log = crate::unattended::log_from_env(|name| std::env::var_os(name))
-        .map(std::sync::Arc::new);
+    // BR-2: a run with nobody to answer and the marker set by the runner browses read-only.
+    let unattended = crate::unattended::is_on(|name| std::env::var_os(name));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let dispatcher =
@@ -237,7 +235,7 @@ fn serve_stdio() -> io::Result<()> {
             std::env::var(turn::CHANNEL_ENV).ok(),
             DEFAULT_TIMEOUT,
             enabled,
-            unattended_log,
+            unattended,
             |name, arguments, call| {
                 dispatcher.prepare_call(call);
                 let output = dispatcher
@@ -259,12 +257,12 @@ fn serve_stdio() -> io::Result<()> {
         std::env::var(turn::CHANNEL_ENV).ok(),
         DEFAULT_TIMEOUT,
         enabled,
-        unattended_log,
+        unattended,
         |name, _arguments, _call| ToolOutput::error(format!("{name} is not implemented yet.")),
     );
     #[cfg(not(unix))]
-    run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |_, _| {
-        SCOPE_REQUIRED.into()
+    run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |name, params| {
+        unavailable_tool(name, &params["arguments"], unattended)
     })
 }
 
@@ -317,7 +315,7 @@ fn run_with_feature(
     );
 
     #[cfg(not(unix))]
-    run_messages(input, output, enabled, |_, _| SCOPE_REQUIRED.into())
+    run_messages(input, output, enabled, |_, _| ToolOutput::error(SCOPE_REQUIRED).to_json())
 }
 
 /// Dispatches managed browser calls with an owned lifecycle independent of stdio.
@@ -345,33 +343,32 @@ where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), None, dispatch)
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, dispatch)
 }
 
 /// The unattended read-only server loop (BR-2): no turn channel, every approval denied without
-/// asking, only reading tools reach `dispatch`, each denial recorded in `log`.
+/// asking, only reading tools reach `dispatch`, each denial returned in that call's MCP result.
 #[cfg(unix)]
 pub fn run_unattended<W, F>(
     input: impl BufRead,
     output: W,
-    log: std::sync::Arc<crate::unattended::DenialLog>,
     dispatch: F,
 ) -> io::Result<()>
 where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), Some(log), dispatch)
+    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), true, dispatch)
 }
 
 #[cfg(unix)]
 fn run_with_feature_and_elicitor<W, E, F>(
-    input: impl BufRead,
+    mut input: impl BufRead,
     output: W,
     channel: Option<String>,
     timeout: Duration,
     enabled: E,
-    unattended_log: Option<std::sync::Arc<crate::unattended::DenialLog>>,
+    unattended: bool,
     dispatch: F,
 ) -> io::Result<()>
 where
@@ -380,18 +377,13 @@ where
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
     let writer = SharedWriter::new(output);
-    let unattended = unattended_log;
-    let elicitor = match &unattended {
-        Some(log) => Elicitor::new(timeout).with_unattended(std::sync::Arc::clone(log)),
-        None => Elicitor::new(timeout),
-    };
+    let elicitor = Elicitor::new(timeout);
     let mut turns = turn::Session::new(channel);
     let in_flight = AtomicUsize::new(0);
 
     let read_result = std::thread::scope(|scope| -> io::Result<()> {
         let loop_result: io::Result<()> = (|| {
-            for line in input.lines() {
-                let line = line?;
+            while let Some(line) = read_message(&mut input)? {
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -463,16 +455,17 @@ where
                     continue;
                 }
                 let call_scope = CallScope::from_params(&params);
-                let guard = if let Some(log) = &unattended {
+                let denials = unattended.then(std::sync::Arc::<crate::unattended::Denials>::default);
+                let guard = if let Some(log) = &denials {
                     // BR-2: no turn to watch and nobody to ask. The tool list is checked here,
                     // before the call reaches a dispatcher or a page.
                     let arguments = params.get("arguments").unwrap_or(&Value::Null);
                     if let Err(category) = crate::unattended::check_tool(&name, arguments) {
-                        log.record_tool(&name, category);
+                        log.tool(&name, category);
                         writer.write_message(&json!({
                             "jsonrpc": "2.0",
                             "id": id,
-                            "result": ToolOutput::error(crate::unattended::READ_ONLY_MESSAGE).to_json(),
+                            "result": log.finish(ToolOutput::error(crate::unattended::READ_ONLY_MESSAGE).to_json()),
                         }))?;
                         continue;
                     }
@@ -503,15 +496,18 @@ where
                     }
                 };
                 if !reserved {
+                    let busy = ToolOutput::error(TOO_MANY_CALLS).to_json();
+                    let result = match denials { Some(log) => log.finish(busy), None => busy };
                     writer.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": ToolOutput::error(TOO_MANY_CALLS).to_json(),
+                        "result": result,
                     }))?;
                     continue;
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                 let writer_ref = &writer;
+                let call_elicitor = denials.as_ref().map(|log| elicitor.clone().with_unattended(log.clone()));
                 let elicitor_ref = &elicitor;
                 let dispatch_ref = &dispatch;
                 let in_flight_ref = &in_flight;
@@ -520,13 +516,14 @@ where
                     let call = Call {
                         guard: &guard,
                         writer: writer_ref,
-                        elicitor: elicitor_ref,
+                        elicitor: call_elicitor.as_ref().unwrap_or(elicitor_ref),
                     };
-                    let output = dispatch_ref(&name, &arguments, &call);
+                    let output = dispatch_ref(&name, &arguments, &call).to_json();
+                    let result = match denials { Some(log) => log.finish(output), None => output };
                     let _ = writer_ref.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": output.to_json(),
+                        "result": result,
                     }));
                 });
             }
@@ -550,20 +547,44 @@ fn run_with_feature_and_dispatcher(
     let mut turns = turn::Session::new(channel);
     run_messages(input, output, enabled, |name, params| {
         match turns.before_call(params) {
-            Ok(turn) => dispatch(name, &params["arguments"], turn),
-            Err(_) => SCOPE_REQUIRED.into(),
+            Ok(turn) => ToolOutput::error(dispatch(name, &params["arguments"], turn)).to_json(),
+            Err(_) => ToolOutput::error(SCOPE_REQUIRED).to_json(),
         }
     })
 }
 
+#[cfg(any(not(unix), test))]
+fn unavailable_tool(name: &str, arguments: &Value, unattended: bool) -> Value {
+    let unavailable = ToolOutput::error(SCOPE_REQUIRED).to_json();
+    if !unattended {
+        return unavailable;
+    }
+    let log = crate::unattended::Denials::default();
+    if let Err(category) = crate::unattended::check_tool(name, arguments) {
+        log.tool(name, category);
+        return log.finish(ToolOutput::error(crate::unattended::READ_ONLY_MESSAGE).to_json());
+    }
+    log.finish(unavailable)
+}
+
+// Bound the bytes consumed before UTF-8 or JSON parsing, including an unterminated frame.
+fn read_message(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let mut line = String::new();
+    let n = io::Read::take(input, MAX_BYTES + 1).read_line(&mut line)?;
+    if n as u64 > MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser request exceeds frame limit"));
+    }
+    Ok((n != 0).then_some(line))
+}
+
 fn run_messages(
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
     enabled: impl Fn() -> io::Result<bool>,
-    mut dispatch: impl FnMut(&str, &Value) -> String,
+    mut dispatch: impl FnMut(&str, &Value) -> Value,
 ) -> std::io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
+    while let Some(line) = read_message(&mut input)? {
         if line.trim().is_empty() {
             continue;
         }
@@ -583,13 +604,13 @@ fn run_messages(
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &Value) -> Option<Value> {
-    handle_with(message, &|| Ok(true), |_, _| SCOPE_REQUIRED.into())
+    handle_with(message, &|| Ok(true), |_, _| ToolOutput::error(SCOPE_REQUIRED).to_json())
 }
 
 fn handle_with(
     message: &Value,
     enabled: &impl Fn() -> io::Result<bool>,
-    dispatch: impl FnOnce(&str, &Value) -> String,
+    dispatch: impl FnOnce(&str, &Value) -> Value,
 ) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message
@@ -625,8 +646,7 @@ fn handle_with(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if tools::all().iter().any(|t| t.name == name) {
-                let text = dispatch(name, &params);
-                Ok(json!({"isError": true, "content": [{"type": "text", "text": text}]}))
+                Ok(dispatch(name, &params))
             } else {
                 Err(json!({"code": -32602, "message": format!("unknown tool: {name}")}))
             }
@@ -642,6 +662,24 @@ fn handle_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_chunked_request_aborts_before_dispatch_or_reply() {
+        let wire = format!("{}{}\n", " ".repeat(1024 * 1024), r#"{"id":1,"method":"tools/list"}"#);
+        let input = io::BufReader::with_capacity(17, wire.as_bytes());
+        let mut out = Vec::new();
+        let result = run(input, &mut out);
+        assert!(result.is_err());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn unavailable_platform_reports_each_gated_tool_without_dispatch() {
+        let result = unavailable_tool("browser_click", &json!({}), true);
+        assert_eq!(result["isError"], true);
+        assert!(result["_meta"]["ragon/browserDenials"][0].as_str().unwrap().contains("click"));
+        assert!(unavailable_tool("browser_click", &json!({}), false).get("_meta").is_none());
+    }
 
     fn ask(lines: &[Value]) -> Vec<Value> {
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
