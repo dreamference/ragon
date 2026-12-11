@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># モデルは初回に 1 度だけダウンロードし（約 20 GB）、その後は配信します</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># これだけです</span></pre></div>
-<p class="note">0.9.10 がタグ付けされるまでインストーラは 0.9.9.2 を導入します。0.9.10 は 2026 年 12 月 20 日公開予定です。現在は NVIDIA DGX Spark と互換機で動作し、0.9.10 では Apple silicon Mac と AMD Ryzen AI Max システム（64 GB エントリー、128 GB フル）でも動作します。スクリプトは各ダウンロードをチェックサム検証し、各 <code>sudo</code> コマンドを実行前に表示します。<a href="https://github.com/dreamference/ragon/blob/main/install.sh">事前にスクリプトを読む</a>こともできます。</p>
+<p class="note">0.9.10 がタグ付けされるまでインストーラは 0.9.9.2 を導入します。0.9.10 は 2026 年 12 月公開予定です。現在は NVIDIA DGX Spark と互換機で動作し、0.9.10 では Apple silicon Mac と AMD Ryzen AI Max システム（64 GB エントリー、128 GB フル）でも動作します。スクリプトは各ダウンロードをチェックサム検証し、各 <code>sudo</code> コマンドを実行前に表示します。<a href="https://github.com/dreamference/ragon/blob/main/install.sh">事前にスクリプトを読む</a>こともできます。</p>
 <div class="clients">
 <div class="client">
 <h3>Mac と Linux のクライアント</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark と互換機は 128 GB 統合メモリと DGX OS 7 を共有します。0.9.10 の新機能（0.9.10 は 2026 年 12 月 20 日公開予定）：Apple silicon Mac（M5 Max / M5 Pro）や AMD Ryzen AI Max 搭載 Windows 11 / Linux でもノードとして動作します（64 GB エントリー、128 GB フル。32 GB 機は GiB 表示で拒否。0.9.10 の Apple / AMD ビルドは画像入力を拒否し、Mac 画像入力は 0.9.11 対応予定）。</p>
+<p class="sub flush">DGX Spark と互換機は 128 GB 統合メモリと DGX OS 7 を共有します。0.9.10 の新機能（0.9.10 は 2026 年 12 月公開予定）：Apple silicon Mac（M5 Max / M5 Pro）や AMD Ryzen AI Max 搭載 Windows 11 / Linux でもノードとして動作します（64 GB エントリー、128 GB フル。32 GB 機は GiB 表示で拒否。0.9.10 の Apple / AMD ビルドは画像入力を拒否し、Mac 画像入力は 0.9.11 対応予定）。</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>DGX Spark は必須ですか？</summary>
-<p>現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月 20 日公開予定）：Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）と AMD Ryzen AI Max 搭載 Windows 11 / Linux（64 GB または 128 GB）でも完全サポートで動作します。Linux、macOS、Windows 11 PC はクライアント接続可能です（Windows は<a href="#install">PowerShell の行</a>を使用）。</p></details>
+<p>現在（0.9.9.2）は DGX Spark がモデルを実行します。0.9.10 の新機能（0.9.10 は 2026 年 12 月公開予定）：Apple silicon Mac（M5 Max / M5 Pro、64 GB または 128 GB）と AMD Ryzen AI Max 搭載 Windows 11 / Linux（64 GB または 128 GB）でも完全サポートで動作します。Linux、macOS、Windows 11 PC はクライアント接続可能です（Windows は<a href="#install">PowerShell の行</a>を使用）。</p></details>
 <details><summary>本当に無料ですか？</summary>
 <p>はい。Ragon は AGPL のオープンソースで、モデルの重みも無料です。かかる費用は電気代だけです。</p></details>
 <details><summary>マシン以外に必要なものは？</summary>

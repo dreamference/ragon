@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, kumbukumbu 64 GB",
   "benchmarks.mac.speed_note": "Mpya katika 0.9.10: usaidizi kamili kwenye macOS 26+ ukiwa na Q4 na Neural Engine kichaguomsingi; uandishi mfupi hapo juu, 934 tok/s usomaji wa 32K kwenye M5 Max, tokeni ya kwanza ya mikondo 4 kwa 0.691 s kwenye M5 Pro (imepimwa 6 Desemba 2026; maboresho na kipimo cha mwisho vipo majaribioni).",
   "benchmarks.mac.tasks_note": "Ukaguzi wa ubora wa Q4 kwenye M5 Max (imepimwa 6 Desemba 2026); matokeo yenye muundo ya Metal yapo kwenye majaribio ya mwisho. Hakuna uingizaji picha katika 0.9.10 (unakuja katika 0.9.11).",
-  "benchmarks.more.note": "0.9.10 inakuja tarehe 20 Desemba 2026; --auto-prefix inabaki imezimwa kichaguomsingi. Kwenye DGX Spark katika 0.9.7, SGLang ilitangulia kwenye tokeni ya kwanza ya mikondo 4 na zamu joto.",
+  "benchmarks.more.note": "0.9.10 inakuja mnamo Desemba 2026; --auto-prefix inabaki imezimwa kichaguomsingi. Kwenye DGX Spark katika 0.9.7, SGLang ilitangulia kwenye tokeni ya kwanza ya mikondo 4 na zamu joto.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

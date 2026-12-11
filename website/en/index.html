@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>Install on your platform</h2>
-<p>The installer installs 0.9.9.2 until 0.9.10 is tagged; 0.9.10 is coming on 20 December 2026. Each platform has its own section on the install page, with the command, what happens next and the first command to run.</p>
+<p>The installer installs 0.9.9.2 until 0.9.10 is tagged; 0.9.10 is coming in December 2026. Each platform has its own section on the install page, with the command, what happens next and the first command to run.</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>NVIDIA DGX Spark node</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">0.9.10 is coming on 20 December 2026; --auto-prefix stays off by default. On DGX Spark in 0.9.7, SGLang remained ahead on 4-stream first token and warm turns served. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Method</a></p>
+<p class="bench-note bench-foot">0.9.10 is coming in December 2026; --auto-prefix stays off by default. On DGX Spark in 0.9.7, SGLang remained ahead on 4-stream first token and warm turns served. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Method</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Compared with other coding agents</h2><p>Each cell about another product quotes that product's own public documentation, read on 2026-12-01. Where the page does not settle a fact, the cell says so.</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>FAQ</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Do I need a DGX Spark?</summary><p>Today (0.9.9.2), a DGX Spark runs the model. New in 0.9.10 (0.9.10 is coming on 20 December 2026): Ragon also runs the model with full support on Apple silicon Macs (M5 Max and M5 Pro, 64 GB or 128 GB), on Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) and on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">the PowerShell install script</a>).</p></details>
+<details class="faq-item"><summary>Do I need a DGX Spark?</summary><p>Today (0.9.9.2), a DGX Spark runs the model. New in 0.9.10 (0.9.10 is coming in December 2026): Ragon also runs the model with full support on Apple silicon Macs (M5 Max and M5 Pro, 64 GB or 128 GB), on Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) and on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">the PowerShell install script</a>).</p></details>
 <details class="faq-item"><summary>Does it really cost nothing?</summary><p>Nothing for the program or for the model. Ragon is open source under the AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">read the LICENSE on GitHub</a>), and the model's weights are free to use. You pay for the machine and the electricity it uses.</p></details>
 <details class="faq-item"><summary>What do I need besides the machine?</summary><p>On DGX Spark: DGX OS 7 or Ubuntu 24.04, Docker with the NVIDIA Container Toolkit, Python 3 and Git. New in 0.9.10: on Linux with AMD Ryzen AI Max, Ubuntu 24.04 with the firmware GPU memory carve-out and Docker; on Apple silicon Macs, macOS 26 or later; on Windows 11 with AMD Ryzen AI Max, PowerShell (no Docker needed). <code>ragon-admin host check</code> tells you what is missing.</p></details>
 <details class="faq-item"><summary>Does anything ever go out to the internet?</summary><p>Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With <code>/airgapped on</code>, all of it is off.</p></details>

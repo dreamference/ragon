@@ -1,6 +1,6 @@
 # Apple silicon Mac
 
-<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2, which sets up the macOS client to use a node over your network. Ragon 0.9.10 runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support.</p>
+<p><strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2, which sets up the macOS client to use a node over your network. Ragon 0.9.10 runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support.</p>
 
 The speed table below is generated from dated measurements and shows how Ragon on Metal compares with Splash, the fastest competing Mac server measured on the same machines.
 

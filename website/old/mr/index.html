@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># मॉडेल एकदाच डाउनलोड होते (~20 GB), मग सुरू होते</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># झाले, एवढेच</span></pre></div>
-<p class="note">0.9.10 टॅग होईपर्यंत इन्स्टॉलर 0.9.9.2 बसवतो; 0.9.10 हे 20 डिसेंबर 2026 रोजी येत आहे. आज तो NVIDIA DGX Spark व सुसंगत मशीनवर आणि 0.9.10 मध्ये Apple silicon Mac व AMD Ryzen AI Max प्रणालींवरही (64 GB एंट्री, 128 GB पूर्ण) चालतो. स्क्रिप्ट प्रत्येक डाउनलोड चेकसमशी तपासते आणि चालवण्यापूर्वी प्रत्येक <code>sudo</code> कमांड दाखवते. तुम्ही <a href="https://github.com/dreamference/ragon/blob/main/install.sh">आधी स्क्रिप्ट वाचू शकता</a>.</p>
+<p class="note">0.9.10 टॅग होईपर्यंत इन्स्टॉलर 0.9.9.2 बसवतो; 0.9.10 हे डिसेंबर 2026 मध्ये येत आहे. आज तो NVIDIA DGX Spark व सुसंगत मशीनवर आणि 0.9.10 मध्ये Apple silicon Mac व AMD Ryzen AI Max प्रणालींवरही (64 GB एंट्री, 128 GB पूर्ण) चालतो. स्क्रिप्ट प्रत्येक डाउनलोड चेकसमशी तपासते आणि चालवण्यापूर्वी प्रत्येक <code>sudo</code> कमांड दाखवते. तुम्ही <a href="https://github.com/dreamference/ragon/blob/main/install.sh">आधी स्क्रिप्ट वाचू शकता</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac आणि Linux क्लायंट</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark आणि सुसंगत मशीनमध्ये 128 GB एकत्रित मेमरी व DGX OS 7 सामायिक असतात. 0.9.10 मध्ये नवीन (0.9.10 हे 20 डिसेंबर 2026 रोजी येत आहे): Ragon नोड म्हणून Apple silicon Mac (M5 Max व M5 Pro) आणि AMD Ryzen AI Max असलेल्या Windows 11 किंवा Linux वरही चालतो (64 GB एंट्री, 128 GB पूर्ण; 32 GB मशीन GiB संदेशासह नाकारली जातात; 0.9.10 मध्ये Apple व AMD बिल्ड चित्र इनपुट नाकारतात, Mac चित्र इनपुट 0.9.11 मध्ये येईल).</p>
+<p class="sub flush">DGX Spark आणि सुसंगत मशीनमध्ये 128 GB एकत्रित मेमरी व DGX OS 7 सामायिक असतात. 0.9.10 मध्ये नवीन (0.9.10 हे डिसेंबर 2026 मध्ये येत आहे): Ragon नोड म्हणून Apple silicon Mac (M5 Max व M5 Pro) आणि AMD Ryzen AI Max असलेल्या Windows 11 किंवा Linux वरही चालतो (64 GB एंट्री, 128 GB पूर्ण; 32 GB मशीन GiB संदेशासह नाकारली जातात; 0.9.10 मध्ये Apple व AMD बिल्ड चित्र इनपुट नाकारतात, Mac चित्र इनपुट 0.9.11 मध्ये येईल).</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>मला DGX Spark लागेल का?</summary>
-<p>आज (0.9.9.2) मॉडेल DGX Spark चालवतो. 0.9.10 मध्ये नवीन (0.9.10 हे 20 डिसेंबर 2026 रोजी येत आहे): Ragon पूर्ण समर्थनासह Apple silicon Mac (M5 Max व M5 Pro, 64 GB किंवा 128 GB) आणि AMD Ryzen AI Max सह Windows 11 किंवा Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट बनू शकतो (Windows <a href="#install">PowerShell ओळ</a> वापरतो).</p></details>
+<p>आज (0.9.9.2) मॉडेल DGX Spark चालवतो. 0.9.10 मध्ये नवीन (0.9.10 हे डिसेंबर 2026 मध्ये येत आहे): Ragon पूर्ण समर्थनासह Apple silicon Mac (M5 Max व M5 Pro, 64 GB किंवा 128 GB) आणि AMD Ryzen AI Max सह Windows 11 किंवा Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट बनू शकतो (Windows <a href="#install">PowerShell ओळ</a> वापरतो).</p></details>
 <details><summary>ते खरंच मोफत आहे का?</summary>
 <p>हो. Ragon AGPL अंतर्गत ओपन सोर्स आहे, आणि मॉडेलचे वेट्स मोफत आहेत. तुमचा एकमेव चालू खर्च वीज आहे.</p></details>
 <details><summary>मशीनशिवाय आणखी काय लागते?</summary>

@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># télécharge le modèle une seule fois (~20 Go), puis le sert</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># c'est tout</span></pre></div>
-<p class="note">L'installateur installe 0.9.9.2 jusqu'au marquage de 0.9.10 ; la version 0.9.10 arrive le 20 décembre 2026. Il fonctionne aujourd'hui sur NVIDIA DGX Spark et machines compatibles, et dans 0.9.10 également sur Mac Apple silicon et systèmes AMD Ryzen AI Max (64 GB entrée, 128 GB complet). Le script vérifie chaque téléchargement via les sommes de contrôle et affiche chaque commande <code>sudo</code> avant exécution. Vous pouvez <a href="https://github.com/dreamference/ragon/blob/main/install.sh">lire d'abord le script</a>.</p>
+<p class="note">L'installateur installe 0.9.9.2 jusqu'au marquage de 0.9.10 ; la version 0.9.10 arrive en décembre 2026. Il fonctionne aujourd'hui sur NVIDIA DGX Spark et machines compatibles, et dans 0.9.10 également sur Mac Apple silicon et systèmes AMD Ryzen AI Max (64 GB entrée, 128 GB complet). Le script vérifie chaque téléchargement via les sommes de contrôle et affiche chaque commande <code>sudo</code> avant exécution. Vous pouvez <a href="https://github.com/dreamference/ragon/blob/main/install.sh">lire d'abord le script</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Clients Mac et Linux</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark et les machines compatibles partagent 128 GB de mémoire unifiée et DGX OS 7. Nouveau dans 0.9.10 (0.9.10 arrive le 20 décembre 2026) : Ragon tourne aussi comme nœud sur Mac Apple silicon (M5 Max et M5 Pro) et sous Windows 11 ou Linux avec AMD Ryzen AI Max (64 GB entrée, 128 GB complet ; les machines de 32 GB sont refusées avec un message clair en GiB ; les versions Apple et AMD refusent les images dans 0.9.10, l'entrée image Mac arrivant dans 0.9.11).</p>
+<p class="sub flush">DGX Spark et les machines compatibles partagent 128 GB de mémoire unifiée et DGX OS 7. Nouveau dans 0.9.10 (0.9.10 arrive en décembre 2026) : Ragon tourne aussi comme nœud sur Mac Apple silicon (M5 Max et M5 Pro) et sous Windows 11 ou Linux avec AMD Ryzen AI Max (64 GB entrée, 128 GB complet ; les machines de 32 GB sont refusées avec un message clair en GiB ; les versions Apple et AMD refusent les images dans 0.9.10, l'entrée image Mac arrivant dans 0.9.11).</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>Ai-je besoin d'un DGX Spark ?</summary>
-<p>Aujourd'hui (0.9.9.2), un DGX Spark exécute le modèle. Nouveau dans 0.9.10 (0.9.10 arrive le 20 décembre 2026) : Ragon exécute aussi le modèle avec prise en charge complète sur Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB) et sous Windows 11 ou Linux avec AMD Ryzen AI Max (64 GB ou 128 GB). Tout ordinateur Linux, macOS ou Windows 11 peut se connecter comme client (Windows utilise <a href="#install">la ligne PowerShell</a>).</p></details>
+<p>Aujourd'hui (0.9.9.2), un DGX Spark exécute le modèle. Nouveau dans 0.9.10 (0.9.10 arrive en décembre 2026) : Ragon exécute aussi le modèle avec prise en charge complète sur Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB) et sous Windows 11 ou Linux avec AMD Ryzen AI Max (64 GB ou 128 GB). Tout ordinateur Linux, macOS ou Windows 11 peut se connecter comme client (Windows utilise <a href="#install">la ligne PowerShell</a>).</p></details>
 <details><summary>Est-ce vraiment gratuit ?</summary>
 <p>Oui. Ragon est open source sous licence AGPL, et les poids du modèle sont libres. Votre seul coût de fonctionnement est l'électricité.</p></details>
 <details><summary>De quoi ai-je besoin en plus de la machine ?</summary>

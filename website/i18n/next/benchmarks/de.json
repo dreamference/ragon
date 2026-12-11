@@ -19,7 +19,7 @@
   "benchmarks.mac.pro": "M5 Pro, 64 GB Speicher",
   "benchmarks.mac.speed_note": "Neu in 0.9.10: volle Unterstützung ab macOS 26+ mit standardmäßig aktiven Q4-Projektionen und Neural Engine; Kurzantwort-Schreiben oben, 934 tok/s beim 32K-Lesen auf M5 Max, 0.691 s bis zum ersten Token bei 4 Streams auf M5 Pro (gemessen am 6. Dezember 2026; Tempo-Ports und Nachmessung im Abschlusstest).",
   "benchmarks.mac.tasks_note": "Q4-Qualitätslauf auf M5 Max (gemessen am 6. Dezember 2026); strukturierte Ausgabe auf Metal ist im Abschlusstest. Keine Bildeingabe in 0.9.10 (folgt in 0.9.11).",
-  "benchmarks.more.note": "0.9.10 erscheint am 20. Dezember 2026; --auto-prefix bleibt standardmäßig aus. Auf DGX Spark lag SGLang in 0.9.7 beim ersten Token mit 4 Streams und bei warmen Runden vorn.",
+  "benchmarks.more.note": "0.9.10 erscheint im Dezember 2026; --auto-prefix bleibt standardmäßig aus. Auf DGX Spark lag SGLang in 0.9.7 beim ersten Token mit 4 Streams und bei warmen Runden vorn.",
   "benchmarks.machine.spark": "DGX Spark",
   "benchmarks.name.ragon": "ragon-serve",
   "benchmarks.name.sglang": "SGLang",

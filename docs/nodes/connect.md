@@ -1,6 +1,6 @@
 # Using a DGX Spark from another computer {#using-a-gb10-from-another-computer}
 
-`ragon` on a laptop can use the model on a DGX Spark in the same network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming on 20 December 2026, when an Apple silicon Mac, a Windows 11 PC with AMD Ryzen AI Max or Linux on AMD Ryzen AI Max serves clients over the local network the same way; see [Nodes](overview.md)). The model machine is the *node*; the
+`ragon` on a laptop can use the model on a DGX Spark in the same network (<strong class="new-0910">New in 0.9.10</strong> — 0.9.10 is coming in December 2026, when an Apple silicon Mac, a Windows 11 PC with AMD Ryzen AI Max or Linux on AMD Ryzen AI Max serves clients over the local network the same way; see [Nodes](overview.md)). The model machine is the *node*; the
 laptop is a *client*, and only the agent's prompts and answers cross the network: your code, the
 commands the agent runs and the code index stay on the laptop.
 

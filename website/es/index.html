@@ -444,7 +444,7 @@ ragon</code></pre>
 </section>
 <section id="platforms">
 <h2>Instale en su plataforma</h2>
-<p>El instalador instala 0.9.9.2 hasta que se etiquete 0.9.10; 0.9.10 llega el 20 de diciembre de 2026. Cada plataforma tiene su propia sección en la página de instalación, con el comando, qué sucede después y el primer comando a ejecutar.</p>
+<p>El instalador instala 0.9.9.2 hasta que se etiquete 0.9.10; 0.9.10 llega en diciembre de 2026. Cada plataforma tiene su propia sección en la página de instalación, con el comando, qué sucede después y el primer comando a ejecutar.</p>
 <ul class="platform-tiles">
 <li class="platform-tile">
 <h3>Nodo NVIDIA DGX Spark</h3>
@@ -582,7 +582,7 @@ ragon</code></pre>
 </tbody>
 </table>
 </div>
-<p class="bench-note bench-foot">0.9.10 llega el 20 de diciembre de 2026; --auto-prefix sigue desactivado por defecto. En DGX Spark en 0.9.7, SGLang seguía por delante en primer token con 4 flujos y turnos servidos en caliente. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Método</a></p>
+<p class="bench-note bench-foot">0.9.10 llega en diciembre de 2026; --auto-prefix sigue desactivado por defecto. En DGX Spark en 0.9.7, SGLang seguía por delante en primer token con 4 flujos y turnos servidos en caliente. <a href="https://github.com/dreamference/ragon/blob/main/specs/DREAMFERENCE_RELEASE_0.9.7.md">Método</a></p>
 </section>
 <section id="compare" class="compare">
 <header class="section-intro"><h2>Comparación con otros agentes de programación</h2><p>Cada celda sobre otro producto cita la documentación pública de ese producto, leída el 2026-12-01. Cuando la página no aclara un dato, la celda lo indica.</p></header>
@@ -604,7 +604,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Preguntas frecuentes</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>¿Necesito un DGX Spark?</summary><p>Hoy (0.9.9.2), un DGX Spark ejecuta el modelo. Novedad en 0.9.10 (0.9.10 llega el 20 de diciembre de 2026): Ragon también ejecuta el modelo con soporte completo en Mac con Apple silicon (M5 Max y M5 Pro, 64 GB o 128 GB), en Windows 11 con AMD Ryzen AI Max (Strix Halo, 64 GB o 128 GB) y en Linux con AMD Ryzen AI Max (64 GB o 128 GB); los equipos físicos de 32 GB se rechazan con un mensaje claro en GiB. Cualquier ordenador con Linux, macOS o Windows 11 puede conectarse como cliente (Windows usa <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">el script de instalación de PowerShell</a>).</p></details>
+<details class="faq-item"><summary>¿Necesito un DGX Spark?</summary><p>Hoy (0.9.9.2), un DGX Spark ejecuta el modelo. Novedad en 0.9.10 (0.9.10 llega en diciembre de 2026): Ragon también ejecuta el modelo con soporte completo en Mac con Apple silicon (M5 Max y M5 Pro, 64 GB o 128 GB), en Windows 11 con AMD Ryzen AI Max (Strix Halo, 64 GB o 128 GB) y en Linux con AMD Ryzen AI Max (64 GB o 128 GB); los equipos físicos de 32 GB se rechazan con un mensaje claro en GiB. Cualquier ordenador con Linux, macOS o Windows 11 puede conectarse como cliente (Windows usa <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">el script de instalación de PowerShell</a>).</p></details>
 <details class="faq-item"><summary>¿De verdad no cuesta nada?</summary><p>Nada por el programa ni por el modelo. Ragon es de código abierto bajo la AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">lea LICENSE en GitHub</a>), y los pesos del modelo se pueden usar gratis. Usted paga el equipo y la electricidad que consume.</p></details>
 <details class="faq-item"><summary>¿Qué necesito además del equipo?</summary><p>En DGX Spark: DGX OS 7 o Ubuntu 24.04, Docker con NVIDIA Container Toolkit, Python 3 y Git. Novedad en 0.9.10: en Linux con AMD Ryzen AI Max, Ubuntu 24.04 con reserva de memoria GPU en firmware y Docker; en Mac con Apple silicon, macOS 26 o posterior; en Windows 11 con AMD Ryzen AI Max, PowerShell (sin Docker). <code>ragon-admin host check</code> te indica qué falta.</p></details>
 <details class="faq-item"><summary>¿Sale algo alguna vez a internet?</summary><p>Solo lo que usted o el asistente piden: una búsqueda web a través de un servicio de búsqueda que se ejecuta en su propio equipo, y las descargas la primera vez que se usa. Con <code>/airgapped on</code>, todo eso se desactiva.</p></details>

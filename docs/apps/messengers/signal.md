@@ -82,7 +82,7 @@ ragon signal remove --name work           # removes that bridge only; the others
 ```
 
 Each bridge has its own system account and keys, so one cannot read another's. A node runs at most
-four, and setup needs 2 GB of memory to spare. A Signal account can have only one bridge. In 0.9.9.2, each Signal bridge binds to a local Ragon account (`ragon signal migrate` moves an older bridge onto your account without re-linking), and on a shared node `ragon-admin node user home <name> --port <n>` plus `ragon-admin node user move-threads` give a second person their own Linux user, folder and web page ([Accounts](../../nodes/accounts.md)). <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026): a Signal bridge paired to an `admin` account also receives node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
+four, and setup needs 2 GB of memory to spare. A Signal account can have only one bridge. In 0.9.9.2, each Signal bridge binds to a local Ragon account (`ragon signal migrate` moves an older bridge onto your account without re-linking), and on a shared node `ragon-admin node user home <name> --port <n>` plus `ragon-admin node user move-threads` give a second person their own Linux user, folder and web page ([Accounts](../../nodes/accounts.md)). <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026): a Signal bridge paired to an `admin` account also receives node and fleet health notices from [Node monitoring](../../nodes/monitoring.md).
 
 The bridge runs only on a Linux node. See `specs/DREAMFERENCE_RAGON_SIGNAL.md` in the repository
 for the design and what has been verified.

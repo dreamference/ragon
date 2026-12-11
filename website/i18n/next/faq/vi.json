@@ -1,7 +1,7 @@
 {
   "faq.title": "Câu hỏi thường gặp",
   "faq.q1": "Tôi có cần DGX Spark không?",
-  "faq.a1": "Hiện nay (0.9.9.2), DGX Spark chạy mô hình. Mới trong 0.9.10 (bản 0.9.10 sẽ ra mắt ngày 20 tháng 12 năm 2026): Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Mac dùng Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB), trên Windows 11 dùng AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB) và trên Linux dùng AMD Ryzen AI Max (64 GB hoặc 128 GB); máy vật lý 32 GB bị từ chối kèm thông báo GiB. Mọi máy tính Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">kịch bản cài đặt PowerShell</a>).",
+  "faq.a1": "Hiện nay (0.9.9.2), DGX Spark chạy mô hình. Mới trong 0.9.10 (bản 0.9.10 sẽ ra mắt vào tháng 12 năm 2026): Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Mac dùng Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB), trên Windows 11 dùng AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB) và trên Linux dùng AMD Ryzen AI Max (64 GB hoặc 128 GB); máy vật lý 32 GB bị từ chối kèm thông báo GiB. Mọi máy tính Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">kịch bản cài đặt PowerShell</a>).",
   "faq.q2": "Thật sự không tốn gì sao?",
   "faq.a2": "Không tốn gì cho chương trình hay mô hình. Ragon là mã nguồn mở theo AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">đọc LICENSE trên GitHub</a>), và trọng số mô hình được dùng miễn phí. Bạn trả tiền cho máy và điện mà nó tiêu thụ.",
   "faq.q3": "Ngoài máy ra tôi cần gì?",

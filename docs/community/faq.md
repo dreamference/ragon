@@ -4,7 +4,7 @@
 
 ### Is a DGX Spark needed? {#do-i-need-a-gb10}
 
-Today in 0.9.9.2 (what the release installer installs until 0.9.10 is tagged), a DGX Spark or a compatible 128 GB machine runs the model. <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming on 20 December 2026) adds full node support on **Apple silicon Macs** (M5 Max and M5 Pro, 64 GB+), **Windows 11 on AMD Ryzen AI Max** (64 GB+, in final testing) and **Linux on AMD Ryzen AI Max** (64 GB+, [setup guide](../nodes/amd-linux.md), in final testing). Machines with **32 GiB** of memory run the client (starting `ragon-serve` on a 32 GiB host is refused in plain words). Any Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel) or Windows 11 PC can connect as a client ([Installation](../get-started/installation.md#6-optional-your-laptop-as-a-client)).
+Today in 0.9.9.2 (what the release installer installs until 0.9.10 is tagged), a DGX Spark or a compatible 128 GB machine runs the model. <strong class="new-0910">New in 0.9.10</strong> (0.9.10 is coming in December 2026) adds full node support on **Apple silicon Macs** (M5 Max and M5 Pro, 64 GB+), **Windows 11 on AMD Ryzen AI Max** (64 GB+, in final testing) and **Linux on AMD Ryzen AI Max** (64 GB+, [setup guide](../nodes/amd-linux.md), in final testing). Machines with **32 GiB** of memory run the client (starting `ragon-serve` on a 32 GiB host is refused in plain words). Any Linux (Intel/AMD or Arm), macOS (Apple silicon or Intel) or Windows 11 PC can connect as a client ([Installation](../get-started/installation.md#6-optional-your-laptop-as-a-client)).
 
 ### What is needed besides the machine? {#what-do-i-need-besides-the-machine}
 

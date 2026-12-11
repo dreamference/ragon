@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Instal di platform Anda",
-  "platforms.lead": "Penginstal memasang 0.9.9.2 hingga 0.9.10 diberi tag; 0.9.10 hadir pada 20 Desember 2026. Tiap platform memiliki bagiannya sendiri di halaman instalasi beserta perintah, langkah berikutnya, dan perintah pertama untuk dijalankan.",
+  "platforms.lead": "Penginstal memasang 0.9.9.2 hingga 0.9.10 diberi tag; 0.9.10 hadir pada Desember 2026. Tiap platform memiliki bagiannya sendiri di halaman instalasi beserta perintah, langkah berikutnya, dan perintah pertama untuk dijalankan.",
   "platforms.tile_node": "Node NVIDIA DGX Spark",
   "platforms.tile_linux": "Klien Linux · node AMD (Baru di 0.9.10)",
   "platforms.tile_mac": "Klien Mac · node Mac (Baru di 0.9.10)",

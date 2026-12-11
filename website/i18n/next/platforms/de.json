@@ -1,6 +1,6 @@
 {
   "platforms.heading": "Auf Ihrer Plattform installieren",
-  "platforms.lead": "Das Installationsskript installiert 0.9.9.2, bis 0.9.10 getaggt wird; 0.9.10 erscheint am 20. Dezember 2026. Jede Plattform hat auf der Installationsseite einen eigenen Abschnitt mit Befehl, Ablauf und erstem Startbefehl.",
+  "platforms.lead": "Das Installationsskript installiert 0.9.9.2, bis 0.9.10 getaggt wird; 0.9.10 erscheint im Dezember 2026. Jede Plattform hat auf der Installationsseite einen eigenen Abschnitt mit Befehl, Ablauf und erstem Startbefehl.",
   "platforms.tile_node": "NVIDIA-DGX Spark-Knoten",
   "platforms.tile_linux": "Linux-Client · AMD-Node (Neu in 0.9.10)",
   "platforms.tile_mac": "Mac-Client · Mac-Node (Neu in 0.9.10)",

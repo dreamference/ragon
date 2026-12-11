@@ -87,7 +87,7 @@ benchmark run, and stops for a model load.
 
 ## Creating and editing office files (Desk work)
 
-<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming on 20 December 2026; until it is tagged, the release installer installs 0.9.9.2.
+<strong class="new-0910">New in 0.9.10</strong> 0.9.10 is coming in December 2026; until it is tagged, the release installer installs 0.9.9.2.
 
 Alongside read-only indexing with `ragon-docs`, Ragon 0.9.10 adds offline **Desk work** (`ragon desk`) for creating and editing Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF files inside a workspace folder:
 
