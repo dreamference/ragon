@@ -14,6 +14,7 @@ from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.remote.remote_public_route import RemotePublicRoute
+from dreamference.remote.remote_public_web_settings import replace_public_web_file
 from dreamference.remote.remote_settings import BOX_TUNNEL_USER
 from dreamference.remote.remote_tunnel import RemoteTunnel, unit_word
 
@@ -91,7 +92,7 @@ class PublicWebTunnel:
         """Writes, enables and starts the unit; True when systemd did all three."""
         path = cls.unit_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(cls.render_unit(dns_name))
+        replace_public_web_file(path, cls.render_unit(dns_name))
         reloaded = cls._run(["systemctl", "--user", "daemon-reload"])
         enabled = cls._run(["systemctl", "--user", "enable", PUBLIC_TUNNEL_UNIT])
         started = cls._run(["systemctl", "--user", "restart", PUBLIC_TUNNEL_UNIT])

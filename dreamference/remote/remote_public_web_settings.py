@@ -19,6 +19,20 @@ FILE_MODE: Final[int] = 0o600
 MAX_BYTES: Final[int] = 4096
 
 
+def replace_public_web_file(path: Path, text: str) -> None:
+    """Publishes complete UTF-8 text as an owner-only file in an existing user directory."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".web-public-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            if hasattr(os, "fchmod"):
+                os.fchmod(stream.fileno(), FILE_MODE)
+            stream.write(text)
+        Path(temporary).replace(path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 class PublicWebSettings:
     """Whether the public page is on, for which name, and against which authority."""
 
@@ -58,15 +72,7 @@ class PublicWebSettings:
             f'enabled = {str(enabled).lower()}\nname = "{name}"\nstaging = {str(staging).lower()}\n'
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".web-public-")
-        try:
-            os.fchmod(handle, FILE_MODE)
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                stream.write(text)
-            Path(temporary).replace(self.path)
-        except OSError:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        replace_public_web_file(self.path, text)
 
     def turn_off(self) -> None:
         """Makes the page off whatever the file holds: keeps the name when it can be read, else removes the file.
