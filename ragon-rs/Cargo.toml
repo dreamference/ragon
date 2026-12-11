@@ -23,6 +23,9 @@ clap = { workspace = true }
 codex-analytics = { workspace = true }
 codex-config = { workspace = true }
 codex-core = { workspace = true }
+codex-features = { workspace = true }
+codex-protocol = { workspace = true }
+codex-utils-cli = { workspace = true }
 codex-extension-api = { workspace = true }
 # The name-to-address binding and pin-only roots of a session over the overlay (patch 0047).
 codex-http-client = { workspace = true }
@@ -152,7 +155,6 @@ codex-utils-absolute-path = { workspace = true }
 # Codex's own parser of agent role files, to check the ones compat_agents.rs writes.
 codex-agent-roles = { workspace = true }
 # A custom profile's sandbox, decided exactly as Codex decides it (src/airgapped.rs's tests, patch 0019).
-codex-protocol = { workspace = true }
 codex-sandboxing = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
