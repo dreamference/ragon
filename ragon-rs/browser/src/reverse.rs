@@ -760,4 +760,85 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
+    /// Counts every call that reaches the local browser; optionally parks callers on a barrier.
+    struct Counting {
+        runs: Arc<AtomicUsize>,
+        gate: Option<Arc<std::sync::Barrier>>,
+    }
+
+    impl LocalBrowser for Counting {
+        fn run(&self, tool: &str, _: &Value, _: &dyn CallContext) -> ToolOutput {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &self.gate {
+                gate.wait();
+            }
+            ToolOutput::ok(tool.to_owned())
+        }
+    }
+
+    struct Never;
+    impl Approver for Never {
+        fn ask(&self, _: &ApprovalPrompt) -> Outcome {
+            Outcome::Denied(DenyReason::PolicyDenied)
+        }
+    }
+
+    #[test]
+    fn a_stale_epoch_replaced_attachment_or_wrong_session_call_never_reaches_the_browser() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let h = ReverseHost::new(Counting { runs: runs.clone(), gate: None }, Never);
+        let old = h.attach("s1").unwrap();
+        let new = h.attach("s1").unwrap();
+        assert_eq!(h.handle(&req(old, "a", "browser_read"))["text"], DETACHED_SENTENCE);
+        let mut other = req(new, "b", "browser_read");
+        other["session_id"] = json!("s2");
+        assert_eq!(h.handle(&other)["text"], DETACHED_SENTENCE);
+        assert_eq!(h.handle(&req(new + 1, "c", "browser_read"))["text"], DETACHED_SENTENCE);
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "a refused call must not be dispatched");
+        assert_eq!(h.handle(&req(new, "d", "browser_read"))["is_error"], false);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn at_most_four_calls_run_at_once_and_the_fifth_is_refused_undispatched() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(std::sync::Barrier::new(MAX_IN_FLIGHT + 1));
+        let h = Arc::new(ReverseHost::new(Counting { runs: runs.clone(), gate: Some(gate.clone()) }, Never));
+        let e = h.attach("s1").unwrap();
+        let workers: Vec<_> = (0..MAX_IN_FLIGHT)
+            .map(|i| {
+                let h = h.clone();
+                std::thread::spawn(move || h.handle(&req(e, &format!("w{i}"), "browser_read")))
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while runs.load(Ordering::SeqCst) < MAX_IN_FLIGHT {
+            assert!(std::time::Instant::now() < deadline, "workers never started");
+            std::thread::yield_now();
+        }
+        let fifth = h.handle(&req(e, "fifth", "browser_read"));
+        assert_eq!(fifth["is_error"], true);
+        assert_eq!(fifth["text"], "too many browser calls at once");
+        assert_eq!(runs.load(Ordering::SeqCst), MAX_IN_FLIGHT, "the refused call must not be dispatched");
+        gate.wait();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap()["is_error"], false);
+        }
+    }
+
+    #[test]
+    fn the_seen_call_set_is_bounded_and_a_new_attachment_resets_it() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let h = ReverseHost::new(Counting { runs: runs.clone(), gate: None }, Never);
+        let e = h.attach("s1").unwrap();
+        for i in 0..MAX_SEEN_CALLS {
+            assert_eq!(h.handle(&req(e, &format!("c{i}"), "browser_read"))["is_error"], false);
+        }
+        let over = h.handle(&req(e, "one-too-many", "browser_read"));
+        assert_eq!(over["is_error"], true);
+        assert_eq!(over["text"], "too many browser calls in this attachment; attach again");
+        assert_eq!(runs.load(Ordering::SeqCst), MAX_SEEN_CALLS);
+        let again = h.attach("s1").unwrap();
+        assert_eq!(h.handle(&req(again, "fresh", "browser_read"))["is_error"], false);
+    }
 }
