@@ -146,6 +146,16 @@ pub fn base_of(chat: &str) -> &str {
     }
 }
 
+/// `/help` for a chat: KakaoTalk's also says, in all three languages, that only images are handled
+/// (KW-1), so the limit is known before a file is sent.
+pub fn help_for(chat: &str) -> String {
+    if adapter_of(chat) == "kakao" {
+        format!("{HELP}\n{}", crate::kakao::setup_notice())
+    } else {
+        HELP.to_string()
+    }
+}
+
 pub const HELP: &str = "Ragon, from your phone. Each conversation is an Ask thread on your machine.\n\
 /new — the next message starts a new thread\n\
 /stop — stop the running answer\n\
@@ -803,7 +813,12 @@ impl Hub {
     }
 
     /// Runs until both channels close.
-    pub async fn run(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>) {
+    pub async fn run(self, inbound: mpsc::UnboundedReceiver<Inbound>, events: mpsc::UnboundedReceiver<Value>) {
+        self.run_with_kakao(inbound, events, None).await;
+    }
+
+    pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
+        let mut legacy_open = true;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut reports = tokio::time::interval_at(tokio::time::Instant::now() + self.config.report_interval, self.config.report_interval);
@@ -817,9 +832,15 @@ impl Hub {
         repo_notices.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                message = inbound.recv() => match message {
+                message = inbound.recv(), if legacy_open => match message {
                     Some(message) => self.on_inbound(message).await,
-                    None => break,
+                    None if kakao.is_none() => break,
+                    None => legacy_open = false,
+                },
+                message = async { kakao.as_mut()?.recv().await }, if kakao.is_some() => match message {
+                    Some(message) => self.on_inbound(message).await,
+                    None if !legacy_open => break,
+                    None => kakao = None,
                 },
                 event = events.recv() => match event {
                     Some(event) => self.on_event(event).await,
@@ -1008,7 +1029,7 @@ impl Hub {
                 let rest = text.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_string();
                 self.auto_command(chat, &rest).await;
             }
-            "/help" | "/start" => self.notice(chat, HELP),
+            "/help" | "/start" => self.notice(chat, help_for(chat)),
             "/pair" => self.notice(chat, "This chat is already paired."),
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
@@ -2488,6 +2509,16 @@ mod tests {
         for message in &messages {
             assert_eq!(message.chat(), "matrix:!room");
         }
+    }
+
+    #[test]
+    fn kakao_help_says_the_image_only_limit_in_all_three_languages_and_others_are_unchanged() {
+        let help = help_for("kakao:user1");
+        assert!(help.starts_with(HELP));
+        for line in ["KakaoTalk takes and sends images only; I can't handle this file.", "카카오톡에서는 이미지만 주고받을 수 있어 이 파일은 처리할 수 없습니다.", "KakaoTalk 只能收发图片,无法处理此文件。"] {
+            assert!(help.contains(line), "{line}");
+        }
+        assert_eq!(help_for("telegram:5"), HELP);
     }
 
     #[test]
