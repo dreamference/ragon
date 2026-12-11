@@ -1,12 +1,12 @@
 //! The user and managed `[browser_use]` settings from §4.6.
 
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use url::{Host, Origin, Url};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
     Allow,
@@ -106,6 +106,32 @@ pub struct OriginPolicy {
     pub persistent_approval_permitted: bool,
 }
 
+/// Uncollapsed origin access tiers from managed requirements and user `config.toml` (§4.6, §7.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OriginAccessTiers {
+    pub managed_origin_access: Option<Access>,
+    pub managed_default_access: Option<Access>,
+    pub user_origin_access: Option<Access>,
+    pub user_default_access: Option<Access>,
+    pub access_approval_lifetime: ApprovalLifetime,
+    pub persistent_approval_permitted: bool,
+}
+
+impl OriginAccessTiers {
+    pub fn to_origin_policy(self) -> OriginPolicy {
+        OriginPolicy {
+            access: self
+                .managed_origin_access
+                .or(self.managed_default_access)
+                .or(self.user_origin_access)
+                .or(self.user_default_access),
+            downloads: None,
+            access_approval_lifetime: self.access_approval_lifetime,
+            persistent_approval_permitted: self.persistent_approval_permitted,
+        }
+    }
+}
+
 /// A snapshot of the user configuration and managed requirements.
 #[derive(Default)]
 pub struct BrowserConfig {
@@ -183,6 +209,36 @@ impl BrowserConfig {
                     != Some(false),
         }
     }
+
+    /// Look up the separate managed and user access tiers for `origin` (`BU16`, §4.6, §7.1).
+    ///
+    /// Preserves each tier so session and saved (`sites.toml`) user decisions can slot
+    /// between `user.origins."<o>".access` and `user.default_origin_policy.access` while
+    /// managed requirements still override all user settings.
+    pub fn origin_access_tiers(&self, origin: &str) -> OriginAccessTiers {
+        let origin = canonical_origin(origin);
+        let managed = &self.managed.browser_use;
+        let managed_origin = origin
+            .as_ref()
+            .and_then(|origin| managed.origins.get(origin));
+        let user = &self.user.browser_use;
+        let user_origin = origin.as_ref().and_then(|origin| user.origins.get(origin));
+        OriginAccessTiers {
+            managed_origin_access: managed_origin.and_then(|rule| rule.access),
+            managed_default_access: managed.default_origin_policy.access,
+            user_origin_access: user_origin.and_then(|rule| rule.access),
+            user_default_access: user.default_origin_policy.access,
+            access_approval_lifetime: managed_origin
+                .and_then(|rule| rule.access_approval_lifetime)
+                .or(managed.default_origin_policy.access_approval_lifetime)
+                .unwrap_or_default(),
+            persistent_approval_permitted: managed.allow_global_persistent_approval != Some(false)
+                && managed_origin
+                    .and_then(|rule| rule.persistent_approval)
+                    .or(managed.default_origin_policy.persistent_approval)
+                    != Some(false),
+        }
+    }
 }
 
 fn deserialize_origins<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
@@ -229,11 +285,34 @@ pub(crate) fn canonical_origin(value: &str) -> Option<String> {
 }
 
 fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
+    use std::io::Read;
+    const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(error),
     };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser settings must be regular files"));
+    }
+    let mut source = String::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut source)?;
+    if source.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser settings exceed size limit"));
+    }
     // TOML diagnostics can quote arbitrary settings elsewhere in the source file.
     toml::from_str(&source)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
@@ -652,5 +731,33 @@ mod tests {
         std::fs::remove_file(&requirements).unwrap();
         std::fs::create_dir(&requirements).unwrap();
         assert!(BrowserConfig::load(home, &requirements).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_link_a_pipe_or_oversized_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "key = \"value\"\n").unwrap();
+        assert!(read_document::<toml::Table>(&real).is_ok());
+        // A symbolic link to a valid file is not followed.
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_document::<toml::Table>(&link).is_err());
+        // A FIFO is refused without blocking on a writer.
+        let fifo = dir.path().join("fifo.toml");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: c_path is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert!(read_document::<toml::Table>(&fifo).is_err());
+        // Exactly the limit is read; one byte more is refused.
+        let limit = 1024 * 1024;
+        let at_limit = dir.path().join("at-limit.toml");
+        std::fs::write(&at_limit, format!("#{}", "a".repeat(limit - 1))).unwrap();
+        assert!(read_document::<toml::Table>(&at_limit).is_ok());
+        let over = dir.path().join("over.toml");
+        std::fs::write(&over, format!("#{}", "a".repeat(limit))).unwrap();
+        assert!(read_document::<toml::Table>(&over).is_err());
     }
 }
