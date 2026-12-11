@@ -21,6 +21,7 @@ export interface RequestView {
   rows: RequestRow[];
   /** True when the node sent a `requests` list, even an empty one. */
   perRequest: boolean;
+  residents?: number;
   running?: number;
   waiting?: number;
 }
@@ -47,8 +48,9 @@ function row(value: unknown): RequestRow | undefined {
 
 export function parseRequests(status: Record<string, unknown> | undefined): RequestView {
   const list = status?.requests;
-  const rows = Array.isArray(list) ? list.slice(0, maxRows).map(row).filter((r): r is RequestRow => r !== undefined) : [];
-  return { rows, perRequest: Array.isArray(list), running: whole(status?.sessions), waiting: whole(status?.queue) };
+  if (Array.isArray(list) && list.length > maxRows) return { rows: [], perRequest: false };
+  const rows = Array.isArray(list) ? list.map(row).filter((r): r is RequestRow => r !== undefined) : [];
+  return { rows, perRequest: Array.isArray(list), residents: whole(status?.sessions), running: whole(status?.running), waiting: whole(status?.queue) };
 }
 
 /** Whole percent of the prompt read, 100 for an empty prompt. */
@@ -58,8 +60,12 @@ export function readPercent(r: RequestRow): number {
 
 /** The popover line: quiet when nothing runs or waits. */
 export function requestsLine(view: RequestView): { label: string; detail: string; warn: boolean } | undefined {
-  const running = view.running ?? 0, waiting = view.waiting ?? 0;
-  if (running === 0 && waiting === 0 && view.rows.length === 0) return undefined;
+  const { running, waiting } = view;
+  if (!running && !waiting && view.rows.length === 0) return undefined;
   const detail = view.rows.slice(0, 5).map(r => `${r.id}: reading ${r.readDone.toLocaleString("en")} of ${r.readTotal.toLocaleString("en")}, ${r.generated.toLocaleString("en")} generated`).join("\n");
-  return { label: `${running} running, ${waiting} waiting`, detail: detail || "The server reports counts only.", warn: waiting > 0 };
+  const counts = [
+    running === undefined ? "" : `${running} running`,
+    waiting === undefined ? "" : `${waiting} waiting`,
+  ].filter(Boolean);
+  return { label: counts.join(", ") || "Live requests", detail: detail || "The server reports counts only.", warn: (waiting ?? 0) > 0 };
 }

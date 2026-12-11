@@ -24,8 +24,8 @@ function asFields(value: unknown): Record<string, unknown> | undefined {
 export function RequestsView({ view }: { view: RequestView }) {
   return <>
     <h3>{en.serverRequests}</h3>
-    {view.running === undefined || view.waiting === undefined ? <p>{en.serverUnavailable}</p>
-      : <p>{en.serverRequestsCounts(count(view.running), count(view.waiting))}</p>}
+    {view.residents === undefined && view.waiting === undefined ? <p>{en.serverUnavailable}</p>
+      : <p>{en.serverRequestsCounts(count(view.residents), count(view.waiting))}</p>}
     {!view.perRequest ? <p>{en.serverRequestsCountsOnly}</p>
       : view.rows.length === 0 ? <p>{en.serverNoRequests}</p>
       : <ul aria-label={en.serverRequests}>{view.rows.map(r => <li key={r.id}>
