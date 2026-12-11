@@ -112,6 +112,7 @@ pub struct Server {
     pub chat_repos: crate::chat_repos::ChatRepos,
     owner_token: String,
     sessions: Mutex<HashSet<String>>,
+    pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
     pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
@@ -176,6 +177,7 @@ impl Server {
             chat_repos: crate::chat_repos::ChatRepos::new(),
             owner_token,
             sessions: Mutex::new(HashSet::new()),
+            public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -304,7 +306,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find(|token| sessions.contains(&auth::sha256_hex(token)))
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
+            if sessions.contains(&auth::sha256_hex(token)) {
+                Some(token)
+            } else {
+                self.public_requests.identity(token)
+            }
+        })
     }
 
     /// The paired device name when the request is authenticated by a paired device cookie and not
@@ -387,12 +395,6 @@ impl Server {
     pub fn through_proxy(&self, headers: &HeaderMap) -> bool {
         self.public_host(header_str(headers, header::HOST))
             || [header::FORWARDED.as_str(), "x-forwarded-for", "x-forwarded-host", "x-real-ip"].iter().any(|name| headers.contains_key(*name))
-    }
-
-    /// A session token only this node holds, for the public listener to present on behalf of a
-    /// visitor it has signed in itself (public.rs): never sent to a browser.
-    pub fn mint_internal_session(&self) -> String {
-        self.new_session_with(false)
     }
 
     fn new_session_with(&self, bridge: bool) -> String {

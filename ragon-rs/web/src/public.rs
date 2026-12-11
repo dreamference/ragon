@@ -275,21 +275,77 @@ pub enum WiringError {
 #[derive(Clone, Copy, Debug)]
 pub struct FromPublic;
 
-/// The public page's own sign-in (PW-28 to PW-31, a later row): the only credential the public
-/// listener accepts. A paired device's cookie and this machine's own session cookie are NOT
-/// credentials here (PW-59); `ragon web open`'s link is for loopback.
-pub trait PublicAuth: Send + Sync {
-    /// Whether the request carries a live public session (its `__Host-` cookie and the rest of
-    /// PW-29 to PW-32). Fail closed: false whenever unsure.
-    fn signed_in(&self, headers: &HeaderMap) -> bool;
+/// A live public session's store key and its node-held account credential (PW-29).
+pub struct VerifiedSession {
+    key: String,
+    authorization: HeaderValue,
 }
 
-/// No public sign-in exists: nobody is signed in.
+impl VerifiedSession {
+    pub fn new(key: &str, access: &str) -> Option<Self> {
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return None;
+        }
+        if access.is_empty() || access.len() > 8192 || !access.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b)) {
+            return None;
+        }
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {access}")).ok()?;
+        authorization.set_sensitive(true);
+        Some(Self { key: key.to_owned(), authorization })
+    }
+}
+
+/// Resolves the public cookie to a verified session. The account bearer comes from the node.
+pub trait PublicAuth: Send + Sync {
+    fn verified_session(&self, request: &Request) -> Option<VerifiedSession>;
+}
+
 pub struct NoSignIn;
 
 impl PublicAuth for NoSignIn {
-    fn signed_in(&self, _headers: &HeaderMap) -> bool {
-        false
+    fn verified_session(&self, _request: &Request) -> Option<VerifiedSession> {
+        None
+    }
+}
+
+/// Capabilities exist only while the shared router is handling an authenticated request.
+/// Each carries the stable, distinct public session key used by confirmation nonces.
+#[derive(Default)]
+pub(crate) struct ForwardedSessions(std::sync::Mutex<std::collections::HashSet<String>>);
+
+const MAX_FORWARDED_REQUESTS: usize = 10_000;
+
+struct ForwardedRequest<'a> {
+    sessions: &'a ForwardedSessions,
+    token: String,
+}
+
+impl ForwardedSessions {
+    fn begin(&self, session: &VerifiedSession) -> Option<ForwardedRequest<'_>> {
+        let mut active = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if active.len() >= MAX_FORWARDED_REQUESTS {
+            return None;
+        }
+        let token = format!("{}.public-{}", crate::auth::random_hex(32), session.key);
+        if !active.insert(token.clone()) {
+            return None;
+        }
+        Some(ForwardedRequest { sessions: self, token })
+    }
+
+    pub(crate) fn identity<'a>(&self, token: &'a str) -> Option<&'a str> {
+        if token.len() != 136 { return None; }
+        let (_, identity) = token.split_once('.')?;
+        if !self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(token) {
+            return None;
+        }
+        Some(identity)
+    }
+}
+
+impl Drop for ForwardedRequest<'_> {
+    fn drop(&mut self) {
+        self.sessions.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.token);
     }
 }
 
@@ -299,28 +355,35 @@ fn session_exempt(method: &Method, path: &str) -> bool {
     *method == Method::GET && path == "/apps/callback"
 }
 
-/// The public credential check. Everything that is not exempt needs `auth`; then the client's own
-/// `Cookie` header is dropped (a LAN session or device cookie must never reach the shared routes
-/// on the internet's word) and the node's internal session is presented in its place, so the
-/// shared routes run exactly as they do for the LAN page.
-async fn credential(
-    state: Arc<(Arc<dyn PublicAuth>, String)>,
-    mut request: Request,
-    next: Next,
-) -> Response {
+/// Prepare a shared route with the verified session's identity. The guard keeps its
+/// capability valid through dispatch and removes it on completion or cancellation.
+fn authorize<'a>(
+    auth: &dyn PublicAuth,
+    sessions: &'a ForwardedSessions,
+    request: &mut Request,
+) -> Result<Option<ForwardedRequest<'a>>, StatusCode> {
     request.extensions_mut().insert(FromPublic);
+    request.headers_mut().remove(header::AUTHORIZATION);
     if session_exempt(request.method(), request.uri().path()) {
         request.headers_mut().remove(header::COOKIE);
-        return next.run(request).await;
+        return Ok(None);
     }
-    if !state.0.signed_in(request.headers()) {
-        return Response::builder().status(StatusCode::UNAUTHORIZED).body(Body::empty()).unwrap_or_default();
+    let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
+    let forwarded = sessions.begin(&session).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut cookie = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, forwarded.token))
+        .expect("generated session cookie is ASCII");
+    cookie.set_sensitive(true);
+    request.headers_mut().insert(header::COOKIE, cookie);
+    if request.uri().path().starts_with("/api/admin/") {
+        request.headers_mut().insert(header::AUTHORIZATION, session.authorization);
     }
-    request.headers_mut().remove(header::COOKIE);
-    if let Ok(value) = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, state.1)) {
-        request.headers_mut().insert(header::COOKIE, value);
-    }
-    next.run(request).await
+    Ok(Some(forwarded))
+}
+
+fn empty_response(status: StatusCode) -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    response
 }
 
 /// The public listener's application (PW8): the LAN listener's own router over the same `server`,
@@ -337,11 +400,18 @@ pub fn public_app(
     if !server.addresses.host_ok(Some(config.name())) {
         return Err(WiringError::NameNotServed);
     }
-    let state = Arc::new((auth, server.mint_internal_session()));
+    let verified_server = server.clone();
     let app = crate::server::router(server.clone()).merge(crate::apps_connect::routes(server, connect)).layer(
         axum::middleware::from_fn(move |request: Request, next: Next| {
-            let state = state.clone();
-            async move { credential(state, request, next).await }
+            let auth = auth.clone();
+            let server = verified_server.clone();
+            async move {
+                let mut request = request;
+                match authorize(auth.as_ref(), &server.public_requests, &mut request) {
+                    Ok(_guard) => next.run(request).await,
+                    Err(status) => empty_response(status),
+                }
+            }
         }),
     );
     Ok(public_router(config, app))
@@ -422,6 +492,82 @@ pub async fn serve_public(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CookieSessions;
+
+    impl PublicAuth for CookieSessions {
+        fn verified_session(&self, request: &Request) -> Option<VerifiedSession> {
+            let cookie = request.headers().get(header::COOKIE)?.to_str().ok()?;
+            match cookie {
+                "__Host-session=one" | "__Host-session=two" =>
+                    VerifiedSession::new(&crate::auth::sha256_hex(cookie), "held-on-node"),
+                _ => None,
+            }
+        }
+    }
+
+    fn session_request(cookie: &'static str) -> Request {
+        Request::builder().uri("/api/repos/status").header(header::COOKIE, cookie)
+            .header(header::AUTHORIZATION, "Bearer from-client").body(Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn public_confirmations_follow_the_verified_session_across_requests() {
+        let sessions = ForwardedSessions::default();
+        let repos = crate::chat_repos::ChatRepos::new();
+        let caller = |req: &Request| {
+            let cookie = req.headers()[header::COOKIE].to_str().unwrap();
+            let token = crate::auth::cookies(Some(cookie), crate::auth::SESSION_COOKIE).next().unwrap();
+            let key = sessions.identity(token).unwrap();
+            format!("session:{}", crate::auth::sha256_hex(key))
+        };
+        let mut first = session_request("__Host-session=one");
+        let mut second = session_request("__Host-session=two");
+        let first_guard = authorize(&CookieSessions, &sessions, &mut first).unwrap();
+        let _second_guard = authorize(&CookieSessions, &sessions, &mut second).unwrap();
+        let nonce = repos.issue_nonce(&caller(&first), "thread", "commit");
+        assert!(!repos.check_nonce(&caller(&second), "thread", "commit", &nonce));
+        drop(first_guard);
+        let expired = crate::auth::cookies(Some(first.headers()[header::COOKIE].to_str().unwrap()), crate::auth::SESSION_COOKIE).next().unwrap();
+        assert!(sessions.identity(expired).is_none());
+        let mut later = session_request("__Host-session=one");
+        let _later_guard = authorize(&CookieSessions, &sessions, &mut later).unwrap();
+        assert!(repos.take_nonce(&caller(&later), "thread", "commit", &nonce).is_some());
+    }
+
+    #[test]
+    fn client_credentials_are_removed_from_callbacks_and_non_admin_routes() {
+        let sessions = ForwardedSessions::default();
+        for path in ["/apps/callback", "/api/repos/status"] {
+            let mut req = session_request("__Host-session=one");
+            *req.uri_mut() = path.parse().unwrap();
+            let guard = authorize(&CookieSessions, &sessions, &mut req).unwrap();
+            assert!(req.headers().get(header::AUTHORIZATION).is_none());
+            if path == "/apps/callback" {
+                assert!(guard.is_none());
+                assert!(req.headers().get(header::COOKIE).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_principals_are_refused() {
+        let key = crate::auth::sha256_hex("session");
+        assert!(VerifiedSession::new("invalid", "credential").is_none());
+        assert!(VerifiedSession::new(&key, "").is_none());
+        assert!(VerifiedSession::new(&key, "two words").is_none());
+        assert!(VerifiedSession::new(&key, &"a".repeat(8193)).is_none());
+    }
+
+    #[test]
+    fn full_forwarding_table_refuses_dispatch() {
+        let sessions = ForwardedSessions::default();
+        sessions.0.lock().unwrap().extend((0..MAX_FORWARDED_REQUESTS).map(|i| i.to_string()));
+        let mut req = session_request("__Host-session=one");
+        assert!(matches!(authorize(&CookieSessions, &sessions, &mut req), Err(StatusCode::SERVICE_UNAVAILABLE)));
+        assert_eq!(sessions.0.lock().unwrap().len(), MAX_FORWARDED_REQUESTS);
+        assert!(req.headers().get(header::AUTHORIZATION).is_none());
+    }
 
     fn v4_header(src: [u8; 4], port: u16) -> Vec<u8> {
         let mut out = SIGNATURE.to_vec();
