@@ -106,6 +106,50 @@ def test_a_symlinked_key_file_is_refused(tmp_path: Path, store: PublicWebStore) 
         store.serving(NAME, staging=False)
 
 
+def _serving_path(store: PublicWebStore) -> Path:
+    store.install(NAME, b"K", b"C", staging=False)
+    return store.folder(NAME, staging=False) / "serving.pem"
+
+
+def test_a_link_swapped_in_after_the_check_is_never_read(
+    tmp_path: Path, store: PublicWebStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _serving_path(store)
+    target = tmp_path / "target"
+    target.write_bytes(b"secret")
+    target.chmod(0o600)
+    check = store._check
+
+    def check_then_swap(checked: Path, **kwargs: bool) -> None:
+        check(checked, **kwargs)
+        checked.unlink()
+        checked.symlink_to(target)  # the race: the name is a link only after it passed the check
+
+    monkeypatch.setattr(store, "_check", check_then_swap)
+    with pytest.raises((PublicRouteError, OSError)):
+        store.serving(NAME, staging=False)
+    assert path.is_symlink(), "the swap really happened"
+
+
+def test_a_file_replaced_between_open_and_the_identity_check_is_refused(
+    tmp_path: Path, store: PublicWebStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _serving_path(store)
+    other = tmp_path / "other"
+    other.write_bytes(b"other")
+    other.chmod(0o600)
+    real = store._check_open_file
+
+    def swap_then_check(checked: Path, opened: os.stat_result) -> None:
+        Path(other).replace(checked)  # a different private file now holds the name
+        real(checked, opened)
+
+    monkeypatch.setattr(store, "_check_open_file", swap_then_check)
+    with pytest.raises(PublicRouteError, match="changed during open"):
+        store.serving(NAME, staging=False)
+    assert path.read_bytes() == b"other"
+
+
 @pytest.mark.parametrize("token", ["", "../x", "a/b", "a.b", "x" * 129, "a b", "a\n"])
 def test_a_challenge_token_is_a_bare_word(store: PublicWebStore, token: str) -> None:
     with pytest.raises(PublicRouteError):

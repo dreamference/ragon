@@ -308,6 +308,19 @@ mod tests {
     }
 
     #[test]
+    fn a_chunked_response_is_refused_never_taken_for_a_body() {
+        let chunked = "5\r\nhello\r\n0\r\n\r\n";
+        for header in ["Transfer-Encoding: chunked", "transfer-encoding: chunked", "TRANSFER-ENCODING: gzip, chunked"] {
+            for extra in ["", "Content-Length: 5\r\n"] {
+                let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n{extra}\r\n{chunked}");
+                assert_eq!(read_response(raw.as_bytes()), Err("unsupported response framing".to_string()), "{header} / {extra}");
+            }
+        }
+        // The control: the same answer with a declared length is read.
+        assert_eq!(read_response(&b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"[..]), Ok((200, "hello".to_string())));
+    }
+
+    #[test]
     fn incomplete_or_ambiguous_request_framing_is_refused() {
         for header in ["Content-Length: 1\r\nContent-Length: 1\r\n\r\na", "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", "X-Test: value", "Content-Length: 4097\r\n\r\n"] {
             let input = format!("POST /v1/claim HTTP/1.1\r\n{header}");
