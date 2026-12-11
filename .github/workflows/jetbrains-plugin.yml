@@ -53,6 +53,9 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: python3 scripts/jetbrains_package.py version "$VERSION"
+      - name: The Gradle wrapper jar is the pinned one
+        working-directory: ide/jetbrains
+        run: sha256sum -c gradle/wrapper/gradle-wrapper.jar.sha256
       - name: Test the core (policy and context vectors, stand-in server)
         working-directory: ide/jetbrains
         run: ./gradlew --no-daemon :core:test
@@ -133,7 +136,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - name: Fetch the signer jar and check it against the pin
+        run: |
+          . ide/jetbrains/signer.lock
+          mkdir -p "$RUNNER_TEMP/signer"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/signer/signer.jar" "$SIGNER_URL"
+          echo "$SIGNER_SHA256  $RUNNER_TEMP/signer/signer.jar" | sha256sum -c -
       - name: Sign and verify the smoke-tested plugin
+        id: sign
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
@@ -146,9 +156,15 @@ jobs:
             value=${!name-}
             [[ -n "${value//[[:space:]]/}" ]] || exit 1
           done
+          umask 077
+          keydir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s' "$JETBRAINS_CERTIFICATE_CHAIN" > "$keydir/chain.pem"
+          printf '%s' "$JETBRAINS_PRIVATE_KEY" > "$keydir/private.pem"
           mkdir release-input
-          cp "dist/ragon-jetbrains-$VERSION.zip" release-input/plugin.zip
-          ide/jetbrains/gradlew -p ide/jetbrains --no-daemon -PreleaseSigning :plugin:verifyPluginSignature
+          java -jar "$RUNNER_TEMP/signer/signer.jar" sign -in "dist/ragon-jetbrains-$VERSION.zip" -out release-input/plugin-signed.zip \
+            -cert-file "$keydir/chain.pem" -key-file "$keydir/private.pem" -key-pass "$JETBRAINS_PRIVATE_KEY_PASSWORD"
+          java -jar "$RUNNER_TEMP/signer/signer.jar" verify -in release-input/plugin-signed.zip -cert "$keydir/chain.pem"
       - name: Marketplace upload
         env:
           VERSION: ${{ inputs.version }}

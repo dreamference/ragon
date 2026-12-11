@@ -268,14 +268,15 @@ def test_no_input_is_interpolated_into_a_shell_line():
             ) or line.lstrip().startswith(("group:", "if:", "#", "description")), number
 
 
-def test_the_signing_secrets_are_read_from_the_environment_only():
+def test_the_gradle_build_never_sees_the_signing_secrets():
+    """Red-team D2: the signing key belongs to the signing job alone (see test_ide_red_team_fixes.py)."""
     gradle = (ROOT / "ide/jetbrains/plugin/build.gradle.kts").read_text()
     for name in (
         "JETBRAINS_CERTIFICATE_CHAIN",
         "JETBRAINS_PRIVATE_KEY",
         "JETBRAINS_PRIVATE_KEY_PASSWORD",
     ):
-        assert f'environmentVariable("{name}")' in gradle
+        assert name not in gradle
     assert "BEGIN" not in gradle
     assert 'id = "ai.dreamference.ragon"' in gradle and jp.PLUGIN_ID == "ai.dreamference.ragon"
     assert "untilBuild = provider { null }" in gradle
@@ -310,17 +311,12 @@ def test_upload_requires_verification_of_the_same_signed_artifact():
         assert not any(key in str(jobs[job]) for key in SIGNING_INPUTS)
         assert ":plugin:signPlugin" not in str(jobs[job])
     steps = jobs["publish"]["steps"]
-    signing = next(step for step in steps if ":plugin:verifyPluginSignature" in step.get("run", ""))
+    signing = next(step for step in steps if step.get("id") == "sign")
     upload = next(step for step in steps if "--upload" in step.get("run", ""))
     assert steps.index(signing) < steps.index(upload)
     assert "continue-on-error" not in signing and "if" not in upload
-    assert "-PreleaseSigning :plugin:verifyPluginSignature" in signing["run"]
-    assert 'cp "dist/ragon-jetbrains-$VERSION.zip" release-input/plugin.zip' in signing["run"]
+    script = signing["run"]
+    assert script.index('sign -in "dist/ragon-jetbrains-$VERSION.zip"') < script.index("verify -in")
+    assert "-out release-input/plugin-signed.zip" in script
+    assert 'verify -in release-input/plugin-signed.zip -cert "$keydir/chain.pem"' in script
     assert "publish release-input/plugin-signed.zip" in upload["run"]
-    gradle = (ROOT / "ide/jetbrains/plugin/build.gradle.kts").read_text()
-    assert 'file("../../release-input/plugin.zip")' in gradle
-    assert "inputArchiveFile.set(signArchive.flatMap { it.signedArchiveFile })" in gradle
-    assert (
-        "listOf(certificateChain, privateKey, password).all { !it.orNull.isNullOrBlank() }"
-        in gradle
-    )

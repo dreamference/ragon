@@ -38,4 +38,26 @@ class WorkspaceFilesTest {
         assertEquals("/work/p/sub/a", WorkspaceFiles.resolve("a", roots, "/work/p/sub", Fs())?.fsPath)
         assertEquals("/work/p/a", WorkspaceFiles.resolve("a", roots, "/elsewhere", Fs())?.fsPath)
     }
+
+    // Red-team pass 2, D12: names Windows treats as `.git`.
+    @Test fun ntfsAliasesOfDotGitAreRefused() {
+        val fs = Fs()
+        for (p in listOf(".git./config", ".git /config", ".git../config", "GIT~1/config", "a/git~2/hooks/x", ".git::\$INDEX_ALLOCATION/config", ".GiT:stream/x", "a\\.git.\\config", ".git.")) {
+            assertNull(WorkspaceFiles.resolve(p, roots, null, fs), p)
+        }
+    }
+
+    @Test fun namesThatMerelyLookLikeGitAreStillResolved() {
+        val fs = Fs()
+        for (p in listOf(".github/x.yml", ".gitignore", "git/x", "a.git/x", "gitx~1/y", "..hidden", "a/...b", ".gitmodules")) {
+            assertEquals("/work/p/$p", WorkspaceFiles.resolve(p, roots, null, fs)?.fsPath, p)
+        }
+        assertNull(WorkspaceFiles.resolve("../x", roots, null, fs))
+        assertNull(WorkspaceFiles.resolve("a/../../x", roots, null, fs))
+    }
+
+    @Test fun aliasPredicate() {
+        for (n in listOf(".git", ".GIT", ".git.", ".git ", "GIT~1", ".git:x")) assertEquals(true, WorkspaceFiles.isGitAlias(n), n)
+        for (n in listOf("", ".", "..", ".gitx", "x.git", "git", " .git")) assertEquals(false, WorkspaceFiles.isGitAlias(n), n)
+    }
 }

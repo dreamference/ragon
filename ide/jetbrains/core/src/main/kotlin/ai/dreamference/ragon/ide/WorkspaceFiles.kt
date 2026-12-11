@@ -22,14 +22,30 @@ data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPat
 
 /** A path from the server, resolved inside the project's folders or refused (the port of `resolveWorkspaceFile`). */
 object WorkspaceFiles {
-    private val GIT_INTERNALS = Regex("(^|[\\\\/])\\.git([\\\\/]|$)", RegexOption.IGNORE_CASE)
+    private val SHORT_GIT = Regex("git~\\d+")
+
+    /**
+     * True for `.git` and what Windows treats as the same name: any case, trailing dots and spaces
+     * (`.git.`, `.git `), an alternate data stream (`.git::$INDEX_ALLOCATION`) and the 8.3 short name
+     * (`GIT~1`). Judged by the name alone so it holds on every host.
+     */
+    fun isGitAlias(segment: String): Boolean {
+        val name = segment.substringBefore(':').trimEnd('.', ' ').lowercase()
+        return name == ".git" || SHORT_GIT.matches(name)
+    }
+
+    /** True when some segment of `path` (split on either separator) is `.git` or an alias of it. */
+    fun touchesGit(path: String): Boolean = path.split('\\', '/').any { isGitAlias(it) }
+
+    /** True when the relative path starts with a `..` segment (a file named `..hidden` does not). */
+    private fun leavesUp(rel: String): Boolean = rel == ".." || rel.startsWith("../") || rel.startsWith("..\\")
 
     private fun inside(root: Path, p: Path): Boolean {
         val rel = root.relativize(p).toString()
-        return rel.isNotEmpty() && !rel.startsWith("..") && !Paths.get(rel).isAbsolute
+        return rel.isNotEmpty() && !leavesUp(rel) && !Paths.get(rel).isAbsolute
     }
 
-    private fun escapes(rel: String): Boolean = rel == "" || rel.startsWith("..") || Paths.get(rel).isAbsolute || GIT_INTERNALS.containsMatchIn(rel)
+    private fun escapes(rel: String): Boolean = rel == "" || leavesUp(rel) || Paths.get(rel).isAbsolute || touchesGit(rel)
 
     /** True when some segment of `target` below `root` is a symbolic link. */
     fun hasSymlinkSegment(root: String, target: String, fs: FileSystemReader = NioFileSystemReader): Boolean {
@@ -45,7 +61,7 @@ object WorkspaceFiles {
     }
 
     fun resolve(rawPath: String, roots: List<String>, cwd: String? = null, fs: FileSystemReader = NioFileSystemReader): ResolvedFile? {
-        if (rawPath.isEmpty() || rawPath.contains('\u0000') || GIT_INTERNALS.containsMatchIn(rawPath)) return null
+        if (rawPath.isEmpty() || rawPath.contains('\u0000') || touchesGit(rawPath)) return null
         val rootPaths = roots.filter { it.isNotEmpty() && Paths.get(it).isAbsolute }.map { Paths.get(it).normalize() }
         if (rootPaths.isEmpty()) return null
         var baseDir = rootPaths[0]
@@ -57,11 +73,11 @@ object WorkspaceFiles {
         val candidate = (if (raw.isAbsolute) raw else baseDir.resolve(raw)).normalize()
         val root = rootPaths.firstOrNull { inside(it, candidate) } ?: return null
         val lexicalRel = root.relativize(candidate).toString()
-        if (GIT_INTERNALS.containsMatchIn(candidate.toString()) || GIT_INTERNALS.containsMatchIn(lexicalRel)) return null
+        if (touchesGit(candidate.toString()) || touchesGit(lexicalRel)) return null
         val realRoot = Paths.get(fs.realpath(root.toString()) ?: root.toString())
         var walk = root
         for (segment in root.relativize(candidate)) {
-            if (GIT_INTERNALS.containsMatchIn(segment.toString())) return null
+            if (isGitAlias(segment.toString())) return null
             walk = walk.resolve(segment)
             if (fs.isSymlink(walk.toString())) {
                 val real = fs.realpath(walk.toString()) ?: return null
