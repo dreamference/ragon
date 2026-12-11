@@ -1,0 +1,784 @@
+"""Cloud tasks as node jobs (remote sessions RS4, spec 7.5, RS-1): the whole flow on stand-ins."""
+
+import asyncio
+import json
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from dreamference.remote.cloud_node_job import NodeJob
+from dreamference.remote.cloud_task_isolation import Isolation
+from dreamference.remote.cloud_task_result import Result
+from dreamference.remote.cloud_task_rules import repo_url_ok
+from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.vllm_server.model_gate_cloud import CloudTasks
+
+REPO = "https://forge.example/acme/repo.git"
+DIFF = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n x\n+y\n"
+
+
+class Namespaces:
+    """Stand-in for `ip netns`: records what exists."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.live: set[str] = set()
+        self.made: list[str] = []
+        self.fail = fail
+
+    def create(self, name: str) -> bool:
+        if self.fail or name in self.live:
+            return False
+        self.live.add(name)
+        self.made.append(name)
+        return True
+
+    def remove(self, name: str) -> None:
+        self.live.discard(name)
+
+
+class Runner:
+    """Stand-in process runner that records every call and answers by the command."""
+
+    def __init__(self, fail_on: str = "", diff: str = DIFF) -> None:
+        self.calls: list[dict] = []
+        self.fail_on = fail_on
+        self.diff = diff
+
+    def __call__(self, argv, *, cwd, env, stdin, timeout):
+        self.calls.append({"argv": argv, "cwd": cwd, "env": env, "stdin": stdin})
+        text = " ".join(argv)
+        if self.fail_on and self.fail_on in text:
+            return Result(1, "", "boom")
+        if "rev-parse" in argv:
+            return Result(0, "a" * 40 + "\n")
+        if "diff" in argv:
+            return Result(0, self.diff)
+        if "exec" in argv:
+            return Result(0, "done: added y")
+        return Result(0)
+
+
+def job(task_id="task_a", **over):
+    document = {
+        "task_id": task_id,
+        "repo_url": REPO,
+        "branch": "main",
+        "setup_script": "make deps",
+        "prompt": "add y",
+        "report_secret": "s3cret",
+    }
+    document.update(over)
+    return document
+
+
+def node(tmp_path, platform="linux", runner=None, namespaces=None):
+    spaces = namespaces or Namespaces()
+    runner = runner or Runner()
+    sandbox = Sandbox(platform, {"RAGON_API_BASE": "https://primary:8000", "AWS_TOKEN": "x"})
+    return (
+        NodeJob(Isolation(str(tmp_path / "jobs"), spaces.create, spaces.remove), sandbox, runner),
+        runner,
+        spaces,
+    )
+
+
+# -- RS-1: isolation ------------------------------------------------------------------------
+
+
+def test_two_tasks_share_no_worktree_home_or_namespace(tmp_path):
+    jobs, _, _ = node(tmp_path)
+    first = jobs.isolation.create("task_a")
+    second = jobs.isolation.create("task_b")
+    assert first and second
+    assert len({first.work, second.work}) == 2
+    assert len({first.home, second.home}) == 2
+    assert len({first.netns, second.netns}) == 2
+    for one, other in ((first, second), (second, first)):
+        for mine in (one.work, one.home):
+            assert other.root not in mine.parents
+            assert one.root in mine.parents
+    assert first.work.parent != first.home.parent or first.work != first.home
+    assert stat.S_IMODE(first.work.stat().st_mode) == 0o700
+
+
+def test_a_task_id_is_used_once_and_bad_ids_are_refused(tmp_path):
+    jobs, _, _ = node(tmp_path)
+    assert jobs.isolation.create("task_a")
+    assert jobs.isolation.create("task_a") is None  # in use
+    for bad in ("", "..", "../x", "a/b", "a b", "x" * 65, None, 7):
+        assert jobs.isolation.create(bad) is None
+    (jobs.isolation.root / "task_old").mkdir()  # left from a crashed run: never adopted
+    assert jobs.isolation.create("task_old") is None
+
+
+def test_a_failed_namespace_leaves_no_folder(tmp_path):
+    jobs, _, _ = node(tmp_path, namespaces=Namespaces(fail=True))
+    assert jobs.isolation.create("task_a") is None
+    assert not (jobs.isolation.root / "task_a").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
+def test_a_shared_or_foreign_jobs_root_is_refused(tmp_path):
+    jobs, _, _ = node(tmp_path)
+    jobs.isolation.root.mkdir(mode=0o755)
+    Path(jobs.isolation.root).chmod(0o755)
+    assert jobs.isolation.create("task_a") is None  # group/world readable: not private
+    Path(jobs.isolation.root).chmod(0o700)
+    assert jobs.isolation.create("task_a")
+
+
+def test_the_container_gets_only_the_task_folders_and_its_own_namespace(tmp_path):
+    jobs, runner, spaces = node(tmp_path)
+    jobs.run(job("task_a"), lambda doc: True)
+    jobs.run(job("task_b"), lambda doc: True)
+    boxed = [c["argv"] for c in runner.calls if c["argv"][0] == "podman"]
+    assert boxed
+    for argv in boxed:
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "--volume"]
+        assert len(mounts) == 2
+        assert all(str(jobs.isolation.root) in m.split(":")[0] for m in mounts)
+        assert "--cap-drop=all" in argv and "--rm" in argv
+        assert any(a.startswith("--network=ns:/run/netns/ragon-task-") for a in argv)
+        assert "--privileged" not in argv and "--network=host" not in argv
+    nets = {a for argv in boxed for a in argv if a.startswith("--network=")}
+    assert len(nets) == 2 and spaces.made == ["ragon-task-task_a", "ragon-task-task_b"]
+    assert spaces.live == set()
+    assert not list(jobs.isolation.root.iterdir())
+
+
+def test_the_environment_is_scrubbed_and_homes_differ(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAGON_NODE_TOKEN", "node-secret")
+    monkeypatch.setenv("HOME", "/the/nodes/home")
+    jobs, runner, _ = node(tmp_path)
+    jobs.run(job("task_a"), lambda doc: True)
+    jobs.run(job("task_b"), lambda doc: True)
+    homes = {c["env"]["HOME"] for c in runner.calls}
+    assert len(homes) == 2 and "/the/nodes/home" not in homes
+    for call in runner.calls:
+        assert "RAGON_NODE_TOKEN" not in call["env"] and "AWS_TOKEN" not in call["env"]
+        assert call["env"]["RAGON_API_BASE"] == "https://primary:8000"
+        assert "node-secret" not in json.dumps(call["argv"])
+        assert "s3cret" not in json.dumps(call)  # the report secret never reaches a task process
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_mac_and_windows_refuse_the_job_until_their_sandboxes_exist(tmp_path, platform):
+    jobs, runner, spaces = node(tmp_path, platform=platform)
+    sent = []
+    outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
+    assert outcome.status == "failed" and sent[0]["status"] == "failed"
+    assert runner.calls == [] and spaces.made == []  # nothing ran, no space was made
+
+
+def test_the_container_home_is_not_a_home_path(tmp_path):
+    jobs, runner, _ = node(tmp_path)
+    jobs.run(job(), lambda doc: True)
+    assert not any("/home/" in a for c in runner.calls for a in c["argv"])
+
+
+# -- the job ----------------------------------------------------------------------------------
+
+
+def test_the_job_clones_sets_up_runs_and_reports_the_diff(tmp_path):
+    jobs, runner, _ = node(tmp_path)
+    sent = []
+    outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
+    assert outcome.status == "completed" and sent[0]["diff"] == DIFF
+    assert sent[0]["turns"] == [
+        {"role": "user", "text": "add y"},
+        {"role": "assistant", "text": "done: added y"},
+    ]
+    clone = runner.calls[0]["argv"]
+    assert clone[0] == "git" and clone[-3:] == ["--", REPO, "."] and "--no-local" in clone
+    assert "core.hooksPath=/dev/null" in clone
+    assert runner.calls[2]["stdin"] == "make deps"  # the script goes on stdin, never into an argv
+    assert runner.calls[3]["stdin"] == "add y" and runner.calls[3]["argv"][-3:] == [
+        "ragon",
+        "exec",
+        "-",
+    ]
+
+
+@pytest.mark.parametrize("fail_on", ["clone", "sh -s", "ragon exec", "add -A", "diff"])
+def test_every_failing_step_reports_failed_and_cleans_up(tmp_path, fail_on):
+    jobs, _, spaces = node(tmp_path, runner=Runner(fail_on=fail_on))
+    sent = []
+    outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
+    assert outcome.status == "failed" and sent[0]["status"] == "failed" and sent[0]["error"]
+    assert spaces.live == set() and not list(jobs.isolation.root.iterdir())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/etc",
+        "file:///etc",
+        "ext::sh -c id",
+        "-uevil",
+        "../x",
+        "http://plain",
+        "https://h/a b",
+        "https://h/../x",
+        "",
+        None,
+        "ftp://h/r",
+        "git+ssh://h/r",
+        "https://h/r\n",
+    ],
+)
+def test_a_url_a_node_may_not_clone_is_refused_on_both_sides(tmp_path, url):
+    assert not repo_url_ok(url)
+    state = tmp_path / "gate"
+    state.mkdir()
+    assert CloudTasks(str(state)).add_environment("e", url) is None
+    jobs, runner, _ = node(tmp_path)
+    outcome = jobs.run(job(repo_url=url), lambda doc: True)
+    assert outcome.status == "failed" and runner.calls == []
+
+
+def test_good_urls_pass():
+    for url in (
+        REPO,
+        "ssh://git@forge/acme/r",
+        "git://forge/acme/r",
+        "git@forge.example:acme/r.git",
+    ):
+        assert repo_url_ok(url)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"branch": "-x"},
+        {"branch": "a..b"},
+        {"branch": ""},
+        {"prompt": ""},
+        {"task_id": "../x"},
+        {"prompt": "x" * 70000},
+        {"setup_script": "x" * 20000},
+        {"setup_script": 5},
+    ],
+)
+def test_a_malformed_job_runs_nothing(tmp_path, over):
+    jobs, runner, spaces = node(tmp_path)
+    assert jobs.run(job(**over), lambda doc: True).status == "failed"
+    assert runner.calls == [] and spaces.made == []
+
+
+def test_a_crashing_runner_is_a_failed_step_and_an_oversize_diff_fails(tmp_path):
+    def crash(*a, **k):
+        raise OSError("gone")
+
+    jobs, _, spaces = node(tmp_path, runner=crash)
+    assert jobs.run(job(), lambda doc: True).status == "failed" and spaces.live == set()
+    jobs, _, _ = node(tmp_path, runner=Runner(diff="x" * (8 * 1024 * 1024 + 1)))
+    assert jobs.run(job("task_c"), lambda doc: True).error == "The diff is too large."
+
+
+# -- the primary ------------------------------------------------------------------------------
+
+
+def make_tasks(tmp_path, clock=None):
+    state = tmp_path / "gate"
+    state.mkdir(exist_ok=True)
+    tasks = CloudTasks(str(state), clock or (lambda: 1000.0))
+    return tasks, state
+
+
+def create_body(env_id, prompt="add y", branch="main"):
+    return json.dumps(
+        {
+            "new_task": {
+                "environment_id": env_id,
+                "branch": branch,
+                "run_environment_in_qa_mode": False,
+            },
+            "input_items": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"content_type": "text", "text": prompt}],
+                }
+            ],
+        }
+    ).encode()
+
+
+async def never(user):
+    return None
+
+
+def test_cloud_is_off_without_its_file_so_the_old_answers_stay(tmp_path):
+    tasks, state = make_tasks(tmp_path)
+    assert not tasks.enabled() and not tasks.handles("wham/tasks/list")
+    (state / "cloud.json").write_text('{"enabled": "yes"}')
+    assert not tasks.enabled()
+    (state / "cloud.json").write_text("not json")
+    assert not tasks.enabled()
+    (state / "cloud.json").write_text('{"enabled": true}')
+    assert tasks.enabled() and tasks.handles("wham/tasks/list") and tasks.handles("api/codex/tasks")
+    assert not tasks.handles("wham/usage")
+
+
+def test_a_task_runs_as_a_node_job_and_list_status_and_diff_read_it(tmp_path):
+    tasks, state = make_tasks(tmp_path)
+    (state / "cloud.json").write_text('{"enabled": true}')
+    env = tasks.add_environment("acme", REPO, "make deps")
+    status, created = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))
+    assert status == 200 and created["task"]["id"].startswith("task_")
+    task_id = created["id"]
+    handed = []
+
+    async def place(user):
+        return "node-2"
+
+    async def launch(node_id, document):
+        handed.append((node_id, document))
+        return True
+
+    assert asyncio.run(tasks.dispatch("alice", task_id, place, launch))
+    node_id, document = handed[0]
+    assert (
+        node_id == "node-2"
+        and document["repo_url"] == REPO
+        and document["setup_script"] == "make deps"
+    )
+    secret = document["report_secret"]
+    # The node runs it (stand-in runner), reports it back.
+    jobs, _, _ = node(tmp_path)
+    reports = []
+
+    def send(doc):
+        reports.append(doc)
+        return tasks.report("node-2", task_id, secret, doc)[0] == 200
+
+    assert jobs.run(document, send).status == "completed"
+    code, listing = tasks.answer("alice", "GET", "wham/tasks/list", {"limit": "5"}, b"")
+    item = listing["items"][0]
+    assert code == 200 and item["id"] == task_id and listing["cursor"] is None
+    display = item["task_status_display"]
+    assert display["latest_turn_status_display"]["turn_status"] == "completed"
+    assert display["latest_turn_status_display"]["diff_stats"] == {
+        "files_modified": 1,
+        "lines_added": 1,
+        "lines_removed": 0,
+    }
+    code, detail = tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")
+    assert detail["current_diff_task_turn"]["output_items"][-1]["output_diff"]["diff"] == DIFF
+    assert detail["current_user_turn"]["input_items"][0]["content"][0]["text"] == "add y"
+    code, siblings = tasks.answer(
+        "alice", "GET", f"wham/tasks/{task_id}/turns/x/sibling_turns", {}, b""
+    )
+    assert siblings == {"sibling_turns": []}
+    code, envs = tasks.answer("alice", "GET", "wham/environments", {}, b"")
+    assert envs[0]["task_count"] == 1 and envs[0]["internet_access"] == "node default"
+    assert "repo_url" not in envs[0] and "setup_script" not in envs[0]
+    code, by_repo = tasks.answer(
+        "alice", "GET", "api/codex/environments/by-repo/github/acme/repo", {}, b""
+    )
+    assert code == 200 and by_repo == []  # the provider is not in the URL: no match
+    code, by_repo = tasks.answer(
+        "alice", "GET", "wham/environments/by-repo/forge/acme/repo", {}, b""
+    )
+    assert [e["id"] for e in by_repo] == [env]
+
+
+def test_tasks_are_private_to_their_owner(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    _, created = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))
+    task_id = created["id"]
+    for user in ("bob", "", "-"):
+        assert tasks.answer(user, "GET", f"wham/tasks/{task_id}", {}, b"")[0] == 404
+        assert (
+            tasks.answer(user, "GET", f"wham/tasks/{task_id}/turns/t/sibling_turns", {}, b"")[0]
+            == 404
+        )
+    assert tasks.answer("bob", "GET", "wham/tasks/list", {}, b"")[1]["items"] == []
+    foreign = tasks.answer("bob", "GET", f"wham/tasks/{task_id}", {}, b"")
+    unknown = tasks.answer("bob", "GET", "wham/tasks/task_zzzz", {}, b"")
+    assert foreign[0] == unknown[0] == 404
+    assert foreign[1]["error"]["code"] == unknown[1]["error"]["code"]
+    assert tasks.answer("alice", "GET", "wham/tasks/..%2f..", {}, b"")[0] == 404
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda b: b"{",
+        lambda b: json.dumps(
+            {"new_task": {"environment_id": "env_nope", "branch": "main"}, "input_items": []}
+        ).encode(),
+        lambda b: create_body("ENV", branch="-x"),
+        lambda b: create_body("ENV", branch="a..b"),
+        lambda b: create_body("ENV", prompt=""),
+        lambda b: create_body("ENV", prompt="x" * 70000),
+        lambda b: b"[]",
+    ],
+)
+def test_bad_create_requests_store_nothing(tmp_path, mutate):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    body = mutate(b"")
+    body = body.replace(b"ENV", env.encode()) if b"ENV" in body else body
+    assert tasks.answer("alice", "POST", "wham/tasks", {}, body)[0] == 400
+    assert tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")[1]["items"] == []
+
+
+def test_active_task_cap(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    codes = [tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[0] for _ in range(5)]
+    assert codes == [200, 200, 200, 200, 429]
+
+
+def test_no_node_means_failed_not_silently_local(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    task_id = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+
+    async def launch(node_id, document):
+        raise AssertionError("must not launch")
+
+    assert not asyncio.run(tasks.dispatch("alice", task_id, never, launch))
+    detail = tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[1]
+    assert detail["current_assistant_turn"]["turn_status"] == "failed"
+    assert detail["current_assistant_turn"]["error"]["message"] == "No node took the job."
+
+
+def test_a_node_that_refuses_the_job_or_a_bad_node_id_fails_it(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+
+    async def refuse(node_id, document):
+        return False
+
+    async def place_bad(user):
+        return "../evil"
+
+    for place, launch in ((lambda u: _node("n1"), refuse), (place_bad, refuse)):
+        task_id = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+        assert not asyncio.run(tasks.dispatch("alice", task_id, place, launch))
+
+
+async def _node(name):
+    return name
+
+
+def started(tmp_path, clock=None):
+    tasks, state = make_tasks(tmp_path, clock)
+    env = tasks.add_environment("acme", REPO)
+    task_id = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+    got = {}
+
+    async def launch(node_id, document):
+        got.update(document)
+        return True
+
+    asyncio.run(tasks.dispatch("alice", task_id, lambda u: _node("node-2"), launch))
+    return tasks, task_id, got["report_secret"], state
+
+
+GOOD = {"status": "completed", "turns": [{"role": "assistant", "text": "ok"}], "diff": DIFF}
+
+
+def test_a_report_needs_the_placed_node_and_the_task_secret_and_counts_once(tmp_path):
+    tasks, task_id, secret, _ = started(tmp_path)
+    for node_id, secret_in, doc in (
+        ("node-3", secret, GOOD),
+        ("node-2", "wrong", GOOD),
+        ("node-2", "", GOOD),
+        ("node-2", secret, "x"),
+    ):
+        assert tasks.report(node_id, task_id, secret_in, doc)[0] in (400, 404)
+    assert (
+        tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[1]["current_assistant_turn"][
+            "turn_status"
+        ]
+        == "in_progress"
+    )
+    assert tasks.report("node-2", task_id, secret, GOOD)[0] == 200
+    assert (
+        tasks.report("node-2", task_id, secret, dict(GOOD, diff="evil"))[0] == 409
+    )  # no second report
+    assert tasks.report("node-2", "task_other", secret, GOOD)[0] == 404
+    assert tasks.report("node-2", "../x", secret, GOOD)[0] == 404
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"status": "weird"},
+        {"status": "completed", "diff": 5},
+        {"status": "completed", "turns": "x"},
+        {"status": "completed", "turns": [{"role": "root", "text": "x"}]},
+        {"status": "completed", "turns": [{"role": "user", "text": 1}]},
+        {"status": "completed", "diff": "x" * (8 * 1024 * 1024 + 1)},
+        {"status": "completed", "turns": [{"role": "user", "text": "x"}] * 201},
+        {"status": "failed", "error": 3},
+    ],
+)
+def test_malformed_or_oversize_reports_change_nothing(tmp_path, doc):
+    tasks, task_id, secret, _ = started(tmp_path)
+    assert tasks.report("node-2", task_id, secret, doc)[0] == 400
+    assert (
+        tasks.report("node-2", task_id, secret, GOOD)[0] == 200
+    )  # the task still takes a good one
+
+
+def test_a_job_past_its_limit_ends_as_an_error_and_a_late_report_is_refused(tmp_path):
+    now = [1000.0]
+    tasks, task_id, secret, _ = started(tmp_path, lambda: now[0])
+    now[0] += 3601
+    assert tasks.report("node-2", task_id, secret, GOOD)[0] == 409  # no read ran first
+    detail = tasks.answer("alice", "GET", f"wham/tasks/{task_id}", {}, b"")[1]
+    assert detail["current_assistant_turn"]["turn_status"] == "failed"
+    assert detail["current_diff_task_turn"] is None
+
+
+def test_a_create_saved_while_dispatch_waits_is_not_lost(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    first = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+    made = []
+
+    async def place(user):
+        made.append(tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"])
+        return "node-2"
+
+    async def launch(node_id, document):
+        # the node reports at once, before dispatch returns
+        assert tasks.report(node_id, first, document["report_secret"], GOOD)[0] == 200
+        return True
+
+    assert asyncio.run(tasks.dispatch("alice", first, place, launch))
+    items = tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")[1]["items"]
+    assert {i["id"] for i in items} == {first, made[0]}
+    detail = tasks.answer("alice", "GET", f"wham/tasks/{first}", {}, b"")[1]
+    assert detail["current_assistant_turn"]["turn_status"] == "completed"  # not reset to running
+    assert (
+        "secret" not in tasks.load()["tasks"][first]
+        or tasks.load()["tasks"][first]["secret"] is None
+    )
+
+
+def test_the_secret_is_never_served_and_dropped_after_hand_over(tmp_path):
+    tasks, task_id, secret, state = started(tmp_path)
+    saved = (state / "cloud-state.json").read_text()
+    assert secret not in saved
+    assert (
+        stat.S_IMODE((state / "cloud-state.json").stat().st_mode) == 0o600
+        or sys.platform == "win32"
+    )
+    for route in (f"wham/tasks/{task_id}", "wham/tasks/list"):
+        assert secret not in json.dumps(tasks.answer("alice", "GET", route, {}, b"")[1])
+
+
+def test_unusable_state_answers_503_and_never_empty_success(tmp_path):
+    tasks, state = make_tasks(tmp_path)
+    (state / "cloud-state.json").write_text("garbage")
+    assert tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")[0] == 503
+    assert tasks.report("node-2", "task_a", "s", GOOD)[0] == 503
+
+
+def test_listing_pages_newest_first(tmp_path):
+    now = [1000.0]
+    tasks, _ = make_tasks(tmp_path, lambda: now[0])
+    env = tasks.add_environment("acme", REPO)
+    ids = []
+    for _ in range(4):
+        now[0] += 1
+        ids.append(tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))[1]["id"])
+        s = tasks.load()
+        s["tasks"][ids[-1]]["status"] = "completed"
+        tasks.save(s)
+    _, first = tasks.answer("alice", "GET", "wham/tasks/list", {"limit": "3"}, b"")
+    assert [i["id"] for i in first["items"]] == ids[::-1][:3] and first["cursor"] == "3"
+    _, rest = tasks.answer("alice", "GET", "wham/tasks/list", {"limit": "3", "cursor": "3"}, b"")
+    assert [i["id"] for i in rest["items"]] == ids[:1] and rest["cursor"] is None
+    for query in ({"limit": "x"}, {"cursor": "-1"}):
+        assert tasks.answer("alice", "GET", "wham/tasks/list", query, b"")[0] == 400
+
+
+def test_only_get_and_the_one_post_are_routes(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    for method in ("DELETE", "PUT", "PATCH"):
+        assert tasks.answer("alice", method, "wham/tasks/list", {}, b"")[0] == 404
+    assert tasks.answer("alice", "POST", "wham/environments", {}, b"")[0] == 404
+
+
+def test_collision_and_stale_release_preserve_another_workspace(tmp_path):
+    first, _, shared = node(tmp_path)
+    second, _, _ = node(tmp_path, namespaces=shared)
+    original = first.isolation.create("shared")
+    marker = original.work / "active"
+    marker.write_text("first")
+    assert second.isolation.create("shared") is None
+    assert marker.read_text() == "first"
+    first.isolation.release(original)
+    replacement = second.isolation.create("shared")
+    marker.write_text("second")
+    first.isolation.release(original)
+    assert marker.read_text() == "second" and replacement.netns in shared.live
+    second.isolation.release(replacement)
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_dispatch_refuses_deadline_before_handover(tmp_path, when):
+    now = [1000.0]
+    tasks, _ = make_tasks(tmp_path, lambda: now[0])
+    env = tasks.add_environment("acme", REPO)
+    task_id = tasks.answer("owner", "POST", "wham/tasks", {}, create_body(env))[1]["id"]
+    placed, launched = [], []
+
+    async def place(user):
+        placed.append(user)
+        now[0] += 3600
+        return "node-2"
+
+    async def launch(node_id, document):
+        launched.append(node_id)
+        return True
+
+    if when == "before":
+        now[0] += 3600
+    assert not asyncio.run(tasks.dispatch("owner", task_id, place, launch))
+    assert placed == ([] if when == "before" else ["owner"])
+    assert not launched
+    saved = tasks.load()["tasks"][task_id]
+    assert saved["status"] == "failed" and saved["secret"] is None
+
+
+def test_diff_includes_committed_and_pending_changes(tmp_path):
+    import subprocess
+
+    def runner(argv, *, cwd, **kwargs):
+        def git(*args):
+            ran = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    *args,
+                ],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return Result(0, ran.stdout)
+
+        if "clone" in argv:
+            git("init", "--quiet")
+            (Path(cwd) / "base").write_text("unchanged")
+            git("add", "base")
+            return git("commit", "-qm", "base")
+        if "sh" in argv:
+            (Path(cwd) / "committed").write_text("from setup")
+            git("add", "committed")
+            return git("commit", "-qm", "setup")
+        if "exec" in argv:
+            (Path(cwd) / "pending").write_text("from job")
+            return Result(0)
+        return git(*argv[argv.index("git") + 1 :])
+
+    jobs, _, _ = node(tmp_path, runner=runner)
+    outcome = jobs.run(job(), lambda doc: True)
+    assert outcome.status == "completed"
+    assert "+from setup" in outcome.diff and "+from job" in outcome.diff
+    assert "unchanged" not in outcome.diff
+
+
+def test_missing_baseline_never_starts_setup_or_job(tmp_path):
+    jobs, runner, _ = node(tmp_path, runner=Runner(fail_on="rev-parse"))
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("sh" in call["argv"] or "exec" in call["argv"] for call in runner.calls)
+
+
+def test_symlinked_cloud_files_are_refused(tmp_path):
+    tasks, state = make_tasks(tmp_path)
+    tasks.add_environment("acme", REPO)
+    target = tmp_path / "external"
+    path = state / "cloud-state.json"
+    path.rename(target)
+    path.symlink_to(target)
+    original = target.read_bytes()
+    assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503
+    assert target.read_bytes() == original and path.is_symlink()
+    switch = tmp_path / "switch"
+    switch.write_text('{"enabled":true}')
+    (state / "cloud.json").symlink_to(switch)
+    assert not tasks.enabled()
+
+
+def test_bounded_cloud_state_preserves_last_good_file(tmp_path, monkeypatch):
+    from dreamference.vllm_server import model_gate_cloud
+
+    tasks, state = make_tasks(tmp_path)
+    tasks.add_environment("acme", REPO)
+    path = state / "cloud-state.json"
+    original = path.read_bytes()
+    monkeypatch.setattr(model_gate_cloud, "STATE_LIMIT", len(original))
+    with pytest.raises(ValueError):
+        tasks.add_environment("next", REPO)
+    assert path.read_bytes() == original and list(state.iterdir()) == [path]
+    with path.open("ab") as stream:
+        stream.write(b" ")
+    assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503
+
+
+def test_overlong_request_body_does_not_create_task(tmp_path):
+    tasks, _ = make_tasks(tmp_path)
+    env = tasks.add_environment("acme", REPO)
+    code, _ = tasks.answer("owner", "POST", "wham/tasks", {}, create_body(env) + b" " * (1 << 20))
+    assert code == 400 and not tasks.load()["tasks"]
+
+
+@pytest.mark.parametrize("oid", ["HEAD", "a" * 39, "a" * 40 + "\nextra"])
+def test_unusable_checkout_identity_stops_before_setup(tmp_path, oid):
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        return Result(0, oid) if "rev-parse" in argv else Result(0)
+
+    jobs, _, _ = node(tmp_path, runner=runner)
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("sh" in argv or "exec" in argv for argv in calls)
+
+
+def test_stage_failure_skips_diff(tmp_path):
+    jobs, runner, _ = node(tmp_path, runner=Runner(fail_on="add -A"))
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("diff" in call["argv"] for call in runner.calls)
+
+
+def test_multibyte_diff_exceeding_byte_budget_is_refused(tmp_path, monkeypatch):
+    from dreamference.remote import cloud_node_job
+
+    monkeypatch.setattr(cloud_node_job, "DIFF_LIMIT", 4)
+    jobs, _, _ = node(tmp_path, runner=Runner(diff="界界"))
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+
+
+def test_primary_refuses_multibyte_report_over_limit(tmp_path, monkeypatch):
+    from dreamference.vllm_server import model_gate_cloud
+
+    tasks, task_id, secret, _ = started(tmp_path)
+    monkeypatch.setattr(model_gate_cloud, "DIFF_LIMIT", 4)
+    state = tasks.load()
+    assert tasks.report("node-2", task_id, secret, dict(GOOD, diff="界界"))[0] == 400
+    assert tasks.load() == state
+
+
+def test_overlong_command_output_never_yields_a_completed_report(tmp_path, monkeypatch):
+    from dreamference.remote import cloud_node_job
+
+    monkeypatch.setattr(cloud_node_job, "TURN_LIMIT", 4)
+    jobs, runner, _ = node(tmp_path)
+    assert jobs.run(job(), lambda doc: True).status == "failed"
+    assert not any("diff" in call["argv"] for call in runner.calls)
