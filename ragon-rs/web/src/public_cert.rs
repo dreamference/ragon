@@ -232,7 +232,7 @@ impl ResolvesServerCert for CertStore {
 }
 
 /// TLS 1.2 and 1.3 only (PW-13), HTTP/1.1, presenting whatever `store` holds at each handshake.
-pub fn reloadable_tls_config(store: Arc<CertStore>) -> io::Result<Arc<rustls::ServerConfig>> {
+pub fn reloadable_tls_config(store: Arc<dyn ResolvesServerCert>) -> io::Result<Arc<rustls::ServerConfig>> {
     let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| invalid(e.to_string()))?
@@ -369,6 +369,26 @@ pub fn challenge_router(name: &str, folder: PathBuf) -> Router {
             let mut response = plain(StatusCode::MOVED_PERMANENTLY);
             response.headers_mut().insert(header::LOCATION, target);
             response
+        }
+    })
+}
+
+/// Port 80 for a name whose first certificate is being asked for: the challenge answer and nothing
+/// else (no redirect: the name has no HTTPS listener yet), 404 for every other path.
+pub fn challenge_only_router(folder: PathBuf) -> Router {
+    let folder = Arc::new(folder);
+    Router::new().fallback(move |request: Request| {
+        let folder = folder.clone();
+        async move {
+            let head = match *request.method() {
+                Method::GET => false,
+                Method::HEAD => true,
+                _ => return plain(StatusCode::METHOD_NOT_ALLOWED),
+            };
+            match request.uri().path().strip_prefix(CHALLENGE_PREFIX) {
+                Some(token) if token_ok(token) => answer(&folder, token, head).await,
+                _ => plain(StatusCode::NOT_FOUND),
+            }
         }
     })
 }

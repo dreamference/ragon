@@ -20,9 +20,12 @@ import os
 import re
 import secrets
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.remote.remote_public_route_error import PublicRouteError
 
 ROOT: Final[str] = "~/.config/dreamference/web-public"
@@ -31,6 +34,9 @@ SERVING: Final[str] = "serving.pem"
 STATE: Final[str] = "state.json"
 ACCOUNT: Final[str] = "account.key"
 CHALLENGES: Final[str] = "acme-challenge"
+NAMES: Final[str] = "names.json"
+NAMES_LOCK: Final[str] = "names.lock"
+PENDING: Final[str] = "acme-pending"
 PARENT: Final[str] = ".."
 MAX_NAME: Final[int] = 253
 MAX_LABEL: Final[int] = 63
@@ -126,6 +132,13 @@ class PublicWebStore:
                 f"{path} is open to other users (mode {stat.S_IMODE(info.st_mode):o})"
             )
 
+    def _check_open_file(self, path: Path, opened: os.stat_result) -> None:
+        self._check_info(path, opened, directory=False)
+        named = path.lstat()
+        self._check_info(path, named, directory=False)
+        if not os.path.samestat(opened, named):
+            raise PublicRouteError("private file changed during open")
+
     def _write(self, path: Path, data: bytes, mode: int = FILE_MODE) -> None:
         """Writes `data` to a new file of the final mode beside `path`, then renames it over `path`."""
         if len(data) > MAX_FILE:
@@ -153,7 +166,7 @@ class PublicWebStore:
             self._check(path, directory=False)
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             with os.fdopen(os.open(path, flags), "rb") as stream:
-                self._check_info(path, os.fstat(stream.fileno()), directory=False)
+                self._check_open_file(path, os.fstat(stream.fileno()))
                 data = stream.read(MAX_FILE + 1)
         except FileNotFoundError:
             return None
@@ -211,6 +224,95 @@ class PublicWebStore:
             self.folder(name, staging=staging) / STATE,
             (json.dumps(kept, indent=2, sort_keys=True) + "\n").encode(),
         )
+
+    # -- served names -----------------------------------------------------------------------------
+
+    def names(self) -> dict[str, str | None]:
+        """The served names `{"project": ..., "own": ...}`; both None when none is recorded.
+
+        An unreadable or odd record reads as no names: nothing is then served for them.
+        """
+        empty: dict[str, str | None] = {"project": None, "own": None}
+        raw = self._read(self.root / NAMES)
+        if raw is None:
+            return empty
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            return empty
+        if not isinstance(value, dict):
+            return empty
+        return {
+            kind: value[kind]
+            if isinstance(value.get(kind), str) and valid_name(value[kind])
+            else None
+            for kind in empty
+        }
+
+    def save_names(self, project: str | None, own: str | None) -> None:
+        """Records which names are served; refuses an invalid name."""
+        for name in (project, own):
+            if name is not None and not valid_name(name):
+                raise PublicRouteError(f"not a usable public name: {name!r}")
+        self._write(
+            self.root / NAMES,
+            (
+                json.dumps({"project": project, "own": own}, indent=2, sort_keys=True) + "\n"
+            ).encode(),
+        )
+
+    @contextmanager
+    def names_lock(self) -> Iterator[None]:
+        """Holds the names record's lock (across processes) for one read-modify-write of it."""
+        with self._lock(self.root / NAMES_LOCK):
+            yield
+
+    @contextmanager
+    def _lock(self, path: Path, *, wait: bool = True, create: bool = True) -> Iterator[None]:
+        self._private_dir(path.parent)
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if create:
+            flags |= os.O_CREAT
+        with os.fdopen(os.open(path, flags, FILE_MODE), "r+b") as handle:
+            self._check_open_file(path, os.fstat(handle.fileno()))
+            try:
+                FileLock.lock(handle, wait=wait)
+            except BlockingIOError as error:
+                raise PublicRouteError(
+                    "a public certificate operation is already in progress"
+                ) from error
+            try:
+                yield
+            finally:
+                FileLock.unlock(handle)
+
+    @contextmanager
+    def issuing(self, name: str) -> Iterator[None]:
+        """Keep the live marker locked until issuance finishes. A crashed holder loses the lock."""
+        with self._lock(self.root / "issuance.lock", wait=False):
+            self.mark_pending(name)
+            try:
+                with self._lock(self.pending_folder() / name, create=False):
+                    yield
+            finally:
+                self.unmark_pending(name)
+
+    # -- hosts being issued their first certificate -----------------------------------------------
+
+    def pending_folder(self) -> Path:
+        """Where a marker per host being issued its first certificate sits; port 80 reads it."""
+        return self.root / PENDING
+
+    def mark_pending(self, name: str) -> None:
+        """Lets port 80 answer the challenge (only) for `name` while its certificate is asked for."""
+        if not valid_name(name):
+            raise PublicRouteError(f"not a usable public name: {name!r}")
+        self._write(self.pending_folder() / name, b"")
+
+    def unmark_pending(self, name: str) -> None:
+        """Ends `mark_pending`; safe to call when nothing is marked."""
+        if valid_name(name):
+            (self.pending_folder() / name).unlink(missing_ok=True)
 
     # -- challenges -------------------------------------------------------------------------------
 
