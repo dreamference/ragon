@@ -4,6 +4,8 @@
 
 import { useState } from "react";
 
+import { parseRequests, requestsLine } from "./admin/pages/server/requests";
+import type { MonitorChip } from "../../shared/monitor";
 import { Icon } from "./icons";
 
 export interface StatusLine {
@@ -18,7 +20,7 @@ export interface StatusLine {
 /** The lines the popover lists, from what the page knows; a state that is quiet adds no line. */
 export function statusLines(input: {
   working: number;
-  monitor: { state: string; lines: string[] } | null;
+  monitor: { state: string; lines: string[]; requests?: MonitorChip["requests"] } | null;
   airgap: { level: string; source: string } | null;
   usage: { used: number; window: number; percent: number } | null;
   onCompress: (() => void) | null;
@@ -35,6 +37,8 @@ export function statusLines(input: {
     lines.push({ key: "context", label: `Context ${input.usage.percent}%`, detail: `${input.usage.used.toLocaleString()} of ${input.usage.window.toLocaleString()} tokens${input.nextPrompt ? `\n${input.nextPrompt}` : ""}`, tone: input.usage.percent >= 90 ? "warn" : "ok",
       ...(input.onCompress ? { action: { label: "Compress", run: input.onCompress } } : {}) });
   }
+  const requests = requestsLine(parseRequests(input.monitor?.requests));
+  if (requests) lines.push({ key: "requests", label: requests.label, detail: requests.detail, tone: requests.warn ? "warn" : "ok" });
   return lines;
 }
 
