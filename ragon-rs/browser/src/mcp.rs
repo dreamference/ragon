@@ -24,6 +24,7 @@ const MAX_IN_FLIGHT_CALLS: usize = 16;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolOutput {
     pub text: String,
+    pub image_png: Option<String>,
     pub is_error: bool,
 }
 
@@ -31,6 +32,15 @@ impl ToolOutput {
     pub fn ok(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            image_png: None,
+            is_error: false,
+        }
+    }
+
+    pub fn image_png(data: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            image_png: Some(data.into()),
             is_error: false,
         }
     }
@@ -38,6 +48,7 @@ impl ToolOutput {
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            image_png: None,
             is_error: true,
         }
     }
@@ -46,10 +57,22 @@ impl ToolOutput {
         Self::error(outcome.denial_message().unwrap_or(NEEDS_APPROVAL_MESSAGE))
     }
 
-    fn to_json(&self) -> Value {
+    pub fn to_json(&self) -> Value {
+        let mut content = Vec::with_capacity(2);
+        if let Some(data) = &self.image_png {
+            content.push(json!({
+                "type": "image",
+                "data": data,
+                "mimeType": "image/png",
+            }));
+        }
+        content.push(json!({
+            "type": "text",
+            "text": self.text,
+        }));
         json!({
             "isError": self.is_error,
-            "content": [{"type": "text", "text": self.text}],
+            "content": content,
         })
     }
 }
@@ -109,19 +132,20 @@ impl<'a, W: Write> Call<'a, W> {
         self.guard.turn()
     }
 
+    pub fn is_turn_live(&self) -> bool {
+        self.guard.is_turn_live()
+    }
+
     pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
         self.elicitor
             .authorize(self.guard, prompt, |msg| self.writer.write_message(msg))
     }
 
     pub fn elicit_handoff(&self, origin: &str, reason: &str, step: HandoffStep) -> HandoffOutcome {
-        self.elicitor.elicit_handoff(
-            self.guard,
-            origin,
-            reason,
-            step,
-            |msg| self.writer.write_message(msg),
-        )
+        self.elicitor
+            .elicit_handoff(self.guard, origin, reason, step, |msg| {
+                self.writer.write_message(msg)
+            })
     }
 }
 
@@ -144,13 +168,80 @@ pub fn serve() -> i32 {
     }
 }
 
+/// Adds what the session has to say to a tool result: the line about the browser choice, as
+/// Ragon's own words, and what happened to downloads and uploads, inside the untrusted frame.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+    mut output: ToolOutput,
+) -> ToolOutput {
+    let (notes, origin) = dispatcher
+        .session()
+        .lock()
+        .map(|mut session| {
+            if let Some(notice) = session.take_choice_notice() {
+                output.text.push_str("\n\n");
+                output.text.push_str(&notice);
+            }
+            let origin = session
+                .active_url()
+                .map(crate::read_tools::origin_for_url)
+                .unwrap_or_else(|_| "about:blank".to_owned());
+            (session.take_notes(), origin)
+        })
+        .unwrap_or_default();
+    if !notes.is_empty() {
+        // A note can carry a server-supplied file name: it stays inside the untrusted frame,
+        // never beside it (§8.1).
+        output.text.push_str("\n\n");
+        output
+            .text
+            .push_str(&crate::read_tools::frame_untrusted_page(
+                &origin,
+                &notes.join("\n"),
+            ));
+    }
+    output
+}
+
 fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
     let requirements = system_requirements_file();
     let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
     enabled()?;
-    #[cfg(unix)]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let dispatcher =
+            crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+        let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
+            crate::mutations::MutationGate::with_origin_gate(
+                home.clone(),
+                requirements.clone(),
+                dispatcher.shared_origin_gate(),
+            ),
+        );
+        return run_with_feature_and_elicitor(
+            io::BufReader::new(io::stdin()),
+            io::stdout(),
+            std::env::var(turn::CHANNEL_ENV).ok(),
+            DEFAULT_TIMEOUT,
+            enabled,
+            |name, arguments, call| {
+                dispatcher.prepare_call(call);
+                let output = dispatcher
+                    .dispatch_read_tool(name, arguments, call)
+                    .or_else(|| {
+                        act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
+                    })
+                    .unwrap_or_else(|| {
+                        ToolOutput::error(format!("{name} is not implemented yet."))
+                    });
+                with_session_lines(&dispatcher, output)
+            },
+        );
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     return run_with_feature_and_elicitor(
         io::BufReader::new(io::stdin()),
         io::stdout(),
@@ -348,12 +439,21 @@ where
                     continue;
                 };
                 let (guard, _) = elicitor.begin_turn_call(Some(id.clone()), call_scope, turn);
-                if in_flight
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                        (count < MAX_IN_FLIGHT_CALLS).then_some(count + 1)
-                    })
-                    .is_err()
-                {
+                // A compare-exchange loop: `fetch_update` is deprecated for `try_update` on the
+                // newest toolchains, and the older ones do not have `try_update` yet.
+                let reserved = loop {
+                    let count = in_flight.load(Ordering::SeqCst);
+                    if count >= MAX_IN_FLIGHT_CALLS {
+                        break false;
+                    }
+                    if in_flight
+                        .compare_exchange(count, count + 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break true;
+                    }
+                };
+                if !reserved {
                     writer.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -537,8 +637,7 @@ mod tests {
     #[test]
     fn checks_feature_on_each_tool_request_and_fails_closed_on_reload_error() {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
-        let call =
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
+        let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_open"}});
         let input = format!("{list}\n{list}\n{call}\n{list}\n");
         let states = std::cell::RefCell::new(
             [
@@ -721,7 +820,7 @@ mod tests {
 
         #[test]
         fn stdio_loop_multiplexes_elicitations_drops_old_turn_approvals_and_denies_after_turn_ended()
-        {
+         {
             let dir = tempfile::tempdir().unwrap();
             let channel = channel_in(dir.path());
             let mut turn1 = FakeTurnOwner::start(&channel, "turn-1");
@@ -906,10 +1005,7 @@ mod tests {
             let res5 = read_msg(&mut client_reader);
             assert_eq!(res5["id"], 5);
             assert_eq!(res5["result"]["isError"], true);
-            assert_eq!(
-                res5["result"]["content"][0]["text"],
-                NEEDS_APPROVAL_MESSAGE
-            );
+            assert_eq!(res5["result"]["content"][0]["text"], NEEDS_APPROVAL_MESSAGE);
 
             // 3. Turn 3 elicits, then turn_ended (ragon browser turn-ended Interrupt hook) fires
             //    BEFORE the user's "accept" arrives: server cancels and denies fail-closed.
@@ -947,10 +1043,7 @@ mod tests {
             }
             assert_eq!(res6["id"], 6);
             assert_eq!(res6["result"]["isError"], true);
-            assert_eq!(
-                res6["result"]["content"][0]["text"],
-                NEEDS_APPROVAL_MESSAGE
-            );
+            assert_eq!(res6["result"]["content"][0]["text"], NEEDS_APPROVAL_MESSAGE);
 
             drop(client_write);
             server.join().unwrap();

@@ -191,10 +191,15 @@ pub struct HubConfig {
     /// After "answer now", how long before the interrupt; the final turn's time (limits.rs).
     pub grace: Duration,
     pub final_budget: Duration,
+    /// Where the marks of the threads this bridge answers are kept (BR-8). `HubConfig::new` keeps
+    /// them under `dir`, so a test never writes the user's runtime folder; the running bridge
+    /// sets None, the runtime folder, where the browser server reads them.
+    pub bridge_marks: Option<PathBuf>,
 }
 
 impl HubConfig {
     pub fn new(dir: PathBuf) -> HubConfig {
+        let dir_marks = dir.join("bridge-marks");
         HubConfig {
             dir,
             approval_timeout: Duration::from_secs(600),
@@ -209,6 +214,7 @@ impl HubConfig {
             repo_notice_interval: Duration::from_secs(2),
             grace: Duration::from_millis(limits::GRACE_MS),
             final_budget: Duration::from_millis(limits::FINAL_BUDGET_MS),
+            bridge_marks: Some(dir_marks),
         }
     }
 }
@@ -541,7 +547,64 @@ enum Reply {
     Decline,
     /// `requestUserInput`: this answer to its one question.
     Answer(String),
+    /// The managed browser's approval (BR-8): this one of the choices it offered, by its wire name.
+    /// Declining is `Decline`, never a choice.
+    Choice(String),
 }
+
+/// The MCP server name of the managed browser: the only server whose approvals the bridge asks.
+const BROWSER_SERVER: &str = "ragon_browser";
+const MAX_PENDING_BROWSER_QUESTIONS: usize = 32;
+
+/// Map the browser's wire choices to trusted phone labels. Persistent grants stay on the computer.
+fn browser_question(params: &Value) -> Option<(String, Vec<String>, Vec<Reply>)> {
+    let message = params.get("message")?.as_str()?;
+    if message.chars().take(1501).count() > 1500 || message.trim().is_empty() {
+        return None;
+    }
+    let decision = params.pointer("/requestedSchema/properties/decision")?;
+    let values = decision.get("enum")?.as_array()?;
+    if values.len() > 5 {
+        return None;
+    }
+    let mut options = Vec::new();
+    let mut replies = Vec::new();
+    let refusal = match decision.get("default")?.as_str()? {
+        "cancel" => {
+            let [cancel, proceed] = values.as_slice() else { return None };
+            if cancel != "cancel" { return None; }
+            let (wire, label) = match proceed.as_str()? {
+                "go" => ("go", "Go"),
+                "done" => ("done", "Done"),
+                _ => return None,
+            };
+            options.push(label.to_owned());
+            replies.push(Reply::Choice(wire.to_owned()));
+            "Cancel"
+        }
+        "deny" if values.first()?.as_str()? == "deny" => {
+            for value in &values[1..] {
+                let wire = value.as_str()?;
+                let label = match wire {
+                    "once" => "Allow once",
+                    "turn" => "This turn",
+                    "thread" => "This thread",
+                    "always" => continue,
+                    _ => return None,
+                };
+                if options.iter().any(|option| option == label) { return None; }
+                options.push(label.to_owned());
+                replies.push(Reply::Choice(wire.to_owned()));
+            }
+            "Deny"
+        }
+        _ => return None,
+    };
+    options.push(refusal.to_owned());
+    replies.push(Reply::Decline);
+    Some((format!("Ragon's browser asks:\n{message}"), options, replies))
+}
+
 
 struct Pending {
     chat: String,
@@ -1257,7 +1320,27 @@ impl Hub {
         self.start_turn(chat, thread, input).await;
     }
 
+    /// Marks the thread as one this bridge answers, so the browser server uses the clean browser
+    /// for it (BR-8). False when the mark could not be written: nothing is started then.
+    fn mark_bridge(&self, thread: &str) -> bool {
+        match &self.config.bridge_marks {
+            Some(dir) => ragon_airgapped::mark_bridge_thread_in(dir, thread).is_ok(),
+            None => ragon_airgapped::mark_bridge_thread(thread).is_ok(),
+        }
+    }
+
+    fn unmark_bridge(&self, thread: &str) {
+        match &self.config.bridge_marks {
+            Some(dir) => ragon_airgapped::unmark_bridge_thread_in(dir, thread),
+            None => ragon_airgapped::unmark_bridge_thread(thread),
+        }
+    }
+
     async fn start_turn(&mut self, chat: &str, thread: &str, input: Value) {
+        if !self.mark_bridge(thread) {
+            self.notice(chat, "Could not start the answer: this machine cannot keep a task from here to its own clean browser, so nothing was started.");
+            return;
+        }
         self.turns.insert(
             thread.to_string(),
             Turn {
@@ -1281,6 +1364,7 @@ impl Hub {
             }
             Err(err) => {
                 self.turns.remove(thread);
+                self.unmark_bridge(thread);
                 self.send(Outbound::TurnEnded { chat: chat.to_string() });
                 if err.contains(crate::agent::FORBIDDEN_ERROR) {
                     self.other_account(chat);
@@ -1366,6 +1450,7 @@ impl Hub {
 
     async fn finish(&mut self, thread: &str, turn_value: &Value) {
         let Some(mut turn) = self.turns.remove(thread) else { return };
+        self.unmark_bridge(thread);
         // A turn read back after a reconnection carries its items itself.
         if let Some(items) = turn_value.get("items").and_then(Value::as_array) {
             for item in items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("agentMessage")) {
@@ -2221,6 +2306,22 @@ impl Hub {
                     (text, options, replies, false)
                 }
             }
+            "mcpServer/elicitation/request" if params.get("serverName").and_then(Value::as_str) == Some(BROWSER_SERVER) => {
+                // The question goes to the phone and only the phone answers it (BR-8): a request
+                // that cannot be shown there is declined, never approved.
+                if self.approvals.len() >= MAX_PENDING_BROWSER_QUESTIONS {
+                    self.agent_for(&chat).respond(id, json!({ "action": "decline" }));
+                    return;
+                }
+                match browser_question(&params) {
+                    Some((text, options, replies)) => (text, options, replies, false),
+                    None => {
+                        self.agent_for(&chat).respond(id, json!({ "action": "decline" }));
+                        self.notice(&chat, "Ragon's browser asked something that could not be shown here; it was declined.");
+                        return;
+                    }
+                }
+            }
             _ => return,
         };
         self.next_approval += 1;
@@ -2234,7 +2335,7 @@ impl Hub {
                 thread,
                 request: id,
                 method: method.to_string(),
-                params,
+                params: if method == "mcpServer/elicitation/request" { Value::Null } else { params },
                 replies,
                 free_text,
                 deadline: Instant::now() + self.config.approval_timeout,
@@ -2258,6 +2359,10 @@ impl Hub {
                 let question = pending.params.pointer("/questions/0/id").and_then(Value::as_str).unwrap_or_default();
                 json!({ "answers": { question: { "answers": [] } } })
             }
+            ("mcpServer/elicitation/request", Reply::Choice(decision)) => {
+                json!({ "action": "accept", "content": { "decision": decision } })
+            }
+            ("mcpServer/elicitation/request", _) => json!({ "action": "decline" }),
             (_, Reply::Approve) => json!({ "decision": "accept" }),
             (_, _) => json!({ "decision": "decline" }),
         }
@@ -2306,6 +2411,7 @@ impl Hub {
             Reply::Approve => "Approved.".to_string(),
             Reply::Decline => "Declined.".to_string(),
             Reply::Answer(answer) => format!("Answered: {}", cut(answer, 100)),
+            Reply::Choice(_) => "Approved.".to_string(),
         };
         self.close(pending.chat, approval.to_string(), &outcome);
     }

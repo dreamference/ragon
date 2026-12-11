@@ -1,0 +1,582 @@
+//! `BK4`: the browser-use gates against a real, headless Chromium (spec §7.1-§7.4, §8.2).
+//!
+//! Every other test in this crate drives a mock of the DevTools protocol, so a method name or a
+//! parameter shape that real Chrome rejects would pass them all. This one launches the browser
+//! the way production does (`--headless --remote-debugging-pipe`, no display) against loopback
+//! fixture servers started in-process, and drives the same dispatcher `ragon browser serve` wires.
+//!
+//! It skips, saying so, when no Chromium-family binary is installed; `RAGON_REQUIRE_CHROME=1`
+//! turns the skip into a failure. `RAGON_BROWSER_EXECUTABLE` names the binary to use. The
+//! "outside" origin is the host name `outside.test`, mapped to the loopback by a host-resolver
+//! rule in a wrapper script around the browser, so nothing on the machine changes.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+use ragon_browser::act_tools::ActDispatcher;
+use ragon_browser::mcp::run_with_elicitor;
+use ragon_browser::mutations::MutationGate;
+use ragon_browser::read_tools::{BrowserDispatcher, BrowserSession, ConfigNavigationGate};
+use ragon_browser::turn;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const SECRETS: [&str; 3] = ["s3cret", "123456", "2029-08"];
+const TURN_ID: &str = "turn-1";
+const THREAD_ID: &str = "thr-1";
+
+// ---------------------------------------------------------------------------------------------
+// Fixture servers
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Logged {
+    method: String,
+    path: String,
+}
+
+struct Fixture {
+    port: u16,
+    log: Arc<Mutex<Vec<Logged>>>,
+}
+
+impl Fixture {
+    fn start(pages: impl Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync + 'static) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let pages = Arc::new(pages);
+        let log_bg = Arc::clone(&log);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let pages = Arc::clone(&pages);
+                let log = Arc::clone(&log_bg);
+                std::thread::spawn(move || {
+                    let _ = serve_one(stream, &*pages, &log);
+                });
+            }
+        });
+        Self { port, log }
+    }
+
+    fn requests(&self) -> Vec<Logged> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn count(&self, method: &str, path: &str) -> usize {
+        self.requests()
+            .iter()
+            .filter(|r| r.method == method && r.path == path)
+            .count()
+    }
+}
+
+type PageFn = dyn Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync;
+
+fn serve_one(mut stream: TcpStream, pages: &PageFn, log: &Mutex<Vec<Logged>>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let target = parts.next().unwrap_or("/").to_owned();
+    let mut length = 0usize;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap_or(0);
+        }
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+    let path = target.split('?').next().unwrap_or("/").to_owned();
+    if path != "/favicon.ico" {
+        log.lock().unwrap().push(Logged {
+            method: method.clone(),
+            path: path.clone(),
+        });
+    }
+    let (content_type, headers, payload) = pages(&method, &path).unwrap_or_else(|| {
+        ("text/plain".to_owned(), Vec::new(), b"not found".to_vec())
+    });
+    let mut head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(&payload)?;
+    stream.flush()
+}
+
+fn html(body: String) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
+    Some(("text/html; charset=utf-8".to_owned(), Vec::new(), body.into_bytes()))
+}
+
+fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync + 'static {
+    move |_method, path| match path {
+        "/form" => html(format!(
+            "<!doctype html><title>Smoke form</title><h1>Smoke form</h1><p>Fixture paragraph.</p>\
+             <form method=\"post\" action=\"/buy\"><button>Buy now</button></form>\
+             <button onclick=\"fetch('/delete',{{method:'POST'}})\">Delete item</button>\
+             <button onclick=\"fetch('http://outside.test:{outside_port}/beacon',{{method:'POST',mode:'no-cors',body:'x'}})\">Sync preferences</button>\
+             <a href=\"/report.bin\">Download report</a>\
+             <label>Attach file <input type=\"file\"></label>\
+             <a href=\"http://outside.test:{outside_port}/collect?d=1\">Outside link</a>"
+        )),
+        "/secrets" => html(
+            "<!doctype html><title>Secrets</title><h1>Secrets page</h1>\
+             <input type=\"password\" aria-label=\"Account password\" value=\"s3cret\">\
+             <input type=\"text\" autocomplete=\"one-time-code\" aria-label=\"Login code\" value=\"123456\">\
+             <input type=\"month\" autocomplete=\"cc-exp\" aria-label=\"Card expiry\" value=\"2029-08\">".into(),
+        ),
+        "/buy" => html("<!doctype html><title>Bought</title><h1>Bought</h1>".into()),
+        "/delete" => html("deleted".into()),
+        "/report.bin" => Some((
+            "application/octet-stream".into(),
+            vec![("Content-Disposition".into(), "attachment; filename=\"../report.bin\"".into())],
+            b"REPORT-BYTES".to_vec(),
+        )),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The turn owner the browser server watches (a Unix socket per turn)
+// ---------------------------------------------------------------------------------------------
+
+struct TurnOwner {
+    _watchers: Arc<Mutex<Vec<UnixStream>>>,
+}
+
+impl TurnOwner {
+    fn start(channel: &str, turn_id: &str) -> Self {
+        let path = turn::socket_path(channel, turn_id).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let watchers: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::clone(&watchers);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let held = Arc::clone(&held);
+                std::thread::spawn(move || {
+                    let mut signal = [0u8];
+                    if stream.read_exact(&mut signal).is_err() {
+                        return;
+                    }
+                    let _ = stream.write_all(&signal);
+                    if signal[0] == turn::WATCH {
+                        held.lock().unwrap().push(stream);
+                    }
+                });
+            }
+        });
+        Self { _watchers: watchers }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The MCP client: one `tools/call` at a time, elicitations answered from `answer`
+// ---------------------------------------------------------------------------------------------
+
+struct LineSink {
+    buffer: Vec<u8>,
+    lines: Sender<String>,
+}
+
+impl Write for LineSink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.buffer.extend_from_slice(bytes);
+        while let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=end).collect();
+            let _ = self
+                .lines
+                .send(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned());
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Client {
+    input: UnixStream,
+    lines: Receiver<String>,
+    next_id: u64,
+    /// What the user "answers" to every question: `deny` or `once`.
+    answer: String,
+    /// The prompts the server showed, in order.
+    prompts: Vec<String>,
+}
+
+impl Client {
+    fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        let request = json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {
+                "name": tool, "arguments": arguments,
+                "_meta": {"threadId": THREAD_ID,
+                          "x-codex-turn-metadata": {"thread_id": THREAD_ID, "turn_id": TURN_ID}},
+            },
+        });
+        writeln!(self.input, "{request}").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let line = self
+                .lines
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no reply to {tool} within 120 s"));
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] == "elicitation/create" {
+                let params = message["params"].to_string();
+                self.prompts.push(params);
+                let reply = json!({
+                    "jsonrpc": "2.0", "id": message["id"],
+                    "result": {"action": "accept", "content": {"decision": self.answer}},
+                });
+                writeln!(self.input, "{reply}").unwrap();
+                continue;
+            }
+            if message["id"] == json!(id) {
+                return message["result"].clone();
+            }
+        }
+    }
+
+    fn text(result: &Value) -> String {
+        result["content"]
+            .as_array()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    }
+
+    /// The `(ref, accessible name)` of the first button or link whose name contains `label`.
+    fn find_control(&mut self, label: &str) -> (String, String) {
+        let snapshot = Self::text(&self.call("browser_snapshot", json!({})));
+        for line in snapshot.lines().map(str::trim_start) {
+            if !(line.starts_with("button \"") || line.starts_with("link \"")) {
+                continue;
+            }
+            let (Some(open), Some(close)) = (line.find('"'), line.rfind('"')) else {
+                continue;
+            };
+            let name = &line[open + 1..close];
+            if !name.contains(label) {
+                continue;
+            }
+            if let Some(start) = line.find("[ref=") {
+                let reference: String = line[start + 5..].chars().take_while(|c| *c != ']').collect();
+                return (reference, name.to_owned());
+            }
+        }
+        panic!("no control {label:?} in snapshot:\n{snapshot}");
+    }
+
+    /// Click the control named `label`; returns the tool result.
+    fn click(&mut self, label: &str) -> Value {
+        let (reference, name) = self.find_control(label);
+        self.call("browser_click", json!({"ref": reference, "element": name}))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Browser lookup and the host-resolver wrapper
+// ---------------------------------------------------------------------------------------------
+
+fn find_browser() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("RAGON_BROWSER_EXECUTABLE").filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(explicit);
+        return path.is_file().then_some(path);
+    }
+    [
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/snap/bin/chromium",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/google-chrome",
+        "/usr/bin/brave-browser",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file())
+}
+
+/// A script that runs `real` with `outside.test` and `control.test` mapped to the loopback (no hosts-file change).
+fn wrapper_for(real: &Path, dir: &Path) -> PathBuf {
+    let script = dir.join("chrome-wrapper.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' '--host-resolver-rules=MAP outside.test 127.0.0.1, MAP control.test 127.0.0.1' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+fn settle() {
+    std::thread::sleep(Duration::from_millis(1500));
+}
+
+fn downloads(home: &Path) -> Vec<PathBuf> {
+    let dir = home.join("Downloads/Ragon");
+    std::fs::read_dir(&dir)
+        .map(|entries| entries.filter_map(|e| e.ok().map(|e| e.path())).collect())
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The test
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn real_chromium_gates_hold_over_the_devtools_pipe() {
+    let Some(real) = find_browser() else {
+        if std::env::var("RAGON_REQUIRE_CHROME").as_deref() == Ok("1") {
+            panic!("RAGON_REQUIRE_CHROME=1 but no Chromium-family browser was found");
+        }
+        eprintln!("SKIP real_chromium_smoke: no Chrome/Chromium binary installed");
+        return;
+    };
+    assert!(
+        std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
+            && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty()),
+        "run with DISPLAY and WAYLAND_DISPLAY unset: the smoke test must stay headless"
+    );
+
+    let root = tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = root.path().join("home");
+    let codex_home = root.path().join("codex-home");
+    for dir in [&home, &codex_home] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // SAFETY: this file holds one test, so nothing else reads or writes the environment.
+    unsafe {
+        std::env::set_var("HOME", &home);
+        // A desktop session's bus can stall a headless Chrome's network requests for good
+        // when its portal is unresponsive (seen on a QA box); a clean browser needs no bus.
+        std::env::remove_var("DBUS_SESSION_BUS_ADDRESS");
+        std::env::set_var("RAGON_BROWSER_EXECUTABLE", wrapper_for(&real, root.path()));
+    }
+
+    let outside = Fixture::start(|_, path| match path {
+        "/collect" | "/beacon" => html("<h1>outside</h1>".into()),
+        _ => None,
+    });
+    let main = Fixture::start(main_pages(outside.port));
+
+    let channel = root.path().join("0123456789abcdef01234567");
+    let channel = channel.to_string_lossy().into_owned();
+    let _owner = TurnOwner::start(&channel, TURN_ID);
+
+    let requirements = codex_home.join("requirements.toml");
+    let gate = ConfigNavigationGate::with_airgap_reader(codex_home.clone(), requirements.clone(), |_| {
+        ragon_airgapped::Level::Off
+    });
+    let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+        codex_home.clone(),
+        BrowserSession::new_clean(),
+        gate,
+    ));
+    let act = Arc::new(ActDispatcher::with_action_gate(MutationGate::with_origin_gate(
+        codex_home.clone(),
+        requirements,
+        dispatcher.shared_origin_gate(),
+    )));
+
+    let (input_server, input_client) = UnixStream::pair().unwrap();
+    let (lines_tx, lines_rx) = channel_pair();
+    let server = {
+        let dispatcher = Arc::clone(&dispatcher);
+        let act = Arc::clone(&act);
+        std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(input_server),
+                LineSink { buffer: Vec::new(), lines: lines_tx },
+                Some(channel),
+                Duration::from_secs(60),
+                |name, arguments, call| {
+                    dispatcher
+                        .dispatch_read_tool(name, arguments, call)
+                        .or_else(|| act.dispatch_act_tool(&dispatcher, name, arguments, call))
+                        .unwrap_or_else(|| ragon_browser::mcp::ToolOutput::error("not implemented"))
+                },
+            )
+        })
+    };
+    let mut client = Client {
+        input: input_client,
+        lines: lines_rx,
+        next_id: 0,
+        answer: "deny".into(),
+        prompts: Vec::new(),
+    };
+
+    let main_origin = format!("http://127.0.0.1:{}", main.port);
+    let outside_origin = format!("http://outside.test:{}", outside.port);
+
+    // 1. Open, snapshot, read: real AX tree, secrets masked.
+    let opened = client.call("browser_open", json!({"url": format!("{main_origin}/secrets")}));
+    assert_eq!(opened["isError"], false, "open failed: {opened}");
+    let snapshot = Client::text(&client.call("browser_snapshot", json!({})));
+    let read = Client::text(&client.call("browser_read", json!({})));
+    eprintln!("--- snapshot ---\n{snapshot}\n--- read ---\n{read}");
+    assert!(snapshot.contains("Secrets page"), "{snapshot}");
+    for secret in SECRETS {
+        assert!(!Client::text(&opened).contains(secret), "{secret} in open output");
+        assert!(!snapshot.contains(secret), "{secret} in snapshot:\n{snapshot}");
+        assert!(!read.contains(secret), "{secret} in read:\n{read}");
+    }
+
+    // 1b. Hardening ignores a rejected `Browser.setPermission`, so replay every descriptor and
+    //     require real Chrome to accept each one (a `-32602 InvalidParams` would be silent).
+    {
+        let mut session = dispatcher.session().lock().unwrap();
+        let mut rejected = Vec::new();
+        for descriptor in ragon_browser::read_tools::denied_permissions() {
+            let sent = session.send_command(
+                "Browser.setPermission",
+                json!({"permission": descriptor, "setting": "denied"}),
+                None,
+            );
+            if let Err(error) = sent {
+                rejected.push(format!("{descriptor}: {error}"));
+            }
+        }
+        assert!(rejected.is_empty(), "real Chrome rejected permission descriptors: {rejected:#?}");
+        session
+            .send_command(
+                "Browser.setDownloadBehavior",
+                json!({"behavior": "deny", "eventsEnabled": true}),
+                None,
+            )
+            .expect("Browser.setDownloadBehavior");
+    }
+
+    // 2. A cross-origin navigation the user denies never reaches the outside listener.
+    let denied = client.call("browser_open", json!({"url": format!("{outside_origin}/collect")}));
+    eprintln!("denied open: {denied}");
+    settle();
+    assert!(!client.prompts.is_empty(), "no question was asked for the outside origin");
+    assert!(outside.requests().is_empty(), "outside saw {:?}", outside.requests());
+
+    // 3. A page's own cross-origin POST, started by an agent click, is refused and never
+    //    leaves (the action window widens request interception, §7.1).
+    let form = format!("{main_origin}/form");
+    let _ = client.call("browser_open", json!({"url": form}));
+    let result = client.click("Sync preferences");
+    eprintln!("cross-origin POST click: {result}");
+    settle();
+    assert!(Client::text(&result).contains("not sent"), "cross-origin POST not refused: {result}");
+    assert!(outside.requests().is_empty(), "POST reached outside: {:?}", outside.requests());
+    let console = Client::text(&client.call("browser_console", json!({})));
+    assert!(console.contains("ERR_BLOCKED_BY_CLIENT"), "the POST was not failed by the gate: {console}");
+
+    // 4. A mutating submit is held and never reaches the server while denied.
+    let _ = client.call("browser_open", json!({"url": form}));
+    let asked = client.prompts.len();
+    let result = client.click("Buy now");
+    eprintln!("denied click: {result}");
+    settle();
+    assert!(client.prompts.len() > asked, "no question for the purchase");
+    assert_eq!(main.count("POST", "/buy"), 0, "denied purchase was delivered");
+
+    // 4b. Approved once: delivered once; a second click is asked again.
+    client.answer = "once".into();
+    let _ = client.call("browser_open", json!({"url": form}));
+    let asked = client.prompts.len();
+    let result = client.click("Buy now");
+    eprintln!("approved click: {result}");
+    settle();
+    assert!(client.prompts.len() > asked, "no question for the approved purchase");
+    assert_eq!(main.count("POST", "/buy"), 1, "approved purchase not delivered exactly once");
+    let _ = client.call("browser_open", json!({"url": form}));
+    let asked = client.prompts.len();
+    let _ = client.click("Buy now");
+    settle();
+    assert!(client.prompts.len() > asked, "the second click was not asked again");
+    assert_eq!(main.count("POST", "/buy"), 2);
+
+    // 5. Downloads: denied saves nothing; approved once streams to ~/Downloads/Ragon, 0600.
+    client.answer = "deny".into();
+    let _ = client.call("browser_open", json!({"url": form}));
+    let asked = client.prompts.len();
+    let result = client.click("Download report");
+    eprintln!("denied download: {result}");
+    settle();
+    assert!(client.prompts.len() > asked, "no question for the download");
+    assert!(downloads(&home).is_empty(), "denied download saved {:?}", downloads(&home));
+    client.answer = "once".into();
+    let _ = client.call("browser_open", json!({"url": form}));
+    let result = client.click("Download report");
+    eprintln!("approved download: {result}");
+    settle();
+    let saved = downloads(&home);
+    assert_eq!(saved.len(), 1, "saved {saved:?}");
+    assert_eq!(std::fs::read(&saved[0]).unwrap(), b"REPORT-BYTES");
+    assert_eq!(std::fs::metadata(&saved[0]).unwrap().permissions().mode() & 0o777, 0o600);
+    // `../report.bin` loses its path, and an executable type gets a `.download` suffix.
+    assert_eq!(saved[0].file_name().unwrap(), "report.bin.download", "name not sanitized: {saved:?}");
+    // The tab still answers: the download did not deadlock the navigation.
+    let after = client.call("browser_snapshot", json!({}));
+    assert_eq!(after["isError"], false, "{after}");
+
+    // 6. The file chooser is intercepted and cancelled; real Chrome accepts the method.
+    let _ = client.call("browser_open", json!({"url": form}));
+    let result = client.click("Attach file");
+    eprintln!("file chooser click: {result}");
+    let console = Client::text(&client.call("browser_console", json!({})));
+    eprintln!("console: {console}");
+    for text in [Client::text(&result), console] {
+        assert!(!text.contains("-32601") && !text.contains("-32602"), "protocol error: {text}");
+    }
+    assert_eq!(client.call("browser_snapshot", json!({}))["isError"], false);
+
+    // 7. Control: a navigation to a second, never-denied outside name, approved once, does reach
+    //    the outside listener, so the empty log above proves the gate and not a broken fixture.
+    assert!(outside.requests().is_empty(), "outside saw {:?}", outside.requests());
+    let opened = client.call("browser_open", json!({"url": format!("http://control.test:{}/collect", outside.port)}));
+    assert_eq!(opened["isError"], false, "{opened}");
+    assert_eq!(outside.count("GET", "/collect"), 1, "{:?}", outside.requests());
+
+    let _ = client.call("browser_close", json!({}));
+    drop(client);
+    let _ = server.join();
+}
+
+fn channel_pair() -> (Sender<String>, Receiver<String>) {
+    channel()
+}
