@@ -16,6 +16,7 @@ name = "ragon_chat"
 path = "src/lib.rs"
 
 [dependencies]
+tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 ragon-airgapped = { path = "../airgapped" }
 ragon-node-locator = { path = "../node-locator" }

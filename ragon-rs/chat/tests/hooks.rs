@@ -269,6 +269,14 @@ fn the_listener_is_configured_only_by_a_complete_private_setup() {
     assert!(HooksConfig::load(&home.0).is_none(), "a secret others can read");
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(HooksConfig::load(&home.0).is_some(), "complete");
+    settings(&format!("{}{}", " ".repeat(4096), r#"{"enabled":true,"port":3110}"#));
+    assert!(HooksConfig::load(&home.0).is_none(), "oversized settings");
+    settings(r#"{"enabled":true,"port":3110}"#);
+    std::fs::rename(&secret, folder.join("private-target")).unwrap();
+    std::os::unix::fs::symlink(folder.join("private-target"), &secret).unwrap();
+    assert!(HooksConfig::load(&home.0).is_none(), "linked secret");
+    std::fs::remove_file(&secret).unwrap();
+    std::fs::rename(folder.join("private-target"), &secret).unwrap();
     for bad in [r#"{"enabled":false,"port":3110}"#, r#"{"port":3110}"#, r#"{"enabled":true}"#, r#"{"enabled":true,"port":80}"#, r#"{"enabled":true,"port":70000}"#, "not json"] {
         settings(bad);
         assert!(HooksConfig::load(&home.0).is_none(), "{bad}");
@@ -301,4 +309,40 @@ fn the_gate_wants_the_configured_bot_and_a_paired_user() {
     assert_eq!(hooks::gate(&body("b1", "", "hello"), Some("b1"), &|_| true), Gate::Refuse);
     assert_eq!(hooks::gate(b"{", Some("b1"), &paired), Gate::Refuse);
     assert_eq!(hooks::gate(b"{}", Some("b1"), &paired), Gate::Refuse);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_only_serve_stays_up_and_refuses_a_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = scratch("serve");
+    let folder = hooks::folder(&home.0);
+    std::fs::create_dir_all(&folder).unwrap();
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let settings = serde_json::json!({"enabled": true, "port": address.port()});
+    std::fs::write(folder.join(hooks::SETTINGS_FILE), settings.to_string()).unwrap();
+    write_cert(&folder);
+    let secret = folder.join(hooks::SECRET_FILE);
+    std::fs::write(&secret, SECRET).unwrap();
+    std::fs::set_permissions(secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let environment = ragon_chat::Environment {
+        home: home.0.clone(), codex_home: home.0.join("state"),
+        ragon: home.0.join("absent"), accounts: Some(false),
+    };
+    drop(socket);
+    let task = tokio::spawn(async move {
+        ragon_chat::run_cli_with_browse(&["serve".into()], environment, &|_| None).await
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while TcpStream::connect(address).await.is_err() {
+            assert!(!task.is_finished(), "serve exited before binding hooks");
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let (reply, _) = exchange(address, &post("/unknown", b"{}")).await;
+    assert!(reply.starts_with(b"HTTP/1.1 404"));
+    assert!(!task.is_finished());
+    task.abort();
+    let _ = task.await;
 }
