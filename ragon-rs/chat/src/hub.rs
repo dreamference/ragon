@@ -35,11 +35,18 @@ use crate::repo_notice::RepoNoticeKind;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
+/// The callback a WeCom reply answers and the member whose access it requires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WecomRequest {
+    pub id: String,
+    pub member: String,
+}
+
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
-    WecomText { chat: String, req_id: String, text: String },
-    WecomAnswer { chat: String, req_id: String, approval: String, choice: usize },
+    WecomText { chat: String, request: WecomRequest, text: String },
+    WecomAnswer { chat: String, request: WecomRequest, approval: String, choice: usize },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -56,7 +63,7 @@ pub enum Inbound {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
     /// Orders the callback ID with the output produced while processing it.
-    WecomCallback { chat: String, req_id: String },
+    WecomCallback { chat: String, request: WecomRequest },
     /// A turn is running; the answer so far (empty before the first word).
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
@@ -871,12 +878,12 @@ impl Hub {
         self.airgapped = (self.airgap)();
         match message {
             Inbound::Text { chat, text } => self.on_text(chat, text).await,
-            Inbound::WecomText { chat, req_id, text } => {
-                self.send(Outbound::WecomCallback { chat: chat.clone(), req_id });
+            Inbound::WecomText { chat, request, text } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
                 self.on_text(chat, text).await;
             }
-            Inbound::WecomAnswer { chat, req_id, approval, choice } => {
-                self.send(Outbound::WecomCallback { chat: chat.clone(), req_id });
+            Inbound::WecomAnswer { chat, request, approval, choice } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), request });
                 self.answer(&chat, &approval, choice);
             }
             Inbound::Media { chat, text, attachments, dropped } => {

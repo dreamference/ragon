@@ -44,6 +44,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::hub::Inbound;
 use crate::hub::Outbound;
+use crate::hub::WecomRequest;
 pub use crate::lines::Lang;
 use crate::lines::Line;
 use crate::lines::pick;
@@ -267,15 +268,66 @@ impl Default for Timing {
     }
 }
 
+fn paired(dir: &Path, config: &WecomConfig, accounts: bool, member: &str) -> bool {
+    if accounts {
+        crate::bindings::Bindings::checked(dir).is_ok_and(|bindings| bindings.get("wecom", member).is_some())
+    } else {
+        config.users.iter().any(|id| id == member)
+    }
+}
+
+fn allowed(dir: &Path, config: &WecomConfig, accounts: bool, chat: &str, member: &str) -> bool {
+    paired(dir, config, accounts, member) && match group_of(chat) {
+        Some(group) => config.groups.iter().any(|id| id == group)
+            && config.members.get(group).is_some_and(|members| members.iter().any(|id| id == member)),
+        None => chat.strip_prefix("wecom:") == Some(member),
+    }
+}
+
+/// Shared by the renderer and its queued frames. Once either sees revocation, the
+/// old callback stays closed even if the member later pairs again.
+struct Callback {
+    request: WecomRequest,
+    chat: String,
+    accounts: bool,
+    shared: SharedRef,
+    revoked: std::sync::atomic::AtomicBool,
+}
+
+impl Callback {
+    fn new(chat: &str, request: WecomRequest, accounts: bool, shared: &SharedRef) -> Arc<Self> {
+        Arc::new(Self { request, chat: chat.into(), accounts, shared: shared.clone(), revoked: false.into() })
+    }
+
+    fn allowed(&self, dir: &Path, config: Option<&WecomConfig>) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.revoked.load(Ordering::Acquire) { return false; }
+        if config.is_some_and(|cfg| allowed(dir, cfg, self.accounts, &self.chat, &self.request.member)) { return true; }
+        self.revoked.store(true, Ordering::Release);
+        lock(&self.shared).approvals.remove(&self.chat);
+        false
+    }
+
+    fn frame(self: &Arc<Self>, stream_id: &str, text: &str, finish: bool) -> Frame {
+        Frame { body: respond_frame(&self.request.id, stream_id, text, finish), recipient: Some(self.clone()) }
+    }
+}
+
+/// Only fixed inbound refusal lines may go to an unpaired recipient.
+pub struct Frame {
+    body: Value,
+    recipient: Option<Arc<Callback>>,
+}
+
 /// What the handler and the renderer answer through: the link's frame queue, behind the throttle.
 #[derive(Clone)]
 pub struct Replier {
-    frames: mpsc::Sender<Value>,
+    frames: mpsc::Sender<Frame>,
     throttle: Arc<StdMutex<Throttle>>,
 }
 
 impl Replier {
-    pub fn new(frames: mpsc::Sender<Value>, timing: &Timing) -> Replier {
+    pub fn new(frames: mpsc::Sender<Frame>, timing: &Timing) -> Replier {
         Replier { frames, throttle: Arc::new(StdMutex::new(Throttle::new(timing.rate_limit, timing.rate_window))) }
     }
 
@@ -284,7 +336,7 @@ impl Replier {
     }
 
     /// A frame that must get through: waits for its slot.
-    async fn send(&self, chat: &str, frame: Value) {
+    async fn send(&self, chat: &str, frame: Frame) {
         let Some(wait) = self.throttle().reserve(chat, Instant::now()) else { return };
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
@@ -293,22 +345,17 @@ impl Replier {
     }
 
     /// A frame that is only worth sending now (a draft): dropped when the chat has no slot.
-    fn send_if_free(&self, chat: &str, frame: Value) -> bool {
+    fn send_if_free(&self, chat: &str, frame: Frame) -> bool {
         if !self.throttle().try_take(chat, Instant::now()) {
             return false;
         }
         self.frames.try_send(frame).is_ok()
     }
 
-    /// A finished one-frame answer.
-    async fn say(&self, chat: &str, req_id: &str, text: &str) {
-        self.send(chat, respond_frame(req_id, &request_id("s"), text, true)).await;
-    }
-
     /// A one-frame line of the bridge's own (a refusal): never waits for a slot, and is dropped
     /// when the chat has none, so a flood of refused messages cannot hold the handler or the budget.
     fn say_if_free(&self, chat: &str, req_id: &str, text: &str) {
-        self.send_if_free(chat, respond_frame(req_id, &request_id("s"), text, true));
+        self.send_if_free(chat, Frame { body: respond_frame(req_id, &request_id("s"), text, true), recipient: None });
     }
 }
 
@@ -377,24 +424,24 @@ pub struct Link {
     pub dir: PathBuf,
     config: WecomConfig,
     events: mpsc::Sender<Event>,
-    frames: mpsc::Receiver<Value>,
+    frames: mpsc::Receiver<Frame>,
     timing: Timing,
 }
 
 impl Link {
-    pub fn new(url: &str, config: &WecomConfig, dir: PathBuf, events: mpsc::Sender<Event>, frames: mpsc::Receiver<Value>, timing: Timing) -> Link {
+    pub fn new(url: &str, config: &WecomConfig, dir: PathBuf, events: mpsc::Sender<Event>, frames: mpsc::Receiver<Frame>, timing: Timing) -> Link {
         Link { url: url.to_string(), dir, config: config.clone(), events, frames, timing }
     }
 
-    fn enabled(&self) -> bool {
-        WecomConfig::load(&self.dir).is_some_and(|cfg| cfg.bot_id == self.config.bot_id && cfg.secret == self.config.secret && cfg.consented == self.config.consented)
+    fn current_config(&self) -> Option<WecomConfig> {
+        WecomConfig::load(&self.dir).filter(|cfg| cfg.bot_id == self.config.bot_id && cfg.secret == self.config.secret && cfg.consented == self.config.consented)
     }
 
     pub async fn run(mut self) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut backoff = self.timing.backoff_start;
         loop {
-            if !self.enabled() {
+            if self.current_config().is_none() {
                 return;
             }
             match self.once().await {
@@ -439,7 +486,7 @@ impl Link {
         let ended = loop {
             tokio::select! {
                 _ = beat.tick() => {
-                    if !self.enabled() {
+                    if self.current_config().is_none() {
                         break Ended::Stop;
                     }
                     if !heard {
@@ -452,8 +499,9 @@ impl Link {
                 }
                 out = self.frames.recv() => match out {
                     Some(frame) => {
-                        if !self.enabled() { break Ended::Stop; }
-                        if socket.send(Message::text(frame.to_string())).await.is_err() {
+                        let Some(config) = self.current_config() else { break Ended::Stop };
+                        if frame.recipient.as_ref().is_some_and(|recipient| !recipient.allowed(&self.dir, Some(&config))) { continue; }
+                        if socket.send(Message::text(frame.body.to_string())).await.is_err() {
                             break Ended::Again { subscribed: true };
                         }
                     }
@@ -631,17 +679,16 @@ impl Handler {
         }
     }
 
-    /// The members who may talk: the bound identities on a node with accounts, `wecom.json`'s
-    /// `users` otherwise. Read at every message, so a removal takes effect at once.
-    fn paired(&self, config: &WecomConfig) -> Vec<String> {
-        if self.accounts { crate::bindings::Bindings::checked(&self.dir).unwrap_or_default().identities("wecom") } else { config.users.clone() }
-    }
-
     fn admit_callback(&self) -> bool {
         let mut shared = lock(&self.shared);
         if shared.in_flight >= QUEUE_LIMIT { return false; }
         shared.in_flight += 1;
         true
+    }
+
+    fn callback(&self, chat: &str, message: &Incoming) -> Arc<Callback> {
+        let request = WecomRequest { id: message.req_id.clone(), member: message.from.clone() };
+        Callback::new(chat, request, self.accounts, &self.shared)
     }
 
     fn lang(&self, text: &str) -> Lang {
@@ -665,7 +712,7 @@ impl Handler {
             }
         }
         let Some(config) = WecomConfig::load(&self.dir) else { return };
-        let paired = self.paired(&config);
+        let paired = paired(&self.dir, &config, self.accounts, &message.from);
         let (chat, text) = match &message.group {
             Some(group) => {
                 let mention = message.text.split_whitespace().next().unwrap_or("");
@@ -679,7 +726,7 @@ impl Handler {
                     return;
                 }
                 let chat = group_key(group);
-                if !paired.contains(&message.from) || !config.members.get(group).is_some_and(|members| members.contains(&message.from)) {
+                if !paired || !config.members.get(group).is_some_and(|members| members.contains(&message.from)) {
                     if self.refusal_due(&format!("{group}/{}", message.from)) {
                         self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotNamed, self.lang(&message.text)));
                     }
@@ -688,7 +735,7 @@ impl Handler {
                 (chat, strip_tag(&message.text).trim().to_string())
             }
             None => {
-                if !paired.contains(&message.from) {
+                if !paired {
                     self.unpaired(&message).await;
                     return;
                 }
@@ -697,7 +744,9 @@ impl Handler {
         };
         if text.is_empty() {
             if message.unsupported && self.refusal_due(&format!("{chat}/{}", message.from)) {
-                self.replier.say_if_free(&chat, &message.req_id, &render(&Line::TextOnly, self.lang("")));
+                let body = render(&Line::TextOnly, self.lang(""));
+                let frame = self.callback(&chat, &message).frame(&request_id("s"), &body, true);
+                self.replier.send_if_free(&chat, frame);
             }
             return;
         }
@@ -706,15 +755,17 @@ impl Handler {
         match read_approval_reply(&self.shared, &chat, &text) {
             Reading::Forward(text) => {
                 if !self.admit_callback() { return; }
-                let _ = self.hub.send(Inbound::WecomText { chat, req_id: message.req_id, text });
+                let _ = self.hub.send(Inbound::WecomText { chat, request: WecomRequest { id: message.req_id, member: message.from }, text });
             }
             Reading::Answer { approval, choice } => {
                 if !self.admit_callback() { return; }
-                let _ = self.hub.send(Inbound::WecomAnswer { chat, req_id: message.req_id, approval, choice });
+                let _ = self.hub.send(Inbound::WecomAnswer { chat, request: WecomRequest { id: message.req_id, member: message.from }, approval, choice });
             }
             Reading::Refused => {
                 if self.refusal_due(&format!("{chat}/{}", message.from)) {
-                    self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NothingPending, self.lang(&text)));
+                    let body = render(&Line::NothingPending, self.lang(&text));
+                    let frame = self.callback(&chat, &message).frame(&request_id("s"), &body, true);
+                    self.replier.send_if_free(&chat, frame);
                 }
             }
         }
@@ -732,7 +783,8 @@ impl Handler {
             match crate::bindings::pair(&self.dir, &home, "wecom", text, &message.from, &chat).await {
                 Ok((_, line)) => {
                     self.wrong_codes.remove(&message.from);
-                    self.replier.say(&chat, &message.req_id, &line).await;
+                    let callback = self.callback(&chat, message);
+                    self.replier.send(&chat, callback.frame(&request_id("s"), &line, true)).await;
                 }
                 Err(_) => {
                     self.wrong_codes.insert(message.from.clone(), tried + 1);
@@ -751,7 +803,7 @@ impl Handler {
 
 /// The turn's open stream in a chat.
 struct Turn {
-    req_id: String,
+    request: Arc<Callback>,
     stream_id: String,
     last_draft: Instant,
     last_text: String,
@@ -759,8 +811,29 @@ struct Turn {
     ended: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReplyTo {
+    Callback,
+    Turn,
+    Final,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TurnAccess {
+    Open,
+    Revoked,
+    // TurnEnded was observed. Suppress its final answer; the next turn may start.
+    RevokedEnded,
+}
+
+struct Route {
+    latest: Option<Arc<Callback>>,
+    access: TurnAccess,
+}
+
 /// The renderer: the hub's output as stream frames, in the conversation the member last wrote in.
 pub struct Renderer {
+    accounts: bool,
     dir: PathBuf,
     shared: SharedRef,
     replier: Replier,
@@ -768,12 +841,12 @@ pub struct Renderer {
     draft_every: Duration,
     end_grace: Duration,
     turns: HashMap<String, Turn>,
-    requests: HashMap<String, String>,
+    requests: HashMap<String, Route>,
 }
 
 impl Renderer {
     pub fn new(dir: PathBuf, shared: SharedRef, replier: Replier, timing: &Timing) -> Renderer {
-        Renderer { dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new() }
+        Renderer { accounts: false, dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new() }
     }
 
     #[must_use]
@@ -812,8 +885,27 @@ impl Renderer {
         }
     }
 
-    fn req_id(&self, chat: &str) -> Option<String> {
-        self.requests.get(chat).cloned()
+    fn request(&mut self, chat: &str, to: ReplyTo) -> Option<Arc<Callback>> {
+        let route = self.requests.get(chat)?;
+        if to != ReplyTo::Callback && route.access != TurnAccess::Open { return None; }
+        let turn = self.turns.get(chat).filter(|_| to != ReplyTo::Callback);
+        let request = turn.map(|turn| &turn.request).or(route.latest.as_ref())?.clone();
+        if self.authorized(chat, &request) { Some(request) } else { None }
+    }
+
+    fn authorized(&mut self, chat: &str, request: &Arc<Callback>) -> bool {
+        if request.allowed(&self.dir, WecomConfig::load(&self.dir).as_ref()) {
+            return true;
+        }
+        let ended = self.turns.remove(chat).is_none_or(|turn| turn.ended.is_some());
+        if let Some(route) = self.requests.get_mut(chat) {
+            if route.latest.as_ref().is_some_and(|latest| Arc::ptr_eq(latest, request)) { route.latest = None; }
+            if route.access == TurnAccess::Open {
+                route.access = if ended { TurnAccess::RevokedEnded } else { TurnAccess::Revoked };
+            }
+        }
+        lock(&self.shared).approvals.remove(chat);
+        false
     }
 
     fn lang(&self, text: &str) -> Lang {
@@ -822,40 +914,36 @@ impl Renderer {
 
     /// Sends `text` to the chat, split under the limit. With no `req_id` (the chat has not written
     /// since this bridge started) nothing is sent: WeCom's replies answer a message, they do not push.
-    async fn send(&mut self, chat: &str, text: &str, finish_turn: bool) {
-        let turn = if finish_turn { self.turns.remove(chat) } else { None };
-        let Some(req_id) = turn.as_ref().map(|t| t.req_id.clone()).or_else(|| self.req_id(chat)) else { return };
-        if WecomConfig::load(&self.dir).is_none() {
-            return;
-        }
-        let parts = crate::render::split(text, MESSAGE_LIMIT);
-        let mut parts = parts.into_iter();
-        // The turn's open stream, if any, ends with the first part.
-        if let Some(first) = parts.next() {
-            let stream_id = turn.map_or_else(|| request_id("s"), |turn| turn.stream_id);
-            self.replier.send(chat, respond_frame(&req_id, &stream_id, &first, true)).await;
-        }
-        for part in parts {
-            self.replier.say(chat, &req_id, &part).await;
+    async fn send(&mut self, chat: &str, text: &str, to: ReplyTo) {
+        let Some(request) = self.request(chat, to) else { return };
+        let mut turn = if to == ReplyTo::Final { self.turns.remove(chat) } else { None };
+        for part in crate::render::split(text, MESSAGE_LIMIT) {
+            if !self.authorized(chat, &request) { return; }
+            let stream_id = turn.take().map_or_else(|| request_id("s"), |t| t.stream_id);
+            self.replier.send(chat, request.frame(&stream_id, &part, true)).await;
         }
     }
 
     pub async fn render(&mut self, out: Outbound) {
         let chat = out.chat().to_string();
         match out {
-            Outbound::WecomCallback { req_id, .. } => {
+            Outbound::WecomCallback { request, .. } => {
                 let mut shared = lock(&self.shared);
                 shared.in_flight = shared.in_flight.saturating_sub(1);
-                if self.requests.len() < MAX_CHATS || self.requests.contains_key(&chat) {
-                    self.requests.insert(chat, req_id);
+                let request = Callback::new(&chat, request, self.accounts, &self.shared);
+                if let Some(route) = self.requests.get_mut(&chat) {
+                    route.latest = Some(request);
+                } else if self.requests.len() < MAX_CHATS {
+                    self.requests.insert(chat, Route { latest: Some(request), access: TurnAccess::Open });
                 }
             }
             Outbound::Draft { text, .. } => self.draft(&chat, &text).await,
-            Outbound::Message { markdown, .. } => self.send(&chat, &markdown, true).await,
-            Outbound::Notice { text, .. } => self.send(&chat, &text, false).await,
+            Outbound::Message { markdown, .. } => self.send(&chat, &markdown, ReplyTo::Final).await,
+            Outbound::Notice { text, .. } => self.send(&chat, &text, ReplyTo::Callback).await,
             // Repository work happens in the app; nothing about a repository goes to Tencent.
-            Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.", false).await,
+            Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.", ReplyTo::Callback).await,
             Outbound::Approval { id, text, options, .. } => {
+                if self.request(&chat, ReplyTo::Turn).is_none() { return; }
                 let Some(code) = self.new_code(&chat) else { return };
                 lock(&self.shared).approvals.entry(chat.clone()).or_default().push(Open { nonce: id, code: code.clone(), options: options.len() });
                 let lang = self.lang(&text);
@@ -865,17 +953,22 @@ impl Renderer {
                     let listing: Vec<String> = options.iter().enumerate().map(|(i, option)| format!("{}. {option}", i + 1)).collect();
                     render(&Line::PickNumber { request: &format!("{text}\n{}", listing.join("\n")), code: &code }, lang)
                 };
-                self.send(&chat, &body, false).await;
+                self.send(&chat, &body, ReplyTo::Turn).await;
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
                 if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
                     list.retain(|open| open.nonce != id);
                 }
-                self.send(&chat, &outcome, false).await;
+                if self.request(&chat, ReplyTo::Turn).is_some() {
+                    self.send(&chat, &outcome, ReplyTo::Callback).await;
+                }
             }
             Outbound::ThreadNamed { .. } => {}
-            Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang("")), false).await,
+            Outbound::File { .. } => self.send(&chat, &render(&Line::TextOnly, self.lang("")), ReplyTo::Turn).await,
             Outbound::TurnEnded { .. } => {
+                if let Some(route) = self.requests.get_mut(&chat) {
+                    if route.access == TurnAccess::Revoked { route.access = TurnAccess::RevokedEnded; }
+                }
                 if let Some(turn) = self.turns.get_mut(&chat) {
                     turn.ended = Some(Instant::now());
                 }
@@ -885,23 +978,24 @@ impl Renderer {
 
     /// The answer so far, as the next frame of the turn's stream (the first one says `working…`).
     async fn draft(&mut self, chat: &str, text: &str) {
-        let Some(req_id) = self.req_id(chat) else { return };
-        if WecomConfig::load(&self.dir).is_none() {
-            return;
+        if text.is_empty() {
+            if self.turns.get(chat).is_some_and(|turn| turn.ended.is_some()) {
+                self.end_turn(chat).await;
+            }
+            if let Some(route) = self.requests.get_mut(chat) {
+                if route.access == TurnAccess::RevokedEnded { route.access = TurnAccess::Open; }
+            }
         }
+        let Some(request) = self.request(chat, ReplyTo::Turn) else { return };
         let working = render(&Line::Working, self.lang(text));
         let content = if text.trim().is_empty() { working } else { crate::render::split(text, MESSAGE_LIMIT).into_iter().next().unwrap_or_default() };
-        // A new turn's draft while the last one's stream still waits for its final message: that one is finished first.
-        if self.turns.get(chat).is_some_and(|turn| turn.ended.is_some()) {
-            self.end_turn(chat).await;
-        }
         let now = Instant::now();
         let every = self.draft_every;
-        let turn = self.turns.entry(chat.to_string()).or_insert_with(|| Turn { req_id, stream_id: request_id("s"), last_draft: now.checked_sub(every).unwrap_or(now), last_text: String::new(), ended: None });
+        let turn = self.turns.entry(chat.to_string()).or_insert_with(|| Turn { request, stream_id: request_id("s"), last_draft: now.checked_sub(every).unwrap_or(now), last_text: String::new(), ended: None });
         if now.duration_since(turn.last_draft) < every || content == turn.last_text {
             return;
         }
-        if self.replier.send_if_free(chat, respond_frame(&turn.req_id, &turn.stream_id, &content, false)) {
+        if self.replier.send_if_free(chat, turn.request.frame(&turn.stream_id, &content, false)) {
             turn.last_draft = now;
             turn.last_text = content;
         }
@@ -910,15 +1004,13 @@ impl Renderer {
     /// A turn that ended without a final message (stopped): its stream is finished where it stands.
     async fn end_turn(&mut self, chat: &str) {
         let Some(turn) = self.turns.remove(chat) else { return };
-        if WecomConfig::load(&self.dir).is_none() { return; }
-        let req_id = turn.req_id;
+        if !self.authorized(chat, &turn.request) { return; }
         let text = if turn.last_text.is_empty() { "…" } else { turn.last_text.as_str() };
-        self.replier.send(chat, respond_frame(&req_id, &turn.stream_id, text, true)).await;
+        self.replier.send(chat, turn.request.frame(&turn.stream_id, text, true)).await;
     }
 
     /// A four-digit code no open approval of the chat has.
     fn new_code(&self, chat: &str) -> Option<String> {
-        self.req_id(chat)?;
         let shared = lock(&self.shared);
         let taken: Vec<&str> = shared.approvals.get(chat).map(|list| list.iter().map(|open| open.code.as_str()).collect()).unwrap_or_default();
         if taken.len() >= QUEUE_LIMIT { return None; }
@@ -957,7 +1049,9 @@ pub fn start_with(
     let (events_tx, events_rx) = mpsc::channel(QUEUE_LIMIT);
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).run(outbound));
+    let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language);
+    renderer.accounts = accounts;
+    tokio::spawn(renderer.run(outbound));
     let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts).with_refusal_every(timing.refusal_every);
     handler.language = language;
     tokio::spawn(handler.run(events_rx));
@@ -968,6 +1062,63 @@ pub fn start_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn revoked_turns_discard_state_before_each_kind_of_output() {
+        let chat = chat_key("member");
+        for event in ["answer", "draft", "approval", "expiry", "corrupt bindings", "off"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = WecomConfig {
+                bot_id: "bot".into(), secret: "secret".into(), consented: 1,
+                users: vec!["member".into()], groups: vec![], members: Default::default(),
+            };
+            cfg.save(dir.path()).unwrap();
+            let (tx, mut frames) = mpsc::channel(8);
+            let shared = SharedRef::default();
+            let timing = Timing { draft_every: Duration::ZERO, ..Timing::default() };
+            let mut renderer = Renderer::new(dir.path().into(), shared.clone(), Replier::new(tx, &timing), &timing);
+            if event == "corrupt bindings" {
+                renderer.accounts = true;
+                let mut bindings = crate::bindings::Bindings::default();
+                bindings.bind("wecom", "member", crate::bindings::Binding { username: "member".into(), key: "key".into(), chat: chat.clone() });
+                bindings.save(dir.path()).unwrap();
+            }
+            let request = WecomRequest { id: "request".into(), member: "member".into() };
+            renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+            renderer.draft(&chat, "").await;
+            let prompt = Outbound::Approval { chat: chat.clone(), id: "pending".into(), text: "prompt".into(), options: vec!["yes".into(), "no".into()] };
+            renderer.render(prompt.clone()).await;
+            let queued = frames.try_recv().unwrap();
+            assert!(frames.try_recv().is_ok());
+            assert!(lock(&shared).approvals.contains_key(&chat));
+
+            if event == "corrupt bindings" {
+                std::fs::write(dir.path().join("bindings.json"), b"{").unwrap();
+            } else if event == "off" {
+                std::fs::remove_file(WecomConfig::path(dir.path())).unwrap();
+            } else {
+                cfg.users.clear();
+                cfg.save(dir.path()).unwrap();
+            }
+            match event {
+                "answer" => renderer.render(Outbound::Message { chat: chat.clone(), markdown: "late".into() }).await,
+                "draft" => renderer.draft(&chat, "late").await,
+                "approval" | "corrupt bindings" | "off" => renderer.render(prompt.clone()).await,
+                "expiry" => renderer.end_turn(&chat).await,
+                _ => unreachable!(),
+            }
+            assert!(frames.try_recv().is_err(), "{event} was queued");
+            assert!(!renderer.turns.contains_key(&chat), "{event} retained the stream");
+            assert!(!lock(&shared).approvals.contains_key(&chat), "{event} retained approvals");
+            renderer.render(prompt).await;
+            assert!(!lock(&shared).approvals.contains_key(&chat), "queued prompt reopened a revoked approval");
+            cfg.users = vec!["member".into()];
+            cfg.save(dir.path()).unwrap();
+            renderer.render(Outbound::Message { chat: chat.clone(), markdown: "old answer".into() }).await;
+            assert!(frames.try_recv().is_err(), "{event} reopened the old callback");
+            assert!(!queued.recipient.unwrap().allowed(dir.path(), Some(&cfg)), "{event} reopened an already queued frame");
+        }
+    }
 
     #[test]
     fn only_wecoms_name_or_a_loopback_stand_in_gets_the_secret() {

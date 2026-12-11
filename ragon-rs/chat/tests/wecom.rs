@@ -209,6 +209,10 @@ impl Rig {
 }
 
 async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Rig {
+    rig_with_accounts(tag, airgapped, timing, cfg, false).await
+}
+
+async fn rig_with_accounts(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool) -> Rig {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
@@ -251,7 +255,7 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     let (hub_in, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, timing);
+    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, accounts, None, timing);
     let rig = Rig { _root: root, stand, dir, events, out: out_tx, agent_log, responses };
     until("the subscription", || rig.stand.subscriptions() == 1).await;
     rig
@@ -656,6 +660,103 @@ async fn a_member_removed_by_the_owner_is_refused_at_once() {
     rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
     until("the line", || rig.stand.texts().iter().any(|t| t.starts_with("Only members the owner has named"))).await;
     assert!(rig.turn_starts().is_empty());
+}
+
+#[tokio::test]
+async fn removal_during_a_turn_suppresses_its_remaining_output() {
+    use ragon_chat::bindings::{Binding, Bindings};
+    for revoke in ["direct", "paired", "group", "named", "binding"] {
+        let accounts = revoke == "binding";
+        let mut cfg = config();
+        let rig = rig_with_accounts("turn-removal", false, fast(), cfg.clone(), accounts).await;
+        let mut bindings = Bindings::default();
+        for user in [OWNER, NAMED] {
+            bindings.bind("wecom", user, Binding { username: user.into(), key: "key".into(), chat: wecom::chat_key(user) });
+        }
+        bindings.save(&rig.dir).unwrap();
+        rig.deliver(callback("control", "control", OWNER, None, "/help"));
+        until("control callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "control")).await;
+        let group = (revoke != "direct").then_some(GROUP);
+        let chat = group.map_or_else(|| wecom::chat_key(NAMED), wecom::group_key);
+        rig.deliver(callback("turn", "one", NAMED, group, "@Ragon start"));
+        until("first draft", || rig.stand.responses().iter().any(|frame| frame["headers"]["req_id"] == "turn")).await;
+        match revoke {
+            "direct" | "paired" => cfg.users.retain(|user| user != NAMED),
+            "group" => cfg.groups.clear(),
+            "named" => cfg.members.get_mut(GROUP).unwrap().clear(),
+            "binding" => {
+                assert!(bindings.remove("wecom", NAMED));
+                bindings.save(&rig.dir).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        cfg.save(&rig.dir).unwrap();
+        let before = rig.stand.responses().len();
+        rig.out.send(Outbound::Draft { chat: chat.clone(), text: "late draft".into() }).unwrap();
+        rig.out.send(Outbound::Approval { chat: chat.clone(), id: "request".into(), text: "late approval".into(), options: vec!["yes".into(), "no".into()] }).unwrap();
+        rig.out.send(Outbound::TurnEnded { chat: chat.clone() }).unwrap();
+        rig.out.send(Outbound::Message { chat, markdown: "late answer".into() }).unwrap();
+        // A live recipient on the same renderer and socket fences all preceding output.
+        rig.out.send(Outbound::Notice { chat: wecom::chat_key(OWNER), text: "barrier".into() }).unwrap();
+        until("renderer drained", || rig.stand.texts().contains(&"barrier".into())).await;
+        assert_eq!(rig.stand.responses().len(), before + 1, "{revoke}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_group_member_cannot_adopt_a_revoked_turn() {
+    let mut cfg = config();
+    cfg.members.get_mut(GROUP).unwrap().push(OWNER.into());
+    let rig = rig("turn-owner", false, fast(), cfg.clone()).await;
+    rig.deliver(callback("turn", "one", NAMED, Some(GROUP), "@Ragon start"));
+    until("first draft", || !rig.stand.responses().is_empty()).await;
+    rig.deliver(callback("other", "two", OWNER, Some(GROUP), "@Ragon /help"));
+    until("second callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "other")).await;
+    cfg.members.get_mut(GROUP).unwrap().retain(|m| m != NAMED);
+    cfg.save(&rig.dir).unwrap();
+    let chat = wecom::group_key(GROUP);
+    rig.out.send(Outbound::Approval { chat: chat.clone(), id: "old".into(), text: "old prompt".into(), options: vec!["yes".into(), "no".into()] }).unwrap();
+    rig.out.send(Outbound::Message { chat: chat.clone(), markdown: "old answer".into() }).unwrap();
+    rig.out.send(Outbound::Notice { chat, text: "barrier".into() }).unwrap();
+    until("live callback", || rig.stand.texts().contains(&"barrier".into())).await;
+    assert!(!rig.stand.texts().iter().any(|text| text.contains("old ")));
+}
+
+#[tokio::test]
+async fn the_socket_rechecks_replies_that_were_already_rendered() {
+    use ragon_chat::hub::WecomRequest;
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let dir = scratch("queued-frame");
+    let mut cfg = config();
+    cfg.save(dir.path()).unwrap();
+    let timing = fast();
+    let (to_socket, incoming) = mpsc::channel(4);
+    let (events, _rx) = mpsc::channel(4);
+    let link = wecom::Link::new(&url, &cfg, dir.path().into(), events, incoming, timing);
+    tokio::spawn(link.run());
+    until("subscribed", || stand.subscriptions() == 1 && !stand.frames("ping").is_empty()).await;
+    let (tx, mut rendered) = mpsc::channel(4);
+    let replier = wecom::Replier::new(tx, &timing);
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), replier, &timing);
+    for member in [NAMED, OWNER] {
+        let chat = wecom::chat_key(member);
+        let request = WecomRequest { id: member.into(), member: member.into() };
+        renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+        renderer.render(Outbound::Notice { chat, text: member.into() }).await;
+    }
+    cfg.users.retain(|user| user != NAMED);
+    cfg.save(dir.path()).unwrap();
+    for _ in 0..2 {
+        to_socket.send(rendered.try_recv().unwrap()).await.unwrap();
+    }
+    until("socket drained", || stand.texts().contains(&OWNER.into())).await;
+    assert_eq!(stand.texts(), [OWNER]);
+    cfg.users.push(NAMED.into());
+    cfg.save(dir.path()).unwrap();
+    renderer.render(Outbound::Notice { chat: wecom::chat_key(NAMED), text: "stale".into() }).await;
+    assert!(rendered.try_recv().is_err(), "pairing again must not reopen the discarded callback");
 }
 
 // ---------------------------------------------------------------------------------- throttle and drafts
