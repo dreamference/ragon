@@ -1,6 +1,14 @@
 package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.AppServerSession
+import ai.dreamference.ragon.ide.AnswerResult
+import ai.dreamference.ragon.ide.ApprovalCoordinator
+import ai.dreamference.ragon.ide.ApprovalEvent
+import ai.dreamference.ragon.ide.ApprovalHost
+import ai.dreamference.ragon.ide.ApprovalIdentity
+import ai.dreamference.ragon.ide.ApprovalSource
+import ai.dreamference.ragon.ide.PendingApproval
+import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
 import ai.dreamference.ragon.ide.ProjectController
 import ai.dreamference.ragon.ide.RagonState
@@ -24,6 +32,7 @@ class RagonProjectService(private val project: Project) : Disposable {
     interface Observer {
         fun stateChanged(state: RagonState)
         fun logLine(line: String)
+        fun approvalsChanged(event: ApprovalEvent) {}
     }
 
     private val observers = CopyOnWriteArrayList<Observer>()
@@ -34,7 +43,7 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     private fun log(line: String) = observers.forEach { it.logLine(line) }
 
-    private val controller = ProjectController(
+    private val controller: ProjectController = ProjectController(
         find = { RagonFinder.find(RagonSettings.getInstance().executable) },
         missing = { RagonFinder.notInstalled(RagonSettings.getInstance().executable) },
         newSession = { found, listener ->
@@ -43,11 +52,55 @@ class RagonProjectService(private val project: Project) : Disposable {
         executor = { task -> ApplicationManager.getApplication().executeOnPooledThread(task) },
         onLog = ::log,
     ).also { c ->
-        c.onMessage = { message -> log(ai.dreamference.ragon.ide.Json.stringify(message)) }
+        c.onMessage = { message ->
+            approvals.handleServerMessage(message)
+            log(ai.dreamference.ragon.ide.Json.stringify(message))
+        }
         c.addObserver(object : ProjectController.Observer {
-            override fun stateChanged(state: RagonState) = observers.forEach { it.stateChanged(state) }
+            override fun stateChanged(state: RagonState) {
+                if (state !is RagonState.Ready) approvals.reset()
+                observers.forEach { it.stateChanged(state) }
+            }
         })
     }
+
+    /** Diffs and approvals (IX4c): the agent applies an accepted change; the plugin never writes a file from a diff. */
+    val approvals: ApprovalCoordinator by lazy { ApprovalCoordinator(
+        object : ApprovalHost {
+            override fun sendResponse(id: Any, decision: Any): Boolean =
+                send(linkedMapOf("id" to id, "result" to linkedMapOf("decision" to decision))) == null
+
+            override fun requestServer(method: String, params: Map<String, Any?>) {
+                controller.currentSession()?.request(method, params)
+            }
+
+            override fun notify(event: ApprovalEvent) = observers.forEach { it.approvalsChanged(event) }
+        },
+        IdeBuffers,
+        { listOfNotNull(projectDir()?.path) },
+    ) }
+
+    /** Answers a file-change approval (panel or diff view); the refusal text is returned for display, or null when it won. */
+    fun answerFileChange(approval: PendingApproval, decision: String, source: ApprovalSource): String? =
+        when (val r = approvals.answerFileChange(ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision, source)) {
+            is AnswerResult.Won -> null
+            is AnswerResult.Lost -> r.message ?: r.reason
+        }
+
+    fun answerCommand(approval: PendingApproval, decision: String): String? =
+        when (val r = approvals.answerCommand(ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision)) {
+            is AnswerResult.Won -> null
+            is AnswerResult.Lost -> r.message ?: r.reason
+        }
+
+    fun openDiff(threadId: String, itemId: String): Boolean =
+        DiffOpener.open(project, approvals, threadId, itemId) { decision, preview ->
+            approvals.answerFromDiff(preview, decision).let { r ->
+                if (r is AnswerResult.Lost) log(r.message ?: r.reason)
+            }
+        }
+
+    fun undoLastTurn(): UndoResult? = approvals.undoTurn(IdeUndoApplier(project))
 
     val state: RagonState get() = controller.state
 

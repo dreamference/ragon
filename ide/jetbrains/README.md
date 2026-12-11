@@ -42,3 +42,7 @@ IntelliJ IDEA 2025.3 distribution (the `idea` artifact, which the vendor ships a
 2025.3) as the compile-time API only; none of it is copied into the plugin or redistributed.
 Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-2.0); no JUnit
 (EPL-2.0) is declared, though Gradle's own test runner uses it internally.
+
+## Diffs, approvals and apply (IX4c)
+
+`Approvals.kt`, `UnifiedDiff.kt` and `WorkspaceFiles.kt` in `core` are the port of the VS Code extension's `diff.ts` and `approvals.ts`: the proposed text of a `fileChange` item is built in memory from the file and its diff and shown in the IDE's diff viewer with Accept and Decline; the first answer (panel or diff) wins; the agent applies an accepted change, the plugin never writes a file from a diff. Accept is refused while a file the change touches has unsaved edits ("Save or revert <file> first"). "Undo turn's changes" reverse-applies a turn's diffs as one write command in the editor's undo history and skips files that changed since, hold unsaved edits or sit behind a symbolic link. "Review changes" starts `review/start` on the uncommitted changes. The tests (`ApprovalsTest`, `UnifiedDiffTest`, `WorkspaceFilesTest`) run with stand-ins and need no IDE.
