@@ -10,66 +10,89 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 VSCODE = ROOT / "ide" / "vscode"
-SHIPPED = {
-    "!dist/extension.js",
-    "!media/**",
-    "!package.json",
-    "!README*",
-    "!LICENSE*",
-    "!CHANGELOG*",
-}
+LOCALES = [
+    "ar",
+    "bn",
+    "de",
+    "es",
+    "fr",
+    "ha",
+    "hi",
+    "id",
+    "ja",
+    "mr",
+    "pcm",
+    "pt-br",
+    "ru",
+    "sw",
+    "te",
+    "tr",
+    "ur",
+    "vi",
+    "zh-cn",
+]
+CATALOGS = {"package.nls.json", *(f"package.nls.{locale}.json" for locale in LOCALES)}
+DOCS = {"README.md", "LICENSE", "CHANGELOG.md"}
+SHIPPED = (
+    {
+        "dist/extension.js",
+        "media/icon.svg",
+        "media/main.css",
+        "media/main.js",
+        "media/preload.js",
+        "package.json",
+    }
+    | DOCS
+    | CATALOGS
+)
 
 
 def test_d5_the_vsix_ignore_file_is_an_allowlist():
     text = (VSCODE / ".vscodeignore").read_text()
     lines = [x.strip() for x in text.splitlines() if x.strip() and not x.startswith("#")]
     assert lines[0] == "**"
-    assert set(lines[1:]) <= SHIPPED
-    assert "!dist/extension.js" in lines
+    assert set(lines[1:]) == {f"!{name}" for name in SHIPPED}
 
 
 @pytest.mark.skipif(not (VSCODE / "node_modules/.bin/vsce").exists(), reason="vsce not installed")
-def test_d5_vsce_packs_no_stray_secret_or_symlink(tmp_path):
+def test_d5_vsce_packs_only_the_shipped_files(tmp_path):
     dst = tmp_path / "vscode"
     shutil.copytree(
         VSCODE, dst, ignore=shutil.ignore_patterns("node_modules", "dist"), symlinks=True
     )
-    (dst / "node_modules").symlink_to(VSCODE / "node_modules")
     (dst / "dist").mkdir()
-    (dst / "dist" / "extension.js").write_text("x")
-    (dst / "dist" / "extension.js.map").write_text("m")
-    (dst / ".env").write_text("K=1")
-    (dst / "signing.pem").write_text("k")
-    (dst / ".aws").mkdir()
-    (dst / ".aws" / "credentials").write_text("k")
-    (dst / "coverage").mkdir()
-    (dst / "coverage" / "lcov.info").write_text("c")
-    (dst / "leak").symlink_to("/etc/passwd")
+    (dst / "dist/extension.js").write_text("x")
+    for name in DOCS | CATALOGS:
+        if not (dst / name).exists():
+            (dst / name).write_text("{}")
+    extras = (
+        "dist/extension.js.map",
+        ".env",
+        "signing.pem",
+        ".aws/credentials",
+        "coverage/lcov.info",
+        "media/.extra",
+        "media/other.txt",
+        "README.md.bak",
+        "LICENSE.extra",
+        "CHANGELOG.md.old",
+        "package.nls.other.json",
+    )
+    for name in extras:
+        path = dst / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("fixture")
+    (dst / "leak").symlink_to(outside)
     listing = subprocess.run(
         [str(VSCODE / "node_modules/.bin/vsce"), "ls", "--no-dependencies"],
         cwd=dst,
         capture_output=True,
         text=True,
-        check=False,
-    ).stdout.split()
-    assert "dist/extension.js" in listing and "package.json" in listing
-    leaked = [
-        f
-        for f in listing
-        if f.startswith((".env", ".aws", "coverage", "leak", "src")) or f.endswith((".pem", ".map"))
-    ]
-    assert not leaked, leaked
-
-
-def package_sh(version: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(VSCODE / "scripts" / "package.sh")],
-        env={**os.environ, "RAGON_VERSION": version},
-        cwd=VSCODE,
-        capture_output=True,
-        text=True,
-        check=False,
+        check=True,
     )
+    assert set(listing.stdout.splitlines()) == SHIPPED
 
 
 @pytest.mark.parametrize(
@@ -87,8 +110,31 @@ def package_sh(version: str) -> subprocess.CompletedProcess[str]:
         "1.2.3 x",
     ],
 )
-def test_d14_package_sh_refuses_versions_the_installer_and_open_vsx_refuse(bad):
-    done = package_sh(bad)
+def test_d14_package_sh_refuses_versions_the_installer_and_open_vsx_refuse(bad, tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = scripts / "package.sh"
+    shutil.copyfile(VSCODE / "scripts/package.sh", script)
+    shutil.copyfile(VSCODE / "package.json", tmp_path / "package.json")
+    archive = tmp_path / "existing.vsix"
+    archive.touch()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    # If version validation regresses, the fixture has tools and artifacts just like a build.
+    tools = tmp_path / "node_modules/.bin"
+    tools.mkdir(parents=True)
+    for name in ("tsc", "esbuild", "vsce", "npx"):
+        (tools / name).write_text("#!/bin/sh\nexit 19\n")
+        (tools / name).chmod(0o700)
+    done = subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "RAGON_VERSION": bad},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert archive.is_file() and dist.is_dir()
     assert done.returncode != 0 and "not a release version" in done.stderr, (
         bad,
         done.stderr[-200:],
