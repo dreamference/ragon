@@ -115,6 +115,7 @@
 /.gitmodules                                    @dreamference/release
 /scripts/package_ragon.sh                   @dreamference/release
 /.github/workflows/amd-linux-platform.yml        @dreamference/release
+/.github/workflows/forge-mac.yml                  @dreamference/release @dreamference/security
 /scripts/amd_linux_release_check.sh             @dreamference/release
 /scripts/amd_linux_release_check.ids            @dreamference/release
 /tests/test_amd_linux_ci.py                    @dreamference/release
@@ -180,6 +181,7 @@
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
+/dreamference/chat/sidecar_http_server.py       @dreamference/web
 /dreamference/web_canvas.py                     @dreamference/web
 /dreamference/mcp_server/web_tools.py           @dreamference/web
 /ragon-rs/src/web.rs                             @dreamference/web
