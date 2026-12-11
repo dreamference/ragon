@@ -9,6 +9,7 @@
 //! - [`run`]: the run itself, its record and its findings (steps 7 and 8);
 //! - [`cli`]: `ragon automations run-one <run id>`.
 
+mod browser_report;
 pub mod appserver;
 pub mod cli;
 pub mod env;

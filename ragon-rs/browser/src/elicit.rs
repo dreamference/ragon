@@ -925,7 +925,7 @@ pub struct Elicitor {
     timeout: Duration,
     reviewer_is_user: bool,
     /// Set in an unattended run: every approval is denied without asking, and logged.
-    unattended: Option<Arc<crate::unattended::DenialLog>>,
+    unattended: Option<Arc<crate::unattended::Denials>>,
 }
 
 impl Default for Elicitor {
@@ -945,8 +945,9 @@ impl Elicitor {
     }
 
     /// An unattended run (BR-2): `authorize` and `elicit_handoff` deny at once, send nothing and
-    /// record each denial in `log`.
-    pub fn with_unattended(mut self, log: Arc<crate::unattended::DenialLog>) -> Self {
+    /// record each denial for the MCP result.
+    #[cfg(unix)]
+    pub(crate) fn with_unattended(mut self, log: Arc<crate::unattended::Denials>) -> Self {
         self.unattended = Some(log);
         self
     }
@@ -955,7 +956,7 @@ impl Elicitor {
     pub fn deny_unattended(&self, category: &str, origin: &str) -> bool {
         match &self.unattended {
             Some(log) => {
-                log.record_approval("approval", category, origin);
+                log.approval(category, origin);
                 true
             }
             None => false,
@@ -1141,7 +1142,7 @@ impl Elicitor {
                 Some(ApprovalKey::Mutation { origin, category }) => ((*category).to_owned(), origin.clone()),
                 None => ("approval".to_owned(), String::new()),
             };
-            log.record_approval("approval", &category, &origin);
+            log.approval(&category, &origin);
             return Outcome::Denied(DenyReason::Unattended);
         }
         if !self.reviewer_is_user {
@@ -1196,7 +1197,7 @@ impl Elicitor {
         mut send: impl FnMut(&Value) -> io::Result<()>,
     ) -> HandoffOutcome {
         if let Some(log) = &self.unattended {
-            log.record_approval("browser_handoff", "hand-off", origin);
+            log.approval("hand-off", origin);
             return HandoffOutcome::Cancelled(DenyReason::Unattended);
         }
         if !self.reviewer_is_user {

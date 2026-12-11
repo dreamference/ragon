@@ -17,7 +17,7 @@ use ragon_automations::{
 use serde_json::{Value, json};
 
 use crate::appserver::{Client, Incoming, RpcError, Transport};
-use crate::env::{browser_log_path, take_browser_denials};
+use crate::browser_report::BrowserReport;
 use crate::limits::Limits;
 use crate::permissions::{
     Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, approval_policy_param,
@@ -155,6 +155,7 @@ struct Ctx<'a> {
     input: &'a RunInput<'a>,
     host: &'a dyn Host,
     rec: RunRecord,
+    browser_report: Option<BrowserReport>,
 }
 
 impl Ctx<'_> {
@@ -204,7 +205,7 @@ where
         now,
         input.machine.clone(),
     );
-    let mut ctx = Ctx { input, host, rec };
+    let mut ctx = Ctx { input, host, rec, browser_report: None };
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -252,6 +253,9 @@ where
     }
 
     let airgapped = ctx.host.airgapped_on(project);
+    if !airgapped {
+        ctx.browser_report = Some(BrowserReport::default());
+    }
     let mut client = match connect(project, airgapped) {
         Ok(c) => c,
         Err(e) => return ctx.fail(format!("could not start the app-server: {e}")),
@@ -407,7 +411,7 @@ where
 
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let deadline = started_at + limit;
-    let end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some());
+    let mut end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), deadline, sent_never.is_some());
 
     // Steps 7 and 8: the record, the diff stat, the findings.
     // A run changed something when the working copy or `HEAD` differs from the start.
@@ -421,11 +425,12 @@ where
     }
     let final_text = end.final_message.trim().to_owned();
     // BR-2: what the read-only browser refused is part of the report, and worth a look.
-    let denials = take_browser_denials(&browser_log_path(
-        input.store,
-        &input.automation.id,
-        &input.run_id,
-    ));
+    let report = ctx.browser_report.take().unwrap_or_default();
+    if !report.is_complete() && end.state == RunState::Done {
+        end.state = RunState::Failed;
+        end.error = Some(crate::browser_report::INCOMPLETE.into());
+    }
+    let denials = report.finish();
     let mut shown = final_text.clone();
     if !denials.is_empty() {
         shown.push_str("\n\nBrowser actions denied (unattended, read-only):\n");
@@ -495,24 +500,30 @@ fn wait_for_turn<T: Transport>(
                 };
             }
             Err(e) => return end(RunState::Failed, Some(e.to_string()), final_message),
-            Ok(Incoming::Notification { method, params }) => match method.as_str() {
-                "item/completed" if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) => {
-                    if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
-                        if let Some(t) = params.pointer("/item/text").and_then(Value::as_str) {
-                            final_message = t.to_owned();
+            Ok(Incoming::Notification { method, params }) => {
+                if let Some(report) = &mut ctx.browser_report {
+                    report.observe(&method, &params, thread_id, turn_id);
+                }
+                match method.as_str() {
+                    "item/completed" if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) => {
+                        if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
+                            if let Some(t) = params.pointer("/item/text").and_then(Value::as_str) {
+                                final_message = t.to_owned();
+                            }
                         }
                     }
+                    "turn/completed" if params.get("threadId").and_then(Value::as_str) == Some(thread_id)
+                        && turn_id.is_none_or(|id| params.pointer("/turn/id").and_then(Value::as_str) == Some(id)) => {
+                        let message = params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_owned);
+                        return match params.pointer("/turn/status").and_then(Value::as_str) {
+                            Some("completed") => end(RunState::Done, None, final_message),
+                            Some("interrupted") => end(RunState::Failed, Some(message.unwrap_or_else(|| "interrupted".to_owned())), final_message),
+                            _ => end(RunState::Failed, Some(message.unwrap_or_else(|| "turn failed".to_owned())), final_message),
+                        };
+                    }
+                    _ => {}
                 }
-                "turn/completed" if params.get("threadId").and_then(Value::as_str) == Some(thread_id) => {
-                    let message = params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_owned);
-                    return match params.pointer("/turn/status").and_then(Value::as_str) {
-                        Some("completed") => end(RunState::Done, None, final_message),
-                        Some("interrupted") => end(RunState::Failed, Some(message.unwrap_or_else(|| "interrupted".to_owned())), final_message),
-                        _ => end(RunState::Failed, Some(message.unwrap_or_else(|| "turn failed".to_owned())), final_message),
-                    };
-                }
-                _ => {}
-            },
+            }
             Ok(Incoming::Request { id, method, .. }) => {
                 if method == "item/tool/call" {
                     let _ = client.respond(&id, json!({
