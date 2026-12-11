@@ -96,7 +96,7 @@ async fn fake_ragon_web_with(
     refuse_bearer: bool,
     credentials: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> u16 {
-    fake_ragon_web_keeping(seen, airgap, refuse_bearer, credentials, Arc::new(Mutex::new(None))).await
+    fake_ragon_web_keeping(seen, airgap, refuse_bearer, credentials, Arc::new(Mutex::new(None)), None).await
 }
 
 /// [`fake_ragon_web_with`], keeping a bound bridge's conversation in `kept` (`/api/bridge/conversation`).
@@ -106,14 +106,18 @@ async fn fake_ragon_web_keeping(
     refuse_bearer: bool,
     credentials: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     kept: Arc<Mutex<Option<Value>>>,
+    pause_turn: Option<Arc<tokio::sync::Notify>>,
 ) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let checked_thread = Arc::new(std::sync::atomic::AtomicBool::new(false));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let seen = seen.clone();
             let credentials = credentials.clone();
             let kept = kept.clone();
+            let mut pause_turn = pause_turn.clone();
+            let checked_thread = checked_thread.clone();
             tokio::spawn(async move {
                 // The air-gap poll and checks are plain HTTP. Anything else is the bridge.
                 let mut peek = [0u8; 32];
@@ -221,6 +225,11 @@ async fn fake_ragon_web_keeping(
                     let line = String::from_utf8_lossy(&request[..read]).lines().next().unwrap_or_default().to_string();
                     let thread = line.split_whitespace().nth(1).and_then(|path| path.split_once("?thread=")).map(|(_, id)| id.to_string());
                     let body = match (thread, airgap) {
+                        (Some(thread), "seal-on-send") => {
+                            let level = if checked_thread.swap(true, std::sync::atomic::Ordering::SeqCst) { "on" } else { "off" };
+                            json!({"level":level,"thread":thread}).to_string()
+                        }
+                        (None, "seal-on-send") => json!({"level":"off"}).to_string(),
                         (Some(thread), "sealed") => format!(r#"{{"level":"on","thread":"{thread}"}}"#),
                         (Some(thread), level) => format!(r#"{{"level":"{level}","thread":"{thread}"}}"#),
                         (None, "sealed") => r#"{"level":"off","source":"test"}"#.to_string(),
@@ -256,6 +265,8 @@ async fn fake_ragon_web_keeping(
                         Some("initialize") => socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap(),
                         Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))).await.unwrap(),
                         Some("turn/start") => {
+                            let pause = pause_turn.take();
+                            if let Some(gate) = &pause { gate.notified().await; }
                             for payload in [
                                 json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
                                 json!({ "method": "turn/started", "params": { "threadId": "th-1", "turn": { "id": "tu-1" } } }),
@@ -264,6 +275,10 @@ async fn fake_ragon_web_keeping(
                                 json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "status": "completed" } } }),
                             ] {
                                 socket.send(event(payload)).await.unwrap();
+                            }
+                            if pause.is_some() {
+                                // The daemon answers this after handling completion and all queued work.
+                                socket.send(event(json!({"id":992,"method":"item/commandExecution/requestApproval","params":{"threadId":"th-1"}}))).await.unwrap();
                             }
                         }
                         _ => {}
@@ -753,7 +768,7 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
     let log = dir.0.join("signal-cli.log");
     let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
     let kept = Arc::new(Mutex::new(None));
-    let port = fake_ragon_web_keeping(seen_tx, "off", false, None, kept.clone()).await;
+    let port = fake_ragon_web_keeping(seen_tx, "off", false, None, kept.clone(), None).await;
     Config {
         mode: Mode::Dedicated,
         account: "+15550000".to_string(),
@@ -863,5 +878,247 @@ async fn auto_commands_reach_ragon_web_over_get_patch_and_post() {
     assert!(http_seen.iter().any(|(h, b)| h.starts_with("PATCH /api/automations/daily ") && b.contains("\"PAUSED\"")), "{http_seen:?}");
     assert!(http_seen.iter().any(|(h, b)| h.starts_with("PATCH /api/automations/daily ") && b.contains("\"ACTIVE\"")), "{http_seen:?}");
     assert!(http_seen.iter().any(|(h, _)| h.starts_with("POST /api/automations/daily/run ")), "{http_seen:?}");
+    daemon.abort();
+}
+
+/// The linked-mode bridge config of the group tests.
+fn linked_config(port: u16, signal_cli: PathBuf) -> Config {
+    Config {
+        mode: Mode::Linked { own_device: 4 },
+        account: "+15559999".to_string(),
+        own_uuid: Some("me".to_string()),
+        owner: Some(Owner { aci: "me".to_string(), fingerprint: String::new() }),
+        binding: None,
+        port,
+        node: "test-node".to_string(),
+        signal_cli,
+        signal_cli_env: vec![],
+        signal_cli_version: "0.14.9".to_string(),
+        vision: false,
+        instance: None,
+        user: None,
+        delivery: Delivery::Messages,
+    }
+}
+
+/// A group message as signal-cli delivers it; `mention` puts the owner's account in it.
+fn group_message(sender: &str, group: &str, text: &str, mention: bool, timestamp: u64) -> Value {
+    let mut data = json!({"timestamp": timestamp, "message": text, "groupInfo": {"groupId": group, "type": "DELIVER"}});
+    if mention {
+        data["message"] = json!(format!("\u{fffc} {text}"));
+        data["mentions"] = json!([{"name": "me", "uuid": "me", "start": 0, "length": 1}]);
+    }
+    json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid": sender, "sourceDevice": 1, "timestamp": timestamp, "dataMessage": data}}})
+}
+
+fn group_files_text(state: &Path) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(state).unwrap().flatten() {
+        if entry.path().is_file() {
+            text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn sealing_the_thread_after_start_prevents_group_delivery() {
+    use ragon_signal::groups::{Groups,Change};
+    let dir = Scratch(std::env::temp_dir().join(format!("signal-seal-{:032x}",rand::random::<u128>())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let state = dir.0.join("state");
+    let log = dir.0.join("requests.log");
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    release.notify_one();
+    let port = fake_ragon_web_keeping(tx, "seal-on-send", false, None, Arc::default(), Some(release)).await;
+    let msg = group_message("me", "room", "question", true, now_ms());
+    linked_config(port, fake_signal_cli(&dir.0, &log, &[msg])).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    Groups::apply(&state,&Change::Allow {group:"room",name:"Group"}).unwrap();
+    let daemon = tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while seen.recv().await.unwrap()["message"]["id"] != 992 {}
+    }).await.expect("group completion barrier");
+    assert!(requests(&log).iter().all(|r| r["method"] != "send"));
+    daemon.abort();
+    let _ = daemon.await;
+}
+
+async fn revoke_during_group_turn(disallow: bool) {
+    use ragon_signal::groups::{Groups,Change};
+    let dir = Scratch(std::env::temp_dir().join(format!("signal-revoke-{:032x}",rand::random::<u128>())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let state = dir.0.join("state");
+    let log = dir.0.join("requests.log");
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let port = fake_ragon_web_keeping(tx, "off", false, None, Arc::default(), Some(release.clone())).await;
+    let now = now_ms();
+    let msgs = (0..8).map(|i| group_message("member", "room", "question", true, now+i)).collect::<Vec<_>>();
+    linked_config(port, fake_signal_cli(&dir.0, &log, &msgs)).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    Groups::apply(&state, &Change::Allow { group:"room",name:"Group" }).unwrap();
+    Groups::apply(&state, &Change::AddMember { group:"room",user:"member" }).unwrap();
+    let daemon = tokio::spawn({
+        let state = state.clone();
+        async move { ragon_signal::serve::serve(&state, None).await }
+    });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while seen.recv().await.unwrap()["message"]["method"] != "turn/start" {}
+        // Queue pressure confirms the daemon has already accepted waiting work.
+        while !requests(&log).iter().any(|r| r["params"]["message"].as_str().is_some_and(|s| s.contains("busy with earlier messages"))) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let change = if disallow { Change::Disallow { group:"room" } } else { Change::RemoveMember { group:"room",user:"member" } };
+        assert!(Groups::apply(&state, &change).unwrap());
+        release.notify_one();
+        loop {
+            let frame = seen.recv().await.unwrap();
+            let message = &frame["message"];
+            assert_ne!(message["method"], "turn/start", "revoked queued work started");
+            if message["id"] == 992 && message["result"]["decision"] == "decline" { break; }
+        }
+        assert!(requests(&log).iter().all(|r| !r["params"]["message"].as_str().is_some_and(|s| s.contains("answer is"))), "revoked answer delivered");
+    }).await.expect("group completion barrier");
+    daemon.abort();
+    let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn disallow_during_a_turn_suppresses_the_answer_and_queued_work() {
+    revoke_during_group_turn(true).await;
+}
+
+#[tokio::test]
+async fn removing_the_sender_during_a_turn_suppresses_the_answer_and_queued_work() {
+    revoke_during_group_turn(false).await;
+}
+
+#[tokio::test]
+async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_every_other_group_message_is_dropped_unstored() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let now = now_ms();
+    let messages = vec![
+        // A group the owner has not allowed: tagged by the owner and by a friend, never read further.
+        group_message("me", "g-other", "owner tag secret-one", true, now),
+        group_message("friend", "g-other", "friend tag secret-two", true, now + 1),
+        // The allowed group: a message that is no tag, a tag by a stranger, then the named member's tag.
+        group_message("friend", "g1", "lunch secret-three", false, now + 2),
+        group_message("stranger", "g1", "stranger tag secret-four", true, now + 3),
+        group_message("friend", "g1", "what is 2+2?", true, now + 4),
+    ];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    linked_config(port, fake_signal_cli(&dir.0, &log, &messages)).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap());
+    assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::AddMember { group: "g1", user: "friend" }).unwrap());
+    let runtime = dir.0.join("run");
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if requests(&log).iter().any(|r| r["method"] == "send" && r["params"]["message"] == "Ragon: The answer is 4.") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no answer in the group; signal-cli saw: {:?}", requests(&log));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let sent = requests(&log);
+    let sends: Vec<&Value> = sent.iter().filter(|r| r["method"] == "send").collect();
+    assert!(!sends.is_empty());
+    for send in &sends {
+        assert_eq!(send["params"]["groupId"], "g1", "{send}");
+        assert!(send["params"]["message"].as_str().unwrap().starts_with("Ragon: "), "{send}");
+        assert!(send["params"].get("recipient").is_none() && send["params"].get("noteToSelf").is_none(), "only into the group: {send}");
+    }
+    for method in ["sendReceipt", "sendTyping", "listIdentities", "getAttachment"] {
+        assert!(!sent.iter().any(|r| r["method"] == method), "{method} was called: {sent:?}");
+    }
+    // One turn, for the named member's tag, with the mention mark taken out of its text.
+    let mut asked = Vec::new();
+    while let Ok(message) = seen.try_recv() {
+        asked.push(message);
+    }
+    let turns: Vec<&Value> = asked.iter().filter(|m| m["message"]["method"] == "turn/start").collect();
+    assert_eq!(turns.len(), 1, "{asked:?}");
+    assert_eq!(turns[0]["message"]["params"]["input"][0]["text"], "what is 2+2?");
+    assert!(!asked.iter().any(|m| m.to_string().contains("secret-")), "a dropped message reached the server");
+    // Nothing of a dropped message is stored anywhere in the bridge's folders.
+    let stored = group_files_text(&state) + &group_files_text(&runtime);
+    for private in ["secret-one", "secret-two", "secret-three", "secret-four", "what is 2+2"] {
+        assert!(!stored.contains(private), "{private} was stored");
+    }
+    daemon.abort();
+}
+
+#[tokio::test]
+async fn a_group_turn_does_not_start_in_a_thread_at_airgapped_on_and_nothing_is_sent() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-sealed-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let messages = vec![group_message("friend", "g1", "hello?", true, now_ms())];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "sealed").await;
+    linked_config(port, fake_signal_cli(&dir.0, &log, &messages)).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap();
+    ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::AddMember { group: "g1", user: "friend" }).unwrap();
+    let daemon = {
+        let (state, runtime) = (state.clone(), dir.0.join("run"));
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let mut asked = Vec::new();
+    while let Ok(message) = seen.try_recv() {
+        asked.push(message);
+    }
+    assert!(!asked.iter().any(|m| m["message"]["method"] == "turn/start"), "{asked:?}");
+    assert!(!requests(&log).iter().any(|r| r["method"] == "send"), "{:?}", requests(&log));
+    daemon.abort();
+}
+
+#[tokio::test]
+async fn a_dedicated_bridge_still_counts_a_group_message_as_ignored_and_does_nothing_else() {
+    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-groups-dedicated-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&dir.0);
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    // Even a group the owner "allowed" and a tag of the account: a dedicated number is in no group of the owner's.
+    let messages = vec![group_message("friend", "g1", "hello secret-five", true, now_ms())];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    let mut config = linked_config(port, fake_signal_cli(&dir.0, &log, &messages));
+    config.mode = Mode::Dedicated;
+    config.owner = Some(Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() });
+    config.save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap();
+    let runtime = dir.0.join("run");
+    let daemon = {
+        let (state, runtime) = (state.clone(), runtime.clone());
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let mut asked = Vec::new();
+    while let Ok(message) = seen.try_recv() {
+        asked.push(message);
+    }
+    assert!(!asked.iter().any(|m| m["message"]["method"] == "turn/start"), "{asked:?}");
+    assert!(!requests(&log).iter().any(|r| r["method"] == "send"), "{:?}", requests(&log));
+    let conversation: Value = serde_json::from_str(&std::fs::read_to_string(state.join("conversation.json")).unwrap()).unwrap();
+    assert_eq!(conversation["ignored"], 1, "0.9.10 counted it: {conversation}");
+    assert!(!group_files_text(&state).contains("secret-five"));
     daemon.abort();
 }
