@@ -738,7 +738,7 @@ pub const BRIDGE_DIR: &str = "ragon-bridge-threads";
 /// The runtime directory's mark folder; where there is no runtime directory (macOS), the Ragon
 /// home's, which only tightens less well there but is read the same way.
 fn bridge_dir() -> Option<PathBuf> {
-    runtime_dir().or_else(codex_home).map(|dir| dir.join(BRIDGE_DIR))
+    runtime_dir().or_else(codex_home)
 }
 
 /// Whether `id` may name a bridge mark: a thread id, letters, digits, `-` and `_`.
@@ -759,7 +759,17 @@ pub fn mark_bridge_thread_in(dir: &Path, thread: &str) -> std::io::Result<()> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a thread id"));
     }
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(thread), b"bridge")
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("invalid bridge mark directory"));
+    }
+    // Place the entry directly in the trusted runtime root. An intermediate mark folder
+    // could be exchanged between inspection and creation. Presence is the entire mark.
+    let path = dir.join(format!("{BRIDGE_DIR}-{thread}"));
+    match std::fs::File::create_new(&path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&path)?.is_file() => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Removes the mark when the bridge's turn is over.
@@ -771,8 +781,8 @@ pub fn unmark_bridge_thread(thread: &str) {
 
 /// [`unmark_bridge_thread`] in `dir`.
 pub fn unmark_bridge_thread_in(dir: &Path, thread: &str) {
-    if bridge_name(thread) {
-        let _ = std::fs::remove_file(dir.join(thread));
+    if bridge_name(thread) && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_file(dir.join(format!("{BRIDGE_DIR}-{thread}")));
     }
 }
 
@@ -783,7 +793,12 @@ pub fn bridge_thread(ids: &[&str]) -> bool {
 
 /// [`bridge_thread`] for the marks in `dir`.
 pub fn bridge_thread_in(dir: &Path, ids: &[&str]) -> bool {
-    ids.iter().filter(|id| bridge_name(id)).any(|id| dir.join(id).is_file())
+    ids.iter().filter(|id| bridge_name(id)).any(|id| {
+        std::fs::symlink_metadata(dir.join(format!("{BRIDGE_DIR}-{id}"))).map_or_else(
+            |e| e.kind() != std::io::ErrorKind::NotFound || dir.join(BRIDGE_DIR).join(id).is_file(),
+            |_| true,
+        )
+    })
 }
 
 /// Whether `id` may name a seal: ids are UUIDs, as for [`session_file`].
@@ -1073,6 +1088,29 @@ mod tests {
         for odd in ["", "../x", "a/b", "a b", &"x".repeat(65)] {
             assert!(mark_bridge_thread_in(&dir, odd).is_err(), "{odd:?}");
             assert!(!bridge_thread_in(&dir, &[odd]));
+        }
+        #[cfg(unix)]
+        {
+            let protected = dir.join(format!("{BRIDGE_DIR}-other-file"));
+            std::fs::write(&protected, b"preserve").unwrap();
+            std::os::unix::fs::symlink(&protected, dir.join(format!("{BRIDGE_DIR}-linked"))).unwrap();
+            assert!(mark_bridge_thread_in(&dir, "linked").is_err());
+            assert_eq!(std::fs::read(&protected).unwrap(), b"preserve");
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&dir, &alias).unwrap();
+            assert!(mark_bridge_thread_in(&alias, "elsewhere").is_err());
+            assert!(!dir.join(format!("{BRIDGE_DIR}-elsewhere")).exists());
+            unmark_bridge_thread_in(&alias, "other-file");
+            assert!(protected.exists());
+            let legacy = dir.join(BRIDGE_DIR);
+            std::fs::create_dir(&legacy).unwrap();
+            std::fs::File::create_new(legacy.join("old")).unwrap();
+            assert!(bridge_thread_in(&dir, &["old"]));
+            std::fs::remove_dir_all(&legacy).unwrap();
+            std::os::unix::fs::symlink(&dir, &legacy).unwrap();
+            mark_bridge_thread_in(&dir, "new").unwrap();
+            assert!(!dir.join("new").exists());
+            assert!(bridge_thread_in(&dir, &["new"]));
         }
         unmark_bridge_thread_in(&dir, "th-1");
         assert!(!bridge_thread_in(&dir, &["th-1"]));
