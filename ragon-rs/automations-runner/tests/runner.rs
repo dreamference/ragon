@@ -375,14 +375,17 @@ fn constraining_sandbox_modes_changes_nothing_the_runner_sends() {
 
 #[test]
 fn feature_requirement_off_skips_the_run() {
-    let fx = fixture();
-    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
-    stub.requirements = json!({"featureRequirements": {"in_app_local_automation": false}});
-    let (rec, log, _) = go(&fx, &auto, stub, false, None);
-    assert_eq!(rec.state, RunState::Skipped);
-    assert_eq!(rec.skip_reason.as_deref(), Some("automations are off by requirements"));
-    assert!(sent(&log, "thread/start").is_none());
+    for switch in [json!(false), Value::Null] {
+        let fx = fixture();
+        let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+        let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+        stub.requirements = json!({"featureRequirements": {"in_app_local_automation": switch}});
+        let (rec, log, _) = go(&fx, &auto, stub, false, None);
+        assert_eq!(rec.state, RunState::Skipped);
+        assert_eq!(rec.skip_reason.as_deref(), Some("automations are off by requirements"));
+        assert!(sent(&log, "thread/start").is_none());
+        assert!(sent(&log, "turn/start").is_none());
+    }
 }
 
 #[test]

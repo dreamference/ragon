@@ -963,19 +963,114 @@ fn report_overflow_or_invalid_policy_returns_no_batch() {
 }
 
 #[test]
-fn oversized_bridge_batch_cannot_deliver_a_partial_response() {
+fn large_backlog_pages_deliver_every_result_once() {
     let rig = rig();
     let id = "daily-check";
     call(&rig, "POST", "/api/automations", &[], standalone(id));
-    for n in 0..96 {
-        let mut record = finished(&format!("result-{n}"), id, NOW + n, true);
+    // Same completion millisecond across response boundaries.
+    for n in 0..200 {
+        let mut record = finished(&format!("result-{n}"), id, NOW, true);
         record.final_message = Some("A".repeat(4_000));
         rig.store.save_run(&record).unwrap();
     }
+    let poll = |after: i64| call(&rig, "GET", "/api/automations/reports", &[("after", &after.to_string())], Value::Null);
+    let first = poll(0);
+    assert_eq!(first.status, 200);
+    let head = first.body["bootstrap_latest"].as_i64().unwrap();
+    assert!(head > first.body["latest"].as_i64().unwrap());
+    assert_eq!(poll(head).body["reports"], json!([]));
+    let mut after = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..200 {
+        let response = poll(after);
+        assert_eq!(response.status, 200);
+        assert!(response.body.to_string().len() <= 1024 * 1024);
+        for item in response.body["reports"].as_array().unwrap() {
+            assert!(seen.insert(item["run_id"].as_str().unwrap().to_owned()));
+        }
+        let next = response.body["latest"].as_i64().unwrap();
+        assert!(next > after);
+        after = next;
+        if after == head { break; }
+    }
+    assert_eq!(after, head);
+    assert_eq!(seen, (0..200).map(|n| format!("result-{n}")).collect());
+    // An update to the inbox cannot repeatedly notify a bridge.
+    call(&rig, "POST", "/api/automations/runs/result-0/read", &[], Value::Null);
+    assert_eq!(poll(head).body["reports"], json!([]));
+}
+
+#[test]
+fn historical_runs_before_cursor_do_not_consume_the_poll_budget() {
+    let dir = TempDir::new().unwrap();
+    let store = AutomationStore::new(dir.path());
+    let fixture = rig();
+    call(&fixture, "POST", "/api/automations", &[], standalone("daily-check"));
+    let id = "daily-check";
+    std::fs::create_dir_all(store.automation_dir(id)).unwrap();
+    std::fs::copy(fixture.store.automation_toml_path(id), store.automation_toml_path(id)).unwrap();
+    std::fs::create_dir_all(store.runs_dir(id)).unwrap();
+    // Legacy files precede the index. Startup backfills them, including the fresh record.
+    for n in 0..16_401 {
+        let run = format!("run-{n}");
+        let record = finished(&run, id, NOW + n, true);
+        std::fs::write(store.run_record_path(id, &run), serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+    let api = Api::new(store.clone(), "box-a", Arc::default(), Arc::new(|| {}), Arc::new(|| false));
+    let rig = Rig { api, store, _dir: dir, ..fixture };
+    // A subsequently damaged OLD record must not even be opened for this poll.
+    std::fs::write(rig.store.run_record_path(id, "run-0"), b"broken").unwrap();
+    let after = NOW + 16_399 + 1000;
+    let res = call(&rig, "GET", "/api/automations/reports", &[("after", &after.to_string())], Value::Null);
+    assert_eq!(res.status, 200);
+    assert_eq!(res.body["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(res.body["reports"][0]["run_id"], "run-16400");
+    assert_eq!(res.body["latest"], after + 1);
+}
+
+#[test]
+fn aggregate_read_budget_resumes_before_the_next_large_record() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    for n in 0..11 {
+        let mut record = finished(&format!("large-{n}"), id, NOW + n, true);
+        record.final_message = Some("x".repeat(7 * 1024 * 1024));
+        rig.store.save_run(&record).unwrap();
+    }
+    let first = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(first.status, 200);
+    let reports = first.body["reports"].as_array().unwrap();
+    assert!(!reports.is_empty() && reports.len() < 11);
+    let after = first.body["latest"].as_i64().unwrap();
+    assert_eq!(reports.last().unwrap()["cursor"], after);
+    let second = call(&rig, "GET", "/api/automations/reports", &[("after", &after.to_string())], Value::Null);
+    assert_eq!(second.status, 200);
+    let all: Vec<_> = reports.iter().chain(second.body["reports"].as_array().unwrap())
+        .map(|report| report["run_id"].as_str().unwrap()).collect();
+    assert_eq!(all, (0..11).map(|n| format!("large-{n}")).collect::<Vec<_>>());
+}
+
+#[cfg(unix)]
+#[test]
+fn substituted_report_index_blocks_delivery_and_preserves_the_link_target() {
+    let rig = rig();
+    let id = "daily-check";
+    call(&rig, "POST", "/api/automations", &[], standalone(id));
+    rig.store.save_run(&finished("pending", id, NOW, true)).unwrap();
+    let index = rig.store.sidecars_root().join(".report-index");
+    let other = tempfile::tempdir().unwrap();
+    let target = other.path().join("unrelated");
+    std::fs::write(&target, b"private").unwrap();
+    std::fs::remove_file(&index).unwrap();
+    std::os::unix::fs::symlink(&target, &index).unwrap();
     let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
     assert_eq!(response.status, 503);
     assert!(response.body.get("reports").is_none());
     assert!(response.body.get("latest").is_none());
+    assert!(rig.store.save_run(&finished("blocked", id, NOW + 1, true)).is_err());
+    assert!(!rig.store.run_record_path(id, "blocked").exists());
+    assert_eq!(std::fs::read(&target).unwrap(), b"private");
 }
 
 #[cfg(unix)]
@@ -1028,7 +1123,9 @@ fn inbox_action_cannot_turn_a_linked_record_into_an_eligible_result() {
     assert!(response.status >= 400);
     assert!(path.is_symlink());
     assert_eq!(std::fs::read(&target).unwrap(), original);
-    assert_eq!(call(&rig, "GET", "/api/automations/reports", &[], Value::Null).body["reports"], json!([]));
+    let response = call(&rig, "GET", "/api/automations/reports", &[], Value::Null);
+    assert_eq!(response.status, 503);
+    assert!(response.body.get("reports").is_none());
 }
 
 #[test]

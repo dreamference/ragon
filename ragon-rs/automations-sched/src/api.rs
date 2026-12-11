@@ -145,6 +145,9 @@ impl Api {
         wake: Arc<dyn Fn() + Send + Sync>,
         airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
+        if store.prepare_report_index().is_err() {
+            eprintln!("automation report index unavailable");
+        }
         Self {
             store,
             machine: machine.into(),
@@ -1419,14 +1422,14 @@ impl Api {
             // Parser errors can contain private text from the store.
             return error(503, "automation report inputs could not be verified");
         };
-        let mut runs = inputs.runs;
-        runs.sort_by(|a, b| (Self::stamp(a), &a.run_id).cmp(&(Self::stamp(b), &b.run_id)));
         let mut latest = after;
         let mut reports = Vec::new();
-        let mut report_bytes = 0;
-        for record in runs {
+        // Includes the envelope, two maximum-width integer cursors and separators.
+        let mut report_bytes = 128;
+        let mut full = false;
+        for (cursor, record) in inputs.runs {
             if !record.report_eligible {
-                latest = latest.max(Self::stamp(&record));
+                latest = cursor;
                 continue;
             }
             let Some((file, sidecar)) = inputs.automations.get(&record.automation_id) else { continue };
@@ -1443,7 +1446,6 @@ impl Api {
                     record.findings || inbox_skip || record.state == RunState::NeedsApproval
                 }
             };
-            latest = latest.max(Self::stamp(&record));
             if wanted {
                 let display_name = if file.name.is_empty() { &record.automation_id } else { &file.name };
                 let project = Self::bounded_field(&Self::project_names(&file.cwds));
@@ -1465,18 +1467,32 @@ impl Api {
                     "link": link,
                     "text": Self::format_report_text(display_name, &project, &summary, &link),
                     "stamp_ms": stamp,
+                    "cursor": cursor,
                 });
-                report_bytes += item.to_string().len() + 1;
-                if report_bytes > 1024 * 1024 {
-                    return error(503, "automation report batch exceeds the byte limit");
+                let size = item.to_string().len() + 1;
+                if report_bytes + size > 1024 * 1024 {
+                    if reports.is_empty() {
+                        return error(503, "automation report exceeds the byte limit");
+                    }
+                    full = true;
+                    break;
                 }
+                report_bytes += size;
                 reports.push(item);
             }
+            latest = cursor;
         }
         if (self.airgapped)() {
             return held();
         }
-        reply(200, json!({ "reports": reports, "latest": latest }))
+        if !full && let Some(scanned) = inputs.continuation {
+            latest = scanned;
+        }
+        let mut body = json!({ "reports": reports, "latest": latest });
+        if after == 0 {
+            body["bootstrap_latest"] = json!(inputs.head);
+        }
+        reply(200, body)
     }
 }
 
