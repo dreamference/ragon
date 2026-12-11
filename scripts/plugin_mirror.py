@@ -292,10 +292,20 @@ def read_archive(archive: Path, limits: Limits = Limits()) -> dict[str, bytes]:
             raise ValueError("zstd could not decompress the archive")
     found: dict[str, bytes] = {}
     total = 0
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r") as tar:
-        for count, member in enumerate(tar, start=1):
-            if count > limits.members:
+    header_count = 0
+
+    class CountedHeader(tarfile.TarInfo):
+        # tarfile constructs a TarInfo for each real header, including the PAX/GNU
+        # metadata headers it consumes internally before yielding a logical member.
+        def __init__(self, name: str = "") -> None:
+            nonlocal header_count
+            header_count += 1
+            if header_count > limits.members:
                 raise MirrorError("the archive has too many members")
+            super().__init__(name)
+
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:", tarinfo=CountedHeader) as tar:
+        for member in tar:
             if member.name in found:
                 raise MirrorError(f"duplicate archive member {member.name!r}")
             if not member.isfile() or member.name.startswith("/") or ".." in member.name.split("/"):
@@ -316,20 +326,26 @@ def verify(archive: Path, limits: Limits = Limits()) -> list[str]:
     """Problems found in the archive; empty means it is complete and intact. No network."""
     try:
         members = read_archive(archive, limits)
-    except (MirrorError, tarfile.TarError, ValueError, OSError) as error:
+    except (MirrorError, tarfile.TarError, ValueError, OSError, RecursionError) as error:
         return [f"cannot read {archive.name}: {error}"]
     if MANIFEST_NAME not in members:
         return ["manifest.json is missing"]
     try:
         manifest = json.loads(members[MANIFEST_NAME])
-    except ValueError:
+    except (ValueError, RecursionError):
         return ["manifest.json does not parse"]
+    if not isinstance(manifest, dict):
+        return ["manifest.json must be an object"]
+    listed, plugins = manifest.get("files"), manifest.get("plugins")
+    if not isinstance(listed, dict) or not isinstance(plugins, list):
+        return ["manifest file and plugin lists have an invalid format"]
     problems = []
     if manifest.get("schema") != SCHEMA:
         problems.append("manifest schema is not understood")
     if not manifest.get("pinned_date"):
         problems.append("manifest has no pinned date")
-    listed = manifest.get("files", {})
+    if CATALOGUE_NAME not in listed:
+        problems.append("catalogue.json has no manifest checksum")
     for path, digest in listed.items():
         if path not in members:
             problems.append(f"{path} is listed but missing")
@@ -338,8 +354,10 @@ def verify(archive: Path, limits: Limits = Limits()) -> list[str]:
     for path in members:
         if path != MANIFEST_NAME and path not in listed:
             problems.append(f"{path} is present but not listed")
-    for plugin in manifest.get("plugins", []):
-        if plugin.get("path") not in listed:
+    for plugin in plugins:
+        if not isinstance(plugin, dict) or not isinstance(plugin.get("path"), str):
+            problems.append("plugin entry lacks a path")
+        elif plugin["path"] not in listed:
             problems.append(f"plugin {plugin.get('name')} points at a file the manifest lacks")
     return problems
 
