@@ -280,6 +280,73 @@ fn conversation_writer(port: u16, credential: &str) -> tokio::sync::watch::Sende
     out
 }
 
+/// What [`start_daemon`] builds the daemon and its reader from.
+struct DaemonStart<'a> {
+    state_dir: &'a Path,
+    runtime_dir: Option<&'a Path>,
+    config: Config,
+    cookie: String,
+    fallback_cookie: Option<String>,
+    conversation_out: tokio::sync::watch::Sender<Option<Value>>,
+    launch: &'a Launch,
+    group_filter: Option<crate::rpc::GroupFilter>,
+    conversation: &'a Conversation,
+}
+
+/// The reader spawn and the daemon's held attachments, built in one place: serve() cannot give the
+/// reader's discard one held set and the daemon another, so a file the owner is waiting to upload is
+/// never deleted by a dropped notification (§19.1). The test runs this very function.
+fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notifications), Stop> {
+    // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
+    // The owner's held Note to Self files are not the reader's to delete: they stay until uploaded.
+    let (held_attachments, discard) = reader_discard(start.state_dir);
+    let (signal, messages) = SignalCli::spawn_filtered(start.launch, start.group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", start.config.signal_cli.display())))?;
+    let mut gate = Gate::new(start.config.owner.clone());
+    gate.binding = start.config.binding.clone();
+    gate.restore_seen(&start.conversation.seen);
+    gate.ignored = start.conversation.ignored;
+    gate.identity_refusals = start.conversation.identity_refusals;
+    let info = Info { node: start.config.node.clone(), bridge_version: env!("CARGO_PKG_VERSION").to_string(), signal_cli_version: start.config.signal_cli_version.clone() };
+    let mut bridge = Bridge::new(start.conversation.current.clone(), start.conversation.recent.clone(), info);
+    bridge.last_activity_ms = start.conversation.last_activity_ms;
+    // Note to Self shows no typing: a status line shows the work instead (§19.8).
+    bridge.status_line = matches!(start.config.mode, Mode::Linked { .. });
+    bridge.delivery = start.config.delivery;
+    let daemon = Daemon {
+        state_dir: start.state_dir.to_path_buf(),
+        runtime_dir: start.runtime_dir.map(Path::to_path_buf),
+        config: start.config,
+        cookie: start.cookie,
+        fallback_cookie: start.fallback_cookie,
+        conversation_out: start.conversation_out,
+        binding_answered_ms: None,
+        signal,
+        gate,
+        bridge,
+        translator: Translator::default(),
+        agent: None,
+        attempts: 0,
+        next_attempt_ms: 0,
+        last_owner_message_ms: None,
+        last_error: None,
+        drops_told: false,
+        airgap_known: false,
+        group_turns: GroupTurns::default(),
+        group_memory: groups::Memory::default(),
+        held: Vec::new(),
+        held_attachments,
+        night_seen: start.conversation.night_seen.clone(),
+        night_reports: true,
+        automation_seen: start.conversation.automation_seen,
+        automation_reports: true,
+        sync_seen: None,
+        sync_notices: true,
+        status: None,
+        timing: None,
+    };
+    Ok((daemon, messages))
+}
+
 /// Runs until signal-cli exits or the process is stopped. An error makes systemd restart it,
 /// except [`Stop::Unlinked`].
 pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), Stop> {
@@ -305,53 +372,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         let dir = state_dir.to_path_buf();
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
-    // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
-    // The owner's held Note to Self files are not the reader's to delete: they stay until uploaded.
-    let (held_attachments, discard) = reader_discard(state_dir);
-    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
-    let mut gate = Gate::new(config.owner.clone());
-    gate.binding = config.binding.clone();
-    gate.restore_seen(&conversation.seen);
-    gate.ignored = conversation.ignored;
-    gate.identity_refusals = conversation.identity_refusals;
-    let info = Info { node: config.node.clone(), bridge_version: env!("CARGO_PKG_VERSION").to_string(), signal_cli_version: config.signal_cli_version.clone() };
-    let mut bridge = Bridge::new(conversation.current.clone(), conversation.recent.clone(), info);
-    bridge.last_activity_ms = conversation.last_activity_ms;
-    // Note to Self shows no typing: a status line shows the work instead (§19.8).
-    bridge.status_line = matches!(config.mode, Mode::Linked { .. });
-    bridge.delivery = config.delivery;
-    let mut daemon = Daemon {
-        state_dir: state_dir.to_path_buf(),
-        runtime_dir: runtime_dir.map(Path::to_path_buf),
-        config,
-        cookie,
-        fallback_cookie,
-        conversation_out,
-        binding_answered_ms: None,
-        signal,
-        gate,
-        bridge,
-        translator: Translator::default(),
-        agent: None,
-        attempts: 0,
-        next_attempt_ms: 0,
-        last_owner_message_ms: None,
-        last_error: None,
-        drops_told: false,
-        airgap_known: false,
-        group_turns: GroupTurns::default(),
-        group_memory: groups::Memory::default(),
-        held: Vec::new(),
-        held_attachments,
-        night_seen: conversation.night_seen.clone(),
-        night_reports: true,
-        automation_seen: conversation.automation_seen,
-        automation_reports: true,
-        sync_seen: None,
-        sync_notices: true,
-        status: None,
-        timing: None,
-    };
+    let (mut daemon, mut messages) = start_daemon(DaemonStart { state_dir, runtime_dir, config, cookie, fallback_cookie, conversation_out, launch: &launch, group_filter, conversation: &conversation })?;
     daemon.sweep_attachments(SystemTime::now());
     daemon.poll_airgap().await;
     daemon.poll_settings().await;
@@ -1705,6 +1726,52 @@ mod tests {
         assert!(daemon.attachments_dir().join("held.png").exists());
         daemon.forget(&["held.png".to_string()]);
         assert!(daemon.attachments_dir().join("held.png").exists(), "forget() skips a held file too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_daemon_gives_the_daemon_the_set_the_readers_discard_checks() {
+        // The function serve() calls: its reader drops an edit's notification naming a file the
+        // daemon holds and one nobody holds; only the unheld file goes.
+        let dir = exclusive_dir();
+        let att = dir.join("signal-cli").join("attachments");
+        std::fs::create_dir_all(&att).unwrap();
+        for name in ["held.png", "other.png"] {
+            std::fs::write(att.join(name), b"x").unwrap();
+        }
+        let line = r#"{"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"x","timestamp":5,"editMessage":{"dataMessage":{"message":"e"},"attachments":[{"id":"held.png","contentType":"image/png"},{"id":"other.png","contentType":"image/png"}]}}}}"#;
+        let launch = Launch { program: "sh".into(), args: vec!["-c".to_string(), format!("sleep 1; echo '{line}'\nsleep 5")], env: vec![] };
+        let config = Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(crate::gate::Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
+            binding: None,
+            port: 1,
+            node: "test-node".to_string(),
+            signal_cli: "sh".into(),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: crate::bridge::Delivery::Messages,
+        };
+        let (conversation_out, _rx) = tokio::sync::watch::channel(None);
+        let conversation = Conversation::load(&dir);
+        let (daemon, _messages) = start_daemon(DaemonStart { state_dir: &dir, runtime_dir: None, config, cookie: "ragon_device=test".to_string(), fallback_cookie: None, conversation_out, launch: &launch, group_filter: None, conversation: &conversation }).unwrap_or_else(|_| panic!("start_daemon"));
+        // Held before the reader's line arrives (the stand-in waits a second first).
+        daemon.held_attachments.hold(["held.png".to_string()]);
+        for _ in 0..100 {
+            if !att.join("other.png").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!att.join("other.png").exists(), "the reader discarded the unheld file (a reader with no discard fails here)");
+        assert!(att.join("held.png").exists(), "the daemon's held file survives the reader's discard");
+        daemon.signal.kill().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
