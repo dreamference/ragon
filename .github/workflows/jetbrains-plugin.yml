@@ -115,12 +115,13 @@ jobs:
           fi
           zip=$(ls unsigned/*.zip | head -1)
           umask 077
-          mkdir -p "$RUNNER_TEMP/keys" signed
-          printf '%s' "$JETBRAINS_CERTIFICATE_CHAIN" > "$RUNNER_TEMP/keys/chain.pem"
-          printf '%s' "$JETBRAINS_PRIVATE_KEY" > "$RUNNER_TEMP/keys/private.pem"
+          keydir=$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -rf -- "$keydir"' EXIT
+          mkdir -p signed
+          printf '%s' "$JETBRAINS_CERTIFICATE_CHAIN" > "$keydir/chain.pem"
+          printf '%s' "$JETBRAINS_PRIVATE_KEY" > "$keydir/private.pem"
           java -jar "$RUNNER_TEMP/signer/signer.jar" sign -in "$zip" -out "signed/$(basename "$zip" .zip)-signed.zip" \
-            -cert-file "$RUNNER_TEMP/keys/chain.pem" -key-file "$RUNNER_TEMP/keys/private.pem" -key-pass "$JETBRAINS_PRIVATE_KEY_PASSWORD"
-          rm -rf "$RUNNER_TEMP/keys"
+            -cert-file "$keydir/chain.pem" -key-file "$keydir/private.pem" -key-pass "$JETBRAINS_PRIVATE_KEY_PASSWORD"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ steps.sign.outputs.signed == 'true' }}
