@@ -595,3 +595,62 @@ def test_next_mac_node_refuses_missing_or_corrupt_desk_before_placement(
     assert result.returncode != 0
     assert "desk" in result.stderr
     assert not (tmp_path / "mac/lib/engine").exists()
+
+
+def install_offline_desk(home):
+    from types import SimpleNamespace
+
+    bundle = home / "bundle"
+    bundle.mkdir()
+    release = mac_release()
+    release[f"ragon-desk-{MAC_TARGET}.tar.zst"] = engine_tarball()
+    for name, body in sign(release).items():
+        (bundle / name).write_bytes(body)
+    (bundle / "VERSION").write_text("v0.9.11\n")
+    return run_install(
+        home,
+        SimpleNamespace(url=""),
+        "--from",
+        str(bundle),
+        "--role",
+        "node",
+        "--no-app",
+        "--no-model",
+        uname_s="Darwin",
+        uname_m="arm64",
+        env_extra=prepare(home),
+    )
+
+
+def test_mac_node_rechecks_the_staged_desk_before_extracting(tmp_path, monkeypatch):
+    # The unprivileged source changes after its first verification, just before the root copy.
+    change_source = """
+if [[ ${!#} == */.desk-archive ]]; then
+    printf changed > "${@: -2:1}"
+    touch "$HOME/source-changed"
+fi
+"""
+    monkeypatch.setitem(MAC_TOOLS, "install", change_source + MAC_TOOLS["install"])
+    result = install_offline_desk(tmp_path)
+    assert (tmp_path / "source-changed").exists(), result.stderr
+    assert result.returncode != 0
+    assert "tar --no-same-owner" not in logged(tmp_path, "sudo.log")
+    assert not (tmp_path / "mac/lib/engine").exists()
+
+
+def test_mac_node_limits_the_desk_archive_fetch(tmp_path, monkeypatch):
+    # Model a fetch one block over the ceiling using the limit inherited by the copy process.
+    bounded_copy = """
+if [[ $1 == */ragon-desk-*.tar.zst ]]; then
+    limit=$(ulimit -f)
+    echo "$limit" > "$HOME/desk-fetch-limit"
+    if [[ $limit != unlimited ]] && (( 4194305 > limit )); then exit 1; fi
+fi
+PATH=/usr/bin:/bin exec cp "$@"
+"""
+    monkeypatch.setitem(MAC_TOOLS, "cp", bounded_copy)
+    result = install_offline_desk(tmp_path)
+    assert (tmp_path / "desk-fetch-limit").read_text().strip() == "4194304", result.stderr
+    assert result.returncode != 0
+    assert "could not fetch the desk archive within the size limit" in result.stderr
+    assert not (tmp_path / "mac/lib").exists()

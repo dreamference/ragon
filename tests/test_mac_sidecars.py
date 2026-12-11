@@ -248,7 +248,7 @@ def test_node_status_uses_installed_limits_and_refuses_untrusted_plist(
     plist.symlink_to(moved)
     assert "memory limit unknown" in MacSidecars.status_lines(run, only=IMAGES)[0]
     plist.unlink()
-    plist.write_bytes(b"x" * 65537)
+    plist.write_bytes(moved.read_bytes().ljust(65537, b" "))
     assert "memory limit unknown" in MacSidecars.status_lines(run, only=IMAGES)[0]
 
 
@@ -293,3 +293,43 @@ def test_stale_plist_temporary_link_is_never_followed(tmp_path):
         tmp_path / "log",
     )
     assert target.read_bytes() == b"untouched"
+
+
+@pytest.mark.parametrize("config", ["entry", "settings"])
+def test_oversized_valid_config_is_refused_before_install(tmp_path, monkeypatch, capsys, config):
+    run = PerLabelLaunchctl({})
+    layout = make_bundle(tmp_path / "runtime")
+    ld, data = tmp_path / "ld", tmp_path / "data"
+    monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
+    monkeypatch.setattr(mac_sidecars, "DATA_ROOT", data)
+    monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "logs")
+    argv = ["install", "--bundle", str(layout.root)]
+    if config == "entry":
+        path = tmp_path / "entry.json"
+        payload = b'{"sidecar_memory_bytes": {}}'
+        argv.extend(["--entry", str(path)])
+    else:
+        path = data / "searxng" / "settings.yml"
+        path.parent.mkdir(parents=True)
+        payload = b"use_default_settings: true\n"
+    oversized = payload.ljust(65537, b" ")
+    path.write_bytes(oversized)
+    assert mac_sidecars.main(argv, run) == 2
+    assert "size limit" in capsys.readouterr().err
+    assert run.calls == []
+    assert not ld.exists()
+    assert path.read_bytes() == oversized
+
+
+def test_search_settings_created_during_initialization_are_preserved(tmp_path, monkeypatch):
+    settings = tmp_path / "settings.yml"
+    existing = b"use_default_settings: true\n"
+
+    def concurrent_initializer(size):
+        settings.write_bytes(existing)
+        return "fixture-secret"
+
+    monkeypatch.setattr(mac_sidecars.secrets, "token_urlsafe", concurrent_initializer)
+    mac_sidecars._prepare_search(tmp_path)
+    assert settings.read_bytes() == existing
+    assert list(tmp_path.iterdir()) == [settings]
