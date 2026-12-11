@@ -15,6 +15,7 @@
 
 pub mod admin;
 pub mod anonymity;
+pub mod apps_connect;
 pub mod app_server;
 pub mod ask;
 pub mod ask_client;
@@ -40,6 +41,9 @@ pub mod public_names;
 mod public_restart;
 pub mod public_wiring;
 pub mod prompts;
+pub mod public_limits;
+pub mod public_session;
+pub mod public_signin;
 pub mod qr;
 pub mod relay;
 pub mod repo_limits;

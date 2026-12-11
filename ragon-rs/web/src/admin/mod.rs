@@ -399,8 +399,13 @@ fn accounts_enabled(server: &Server) -> bool {
 /// Asks the accounts service who the token is, now: no cache, so a demotion, a removal or a
 /// revoked token takes effect on the next request (§3.2). The error says whether the service definitely refused the token (401, 403,
 /// 404) rather than being unreachable or answering something unreadable.
-async fn live_profile_checked(server: &Server, token: &str) -> Result<Profile, bool> {
-    let (status, profile) = server.login.as_user("GET", "/internal/admin/identity", token, None).await.map_err(|_| false)?;
+async fn live_profile_checked(server: &Server, token: &str, reach: Reach) -> Result<Profile, bool> {
+    let result = if reach == Reach::Public {
+        server.login.public_admin_identity(token).await
+    } else {
+        server.login.as_user("GET", "/internal/admin/identity", token, None).await
+    };
+    let (status, profile) = result.map_err(|_| false)?;
     if status != 200 {
         return Err(matches!(status, 401 | 403 | 404));
     }
@@ -531,7 +536,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     if server.is_owner_token(token) {
         return Err(refused(None, "owner token"));
     }
-    let profile = match live_profile_checked(server, token).await {
+    let profile = match live_profile_checked(server, token, reach).await {
         Ok(profile) => profile,
         Err(rejected) => {
             if rejected {
@@ -587,7 +592,7 @@ async fn dispatch(State(server): State<Arc<Server>>, request: Request) -> Respon
     let rest = path.strip_prefix("/api/admin/").unwrap_or_default().to_string();
     let peer: Option<IpAddr> = head.extensions.get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
     let interface = head.extensions.get::<Interface>().map(|interface| interface.0);
-    let reach = classify(peer, interface, server.through_proxy(&head.headers));
+    let reach = if head.extensions.get::<crate::public::FromPublic>().is_some() { Reach::Public } else { classify(peer, interface, server.through_proxy(&head.headers)) };
     // The live log's WebSocket carries no Authorization header (a browser cannot set one): its
     // single-use ticket is the credential, checked in `jobs::log_socket`.
     if head.method == Method::GET {
