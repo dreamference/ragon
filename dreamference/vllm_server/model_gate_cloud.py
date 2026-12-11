@@ -704,19 +704,23 @@ class CloudTasks:
                 if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
                     return False
                 fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if not self._room(directory):
+                if not self._store(directory, job):
                     return False
-                if not self._mark_spooled(directory, job["task_id"]):
-                    return False
-                try:
-                    self._publish_job(directory, job)
-                except OSError:
-                    # nothing was spooled: the marker must not turn the honest retry away
-                    with contextlib.suppress(OSError):
-                        os.unlink(job["task_id"] + SEEN, dir_fd=directory)
-                    raise
         except (ImportError, OSError):
             return False
+        return True
+
+    def _store(self, directory: int, job: dict[str, Any]) -> bool:
+        """Marks the id, then publishes the job; a failed publication takes its marker back."""
+        if not self._room(directory) or not self._mark_spooled(directory, job["task_id"]):
+            return False
+        try:
+            self._publish_job(directory, job)
+        except OSError:
+            # nothing was spooled: the marker must not turn the honest retry away
+            with contextlib.suppress(OSError):
+                os.unlink(job["task_id"] + SEEN, dir_fd=directory)
+            raise
         return True
 
     def _room(self, directory: int) -> bool:
@@ -728,17 +732,22 @@ class CloudTasks:
         now, jobs, markers = self.clock(), 0, 0
         with os.scandir(directory) as entries:
             for entry in islice(entries, 2 * (SEEN_MAX + SPOOL_MAX) + 1):
-                if entry.name.endswith(SEEN):
-                    try:
-                        old = now - entry.stat(follow_symlinks=False).st_mtime > JOB_LIMIT_S
-                        if old:
-                            os.unlink(entry.name, dir_fd=directory)
-                    except OSError:
-                        old = False
-                    markers += not old
-                else:
+                if not entry.name.endswith(SEEN):
                     jobs += 1
+                elif not self._expired(directory, entry, now):
+                    markers += 1
         return jobs < SPOOL_MAX and markers < SEEN_MAX
+
+    @staticmethod
+    def _expired(directory: int, entry: os.DirEntry[str], now: float) -> bool:
+        """Removes a marker older than a task can live; True when it is gone."""
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime <= JOB_LIMIT_S:
+                return False
+            os.unlink(entry.name, dir_fd=directory)
+        except OSError:
+            return False
+        return True
 
     @staticmethod
     def _mark_spooled(directory: int, task_id: str) -> bool:
