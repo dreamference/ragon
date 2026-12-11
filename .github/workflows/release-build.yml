@@ -258,6 +258,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+
   desktop:
     # The Electron app bundles `ragon` and `codex-code-mode-host` (desktop/electron, built the way
     # the Codex desktop app is built), so it waits for the `ragon` job and takes its binaries.
@@ -420,6 +421,34 @@ jobs:
             "ragon-docs-$target.gz" "ragon-signal-$target.gz" "ragon-delegate-$target.gz" \
             "ragon-automation-run-one-$target.gz" "ragon-automations-$target.gz" > "ragon-$target.sha256sums")
           ls -l dist
+      - name: Build plugin mirror
+        if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
+        env:
+          PLUGIN_CATALOGUE_URL: ${{ vars.PLUGIN_CATALOGUE_URL }}
+          # The immutable snapshot: the catalogue's digest, its own date and the approved hosts.
+          PLUGIN_CATALOGUE_SHA256: ${{ vars.PLUGIN_CATALOGUE_SHA256 }}
+          PLUGIN_CATALOGUE_DATE: ${{ vars.PLUGIN_CATALOGUE_DATE }}
+          PLUGIN_ALLOWED_HOSTS: ${{ vars.PLUGIN_ALLOWED_HOSTS }}
+        run: |
+          : "${PLUGIN_CATALOGUE_URL:?set PLUGIN_CATALOGUE_URL}" \
+            "${PLUGIN_CATALOGUE_SHA256:?set PLUGIN_CATALOGUE_SHA256}" \
+            "${PLUGIN_CATALOGUE_DATE:?set PLUGIN_CATALOGUE_DATE}" \
+            "${PLUGIN_ALLOWED_HOSTS:?set PLUGIN_ALLOWED_HOSTS}"
+          hosts=()
+          for h in ${PLUGIN_ALLOWED_HOSTS//,/ }; do hosts+=(--allowed-host "$h"); done
+          # The egress notes stay on the build machine, outside the uploaded dist/.
+          mkdir -p "$RUNNER_TEMP/plugin-egress"
+          python scripts/plugin_mirror.py build --catalogue-url "$PLUGIN_CATALOGUE_URL" \
+            --catalogue-sha256 "$PLUGIN_CATALOGUE_SHA256" --pinned-date "$PLUGIN_CATALOGUE_DATE" \
+            "${hosts[@]}" --out dist --notes-out "$RUNNER_TEMP/plugin-egress/plugins-mirror-egress.txt"
+          python scripts/plugin_mirror.py verify dist/plugins-mirror.tar.zst
+      # Build-only egress notes (never part of the release assets).
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: inputs.version != '0.9.10' && !startsWith(inputs.version, '0.9.10-')
+        with:
+          name: plugins-mirror-egress
+          path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ragon-binaries
