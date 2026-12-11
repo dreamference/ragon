@@ -209,6 +209,7 @@ $WslFeatures = @("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform")
 # need (the engine, Docker, the timers) comes on top.
 $WslDefaultCapsMb = 6144
 $WslOwnNeedMb = 2048
+$WslMaxTarBytes = 2GB
 # What the rest of a node install does, for the dry run (Install-RagonNode, in its order).
 $NodeInstallStepTexts = @(
     "check the release signature, the fit check and the node's folders",
@@ -312,39 +313,85 @@ function Invoke-WslEnable($State, $Hooks, [bool]$DryRun) {
     return "ready"
 }
 
-# Phase 2: .wslconfig, then the import and a first command in the distribution. $Tools.Wsl is
-# wsl.exe. A failed import removes what it made (only if the distribution was not there before).
-function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb, $Tools, $Hooks, [string]$ExpectedSha256) {
-    $Old = ""
-    if (Test-Path -LiteralPath $ConfigPath) { $Old = [IO.File]::ReadAllText($ConfigPath) }
-    $New = Set-WslConfigText $Old $MemoryGb
-    if ($New -ne $Old) {
-        # The first change keeps the user's own file beside it.
-        $Backup = "$ConfigPath.ragon-old"
-        if ($Old -and -not (Test-Path -LiteralPath $Backup)) { [IO.File]::WriteAllText($Backup, $Old) }
-        [IO.File]::WriteAllText($ConfigPath, $New)
+# Make the verified input in the protected Program Files directory. Hold a read-only handle
+# denying writes and deletes from hashing until wsl.exe has finished opening and reading it.
+function Get-WslVerifiedTarball([string]$Tarball, [string]$ExpectedSha256, [string]$StageRoot) {
+    if ($ExpectedSha256 -notmatch '^[0-9a-f]{64}$') { throw "the WSL tarball has no signed checksum to check; nothing was imported." }
+    if (-not [IO.Path]::IsPathRooted($StageRoot) -or -not [IO.Directory]::Exists($StageRoot) -or
+        ([IO.File]::GetAttributes($StageRoot) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "the protected WSL staging directory is unavailable; nothing was imported."
     }
-    Invoke-NodeTool $Tools.Wsl @("--set-default-version", "2") | Out-Null
-    $Existed = [bool](& $Hooks.DistroPresent $WslDistro)
-    if (-not $Existed) {
-        # The tarball was checked against the signed sums long ago and has sat in a user-writable
-        # folder since (an unelevated process of the same user could have swapped it): hash it again
-        # right before wsl.exe reads it, and import nothing that does not match.
-        if ($ExpectedSha256 -notmatch '^[0-9a-f]{64}$') { throw "the WSL tarball has no signed checksum to check; nothing was imported." }
-        if (-not (Test-Path -LiteralPath $Tarball -PathType Leaf) -or ((Get-FileHash -Algorithm SHA256 -LiteralPath $Tarball).Hash.ToLower() -ne $ExpectedSha256)) {
+    if (-not [IO.File]::Exists($Tarball) -or ([IO.File]::GetAttributes($Tarball) -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "the WSL tarball is missing or is a link; nothing was imported."
+    }
+    $Path = Join-Path $StageRoot ("ragon-wsl-" + [Guid]::NewGuid().ToString("N") + ".tar.gz")
+    $Created = $false
+    $Verified = $null
+    try {
+        $Source = [IO.File]::Open($Tarball, "Open", "Read", "Read")
+        try {
+            $Remaining = $Source.Length
+            if ($Remaining -gt $WslMaxTarBytes) { throw "the WSL tarball exceeds the size limit; nothing was imported." }
+            $Writer = [IO.File]::Open($Path, "CreateNew", "Write", "None")
+            $Created = $true
+            try {
+                $Buffer = New-Object byte[] 65536
+                while ($Remaining -gt 0) {
+                    $Count = $Source.Read($Buffer, 0, [int][Math]::Min([long]$Buffer.Length, $Remaining))
+                    if ($Count -eq 0) { throw "the WSL tarball ended early; nothing was imported." }
+                    $Writer.Write($Buffer, 0, $Count)
+                    $Remaining -= $Count
+                }
+            } finally { $Writer.Dispose() }
+        } finally { $Source.Dispose() }
+        $Verified = [IO.File]::Open($Path, "Open", "Read", "Read")
+        if ((Get-FileHash -Algorithm SHA256 -InputStream $Verified).Hash -ne $ExpectedSha256) {
             throw "the WSL tarball changed after it was checked; nothing was imported."
         }
-        New-Item -ItemType Directory -Force -Path $ImportDir | Out-Null
-        try {
-            Invoke-NodeTool $Tools.Wsl @("--import", $WslDistro, $ImportDir, $Tarball, "--version", "2") | Out-Null
-        } catch {
-            $Message = $_.Exception.Message
-            if (& $Hooks.DistroPresent $WslDistro) { Invoke-NodeNative $Tools.Wsl @("--unregister", $WslDistro) | Out-Null }
-            throw $Message
+        return $Verified
+    } catch {
+        if ($Verified) { $Verified.Dispose() }
+        if ($Created) { [IO.File]::Delete($Path) }
+        throw
+    }
+}
+
+# Phase 2 keeps existing distributions. For a fresh import, verify the copy before changing
+# configuration or invoking any WSL command, and remove it on every exit.
+function Invoke-WslImport([string]$Tarball, [string]$ImportDir, [string]$ConfigPath, [int]$MemoryGb, $Tools, $Hooks, [string]$ExpectedSha256) {
+    $Existed = [bool](& $Hooks.DistroPresent $WslDistro)
+    $Verified = $null
+    if (-not $Existed) { $Verified = Get-WslVerifiedTarball $Tarball $ExpectedSha256 $Hooks.StageRoot }
+    try {
+        $Old = ""
+        if (Test-Path -LiteralPath $ConfigPath) { $Old = [IO.File]::ReadAllText($ConfigPath) }
+        $New = Set-WslConfigText $Old $MemoryGb
+        if ($New -ne $Old) {
+            # The first change keeps the user's own file beside it.
+            $Backup = "$ConfigPath.ragon-old"
+            if ($Old -and -not (Test-Path -LiteralPath $Backup)) { [IO.File]::WriteAllText($Backup, $Old) }
+            [IO.File]::WriteAllText($ConfigPath, $New)
+        }
+        Invoke-NodeTool $Tools.Wsl @("--set-default-version", "2") | Out-Null
+        if (-not $Existed) {
+            New-Item -ItemType Directory -Force -Path $ImportDir | Out-Null
+            try {
+                Invoke-NodeTool $Tools.Wsl @("--import", $WslDistro, $ImportDir, $Verified.Name, "--version", "2") | Out-Null
+            } catch {
+                $Message = $_.Exception.Message
+                if (& $Hooks.DistroPresent $WslDistro) { Invoke-NodeNative $Tools.Wsl @("--unregister", $WslDistro) | Out-Null }
+                throw $Message
+            }
+        }
+        Invoke-NodeTool $Tools.Wsl @("-d", $WslDistro, "--exec", "/bin/true") | Out-Null
+        return (-not $Existed)
+    } finally {
+        if ($Verified) {
+            $Path = $Verified.Name
+            $Verified.Dispose()
+            [IO.File]::Delete($Path)
         }
     }
-    Invoke-NodeTool $Tools.Wsl @("-d", $WslDistro, "--exec", "/bin/true") | Out-Null
-    return (-not $Existed)
 }
 
 # The ssh daemon's block for the job account (the text nw-pairing hands over): its own key file,
@@ -1177,6 +1224,7 @@ try {
 
         # WSL (W1 to W3): the Ragon distribution, imported from the release's tarball.
         $WslHooks = @{
+            StageRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
             WslEnabled = {
                 foreach ($Feature in $WslFeatures) {
                     if ((Get-WindowsOptionalFeature -Online -FeatureName $Feature).State -ne "Enabled") { return $false }

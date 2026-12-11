@@ -95,11 +95,17 @@ def test_the_tarball_is_hashed_again_right_before_it_is_imported() -> None:
     body = INSTALL[_at(INSTALL, "function Invoke-WslImport") :]
     body = body[: _at(body, "\n}\n")]
     assert "[string]$ExpectedSha256" in body
-    rehash = _at(body, "Get-FileHash -Algorithm SHA256 -LiteralPath $Tarball")
-    assert _at(body, "if (-not $Existed)") < rehash < _at(body, "--import")
-    assert "-ne $ExpectedSha256" in body and "nothing was imported" in body
-    # a missing or malformed expectation fails closed (no hash given, nothing imported)
-    assert "$ExpectedSha256 -notmatch" in body
+    verify = _at(body, "Get-WslVerifiedTarball $Tarball $ExpectedSha256")
+    assert _at(body, "if (-not $Existed)") < verify < _at(body, "--import")
+    assert '$ImportDir, $Verified.Name, "--version"' in body
+    stage = INSTALL[_at(INSTALL, "function Get-WslVerifiedTarball") :].split("\n}\n", 1)[0]
+    assert '"CreateNew"' in stage and '"Read", "Read"' in stage
+    assert "Get-FileHash -Algorithm SHA256 -InputStream $Verified" in stage
+    assert "-ne $ExpectedSha256" in stage and "$ExpectedSha256 -notmatch" in stage
+    assert (
+        "StageRoot = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)"
+        in INSTALL
+    )
     # the call passes the signed sum, never a hash of the file as found
     call = INSTALL[_at(INSTALL, "Invoke-WslImport $WslTarballFile") :].splitlines()[0]
     assert call.rstrip().endswith("$Signed[$WslTarballName]")
