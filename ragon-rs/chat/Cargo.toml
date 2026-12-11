@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 aes = "0.8"
+tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.10"
 ragon-airgapped = { path = "../airgapped" }
@@ -31,6 +32,7 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

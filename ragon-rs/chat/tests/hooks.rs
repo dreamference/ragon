@@ -15,17 +15,16 @@ use tokio_rustls::TlsConnector;
 
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+/// A private scratch folder: `tempfile` creates it exclusively and atomically (a random name; mode set to 0700 at once) and removes exactly that folder on drop, so nothing predictable is ever created or deleted.
+struct Scratch(PathBuf, #[allow(dead_code)] tempfile::TempDir);
 fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-hooks-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir)
+    let held = tempfile::Builder::new().prefix(&format!("ragon-chat-hooks-{tag}-")).tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    Scratch(held.path().to_path_buf(), held)
 }
 
 fn write_cert(dir: &Path) -> Vec<u8> {
@@ -277,6 +276,14 @@ fn the_listener_is_configured_only_by_a_complete_private_setup() {
         assert_eq!(HooksConfig::load(&home.0).unwrap().name, None, "{bad}: an odd name is dropped, the listener still runs");
     }
     settings(r#"{"enabled":true,"port":3110}"#);
+    settings(&format!("{}{}", " ".repeat(4096), r#"{"enabled":true,"port":3110}"#));
+    assert!(HooksConfig::load(&home.0).is_none(), "oversized settings");
+    settings(r#"{"enabled":true,"port":3110}"#);
+    std::fs::rename(&secret, folder.join("private-target")).unwrap();
+    std::os::unix::fs::symlink(folder.join("private-target"), &secret).unwrap();
+    assert!(HooksConfig::load(&home.0).is_none(), "linked secret");
+    std::fs::remove_file(&secret).unwrap();
+    std::fs::rename(folder.join("private-target"), &secret).unwrap();
     for bad in [r#"{"enabled":false,"port":3110}"#, r#"{"port":3110}"#, r#"{"enabled":true}"#, r#"{"enabled":true,"port":80}"#, r#"{"enabled":true,"port":70000}"#, "not json"] {
         settings(bad);
         assert!(HooksConfig::load(&home.0).is_none(), "{bad}");
@@ -354,4 +361,65 @@ async fn without_a_media_store_the_media_path_is_a_404() {
     let (handler, _, _) = counting();
     let hooks = serve(&dir.0, handler).await;
     assert_eq!(exchange(hooks.address, &get(&format!("{}{}", hooks::MEDIA_PREFIX, "ab".repeat(32)), "")).await.0, FIXED_404);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hooks_only_serve_stays_up_and_refuses_a_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = scratch("serve");
+    let folder = hooks::folder(&home.0);
+    std::fs::create_dir_all(&folder).unwrap();
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let settings = serde_json::json!({"enabled": true, "port": address.port()});
+    std::fs::write(folder.join(hooks::SETTINGS_FILE), settings.to_string()).unwrap();
+    write_cert(&folder);
+    let secret = folder.join(hooks::SECRET_FILE);
+    std::fs::write(&secret, SECRET).unwrap();
+    std::fs::set_permissions(secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let environment = ragon_chat::Environment {
+        home: home.0.clone(), codex_home: home.0.join("state"),
+        ragon: home.0.join("absent"), accounts: Some(false),
+    };
+    drop(socket);
+    // `serve` borrows non-Send setup callbacks (kw11 adds the WeChat/WeCom setup IO and the relay's
+    // browse hook), so it runs on a local set rather than a worker thread.
+    tokio::task::LocalSet::new().run_until(async move {
+        let task = tokio::task::spawn_local(async move {
+            ragon_chat::run_cli_with_browse(&["serve".into()], environment, &|_| None).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while TcpStream::connect(address).await.is_err() {
+                assert!(!task.is_finished(), "serve exited before binding hooks");
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let (reply, _) = exchange(address, &post("/unknown", b"{}")).await;
+        assert!(reply.starts_with(b"HTTP/1.1 404"));
+        assert!(!task.is_finished());
+        task.abort();
+        let _ = task.await;
+    }).await;
+}
+
+#[test]
+fn scratch_folders_are_exclusive_private_and_never_predictable() {
+    // A predictable path (name + pid) can be pre-created by another local user; the folder must be
+    // new, random and private, and a planted folder at the old name must be left alone.
+    let planted = std::env::temp_dir().join(format!("ragon-chat-hooks-planted-{}", std::process::id()));
+    let _ = std::fs::remove_dir(&planted);
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(planted.join("keep"), "x").unwrap();
+    let (a, b) = (scratch("planted"), scratch("planted"));
+    assert_ne!(a.0, b.0, "two scratch folders never share a path");
+    assert_ne!(a.0, planted, "the folder is not the predictable name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.0).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    drop((a, b));
+    assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+    std::fs::remove_dir_all(&planted).unwrap();
 }
