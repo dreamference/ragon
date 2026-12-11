@@ -151,10 +151,15 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
                     log.lock().unwrap().push((format!("web {path}"), body.unwrap_or(Value::Null)));
                     let thread = path.strip_prefix("/api/airgapped?thread=").unwrap_or_default();
                     let answer = match path.as_str() {
-                        "/api/automations" => json!({ "automations": [
+                        "/api/automations" => {
+                            let stale = log.lock().unwrap().iter().filter(|(method, _)| method == "web /api/automations").count() > 1;
+                            json!({ "automations": [
+                            { "id": "moving", "file": { "cwds": [if stale { "/srv/other" } else { "/srv/project" }] } },
                             { "id": "mine", "file": { "cwds": ["/srv/project"] } },
+                            { "id": "mixed", "file": { "cwds": ["/srv/project", "/srv/other"] } },
+                            { "id": "empty", "file": { "cwds": [] } },
                             { "id": "other", "file": { "cwds": ["/srv/elsewhere"] } },
-                            { "id": "foreign", "foreign": true, "file": { "cwds": ["/srv/project"] } } ] }),
+                            { "id": "foreign", "foreign": true, "file": { "cwds": ["/srv/project"] } } ] }) },
                         _ => {
                             let level = level_for_agent.lock().unwrap().clone();
                             if level == "none" {
@@ -408,7 +413,8 @@ async fn a_change_outside_the_folder_is_flagged_in_the_diff_and_a_sibling_name_i
             _ => None,
         })
         .unwrap();
-    assert!(diff.contains("--- /srv/projectX/a (OUTSIDE the group's folder)") && diff.contains("--- b\n"), "{diff}");
+    assert!(diff.contains("was withheld") && diff.contains("--- b\n") && diff.contains("+y"), "{diff}");
+    assert!(!diff.contains("/srv/projectX") && !diff.contains("+x"), "{diff}");
 }
 
 #[tokio::test]
@@ -814,4 +820,57 @@ async fn the_unknown_group_line_does_not_rewrite_a_revocation_back() {
     let groups = Groups::load(&rig.dir);
     assert_eq!(groups.role(GROUP, "42", false), Role::AnswersOnly);
     assert!(groups.is_allowed(GROUP));
+}
+
+#[tokio::test]
+async fn stale_folder_confirmation_does_not_queue_the_task() {
+    let mut rig = rig("stale-folder", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "/night add clean up").await;
+    let (approval, _) = rig.last_approval();
+    assert!(Groups::apply(&rig.dir, &Change::SetFolder { chat: GROUP, folder: "/srv/second" }).unwrap());
+    rig.tap("42", &approval, 0).await;
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("folder changed"))));
+    assert!(rig.web_calls().iter().all(|(path, _)| path != "/api/night/add"));
+}
+
+#[tokio::test]
+async fn automation_requires_every_target_to_be_in_the_folder() {
+    let mut rig = rig("mixed-targets", false);
+    rig.allow(&["42"]);
+    for id in ["mixed", "empty"] {
+        rig.say("42", true, &format!("/auto run {id}")).await;
+    }
+    let shown = rig.shown();
+    assert_eq!(shown.iter().filter(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("No automation"))).count(), 2);
+    assert!(shown.iter().all(|out| !matches!(out, Outbound::Approval { .. })));
+    assert!(rig.web_calls().iter().all(|(path, _)| !path.ends_with("/run")));
+}
+
+#[tokio::test]
+async fn oversized_group_diff_is_withheld() {
+    let mut rig = rig("oversized-diff", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "go").await;
+    let item = json!({ "type":"fileChange", "id":"large", "changes":[{"path":"/srv/project/b","diff":"x".repeat(16_385)}] });
+    rig.hub.on_event(json!({"method":"item/completed","params":{"threadId":"th1","turnId":"tu1","item":item}})).await;
+    rig.finish("th1", "ok").await;
+    let shown = rig.shown();
+    assert!(shown.iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("exceeded its limit"))));
+    assert!(shown.iter().all(|out| !matches!(out, Outbound::Message {markdown,..} if markdown.contains("```diff"))));
+}
+
+#[tokio::test]
+async fn changed_automation_targets_are_refused_at_confirmation() {
+    let mut rig = rig("stale-auto", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "/auto run moving").await;
+    let (approval, _) = rig.last_approval();
+    rig.tap("42", &approval, 0).await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("targets changed"))) {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    assert!(rig.web_calls().iter().all(|(path, _)| !path.ends_with("/run")));
 }

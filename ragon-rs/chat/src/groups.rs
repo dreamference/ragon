@@ -51,6 +51,9 @@ pub struct Group {
     /// The one folder or repository the group's tasks run in (GR-6). None: answers only for
     /// everyone, the owner included (question Q118).
     pub folder: Option<String>,
+    /// Thread created while this folder binding was active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// The one line an unknown group gets, once (GR-1).
@@ -191,7 +194,7 @@ impl Groups {
         }
         let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
         if groups.allowed.iter().any(|(chat, group)| {
-            !valid_chat(chat) || !valid_name(&group.name) || group.folder.as_deref().is_some_and(|p| !valid_folder(p)) || group.members.iter().any(|id| !valid_id(id))
+            !valid_chat(chat) || !valid_name(&group.name) || group.folder.as_deref().is_some_and(|p| !valid_folder(p)) || group.thread.as_deref().is_some_and(|id| !valid_id(id) || group.folder.is_none()) || group.members.iter().any(|id| !valid_id(id))
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
             || groups.pending.as_ref().is_some_and(|record| !record.valid())
         {
@@ -300,6 +303,7 @@ impl Groups {
         match self.allowed.get_mut(chat) {
             Some(group) if group.folder.as_deref() != folder => {
                 group.folder = folder.map(str::to_string);
+                group.thread = None;
                 true
             }
             _ => false,
@@ -312,7 +316,7 @@ impl Groups {
             return false;
         }
         self.told.remove(chat);
-        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new(), folder: None });
+        self.allowed.insert(chat.to_string(), Group { name: name.trim().to_string(), members: BTreeSet::new(), folder: None, thread: None });
         true
     }
 
@@ -350,21 +354,18 @@ impl Groups {
 /// The folder a group's thread was started in, kept beside the groups (`group-threads.json`): a
 /// thread runs where it began, so a group whose folder changed starts a new thread instead of
 /// carrying the old folder's tools into the new binding (GR-6).
-pub fn thread_folder(dir: &Path, chat: &str) -> Option<String> {
-    let text = std::fs::read_to_string(dir.join("group-threads.json")).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    value.get(chat)?.as_str().map(str::to_string)
+pub fn bound_thread(dir: &Path, chat: &str, folder: &str, thread: &str) -> bool {
+    Groups::load(dir).allowed.get(chat).is_some_and(|g| g.folder.as_deref() == Some(folder) && g.thread.as_deref() == Some(thread))
 }
 
-/// Records the folder a group's new thread was started in.
-pub fn set_thread_folder(dir: &Path, chat: &str, folder: &str) {
-    let mut value: serde_json::Map<String, Value> =
-        std::fs::read_to_string(dir.join("group-threads.json")).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    value.insert(chat.to_string(), Value::String(folder.to_string()));
-    let _ = std::fs::create_dir_all(dir);
-    if let Ok(text) = serde_json::to_string_pretty(&value) {
-        let _ = crate::bindings::write_private(&dir.join("group-threads.json"), &text);
-    }
+/// Records the new thread only while the requested folder is still bound.
+pub fn bind_thread(dir: &Path, chat: &str, folder: &str, thread: &str) -> io::Result<()> {
+    Groups::locked(dir, |groups| {
+        let group = groups.allowed.get_mut(chat).ok_or_else(invalid_store)?;
+        if group.folder.as_deref() != Some(folder) || !valid_id(thread) { return Err(invalid_store()); }
+        group.thread = Some(thread.to_owned());
+        groups.save(dir)
+    })
 }
 
 /// A change the owner makes to the groups (`group allow`, `group members add`, the Admin UI).
