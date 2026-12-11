@@ -1,0 +1,1082 @@
+//! PW6: internet sign-in (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §6) against stand-ins: an account
+//! store that is a table in memory, a clock and a pause that are counters. No socket, no network, no
+//! real account, no waiting.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::Request;
+use axum::http::Response;
+use axum::http::header;
+use axum::routing::any;
+use futures::future::BoxFuture;
+use ragon_web_server::public::ClientAddr;
+use ragon_web_server::public_limits;
+use ragon_web_server::public_session;
+use ragon_web_server::public_session::Tokens;
+use ragon_web_server::public_signin::Accounts;
+use ragon_web_server::public_signin::Grant;
+use ragon_web_server::public_signin::Granted;
+use ragon_web_server::public_signin::Service;
+use ragon_web_server::public_signin::Standing;
+use ragon_web_server::public_signin::Timing;
+use ragon_web_server::public_signin::Why;
+use tower::ServiceExt;
+
+const GOOD: &str = "correct horse battery";
+
+#[derive(Clone)]
+struct Account {
+    password: String,
+    role: String,
+    must_change: bool,
+    barred: bool,
+    epoch: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    accounts: BTreeMap<String, Account>,
+    revoked: Vec<String>,
+    /// The first grant-shaped call (real or dummy) waits on this.
+    gate: Option<Arc<tokio::sync::Notify>>,
+    /// The next revoke waits on this.
+    revoke_gate: Option<Arc<tokio::sync::Notify>>,
+    /// How many revokes still fail before one succeeds.
+    revoke_failures: usize,
+}
+
+/// The stand-in primary. Every grant-shaped call (real or dummy) takes `grant_ms` of fake time.
+struct StandIn {
+    inner: Mutex<Inner>,
+    ms: Arc<AtomicU64>,
+    grant_ms: AtomicU64,
+    real: AtomicUsize,
+    dummy: AtomicUsize,
+    unavailable: std::sync::atomic::AtomicBool,
+    seq: AtomicU64,
+}
+
+impl StandIn {
+    fn new(ms: Arc<AtomicU64>) -> Arc<StandIn> {
+        let s = Arc::new(StandIn {
+            inner: Mutex::new(Inner::default()),
+            ms,
+            grant_ms: AtomicU64::new(120),
+            real: AtomicUsize::new(0),
+            dummy: AtomicUsize::new(0),
+            unavailable: Default::default(),
+            seq: AtomicU64::new(0),
+        });
+        s.add("ann", GOOD, "user");
+        s.add("account-a", GOOD, "user");
+        s.add("root", GOOD, "admin");
+        s
+    }
+    fn add(&self, name: &str, password: &str, role: &str) {
+        self.inner.lock().unwrap().accounts.insert(
+            name.into(),
+            Account { password: password.into(), role: role.into(), must_change: false, barred: false, epoch: 1 },
+        );
+    }
+    fn with(&self, name: &str, f: impl FnOnce(&mut Account)) {
+        f(self.inner.lock().unwrap().accounts.get_mut(name).unwrap());
+    }
+    fn revoked(&self) -> Vec<String> {
+        self.inner.lock().unwrap().revoked.clone()
+    }
+    fn spend(&self) {
+        self.ms.fetch_add(self.grant_ms.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+}
+
+impl Accounts for StandIn {
+    fn standing(&self, account: &str) -> Option<Standing> {
+        self.inner.lock().unwrap().accounts.get(account).map(|a| Standing { barred: a.barred, epoch: a.epoch })
+    }
+    fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
+        Box::pin(async move {
+            self.real.fetch_add(1, Ordering::SeqCst);
+            let gate = self.inner.lock().unwrap().gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            self.spend();
+            if self.unavailable.load(Ordering::SeqCst) {
+                return Grant::Unavailable;
+            }
+            let n = self.seq.fetch_add(1, Ordering::SeqCst);
+            match self.inner.lock().unwrap().accounts.get(account) {
+                Some(a) if a.password == password => Grant::Granted(Granted {
+                    tokens: Tokens { access: format!("access-secret-{n}"), refresh: format!("refresh-secret-{n}") },
+                    role: a.role.clone(),
+                    must_change: a.must_change,
+                }),
+                _ => Grant::Denied,
+            }
+        })
+    }
+    fn dummy_grant<'a>(&'a self, _password: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.dummy.fetch_add(1, Ordering::SeqCst);
+            let gate = self.inner.lock().unwrap().gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            self.spend();
+        })
+    }
+    fn change_password<'a>(&'a self, account: &'a str, old: &'a str, new: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let mut g = self.inner.lock().unwrap();
+            match g.accounts.get_mut(account) {
+                Some(a) if a.password == old => {
+                    a.password = new.into();
+                    a.epoch += 1;
+                    a.must_change = false;
+                    true
+                }
+                _ => false,
+            }
+        })
+    }
+    fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let gate = self.inner.lock().unwrap().revoke_gate.take();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
+            let mut g = self.inner.lock().unwrap();
+            if g.revoke_failures > 0 {
+                g.revoke_failures -= 1;
+                return false;
+            }
+            g.revoked.push(tokens.refresh);
+            true
+        })
+    }
+}
+
+/// Fake time in milliseconds; a pause advances it and is recorded.
+struct FakeTiming {
+    ms: Arc<AtomicU64>,
+    pauses: Mutex<Vec<u64>>,
+}
+
+impl Timing for FakeTiming {
+    fn now_ms(&self) -> u64 {
+        self.ms.load(Ordering::SeqCst)
+    }
+    fn sleep_ms(&self, ms: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.pauses.lock().unwrap().push(ms);
+            self.ms.fetch_add(ms, Ordering::SeqCst);
+        })
+    }
+}
+
+struct Rig {
+    svc: Arc<Service>,
+    accts: Arc<StandIn>,
+    timing: Arc<FakeTiming>,
+    secs: Arc<AtomicU64>,
+}
+
+fn rig_with(limits: public_limits::Config, sessions: public_session::Config, floor_ms: u64) -> Rig {
+    let ms = Arc::new(AtomicU64::new(0));
+    let secs = Arc::new(AtomicU64::new(1_000_000));
+    let accts = StandIn::new(ms.clone());
+    let timing = Arc::new(FakeTiming { ms, pauses: Mutex::new(Vec::new()) });
+    let clock = {
+        let secs = secs.clone();
+        Arc::new(move || secs.load(Ordering::SeqCst)) as Arc<dyn Fn() -> u64 + Send + Sync>
+    };
+    let cfg = ragon_web_server::public_signin::Config { floor_ms, ..Default::default() };
+    let svc = Service::new(accts.clone(), limits, sessions, cfg, clock, timing.clone()).unwrap();
+    Rig { svc, accts, timing, secs }
+}
+
+fn rig() -> Rig {
+    let limits = public_limits::Config { signin_per_addr_per_min: 10_000, api_per_session_per_min: 10_000, ..Default::default() };
+    rig_with(limits, public_session::Config::default(), 500)
+}
+
+impl Rig {
+    fn advance(&self, secs: u64) {
+        self.secs.fetch_add(secs, Ordering::SeqCst);
+    }
+    /// The router with the test's client address taken from the `x-test-addr` header, standing in
+    /// for the PROXY header of the real listener.
+    fn app(&self) -> Router {
+        let protected = Router::new().route("/thing", any(|| async { "the thing" })).route("/ws", any(|| async { "socket" }));
+        ragon_web_server::public_signin::router(self.svc.clone(), protected).layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
+                req.extensions_mut().insert(ConnectInfo(ClientAddr(SocketAddr::new(ip, 5000))));
+                next.run(req).await
+            },
+        ))
+    }
+}
+
+struct Got {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Got {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).unwrap_or(serde_json::Value::Null)
+    }
+    fn cookie_id(&self) -> String {
+        let c = self.header("set-cookie").expect("a cookie");
+        c.split(';').next().unwrap().split_once('=').unwrap().1.to_string()
+    }
+}
+
+async fn send(app: &Router, req: Request<Body>) -> Got {
+    let r: Response<Body> = app.clone().oneshot(req).await.unwrap();
+    let status = r.status().as_u16();
+    let mut headers: Vec<(String, String)> = r.headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("?").to_string())).collect();
+    headers.sort();
+    let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    Got { status, headers, body }
+}
+
+fn login_req(addr: &str, user: &str, password: &str) -> Request<Body> {
+    Request::post("/auth/login")
+        .header("x-test-addr", addr)
+        .body(Body::from(serde_json::json!({ "username": user, "password": password }).to_string()))
+        .unwrap()
+}
+
+async fn login(app: &Router, user: &str, password: &str) -> Got {
+    send(app, login_req("198.51.100.1", user, password)).await
+}
+
+fn get_with(path: &str, id: &str) -> Request<Body> {
+    Request::get(path).header(header::COOKIE, format!("__Host-ragon_session={id}")).body(Body::empty()).unwrap()
+}
+
+fn post_with(path: &str, id: &str, csrf: Option<&str>, body: &str) -> Request<Body> {
+    let mut b = Request::post(path).header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-test-addr", "198.51.100.1");
+    if let Some(c) = csrf {
+        b = b.header("x-ragon-csrf", c);
+    }
+    b.body(Body::from(body.to_string())).unwrap()
+}
+
+async fn signed_in(_r: &Rig, app: &Router, user: &str) -> (String, String) {
+    let got = login(app, user, GOOD).await;
+    assert_eq!(got.status, 200, "{}", got.body);
+    (got.cookie_id(), got.json()["csrf"].as_str().unwrap().to_string())
+}
+
+// ---- the cookie and what the answer carries ----
+
+#[tokio::test]
+async fn a_good_sign_in_sets_one_cookie_with_every_attribute_of_pw_29_and_leaks_no_token() {
+    let r = rig();
+    let app = r.app();
+    let got = login(&app, "ann", GOOD).await;
+    assert_eq!(got.status, 200);
+    let cookie = got.header("set-cookie").unwrap();
+    let mut parts = cookie.split("; ");
+    let first = parts.next().unwrap();
+    let (name, id) = first.split_once('=').unwrap();
+    assert_eq!(name, "__Host-ragon_session");
+    assert_eq!(id.len(), 64);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let attrs: Vec<&str> = parts.collect();
+    assert_eq!(attrs, ["Path=/", "Secure", "HttpOnly", "SameSite=Strict"]);
+    assert!(!cookie.to_ascii_lowercase().contains("domain"));
+    assert_eq!(got.headers.iter().filter(|(k, _)| k == "set-cookie").count(), 1);
+    // No token, in any header or in the body; the CSRF value is not the cookie id.
+    let everything = format!("{:?} {}", got.headers, got.body);
+    assert!(!everything.contains("secret"), "{everything}");
+    let j = got.json();
+    assert_eq!(j["username"], "ann");
+    assert_eq!(j["must_change"], false);
+    assert!(j["csrf"].as_str().unwrap().len() >= 32);
+    assert_ne!(j["csrf"].as_str().unwrap(), id);
+}
+
+// ---- PW-4, PW-44: uniform answers and timing ----
+
+#[tokio::test]
+async fn every_failure_gets_the_same_answer_and_the_same_time_and_one_grant_shaped_call() {
+    let r = rig();
+    r.accts.add("short", "elevenchars", "user"); // 11 characters
+    r.accts.add("barred", GOOD, "user");
+    r.accts.with("barred", |a| a.barred = true);
+    r.accts.add("empty", "", "user");
+    let app = r.app();
+    let long_name = "a".repeat(80);
+    let cases: Vec<(&str, String, String)> = vec![
+        ("wrong password", "ann".into(), "not the password!!".into()),
+        ("unknown name", "nobody".into(), GOOD.into()),
+        ("barred account", "barred".into(), GOOD.into()),
+        ("short password, right one", "short".into(), "elevenchars".into()),
+        ("empty password, right one", "empty".into(), "".into()),
+        ("empty everything", "".into(), "".into()),
+        ("name too long", long_name, GOOD.into()),
+        ("service-like name with spaces", "  ".into(), GOOD.into()),
+    ];
+    let mut answers = Vec::new();
+    for (i, (label, user, pw)) in cases.iter().enumerate() {
+        let (real0, dummy0) = (r.accts.real.load(Ordering::SeqCst), r.accts.dummy.load(Ordering::SeqCst));
+        let t0 = r.timing.now_ms();
+        // A different address each time: the answer must not depend on the counters.
+        let got = send(&app, login_req(&format!("198.51.100.{}", 10 + i), user, pw)).await;
+        let took = r.timing.now_ms() - t0;
+        let real = r.accts.real.load(Ordering::SeqCst) - real0;
+        let dummy = r.accts.dummy.load(Ordering::SeqCst) - dummy0;
+        assert_eq!(real + dummy, 1, "{label}: exactly one grant-shaped call");
+        // Only a name and a password the policy lets through reach the real grant.
+        assert_eq!(real, usize::from(*label == "wrong password"), "{label}");
+        assert_eq!(took, 500, "{label}: every answer takes the floor");
+        answers.push((label, got));
+    }
+    let (first_label, first) = (&answers[0].0, &answers[0].1);
+    assert_eq!(first.status, 401);
+    assert!(first.header("retry-after").is_none() && first.header("set-cookie").is_none());
+    for (label, got) in &answers[1..] {
+        assert_eq!((got.status, &got.headers, &got.body), (first.status, &first.headers, &first.body), "{label} differs from {first_label}");
+    }
+}
+
+#[tokio::test]
+async fn the_wrong_password_of_a_real_account_is_the_same_answer_with_a_real_grant() {
+    let r = rig();
+    let app = r.app();
+    let wrong = login(&app, "ann", "not the password!!").await;
+    let unknown = login(&app, "nobody", "not the password!!").await;
+    assert_eq!((wrong.status, &wrong.headers, &wrong.body), (unknown.status, &unknown.headers, &unknown.body));
+    assert_eq!(r.accts.real.load(Ordering::SeqCst), 1);
+    assert_eq!(r.accts.dummy.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_policy_failure_is_padded_and_a_slow_grant_is_never_hidden_by_a_sleep() {
+    let r = rig();
+    let app = r.app();
+    r.accts.grant_ms.store(900, Ordering::SeqCst);
+    let got = login(&app, "ann", "short").await;
+    assert_eq!(got.status, 401);
+    // The dummy took 900 ms, above the 500 ms floor: no pause is added.
+    assert!(r.timing.pauses.lock().unwrap().is_empty());
+    r.accts.grant_ms.store(120, Ordering::SeqCst);
+    login(&app, "ann", "short").await;
+    assert_eq!(*r.timing.pauses.lock().unwrap(), vec![380]);
+}
+
+#[tokio::test]
+async fn the_password_minimum_counts_characters_not_bytes() {
+    let r = rig();
+    r.accts.add("eleven", &"é".repeat(11), "user");
+    r.accts.add("twelve", &"é".repeat(12), "user");
+    r.accts.add("exact", "abcdefghijkl", "user");
+    let app = r.app();
+    assert_eq!(login(&app, "eleven", &"é".repeat(11)).await.status, 401);
+    assert_eq!(login(&app, "twelve", &"é".repeat(12)).await.status, 200);
+    assert_eq!(login(&app, "exact", "abcdefghijkl").await.status, 200);
+    assert_eq!(login(&app, "exact", "abcdefghijk").await.status, 401);
+}
+
+#[tokio::test]
+async fn an_absurdly_long_password_and_a_malformed_body_fail_like_a_wrong_password() {
+    let r = rig();
+    let app = r.app();
+    let wrong = login(&app, "ann", "not the password!!").await;
+    let long = login(&app, "ann", &"x".repeat(2000)).await;
+    let junk = send(&app, Request::post("/auth/login").header("x-test-addr", "198.51.100.1").body(Body::from("not json")).unwrap()).await;
+    let huge = send(&app, Request::post("/auth/login").header("x-test-addr", "198.51.100.1").body(Body::from("x".repeat(100_000))).unwrap()).await;
+    let get = send(&app, Request::get("/auth/login").body(Body::empty()).unwrap()).await;
+    for g in [&long, &junk, &huge] {
+        assert_eq!((g.status, &g.headers, &g.body), (wrong.status, &wrong.headers, &wrong.body));
+    }
+    assert_eq!(get.status, 401);
+    assert!(get.body.is_empty());
+}
+
+#[tokio::test]
+async fn a_name_is_matched_under_the_key_the_limiter_counts_and_a_cut_name_matches_nothing() {
+    let r = rig();
+    let app = r.app();
+    assert_eq!(login(&app, "  ANN ", GOOD).await.json()["username"], "ann");
+    // 64 characters of the real name's prefix plus more must not reach an account whose name is the cut.
+    let cut = "b".repeat(64);
+    r.accts.add(&cut, GOOD, "user");
+    assert_eq!(login(&app, &format!("{cut}zzz"), GOOD).await.status, 401);
+    assert_eq!(login(&app, &cut, GOOD).await.status, 200);
+}
+
+#[tokio::test]
+async fn an_unavailable_primary_is_the_same_failure_as_a_wrong_password() {
+    let r = rig();
+    let app = r.app();
+    let wrong = login(&app, "ann", "not the password!!").await;
+    r.accts.unavailable.store(true, Ordering::SeqCst);
+    let got = login(&app, "ann", GOOD).await;
+    assert_eq!((got.status, &got.headers, &got.body), (wrong.status, &wrong.headers, &wrong.body));
+}
+
+// ---- PW-43, PW-45: the limits are wired ----
+
+#[tokio::test]
+async fn barred_short_unknown_wrong_and_unanswered_attempts_reach_the_address_limit_at_the_same_count() {
+    async fn onset(kind: &str) -> usize {
+        let r = rig();
+        for i in 0..40 {
+            r.accts.add(&format!("u{i}"), GOOD, "user");
+            if kind == "barred" {
+                r.accts.with(&format!("u{i}"), |a| a.barred = true);
+            }
+        }
+        // An outage of the primary: a real name's grant gets no answer; an invented name never asks.
+        r.accts.unavailable.store(kind == "outage", Ordering::SeqCst);
+        let app = r.app();
+        for i in 0..40 {
+            // A new name each time, so only the address counter counts.
+            let (user, pw) = match kind {
+                "unknown" => (format!("nobody{i}"), GOOD.to_string()),
+                "wrong" => (format!("u{i}"), format!("not the password {i}")),
+                "short" => (format!("u{i}"), "short".to_string()),
+                _ => (format!("u{i}"), GOOD.to_string()),
+            };
+            if send(&app, login_req("203.0.113.9", &user, &pw)).await.status == 429 {
+                return i;
+            }
+        }
+        panic!("{kind}: the address was never refused");
+    }
+    let a = onset("unknown").await;
+    assert!(a > 0 && a < 40);
+    for kind in ["wrong", "short", "barred", "outage"] {
+        assert_eq!(onset(kind).await, a, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_locks_after_its_failures_answers_like_a_wrong_password_and_the_owner_is_told() {
+    let r = rig();
+    let app = r.app();
+    let wrong = login(&app, "ann", "not the password!!").await;
+    // Ten failures from ten addresses lock the account (account_failures = 10).
+    for i in 0..10 {
+        send(&app, login_req(&format!("192.0.2.{}", 20 + i), "ann", "not the password!!")).await;
+    }
+    let locked = send(&app, login_req("192.0.2.99", "ann", GOOD)).await;
+    assert_eq!((locked.status, &locked.headers, &locked.body), (wrong.status, &wrong.headers, &wrong.body));
+    assert!(locked.header("set-cookie").is_none());
+    // After the lockout the right password signs in and the answer tells the owner.
+    r.advance(901);
+    let ok = send(&app, login_req("192.0.2.98", "ann", GOOD)).await;
+    assert_eq!(ok.status, 200, "{}", ok.body);
+    let notice = ok.json()["notice"].as_str().unwrap().to_string();
+    assert!(notice.contains("failed internet sign-ins, locked out 15 minutes"), "{notice}");
+}
+
+#[tokio::test]
+async fn unlock_clears_a_lockout() {
+    let r = rig();
+    let app = r.app();
+    for i in 0..10 {
+        send(&app, login_req(&format!("192.0.2.{}", 20 + i), "ann", "not the password!!")).await;
+    }
+    assert_eq!(send(&app, login_req("192.0.2.99", "ann", GOOD)).await.status, 401);
+    assert!(r.svc.unlock("ann"));
+    assert_eq!(send(&app, login_req("192.0.2.99", "ann", GOOD)).await.status, 200);
+}
+
+#[tokio::test]
+async fn one_address_trying_many_names_is_refused_before_any_account_locks() {
+    let r = rig();
+    for n in ["bob", "c1", "c2", "c3"] {
+        r.accts.add(n, GOOD, "user");
+    }
+    let app = r.app();
+    // 5 names, 4 wrong guesses each: 20 failures of one address, no name past its own limit.
+    for round in 0..4 {
+        for n in ["ann", "bob", "c1", "c2", "c3"] {
+            assert_eq!(send(&app, login_req("203.0.113.5", n, &format!("guess number {round} wrong"))).await.status, 401);
+        }
+    }
+    // The address is refused (429) and neither account is locked: from elsewhere both sign in.
+    assert_eq!(send(&app, login_req("203.0.113.5", "ann", GOOD)).await.status, 429);
+    assert_eq!(send(&app, login_req("203.0.113.77", "ann", GOOD)).await.status, 200);
+    assert_eq!(send(&app, login_req("203.0.113.78", "bob", GOOD)).await.status, 200);
+}
+
+#[tokio::test]
+async fn the_sign_in_rate_per_address_is_wired() {
+    let limits = public_limits::Config { signin_per_addr_per_min: 3, ..Default::default() };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let mut statuses = Vec::new();
+    for _ in 0..5 {
+        statuses.push(send(&app, login_req("203.0.113.1", "nobody", "whatever it is")).await.status);
+    }
+    assert_eq!(statuses, [401, 401, 401, 429, 429]);
+}
+
+#[tokio::test]
+async fn two_sign_ins_for_one_name_at_once_check_the_password_once() {
+    let r = rig();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().gate = Some(gate.clone());
+    let a = r.svc.clone();
+    let first = tokio::spawn(async move { a.signin("198.51.100.1".parse().unwrap(), "ann", GOOD).await });
+    // Let the first reach the grant and wait on the gate.
+    while r.accts.real.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    let (second, why) = r.svc.signin("198.51.100.2".parse().unwrap(), "ann", GOOD).await;
+    assert_eq!((second.status, why), (401, Why::InFlight));
+    assert_eq!(r.accts.real.load(Ordering::SeqCst), 1);
+    gate.notify_one();
+    let (first, why) = first.await.unwrap();
+    assert_eq!((first.status, why), (200, Why::Signed));
+    // The guard is released: the name can sign in again.
+    r.accts.inner.lock().unwrap().gate = None;
+    assert_eq!(r.svc.signin("198.51.100.3".parse().unwrap(), "ann", GOOD).await.1, Why::Signed);
+}
+
+#[tokio::test]
+async fn a_cancelled_sign_in_releases_its_name() {
+    let r = rig();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().gate = Some(gate);
+    let a = r.svc.clone();
+    let first = tokio::spawn(async move { a.signin("198.51.100.1".parse().unwrap(), "ann", GOOD).await });
+    while r.accts.real.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    first.abort();
+    let _ = first.await;
+    r.accts.inner.lock().unwrap().gate = None;
+    assert_eq!(r.svc.signin("198.51.100.3".parse().unwrap(), "ann", GOOD).await.1, Why::Signed);
+}
+
+// ---- PW-34: nothing before sign-in ----
+
+#[tokio::test]
+async fn without_a_session_every_route_is_401_with_no_body() {
+    let r = rig();
+    let app = r.app();
+    for path in ["/", "/thing", "/healthz", "/images/x", "/forge/", "/api/transcribe", "/auth/csrf", "/auth/sessions", "/ragon/v1/users", "/nonexistent/deep/path"] {
+        let got = send(&app, Request::get(path).body(Body::empty()).unwrap()).await;
+        assert_eq!((got.status, got.body.as_str()), (401, ""), "{path}");
+        let got = send(&app, Request::post(path).body(Body::empty()).unwrap()).await;
+        assert_eq!((got.status, got.body.as_str()), (401, ""), "POST {path}");
+    }
+    // A junk cookie, a cookie of the right shape that is unknown, and a cookie under another name.
+    for cookie in ["__Host-ragon_session=zzz", &format!("__Host-ragon_session={}", "ab".repeat(32)), &format!("ragon_session={}", "ab".repeat(32))] {
+        let got = send(&app, Request::get("/thing").header(header::COOKIE, cookie).body(Body::empty()).unwrap()).await;
+        assert_eq!((got.status, got.body.as_str()), (401, ""));
+    }
+}
+
+// ---- sessions: lifetimes, sign-out, revocation ----
+
+#[tokio::test]
+async fn a_session_reaches_the_protected_routes_and_ends_at_each_lifetime() {
+    let r = rig();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    assert_eq!(send(&app, get_with("/thing", &id)).await.body, "the thing");
+    // Idle: 12 hours with no request.
+    r.advance(12 * 3600 - 1);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    r.advance(12 * 3600);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(r.accts.revoked().len(), 1);
+    // Absolute: 14 days, however active.
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    for _ in 0..27 {
+        r.advance(12 * 3600 - 60);
+        assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    }
+    r.advance(14 * 86_400 - 27 * (12 * 3600 - 60));
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(r.accts.revoked().len(), 2);
+}
+
+#[tokio::test]
+async fn a_session_nobody_touches_is_revoked_by_the_sweep() {
+    let r = rig();
+    let app = r.app();
+    signed_in(&r, &app, "ann").await;
+    assert_eq!(r.svc.sweep().await, 0);
+    r.advance(12 * 3600);
+    assert_eq!(r.svc.sweep().await, 1);
+    assert_eq!(r.accts.revoked().len(), 1);
+}
+
+#[tokio::test]
+async fn after_sign_out_the_cookie_is_refused_the_refresh_token_is_revoked_and_the_cookie_cleared() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    // Sign-out is a state change: it needs the token too.
+    assert_eq!(send(&app, post_with("/auth/logout", &id, None, "")).await.status, 403);
+    let got = send(&app, post_with("/auth/logout", &id, Some(&csrf), "")).await;
+    assert_eq!(got.status, 200);
+    let clear = got.header("set-cookie").unwrap();
+    assert!(clear.starts_with("__Host-ragon_session=;") && clear.contains("Max-Age=0") && clear.contains("Secure") && clear.contains("SameSite=Strict") && !clear.contains("Domain"));
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(r.accts.revoked().len(), 1);
+    assert!(r.accts.revoked()[0].starts_with("refresh-secret"));
+}
+
+#[tokio::test]
+async fn a_deny_ends_the_session_at_its_next_request_and_blocks_a_new_sign_in() {
+    let r = rig();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    r.accts.with("ann", |a| a.barred = true);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(r.accts.revoked().len(), 1);
+    assert_eq!(login(&app, "ann", GOOD).await.status, 401);
+    // Lifting the bar does not revive the old cookie.
+    r.accts.with("ann", |a| a.barred = false);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(login(&app, "ann", GOOD).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_password_changed_elsewhere_or_a_removed_account_ends_the_session() {
+    let r = rig();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    r.accts.with("ann", |a| a.epoch += 1);
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    let (id, _) = signed_in(&r, &app, "root").await;
+    r.accts.inner.lock().unwrap().accounts.remove("root");
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert_eq!(r.accts.revoked().len(), 2);
+}
+
+#[tokio::test]
+async fn the_admin_end_account_ends_every_session_of_the_account_only() {
+    let r = rig();
+    let app = r.app();
+    let (a1, _) = signed_in(&r, &app, "ann").await;
+    let (a2, _) = signed_in(&r, &app, "ann").await;
+    let (b, _) = signed_in(&r, &app, "root").await;
+    assert_eq!(r.svc.end_account("ANN").await, 2);
+    assert_eq!(r.accts.revoked().len(), 2);
+    for id in [a1, a2] {
+        assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    }
+    assert_eq!(send(&app, get_with("/thing", &b)).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_full_store_refuses_the_sign_in_and_revokes_what_the_grant_made() {
+    let sessions = public_session::Config { max_sessions: 1, ..Default::default() };
+    let limits = public_limits::Config { signin_per_addr_per_min: 10_000, ..Default::default() };
+    let r = rig_with(limits, sessions, 500);
+    let app = r.app();
+    signed_in(&r, &app, "ann").await;
+    let got = login(&app, "root", GOOD).await;
+    assert_eq!(got.status, 401);
+    assert!(got.header("set-cookie").is_none());
+    assert_eq!(r.accts.revoked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_person_lists_and_ends_their_own_sessions_and_nobody_elses() {
+    let r = rig();
+    let app = r.app();
+    let (id1, csrf1) = signed_in(&r, &app, "ann").await;
+    let (_id2, _) = signed_in(&r, &app, "ann").await;
+    let (idb, csrfb) = signed_in(&r, &app, "root").await;
+    let list = send(&app, get_with("/auth/sessions", &id1)).await.json();
+    let rows = list["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().filter(|s| s["current"] == true).count(), 1);
+    let other = rows.iter().find(|s| s["current"] == false).unwrap()["handle"].as_str().unwrap().to_string();
+    let mine = rows.iter().find(|s| s["current"] == true).unwrap()["handle"].as_str().unwrap().to_string();
+    let del = |id: &str, csrf: &str, h: &str| {
+        Request::delete(format!("/auth/sessions/{h}")).header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-ragon-csrf", csrf).body(Body::empty()).unwrap()
+    };
+    // Another account's handle is not found, and ends nothing.
+    assert_eq!(send(&app, del(&idb, &csrfb, &other)).await.status, 404);
+    assert_eq!(send(&app, get_with("/auth/sessions", &id1)).await.json()["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(send(&app, del(&id1, &csrf1, &other)).await.status, 200);
+    assert_eq!(r.accts.revoked().len(), 1);
+    let ending_mine = send(&app, del(&id1, &csrf1, &mine)).await;
+    assert_eq!(ending_mine.status, 200);
+    assert!(ending_mine.header("set-cookie").unwrap().contains("Max-Age=0"));
+    assert_eq!(send(&app, get_with("/thing", &id1)).await.status, 401);
+    assert_eq!(send(&app, get_with("/thing", &idb)).await.status, 200);
+    // The list carries no id and no token.
+    let l = send(&app, get_with("/auth/sessions", &idb)).await;
+    assert!(!l.body.contains(&idb) && !l.body.contains("secret"));
+}
+
+// ---- password change (PW-4, PW-31) ----
+
+#[tokio::test]
+async fn a_password_change_from_the_internet_needs_twelve_characters_and_ends_every_session() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let (id2, _) = signed_in(&r, &app, "ann").await;
+    let body = |old: &str, new: &str| serde_json::json!({ "old": old, "new": new }).to_string();
+    // Too short: refused before anything changes.
+    let short = send(&app, post_with("/auth/password", &id, Some(&csrf), &body(GOOD, "elevenchars"))).await;
+    assert_eq!(short.status, 400);
+    assert_eq!(r.accts.inner.lock().unwrap().accounts["ann"].password, GOOD);
+    // Wrong old password: refused and counted.
+    assert_eq!(send(&app, post_with("/auth/password", &id, Some(&csrf), &body("nope", "a brand new password"))).await.status, 403);
+    // Needs the token like any state change.
+    assert_eq!(send(&app, post_with("/auth/password", &id, None, &body(GOOD, "a brand new password"))).await.status, 403);
+    let ok = send(&app, post_with("/auth/password", &id, Some(&csrf), &body(GOOD, "a brand new password"))).await;
+    assert_eq!(ok.status, 200);
+    assert!(ok.header("set-cookie").unwrap().contains("Max-Age=0"));
+    for id in [&id, &id2] {
+        assert_eq!(send(&app, get_with("/thing", id)).await.status, 401);
+    }
+    assert_eq!(r.accts.revoked().len(), 2);
+    assert_eq!(login(&app, "ann", "a brand new password").await.status, 200);
+}
+
+#[tokio::test]
+async fn an_account_that_must_change_its_password_reaches_only_the_change_page() {
+    let r = rig();
+    r.accts.with("ann", |a| a.must_change = true);
+    let app = r.app();
+    let got = login(&app, "ann", GOOD).await;
+    assert_eq!(got.status, 200);
+    assert_eq!(got.json()["must_change"], true);
+    let id = got.cookie_id();
+    let csrf = got.json()["csrf"].as_str().unwrap().to_string();
+    let blocked = send(&app, get_with("/thing", &id)).await;
+    assert_eq!(blocked.status, 403);
+    assert!(blocked.body.contains("password_change_required"));
+    assert_eq!(send(&app, get_with("/auth/sessions", &id)).await.status, 403);
+    assert_eq!(send(&app, get_with("/auth/csrf", &id)).await.status, 200);
+    let changed = send(&app, post_with("/auth/password", &id, Some(&csrf), &serde_json::json!({ "old": GOOD, "new": "a brand new password" }).to_string())).await;
+    assert_eq!(changed.status, 200);
+    let (id, _) = {
+        let g = login(&app, "ann", "a brand new password").await;
+        (g.cookie_id(), ())
+    };
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+}
+
+// ---- PW-32: CSRF ----
+
+#[tokio::test]
+async fn a_state_change_without_the_session_token_is_a_bare_403_and_a_read_needs_none() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+        let req = |c: Option<&str>| {
+            let mut b = Request::builder().method(method).uri("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}"));
+            if let Some(c) = c {
+                b = b.header("x-ragon-csrf", c);
+            }
+            b.body(Body::empty()).unwrap()
+        };
+        for bad in [None, Some("wrong"), Some(""), Some(&csrf[..csrf.len() - 1])] {
+            let got = send(&app, req(bad)).await;
+            assert_eq!((got.status, got.body.as_str()), (403, ""), "{method} {bad:?}");
+        }
+        assert_eq!(send(&app, req(Some(&csrf))).await.status, 200, "{method}");
+    }
+    // The token of another session is no good.
+    let (_id2, csrf2) = signed_in(&r, &app, "ann").await;
+    let req = Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-ragon-csrf", csrf2).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 403);
+    // The token is readable by the page with a GET (not from a cookie).
+    assert_eq!(send(&app, get_with("/auth/csrf", &id)).await.json()["csrf"], csrf.as_str());
+}
+
+#[tokio::test]
+async fn a_websocket_upgrade_needs_the_token_in_the_header_or_the_subprotocol() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let up = |extra: Option<(&str, String)>| {
+        let mut b = Request::get("/ws").header(header::COOKIE, format!("__Host-ragon_session={id}")).header(header::UPGRADE, "websocket");
+        if let Some((k, v)) = extra {
+            b = b.header(k, v);
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    assert_eq!(send(&app, up(None)).await.status, 403);
+    assert_eq!(send(&app, up(Some(("sec-websocket-protocol", "chat, ragon-csrf.wrong".into())))).await.status, 403);
+    assert_eq!(send(&app, up(Some(("sec-websocket-protocol", format!("chat, ragon-csrf.{csrf}"))))).await.status, 200);
+    assert_eq!(send(&app, up(Some(("x-ragon-csrf", csrf.clone())))).await.status, 200);
+    // The subprotocol is not a carrier for an ordinary state change.
+    let req = Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).header("sec-websocket-protocol", format!("ragon-csrf.{csrf}")).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, req).await.status, 403);
+}
+
+#[tokio::test]
+async fn a_cross_site_post_is_refused_by_the_listener_before_it_reaches_the_session_layer() {
+    use ragon_web_server::public::PublicConfig;
+    let r = rig();
+    let app = ragon_web_server::public::public_router(PublicConfig::new("chat.example.org", false).unwrap(), r.app());
+    let (id, csrf) = signed_in(&r, &r.app(), "ann").await;
+    let post = |origin: Option<&str>| {
+        let mut b = Request::post("/thing").header(header::HOST, "chat.example.org").header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-ragon-csrf", csrf.clone());
+        if let Some(o) = origin {
+            b = b.header(header::ORIGIN, o);
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    assert_eq!(send(&app, post(Some("https://evil.example.com"))).await.status, 403);
+    assert_eq!(send(&app, post(Some("https://other.chat.example.org"))).await.status, 403);
+    assert_eq!(send(&app, post(None)).await.status, 403);
+    assert_eq!(send(&app, post(Some("https://chat.example.org"))).await.status, 200);
+}
+
+// ---- the API rate of a session is wired ----
+
+#[tokio::test]
+async fn a_session_over_its_request_rate_gets_429() {
+    let limits = public_limits::Config { api_per_session_per_min: 3, signin_per_addr_per_min: 10_000, ..Default::default() };
+    let r = rig_with(limits, public_session::Config::default(), 500);
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    let mut s = Vec::new();
+    for _ in 0..5 {
+        s.push(send(&app, get_with("/thing", &id)).await.status);
+    }
+    assert_eq!(s, [200, 200, 200, 429, 429]);
+}
+
+// ---- configuration fails closed ----
+
+#[test]
+fn a_bad_configuration_is_refused_and_the_minimum_cannot_be_lowered() {
+    let ms = Arc::new(AtomicU64::new(0));
+    let accts = StandIn::new(ms.clone());
+    let timing = Arc::new(FakeTiming { ms, pauses: Mutex::new(Vec::new()) });
+    let clock = Arc::new(|| 1u64) as Arc<dyn Fn() -> u64 + Send + Sync>;
+    let make = |limits: public_limits::Config, sessions: public_session::Config, cfg: ragon_web_server::public_signin::Config| {
+        Service::new(accts.clone(), limits, sessions, cfg, clock.clone(), timing.clone()).err()
+    };
+    let ok = (public_limits::Config::default(), public_session::Config::default(), ragon_web_server::public_signin::Config::default());
+    assert!(make(ok.0.clone(), ok.1.clone(), ok.2.clone()).is_none());
+    assert!(make(public_limits::Config { account_failures: 0, ..ok.0.clone() }, ok.1.clone(), ok.2.clone()).is_some());
+    assert!(make(ok.0.clone(), public_session::Config { idle_secs: 0, ..ok.1.clone() }, ok.2.clone()).is_some());
+    assert!(make(ok.0.clone(), ok.1.clone(), ragon_web_server::public_signin::Config { min_password_chars: 11, ..ok.2.clone() }).is_some());
+    assert!(make(ok.0.clone(), ok.1.clone(), ragon_web_server::public_signin::Config { min_password_chars: 0, ..ok.2.clone() }).is_some());
+    assert!(make(ok.0.clone(), ok.1.clone(), ragon_web_server::public_signin::Config { floor_ms: 0, ..ok.2.clone() }).is_some());
+}
+
+
+// ---- parallel attempts do not tell a real name from an invented one ----
+
+#[tokio::test]
+async fn parallel_attempts_at_a_real_and_at_an_invented_name_are_refused_alike() {
+    for name in ["ann", "nobody"] {
+        let r = rig();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        r.accts.inner.lock().unwrap().gate = Some(gate.clone());
+        let a = r.svc.clone();
+        let n = name.to_string();
+        let first = tokio::spawn(async move { a.signin("198.51.100.1".parse().unwrap(), &n, "a wrong password!").await });
+        while r.accts.real.load(Ordering::SeqCst) + r.accts.dummy.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        // 30 more attempts while the first is being checked: each is refused the same way, none
+        // is counted against the address, and whether the name exists changes nothing.
+        let mut whys = Vec::new();
+        for i in 0..30 {
+            let (reply, why) = r.svc.signin(format!("203.0.113.{}", 10 + i).parse().unwrap(), name, "a wrong password!").await;
+            assert_eq!(reply.status, 401);
+            whys.push(why);
+        }
+        assert!(whys.iter().all(|w| *w == Why::InFlight), "{name}: {whys:?}");
+        gate.notify_one();
+        assert_eq!(first.await.unwrap().1, if name == "ann" { Why::WrongPassword } else { Why::UnknownAccount });
+    }
+}
+
+// ---- revocation is never lost ----
+
+#[tokio::test]
+async fn a_revoke_that_fails_is_tried_again_and_never_dropped() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    r.accts.inner.lock().unwrap().revoke_failures = 2;
+    assert_eq!(send(&app, post_with("/auth/logout", &id, Some(&csrf), "")).await.status, 200);
+    // The session is gone; its refresh token is still waiting to be revoked.
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    assert!(r.accts.revoked().is_empty());
+    assert_eq!(r.svc.sessions().pending_revocations(), 1);
+    // Inside the back-off nothing is asked again; afterwards the second try fails, the third works.
+    r.svc.flush_revocations().await;
+    assert_eq!(r.svc.sessions().pending_revocations(), 1);
+    r.advance(31);
+    r.svc.flush_revocations().await;
+    assert!(r.accts.revoked().is_empty());
+    assert_eq!(r.svc.sessions().pending_revocations(), 1);
+    r.advance(31);
+    assert_eq!(r.svc.sweep().await, 0);
+    assert_eq!(r.accts.revoked().len(), 1);
+    assert_eq!(r.svc.sessions().pending_revocations(), 0);
+    assert_eq!(r.svc.sessions().lost_revocations(), 0);
+}
+
+#[tokio::test]
+async fn a_request_cancelled_while_revoking_loses_no_token() {
+    let r = rig();
+    let app = r.app();
+    signed_in(&r, &app, "ann").await;
+    signed_in(&r, &app, "root").await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    r.accts.inner.lock().unwrap().revoke_gate = Some(gate);
+    r.advance(12 * 3600);
+    let svc = r.svc.clone();
+    let task = tokio::spawn(async move { svc.sweep().await });
+    while r.accts.inner.lock().unwrap().revoke_gate.is_some() {
+        tokio::task::yield_now().await;
+    }
+    // Both tokens are out of the queue, the first revoke is waiting: the client goes away.
+    task.abort();
+    let _ = task.await;
+    assert_eq!(r.svc.sessions().pending_revocations(), 2);
+    assert!(r.accts.revoked().is_empty());
+    r.svc.flush_revocations().await;
+    assert_eq!(r.accts.revoked().len(), 2);
+    assert_eq!(r.svc.sessions().pending_revocations(), 0);
+}
+
+/// Runs the phone page's script against stand-ins (tests/phone_harness.js) and returns what it sent.
+/// `node` is the declared runtime of these tests (the `RAGON_TEST_NODE` variable names another
+/// binary): a machine without it fails the test with the launch error, it never skips it.
+fn run_phone_page(csrf: &str, mode: &str) -> serde_json::Value {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let node = std::env::var_os("RAGON_TEST_NODE").unwrap_or_else(|| "node".into());
+    let out = std::process::Command::new(&node)
+        .args([format!("{root}/tests/phone_harness.js"), format!("{root}/static/phone.js"), csrf.to_string(), mode.to_string()])
+        .output()
+        .unwrap_or_else(|err| panic!("the phone page's tests need node ({}): {err}", node.to_string_lossy()));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).expect("the harness prints one JSON object")
+}
+
+#[test]
+fn the_phone_pages_script_carries_the_public_token_on_its_socket_and_its_posts() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/static/phone.js")).unwrap();
+    for needle in ["/auth/csrf", "ragon-csrf.", "x-ragon-csrf", "turn/interrupt"] {
+        assert!(src.contains(needle), "{needle}");
+    }
+}
+
+/// Finding 1 of the PR #201 review: what the page itself puts on the wire (its subprotocol and
+/// its header), run through the real sign-in layer, is accepted with the token and refused without.
+#[tokio::test]
+async fn what_the_phone_page_sends_passes_the_real_sign_in_layer() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "account-a").await;
+    let page = run_phone_page(&csrf, "speak");
+    let socket = &page["sockets"][0];
+    let protocols: Vec<&str> = socket["protocols"].as_array().expect("the page offers the token as a subprotocol").iter().filter_map(|p| p.as_str()).collect();
+    let post = page["fetches"].as_array().unwrap().iter().find(|f| f["url"] == "/api/phone/cloud-task").unwrap();
+    let header_value = post["headers"]["x-ragon-csrf"].as_str().expect("the page's POST carries the token");
+    let upgrade = |protocols: &[&str]| {
+        let mut b = Request::get("/ws").header(header::COOKIE, format!("__Host-ragon_session={id}")).header(header::UPGRADE, "websocket");
+        if !protocols.is_empty() {
+            b = b.header("sec-websocket-protocol", protocols.join(", "));
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    assert_eq!(send(&app, upgrade(&protocols)).await.status, 200, "{protocols:?}");
+    let task = Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-ragon-csrf", header_value).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, task).await.status, 200);
+    // The page that never obtained the token (the old script) is refused on both.
+    assert_eq!(send(&app, upgrade(&[])).await.status, 403);
+    assert_eq!(send(&app, Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).body(Body::empty()).unwrap()).await.status, 403);
+    // The page offers the interrupt for the active turn: turn id from the turn's answer.
+    let frames = page["frames"].as_array().unwrap();
+    let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
+    assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-9" }));
+    // On the LAN (no token route) nothing is attached and nothing breaks.
+    let lan = run_phone_page("none", "speak");
+    assert!(lan["sockets"][0]["protocols"].is_null());
+    assert!(lan["fetches"].as_array().unwrap().iter().all(|f| f["headers"].get("x-ragon-csrf").is_none()));
+}
+
+/// Finding 2 of the #402 review: attaching to a session whose turn already runs (started on the
+/// other listener, or before a reconnect) shows the interrupt and sends it with that turn's id;
+/// a session with no running turn offers none.
+#[test]
+fn a_turn_already_running_in_the_attached_session_can_be_interrupted_from_the_page() {
+    let page = run_phone_page("tok", "running");
+    let frames = page["frames"].as_array().unwrap();
+    let sent = |method: &str| frames.iter().filter(|f| f["message"]["message"]["method"] == method).count();
+    assert_eq!(sent("turn/start"), 0, "the page started no turn of its own");
+    assert_eq!(page["stopShown"], true, "the interrupt is offered at once");
+    let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
+    assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-7" }));
+    let turns = frames.iter().find(|f| f["message"]["message"]["method"] == "thread/turns/list").expect("the page asked which turn runs");
+    assert_eq!(turns["message"]["message"]["params"]["threadId"], "t1");
+    let idle = run_phone_page("tok", "idle");
+    assert_eq!(idle["stopShown"], false);
+    assert!(idle["frames"].as_array().unwrap().iter().all(|f| f["message"]["message"]["method"] != "turn/interrupt"), "nothing runs, nothing is interrupted");
+}
+
+
+#[test]
+fn switching_sessions_ignores_a_delayed_start_and_an_older_turn_completion() {
+    for csrf in ["none", "tok"] {
+        let page = run_phone_page(csrf, "switch");
+        assert_eq!(page["stopShown"], true);
+        let interrupts: Vec<_> = page["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| &f["message"]["message"])
+            .filter(|m| m["method"] == "turn/interrupt")
+            .collect();
+        assert_eq!(interrupts.len(), 1);
+        assert_eq!(interrupts[0]["params"], serde_json::json!({ "threadId": "t2", "turnId": "turn-7" }));
+    }
+}
+
+
+#[test]
+fn the_phone_stops_without_a_public_token_and_cancels_an_oversized_streamed_answer() {
+    let page = run_phone_page("tok", "missing-token");
+    assert!(page["sockets"].as_array().unwrap().is_empty());
+    assert!(page["fetches"].as_array().unwrap().iter().all(|f| f["method"] == "GET"));
+    let page = run_phone_page("tok", "oversized");
+    assert_eq!(page["cancelled"], true);
+    assert_eq!(page["taskout"], "Response is too large.");
+}
+
+
+#[test]
+fn a_completion_before_the_start_reply_applies_only_to_the_turn_it_names() {
+    for (mode, running) in [("ended", false), ("older", true)] {
+        let page = run_phone_page("tok", mode);
+        assert_eq!(page["stopShown"], running);
+        let sent = page["frames"].as_array().unwrap().iter().any(|f| f["message"]["message"]["method"] == "turn/interrupt");
+        assert_eq!(sent, running);
+    }
+}

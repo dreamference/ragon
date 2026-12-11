@@ -101,6 +101,93 @@ pub struct Shared {
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
     pub turn_start_threads: Mutex<HashMap<String, String>>,
+    /// The verified public account this tab is bound to (PW-60); None on every other listener.
+    pub public: Option<crate::public_relay::Binding>,
+    /// One reply disposition per outstanding client request on an account-aware connection.
+    requests: Mutex<HashMap<String, (Value, Request)>>,
+    track_lan: std::sync::atomic::AtomicBool,
+    stop: Option<Arc<tokio::sync::Notify>>,
+}
+
+enum Request {
+    Ordinary,
+    Claim(String),
+    List,
+    LatestTurns(String, u64),
+    Start(String),
+}
+
+const MAX_IN_FLIGHT: usize = 4096;
+
+impl Shared {
+    fn request_id(&self, message: &Value) -> Result<Option<Value>, String> {
+        if (self.public.is_none() && !self.track_lan.load(Ordering::Relaxed)) || message.get("method").is_none() {
+            return Ok(None);
+        }
+        let Some(id) = message.get("id") else { return Ok(None) };
+        let mut pending = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        // Keep internal numeric RPCs disjoint from client timestamps without restricting the
+        // client's integer range. Escape strings in that namespace too; replies restore the id.
+        let wire = if self.public.is_some()
+            && (id.as_i64().is_some_and(|n| n >= INTERNAL_REQUEST_ID_BASE)
+                || id.as_str().is_some_and(|s| s.starts_with("client:") && s.len() <= 256))
+        {
+            Value::String(format!("client:{id}"))
+        } else {
+            id.clone()
+        };
+        let refusal = if !id.is_i64() && !id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256) {
+            Some("Invalid client request id.")
+        } else if pending.contains_key(&wire.to_string()) {
+            Some("That request id is already waiting for an answer.")
+        } else if pending.len() >= MAX_IN_FLIGHT {
+            Some("Too many requests are waiting for an answer.")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            if self.public.is_some() {
+                return Err(reason.into());
+            }
+            // LAN ownership observation is passive. Once replies would be ambiguous, discard
+            // all claims until this connection ends; the local protocol still goes through.
+            pending.clear();
+            self.track_lan.store(false, Ordering::Relaxed);
+            return Ok(None);
+        }
+        Ok(Some(wire))
+    }
+
+    /// One pending server question authorizes one reply on this connection. A reused ID
+    /// invalidates the first question too, even when the new question is never shown.
+    fn note_server_request(&self, key: &str, owned: bool) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(stop) = &self.stop {
+            if pending.contains(key) || (owned && (key.len() > 258 || pending.len() >= MAX_IN_FLIGHT)) {
+                pending.clear();
+                stop.notify_one();
+                return false;
+            }
+        }
+        if owned {
+            pending.insert(key.to_string());
+        }
+        owned
+    }
+
+    fn clear_connection(&self, server: &Server) {
+        let mut requests = self.requests.lock().unwrap_or_else(|p| p.into_inner());
+        for (_, (_, request)) in requests.drain() {
+            if let (Some(b), Request::Start(thread)) = (&self.public, request) {
+                server.public_relay.start_answered(&thread, &b.account, None);
+            }
+        }
+        self.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
 }
 
 impl Default for Shared {
@@ -119,6 +206,70 @@ impl Shared {
             repo_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
+            public: None,
+            requests: Mutex::default(),
+            track_lan: false.into(),
+            stop: None,
+        }
+    }
+}
+
+/// Relay traffic on the public listener has bounded queues in both directions. Overflow
+/// invalidates the connection: silently dropping one RPC could mislead either endpoint.
+#[derive(Clone)]
+pub enum RelaySender<T> {
+    Local(mpsc::UnboundedSender<T>),
+    Public(mpsc::Sender<T>, Arc<tokio::sync::Notify>),
+}
+
+pub trait SendFrame<T>: Clone + Send + Sync + 'static {
+    fn send_frame(&self, frame: T) -> Result<(), ()>;
+}
+
+impl<T: Send + 'static> SendFrame<T> for mpsc::UnboundedSender<T> {
+    fn send_frame(&self, frame: T) -> Result<(), ()> { self.send(frame).map_err(|_| ()) }
+}
+
+impl<T: Clone + Send + 'static> SendFrame<T> for RelaySender<T> {
+    fn send_frame(&self, frame: T) -> Result<(), ()> {
+        match self {
+            Self::Local(tx) => tx.send_frame(frame),
+            Self::Public(tx, stop) => tx.try_send(frame).map_err(|_| stop.notify_one()),
+        }
+    }
+}
+
+impl<T> From<mpsc::UnboundedSender<T>> for RelaySender<T> {
+    fn from(tx: mpsc::UnboundedSender<T>) -> Self { Self::Local(tx) }
+}
+
+const PUBLIC_QUEUE: usize = 32;
+
+fn relay_queue<T: Send + 'static>(
+    stop: Option<&Arc<tokio::sync::Notify>>,
+) -> (RelaySender<T>, std::pin::Pin<Box<dyn futures::Stream<Item = T> + Send>>) {
+    if let Some(stop) = stop {
+        let (tx, rx) = mpsc::channel(PUBLIC_QUEUE);
+        let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
+        (RelaySender::Public(tx, stop.clone()), Box::pin(stream))
+    } else {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let stream = futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|frame| (frame, rx)) });
+        (RelaySender::Local(tx), Box::pin(stream))
+    }
+}
+
+/// A failed upstream write terminates the public tab even if its read half remains open.
+/// Teardown retires all of that connection's request IDs while preserving uncertain turns.
+async fn write_upstream(
+    mut sink: impl futures::Sink<UpstreamMessage> + Unpin,
+    mut frames: impl futures::Stream<Item = UpstreamMessage> + Unpin,
+    stop: Option<Arc<tokio::sync::Notify>>,
+) {
+    while let Some(frame) = frames.next().await {
+        if sink.send(frame).await.is_err() {
+            if let Some(stop) = stop { stop.notify_one(); }
+            break;
         }
     }
 }
@@ -126,8 +277,9 @@ impl Shared {
 struct Tab {
     id: u64,
     server: Arc<Server>,
-    out: mpsc::UnboundedSender<Value>,
-    upstream_tx: Option<mpsc::UnboundedSender<UpstreamMessage>>,
+    out: RelaySender<Value>,
+    stop: Option<Arc<tokio::sync::Notify>>,
+    upstream_tx: Option<RelaySender<UpstreamMessage>>,
     upstream_writer: Option<JoinHandle<()>>,
     timer_task: Option<JoinHandle<()>>,
     reader: Option<JoinHandle<()>>,
@@ -141,12 +293,12 @@ fn event(channel: &str, payload: Value) -> Value {
 }
 
 pub async fn run_tab(socket: WebSocket, server: Arc<Server>) {
-    run_tab_with_bridge(socket, server, None, false, false).await;
+    run_tab_with_bridge(socket, server, None, false, false, None).await;
 }
 
 pub async fn run_tab_for_device(socket: WebSocket, server: Arc<Server>, device_name: Option<String>) {
     let bridge = device_name.as_deref().is_some_and(ask::is_bridge_device);
-    run_tab_with_bridge(socket, server, None, bridge, false).await;
+    run_tab_with_bridge(socket, server, None, bridge, false, None).await;
 }
 
 /// `device_token`: the cookie of the paired device the tab was opened with, looked up again for
@@ -158,11 +310,21 @@ pub async fn run_tab_with_bridge(
     device_token: Option<String>,
     bridge: bool,
     watch: bool,
+    public: Option<crate::public::PublicAccount>,
 ) {
+    let tab_id = server.new_tab_id();
+    let binding = public.map(|p| crate::public_relay::Binding { account: p.name, caps: p.caps, tab: tab_id });
+    let stop = match &binding {
+        Some(b) => match b.open(&server.public_relay) {
+            Some(stop) => Some(stop),
+            None => return,
+        },
+        None => None,
+    };
     let (mut to_browser, mut from_browser) = socket.split();
-    let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let (out, mut outgoing) = relay_queue::<Value>(stop.as_ref());
     let writer = tokio::spawn(async move {
-        while let Some(value) = outgoing.recv().await {
+        while let Some(value) = outgoing.next().await {
             if to_browser.send(Message::Text(value.to_string().into())).await.is_err() {
                 break;
             }
@@ -171,31 +333,43 @@ pub async fn run_tab_with_bridge(
     // The launcher's lines while a server this process started gets going.
     let mut stderr = server.app_server.stderr();
     let stderr_out = out.clone();
+    let local = binding.is_none();
     let stderr_task = tokio::spawn(async move {
+        // Process-wide diagnostics are shared by all accounts.
+        if !local { return }
         loop {
             match stderr.recv().await {
                 Ok(line) => {
-                    let _ = stderr_out.send(event("work://stderr", Value::String(line)));
+                    let _ = stderr_out.send_frame(event("work://stderr", Value::String(line)));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             }
         }
     });
-    let tab_id = server.new_tab_id();
+    let mut shared = Shared::for_tab(tab_id);
+    shared.track_lan.store(binding.is_none(), Ordering::Relaxed);
+    shared.public = binding.clone();
+    shared.stop = stop.clone();
     let mut tab = Tab {
         id: tab_id,
         server,
         out: out.clone(),
+        stop: stop.clone(),
         upstream_tx: None,
         upstream_writer: None,
         timer_task: None,
         reader: None,
-        shared: Arc::new(Shared::for_tab(tab_id)),
+        shared: Arc::new(shared),
         bridge,
         watch,
     };
-    while let Some(Ok(frame)) = from_browser.next().await {
+    loop {
+        let next = tokio::select! {
+            frame = from_browser.next() => frame,
+            () = async { match &stop { Some(stop) => stop.notified().await, None => std::future::pending().await } } => None,
+        };
+        let Some(Ok(frame)) = next else { break };
         let text = match frame {
             Message::Text(text) => text,
             Message::Close(_) => break,
@@ -205,7 +379,7 @@ pub async fn run_tab_with_bridge(
         let id = call.get("call").cloned().unwrap_or(Value::Null);
         if let Some(token) = device_token.as_deref() {
             let Some(device) = crate::auth::device_for_token(&tab.server.config.state_dir, token) else {
-                let _ = out.send(json!({ "answer": id, "error": "This device's pairing was revoked." }));
+                let _ = out.send_frame(json!({ "answer": id, "error": "This device's pairing was revoked." }));
                 break;
             };
             tab.watch = device.scope == crate::auth::Scope::Watch;
@@ -214,13 +388,17 @@ pub async fn run_tab_with_bridge(
             Ok(result) => json!({ "answer": id, "result": result }),
             Err(error) => json!({ "answer": id, "error": error }),
         };
-        let _ = out.send(answer);
+        let _ = out.send_frame(answer);
     }
     tab.close(false).await;
+    if let Some(b) = &binding {
+        b.close(&tab.server.public_relay);
+    }
     stderr_task.abort();
     // The writer ends when the last sender is gone, and the tab holds one.
     drop(tab);
     drop(out);
+    if stop.is_some() { writer.abort(); }
     let _ = writer.await;
 }
 
@@ -258,6 +436,7 @@ impl Tab {
             }
             self.upstream_tx = None;
             self.reader = None;
+            self.shared.clear_connection(&self.server);
         }
     }
 
@@ -267,15 +446,9 @@ impl Tab {
             return Ok(json!({ "served_model": self.server.served_model(), "started": false, "ask_root": self.ask_root() }));
         }
         let (upstream, started) = self.server.app_server.connect().await?;
-        let (mut sink, mut stream) = upstream.split();
-        let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
-        let upstream_writer = tokio::spawn(async move {
-            while let Some(msg) = upstream_rx.recv().await {
-                if sink.send(msg).await.is_err() {
-                    break;
-                }
-            }
-        });
+        let (sink, mut stream) = upstream.split();
+        let (upstream_tx, upstream_rx) = relay_queue::<UpstreamMessage>(self.stop.as_ref());
+        let upstream_writer = tokio::spawn(write_upstream(sink, upstream_rx, self.stop.clone()));
         self.upstream_tx = Some(upstream_tx.clone());
         self.server.login.register(self.id, upstream_tx.clone());
         self.upstream_writer = Some(upstream_writer);
@@ -291,19 +464,25 @@ impl Tab {
         self.timer_task = Some(timer_task);
 
         let (server, shared, out, tab, tx_deliver) = (self.server.clone(), self.shared.clone(), self.out.clone(), self.id, upstream_tx);
+        let stop_reader = self.stop.clone();
         self.reader = Some(tokio::spawn(async move {
             while let Some(Ok(frame)) = stream.next().await {
                 let text = match frame {
-                    UpstreamMessage::Text(text) => text.as_str().to_string(),
+                    UpstreamMessage::Text(text) => {
+                        if let (Some(stop), Some(b)) = (&stop_reader, &shared.public) && text.len() > b.caps.frame_limit() {
+                            stop.notify_one();
+                            break;
+                        }
+                        text
+                    }
                     UpstreamMessage::Close(_) => break,
                     _ => continue,
                 };
-                deliver(&server, &shared, &out, tab, &text, &tx_deliver);
+                deliver(&server, &shared, &out, tab, text.as_str(), &tx_deliver);
             }
-            shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
-            shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.clear_connection(&server);
             server.forget_tab(tab);
-            let _ = out.send(event("work://exit", Value::Null));
+            let _ = out.send_frame(event("work://exit", Value::Null));
         }));
         Ok(json!({ "served_model": self.server.served_model(), "started": started, "ask_root": self.ask_root() }))
     }
@@ -322,6 +501,14 @@ impl Tab {
             return Err("the agent's server is not running".to_string());
         };
         let message = watch_message(self.watch, message)?;
+        // There is one sending task per connection. Between this check and insertion only the
+        // reader can change the table, and it can only remove an answered request.
+        let wire_id = self.shared.request_id(&message)?;
+        if let Some(b) = &self.shared.public
+            && let Some(reason) = crate::public_relay::refuse(&self.server.public_relay, &b.account, &message)
+        {
+            return Err(reason.into());
+        }
         let policy = &self.server.policy;
         // A named prompt's text is read before vetting: composing it may take a moment.
         let named = message
@@ -361,7 +548,7 @@ impl Tab {
         }
         .with_bridge(self.bridge)
         .with_server(&self.server);
-        let vetted = {
+        let mut vetted = {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
             policy.vet_outgoing(&message, &mut pending, &prompts)?
         };
@@ -371,11 +558,55 @@ impl Tab {
             self.server.chat_repos.resolve_pending_approval(&id.to_string());
         }
         check_bridge_repo_turn(&self.server, self.bridge, &vetted)?;
+        if let Some(b) = &self.shared.public {
+            if let Some(why) = crate::public_relay::refuse(&self.server.public_relay, &b.account, &vetted)
+            {
+                return Err(why.to_string());
+            }
+        }
+        let method = vetted.get("method").and_then(Value::as_str);
+        if method == Some("turn/start") {
+            if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
+                if let Some(record) = self.server.chat_repos.find_by_app_thread(&self.server.config.codex_home, thread_id) {
+                    let settings = ChatReposSettings::load_from(self.server.config.user_config.as_deref());
+                    if let Err(err) = self.server.chat_repos.check_budget_before_turn(&record, settings.tokens_per_day) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        if let Some(wire) = &wire_id {
+            let b = self.shared.public.as_ref();
+            let thread = crate::public_relay::thread_of(&vetted);
+            let request = match (method, b) {
+                (Some("thread/start" | "thread/fork"), Some(b)) => {
+                    if !self.server.public_relay.has_room() {
+                        return Err("The node cannot take another session now.".into());
+                    }
+                    Request::Claim(b.account.clone())
+                }
+                (Some("thread/start" | "thread/fork"), None) => {
+                    let owner = crate::public_relay::lan_account(&self.server).await;
+                    owner.filter(|name| method == Some("thread/start") || thread.is_some_and(|id| self.server.public_relay.owns(id, name)))
+                        .map_or(Request::Ordinary, Request::Claim)
+                }
+                (Some("thread/list" | "thread/loaded/list"), Some(_)) => Request::List,
+                (Some("thread/turns/list"), Some(_)) if crate::public_relay::latest_page(&vetted) => {
+                    Request::LatestTurns(thread.ok_or("A session id is required.")?.into(), self.server.public_relay.stamp())
+                }
+                (Some("turn/start"), Some(b)) => {
+                    let thread = thread.ok_or("A session id is required.")?;
+                    self.server.public_relay.turn_begin(thread, &b.account, &b.caps)?;
+                    Request::Start(thread.into())
+                }
+                _ => Request::Ordinary,
+            };
+            self.shared.requests.lock().unwrap_or_else(|p| p.into_inner()).insert(wire.to_string(), (vetted["id"].clone(), request));
+        }
         if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
             self.server.chat_repos.note_tab_thread(self.shared.tab_id, thread_id);
         }
         // A thread that will work in an Ask folder: once the server names it, so is the folder.
-        let method = vetted.get("method").and_then(Value::as_str);
         let opener = method.is_some_and(|m| policy.thread_openers.contains(m));
         let is_repo_fork = method == Some("thread/fork")
             && vetted
@@ -391,28 +622,32 @@ impl Tab {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             }
         }
-        if method == Some("turn/start") {
-            if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
-                if let Some(record) = self.server.chat_repos.find_by_app_thread(&self.server.config.codex_home, thread_id) {
-                    let settings = ChatReposSettings::load_from(self.server.config.user_config.as_deref());
-                    if let Err(err) = self.server.chat_repos.check_budget_before_turn(&record, settings.tokens_per_day) {
-                        return Err(err);
-                    }
-                }
-                if let Some(id) = vetted.get("id") {
-                    self.shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), thread_id.to_string());
-                }
-            }
+        if method == Some("turn/start")
+            && let Some(thread_id) = crate::public_relay::thread_of(&vetted)
+            && let Some(id) = vetted.get("id")
+        {
+            self.shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), thread_id.to_string());
         }
-        upstream_tx
-            .send(UpstreamMessage::Text(vetted.to_string().into()))
-            .map_err(|err| format!("could not reach the agent's server: {err}"))
+        let original_key = vetted.get("id").map(Value::to_string);
+        if let Some(wire) = &wire_id { vetted["id"] = wire.clone(); }
+        let sent = upstream_tx.send_frame(UpstreamMessage::Text(vetted.to_string().into()))
+            .map_err(|_| "Could not reach the agent's server.".to_string());
+        if sent.is_err() && let (Some(wire), Some(key)) = (wire_id, original_key) {
+            let request = self.shared.requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&wire.to_string());
+            if let (Some(b), Some((_, Request::Start(thread)))) = (&self.shared.public, request) {
+                self.server.public_relay.start_failed(&thread, &b.account);
+            }
+            self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+            self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+            self.shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        }
+        sent
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
     async fn close(&mut self, announce: bool) {
         if let Some(tx) = self.upstream_tx.take() {
-            let _ = tx.send(UpstreamMessage::Close(None));
+            let _ = tx.send_frame(UpstreamMessage::Close(None));
         }
         if let Some(task) = self.timer_task.take() {
             task.abort();
@@ -423,11 +658,10 @@ impl Tab {
         if let Some(reader) = self.reader.take() {
             reader.abort();
             let _ = reader.await;
-            self.shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
-            self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.clear_connection(&self.server);
             self.server.forget_tab(self.id);
             if announce {
-                let _ = self.out.send(event("work://exit", Value::Null));
+                let _ = self.out.send_frame(event("work://exit", Value::Null));
             }
         }
     }
@@ -525,7 +759,7 @@ pub fn check_bridge_repo_turn(server: &Server, bridge: bool, vetted: &Value) -> 
 
 fn send_steer(
     shared: &Shared,
-    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+    upstream_tx: &impl SendFrame<UpstreamMessage>,
     thread_id: &str,
     turn_id: &str,
     text: &str,
@@ -547,12 +781,12 @@ fn send_steer(
             ]
         }
     });
-    let _ = upstream_tx.send(UpstreamMessage::Text(msg.to_string().into()));
+    let _ = upstream_tx.send_frame(UpstreamMessage::Text(msg.to_string().into()));
 }
 
 fn send_interrupt(
     shared: &Shared,
-    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+    upstream_tx: &impl SendFrame<UpstreamMessage>,
     thread_id: &str,
     turn_id: &str,
 ) {
@@ -566,7 +800,7 @@ fn send_interrupt(
             "turnId": turn_id
         }
     });
-    let _ = upstream_tx.send(UpstreamMessage::Text(msg.to_string().into()));
+    let _ = upstream_tx.send_frame(UpstreamMessage::Text(msg.to_string().into()));
 }
 
 /// Evaluates live turn watches owned by `shared.tab_id` and issues `turn/steer` or `turn/interrupt`
@@ -574,7 +808,7 @@ fn send_interrupt(
 pub fn check_repo_watches(
     server: &Server,
     shared: &Shared,
-    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+    upstream_tx: &impl SendFrame<UpstreamMessage>,
 ) {
     let actions = server.chat_repos.check_watches_for_tab(shared.tab_id);
     for (thread_id, turn_id, verdict) in actions {
@@ -595,7 +829,7 @@ pub fn handle_notification_repo_limits(
     shared: &Shared,
     method: &str,
     params: Option<&Value>,
-    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+    upstream_tx: &impl SendFrame<UpstreamMessage>,
 ) {
     let Some(params) = params else { return };
     if let Some(thread_id) = params.get("threadId").and_then(Value::as_str) {
@@ -759,22 +993,57 @@ pub fn handle_notification_repo_limits(
 pub fn deliver(
     server: &Server,
     shared: &Shared,
-    out: &mpsc::UnboundedSender<Value>,
+    out: &impl SendFrame<Value>,
     tab: u64,
     text: &str,
-    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+    upstream_tx: &impl SendFrame<UpstreamMessage>,
 ) {
     if text.trim().is_empty() {
         return;
     }
     let (kind, value) = classify(text);
-    let Some(value) = value.filter(|_| kind != Incoming::NotProtocol) else {
-        let _ = out.send(event("work://protocol-error", Value::String(text.to_string())));
+    let Some(mut value) = value.filter(|_| kind != Incoming::NotProtocol) else {
+        if shared.public.is_none() { let _ = out.send_frame(event("work://protocol-error", Value::String(text.to_string()))); }
         return;
     };
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
         return;
     }
+    if let Some(b) = &shared.public {
+        // A public tab is told nothing of a thread its account does not own (PW-60).
+        // Whatever shape the event names its thread in (`threadId`, the older `conversationId`, a
+        // nested `thread.id`, a turn's or item's own `threadId`); a malformed name is not owned.
+        let needs_thread = matches!(&kind, Incoming::ServerRequest { method, .. } if method != "account/chatgptAuthTokens/refresh");
+        if matches!(kind, Incoming::Notification { .. } | Incoming::ServerRequest { .. })
+            && !crate::public_relay::event_threads(&value).is_some_and(|ids| {
+                (!needs_thread || !ids.is_empty()) && server.public_relay.owns_all(&ids, &b.account)
+            })
+        {
+            if let Incoming::ServerRequest { key, .. } = &kind {
+                shared.note_server_request(key, false);
+            }
+            return;
+        }
+        if value["method"] == "serverRequest/resolved" && let Some(id) = value.pointer("/params/requestId") {
+            shared.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string());
+        }
+        if let Incoming::Notification { method } = &kind
+            && method == "turn/completed"
+            && let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            server.public_relay.turn_completed(thread, &b.account, value.pointer("/params/turn/id").and_then(Value::as_str));
+        }
+    }
+    let request = if kind == Incoming::Response && (shared.public.is_some() || shared.track_lan.load(Ordering::Relaxed)) {
+        let key = value["id"].to_string();
+        let request = shared.requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        if request.is_none() && shared.public.is_some() {
+            return;
+        }
+        request.map(|(id, request)| { value["id"] = id; request })
+    } else {
+        None
+    };
     if let Some((thread, cwd)) = thread_place(&value) {
         shared.places.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.clone(), PathBuf::from(&cwd));
         server.chat_repos.record_thread_place(&thread, PathBuf::from(cwd));
@@ -789,13 +1058,13 @@ pub fn deliver(
         let (server, tx) = (server.login.clone(), upstream_tx.clone());
         tokio::spawn(async move {
             let answer = server.refresh_answer(id).await;
-            let _ = tx.send(UpstreamMessage::text(answer.to_string()));
+            let _ = tx.send_frame(UpstreamMessage::text(answer.to_string()));
         });
         return;
     }
     match kind {
         Incoming::ServerRequest { key, method } => {
-            shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
+            if !shared.note_server_request(&key, true) { return }
             if matches!(
                 method.as_str(),
                 "item/commandExecution/requestApproval"
@@ -817,6 +1086,20 @@ pub fn deliver(
         }
         Incoming::Response => {
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
+            match (&request, &shared.public) {
+                (Some(Request::Claim(account)), public) if value.get("error").is_none() => {
+                    let claimed = value.pointer("/result/thread/id").and_then(Value::as_str)
+                        .is_some_and(|thread| server.public_relay.claim(thread, account));
+                    if !claimed && public.is_some() {
+                        value = json!({ "id": value["id"], "error": { "code": -32000, "message": "The node cannot keep this session for your account now." } });
+                    }
+                }
+                (Some(Request::List), Some(b)) => crate::public_relay::filter_list(&server.public_relay, &b.account, &mut value),
+                (Some(Request::LatestTurns(thread, stamp)), Some(b)) => {
+                    server.public_relay.reconcile(thread, *stamp, &b.account, &b.caps, &value);
+                }
+                _ => {}
+            }
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if let Some(folder) = folder
                 && let Some(thread) = value.pointer("/result/thread/id").and_then(Value::as_str)
@@ -843,6 +1126,15 @@ pub fn deliver(
                 }
             }
             let turn_thread = shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+            // The answer to a counted start settles it: an error leaves the count to what else runs
+            // on the thread, a success names the turn the count now waits on.
+            if let (Some(b), Some(Request::Start(thread))) = (&shared.public, request) {
+                if value.get("error").is_some() {
+                    server.public_relay.start_failed(&thread, &b.account);
+                } else {
+                    server.public_relay.start_answered(&thread, &b.account, value.pointer("/result/turn/id").and_then(Value::as_str));
+                }
+            }
             if let Some(err_msg) = value.pointer("/error/message").and_then(Value::as_str) {
                 if err_msg.contains(crate::repo_limits::BENCHMARK_REFUSAL_MARK) {
                     if let Some(thread_id) = turn_thread {
@@ -860,12 +1152,71 @@ pub fn deliver(
         }
         Incoming::NotProtocol => {}
     }
-    let _ = out.send(event("work://message", value));
+    let _ = out.send_frame(event("work://message", value));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_full_public_queue_closes_the_socket_without_delivering_an_extra_frame() {
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let (tx, mut rx) = relay_queue(Some(&stop));
+        for n in 0..PUBLIC_QUEUE {
+            tx.send_frame(n).unwrap();
+        }
+        assert!(tx.send_frame(PUBLIC_QUEUE).is_err());
+        tokio::time::timeout(Duration::from_secs(1), stop.notified()).await.unwrap();
+        drop(tx);
+        for n in 0..PUBLIC_QUEUE {
+            assert_eq!(rx.next().await, Some(n));
+        }
+        assert!(rx.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_upstream_write_signals_public_teardown_without_a_read_event() {
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let sink = Box::pin(futures::sink::unfold((), |(), _| async { Err::<(), ()>(()) }));
+        let frames = futures::stream::iter([UpstreamMessage::text("frame")]);
+        write_upstream(sink, frames, Some(stop.clone())).await;
+        tokio::time::timeout(Duration::from_secs(1), stop.notified()).await.unwrap();
+    }
+
+    #[test]
+    fn ambiguous_or_oversized_server_questions_leave_no_reply_authorized() {
+        let mut shared = Shared::default();
+        shared.stop = Some(Arc::new(tokio::sync::Notify::new()));
+        for owned in [true, false] {
+            assert!(shared.note_server_request("question", true));
+            assert!(!shared.note_server_request("question", owned));
+            assert!(shared.pending.lock().unwrap().is_empty());
+        }
+        assert!(!shared.note_server_request(&"x".repeat(259), true));
+        for n in 0..MAX_IN_FLIGHT { assert!(shared.note_server_request(&n.to_string(), true)); }
+        assert!(!shared.note_server_request("extra", true));
+        assert!(shared.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn public_requests_share_one_bounded_table_and_a_distinct_internal_namespace() {
+        use crate::public::PublicAuth;
+        let mut shared = Shared::default();
+        shared.public = Some(crate::public_relay::Binding { account: "account-a".into(), caps: crate::public::NoSignIn.caps(), tab: 1 });
+        let rpc = |id: Value| json!({"method":"initialize","id":id});
+        let numeric = shared.request_id(&rpc(json!(INTERNAL_REQUEST_ID_BASE))).unwrap().unwrap();
+        assert_ne!(numeric, json!(INTERNAL_REQUEST_ID_BASE));
+        assert_ne!(Some(numeric.clone()), shared.request_id(&rpc(numeric.clone())).unwrap());
+        for id in [Value::Null, json!([]), json!("x".repeat(257))] {
+            assert!(shared.request_id(&rpc(id)).is_err());
+        }
+        for n in 0..MAX_IN_FLIGHT {
+            shared.requests.lock().unwrap().insert(n.to_string(), (json!(n), Request::Ordinary));
+        }
+        assert!(shared.request_id(&rpc(json!(MAX_IN_FLIGHT))).is_err());
+        assert_eq!(shared.requests.lock().unwrap().len(), MAX_IN_FLIGHT);
+    }
 
     #[test]
     fn internal_ids_match_only_issued_set_and_do_not_drop_client_timestamps() {
