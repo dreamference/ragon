@@ -104,16 +104,38 @@ pub fn classify(line: &str) -> Line {
         };
         return Line::Response { id, result };
     }
-    if value.get("method").and_then(Value::as_str) == Some("receive") {
+    if line.len() <= 128 * 1024 && value.get("method").and_then(Value::as_str) == Some("receive") {
         return Line::Receive(value.get("params").cloned().unwrap_or(Value::Null));
     }
     Line::Other
 }
 
+// Drain an oversized line through its newline before accepting another frame.
+async fn bounded_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> std::io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut overflow = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok((!overflow && !line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned()));
+        }
+        let end = buf.iter().position(|&b| b == b'\n');
+        let n = end.unwrap_or(buf.len());
+        overflow |= n > limit - line.len();
+        if !overflow { line.extend_from_slice(&buf[..n]); }
+        reader.consume(n + usize::from(end.is_some()));
+        if end.is_some() {
+            if !overflow { return Ok(Some(String::from_utf8_lossy(&line).into_owned())); }
+            line.clear();
+            overflow = false;
+        }
+    }
+}
+
 impl SignalCli {
     /// Starts signal-cli; incoming `receive` params arrive on the returned channel, which closes when
     /// signal-cli exits.
-    pub fn spawn(launch: &Launch) -> std::io::Result<(SignalCli, mpsc::UnboundedReceiver<Value>)> {
+    pub fn spawn(launch: &Launch) -> std::io::Result<(SignalCli, mpsc::Receiver<Value>)> {
         let mut command = Command::new(&launch.program);
         command.args(&launch.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         for (key, value) in &launch.env {
@@ -124,11 +146,11 @@ impl SignalCli {
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
         let stderr = child.stderr.take().ok_or_else(|| std::io::Error::other("no stderr"))?;
         let waiters: Waiters = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(64);
         let reader_waiters = waiters.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(stdout);
+            while let Ok(Some(line)) = bounded_line(&mut lines, 32 * 1024 * 1024).await {
                 match classify(&line) {
                     Line::Response { id, result } => {
                         let waiter = reader_waiters.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
@@ -137,7 +159,8 @@ impl SignalCli {
                         }
                     }
                     Line::Receive(params) => {
-                        let _ = tx.send(params);
+                        // Replies share this pipe. Waiting on a full notification queue could deadlock an RPC call.
+                        let _ = tx.try_send(params);
                     }
                     Line::Other => {}
                 }
@@ -152,8 +175,8 @@ impl SignalCli {
         tokio::spawn(async move {
             // signal-cli's own log goes to the journal, line by line; it never carries message text
             // at the default log level.
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(stderr);
+            while let Ok(Some(line)) = bounded_line(&mut lines, 64 * 1024).await {
                 if deauthorized(&line) {
                     flag.store(true, Ordering::Relaxed);
                 }
@@ -208,6 +231,16 @@ pub fn send_params(recipient: &str, message: &Styled, attachments: &[String]) ->
     }
     if !attachments.is_empty() {
         params["attachments"] = json!(attachments);
+    }
+    params
+}
+
+/// `send` params for one message into a group, by signal-cli's group id. The caller has already put
+/// the answer prefix on it (`group_turns::answer_parts`).
+pub fn group_send_params(group: &str, message: &Styled) -> Value {
+    let mut params = json!({ "groupId": group, "message": message.text });
+    if !message.styles.is_empty() {
+        params["textStyle"] = json!(message.style_arguments());
     }
     params
 }
@@ -293,6 +326,14 @@ pub fn trusted_fingerprint(identities: &Value, aci: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::format::render;
+
+    #[tokio::test]
+    async fn oversized_frames_are_discarded_through_their_newline() {
+        let mut lines = BufReader::with_capacity(3, &b"1234567890\nok\n"[..]);
+        assert_eq!(bounded_line(&mut lines, 8).await.unwrap().as_deref(), Some("ok"));
+        let frame = json!({"method":"receive","params":{"text":"x".repeat(128 * 1024)}}).to_string();
+        assert!(matches!(classify(&frame), Line::Other));
+    }
 
     #[test]
     fn lines_are_told_apart() {

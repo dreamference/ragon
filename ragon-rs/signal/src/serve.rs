@@ -31,6 +31,9 @@ use crate::format::Styled;
 use crate::gate::Gate;
 use crate::gate::Mode;
 use crate::gate::Verdict;
+use crate::group_turns::Do;
+use crate::group_turns::GroupTurns;
+use crate::groups;
 use crate::rpc;
 use crate::rpc::Launch;
 use crate::rpc::SignalCli;
@@ -53,6 +56,38 @@ const STATUS_EDITS: u32 = 8;
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+const HELD_MESSAGES: usize = 64;
+const HELD_ENVELOPE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug)]
+enum Held {
+    Other(Value),
+    Tagged { group: String, sender: String, text: String, timestamp: u64 },
+}
+
+// Keep only the authorized question while waiting for the air-gap level.
+// Malformed group envelopes must not fall through to the raw one-to-one queue.
+fn hold_message(params: Value, count: usize, config: &Config, dir: &Path, memory: &mut groups::Memory, now: u64) -> Option<Held> {
+    if count >= HELD_MESSAGES { return None; }
+    let own = envelope::OwnAccount { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
+    let linked_group = matches!(config.mode, Mode::Linked { .. }) &&
+        ["/envelope/dataMessage", "/envelope/syncMessage/sentMessage"].iter().any(|path| params.pointer(path).is_some_and(envelope::is_group));
+    if linked_group {
+        let envelope = envelope::parse(&params, own)?;
+        let envelope::Body::Group(message) = envelope.body else { return None };
+        let own = groups::Own { uuid: config.own_uuid.as_deref(), number: Some(config.account.as_str()) };
+        let decision = groups::decide(&groups::Groups::load(dir), memory, true, own, envelope.source_uuid.as_deref(), envelope.timestamp, now, &message);
+        return match decision {
+            groups::Decision::Turn { group, sender, text, .. } => Some(Held::Tagged { group, sender, text, timestamp: envelope.timestamp }),
+            _ => None,
+        };
+    }
+    // A fixed writer stops traversing oversized envelopes at the queue's byte limit.
+    let mut budget = vec![0u8; HELD_ENVELOPE_BYTES];
+    serde_json::to_writer(&mut budget[..], &params).ok()?;
+    Some(Held::Other(params))
 }
 
 struct Agent {
@@ -100,7 +135,7 @@ struct Daemon {
     /// held, not acted on: at a user-level `on` the bridge must send nothing, not even a receipt,
     /// and it cannot know the level any other way (§11).
     airgap_known: bool,
-    held: Vec<Value>,
+    held: Vec<Held>,
     /// The owner's attachments waiting for their turn's upload; every other downloaded one is
     /// deleted on arrival (§19.1).
     held_attachments: HashSet<String>,
@@ -115,6 +150,10 @@ struct Daemon {
     sync_seen: Option<u64>,
     sync_notices: bool,
     status: Option<OpenStatus>,
+    /// The allowed Signal groups' threads and turns (GR7); never the owner's conversation.
+    group_turns: GroupTurns,
+    /// What the bridge sent into groups, and the group messages already handled.
+    group_memory: groups::Memory,
     /// The question in hand's timing, for the journal (§19.8).
     timing: Option<Timing>,
 }
@@ -251,6 +290,8 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         last_owner_message_ms: None,
         last_error: None,
         airgap_known: false,
+        group_turns: GroupTurns::default(),
+        group_memory: groups::Memory::default(),
         held: Vec::new(),
         held_attachments: HashSet::new(),
         night_seen: conversation.night_seen.clone(),
@@ -282,7 +323,10 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 if daemon.airgap_known {
                     daemon.on_signal(params).await;
                 } else {
-                    daemon.held.push(params);
+                    let downloaded = envelope::attachment_ids(&params);
+                    let pending = hold_message(params, daemon.held.len(), &daemon.config, &daemon.state_dir, &mut daemon.group_memory, now_ms());
+                    if !matches!(pending, Some(Held::Other(_))) { daemon.forget(&downloaded); }
+                    if let Some(message) = pending { daemon.held.push(message); }
                 }
             }
             incoming = async {
@@ -454,8 +498,16 @@ impl Daemon {
         }
         if !self.airgap_known {
             self.airgap_known = true;
-            for params in std::mem::take(&mut self.held) {
-                self.on_signal(params).await;
+            for held in std::mem::take(&mut self.held) {
+                match held {
+                    Held::Other(params) => self.on_signal(params).await,
+                    Held::Tagged { group, sender, text, timestamp } => {
+                        if now_ms().saturating_sub(timestamp) <= crate::gate::STALE_MS && self.group_authorized(&group, &sender) {
+                            let todo = self.group_turns.message(&group, &sender, &text);
+                            self.carry_out_groups(todo).await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -495,6 +547,7 @@ impl Daemon {
     }
 
     async fn disconnect(&mut self) {
+        self.group_turns.reset();
         if self.agent.take().is_some() {
             self.next_attempt_ms = now_ms() + 1000;
             let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
@@ -533,6 +586,15 @@ impl Daemon {
             Incoming::Message(message) => {
                 for translated in self.translator.read(&message) {
                     match translated {
+                        Translated::GroupThread { group, result } => {
+                            let todo = self.group_turns.opened(&group, result);
+                            self.carry_out_groups(todo).await;
+                        }
+                        // A group thread's event is the group's, never the owner conversation's.
+                        Translated::Event(event) if self.group_turns.owns_event(&event) => {
+                            let todo = self.group_turns.event(&event);
+                            self.carry_out_groups(todo).await;
+                        }
                         Translated::Event(event) => {
                             self.time_event(&event);
                             let actions = self.bridge.on_agent(event, now_ms());
@@ -543,6 +605,89 @@ impl Daemon {
                                 let _ = agent.connection.send(response).await;
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    fn group_authorized(&self, group: &str, sender: &str) -> bool {
+        self.linked() && !self.bridge.airgapped()
+            && self.config.own_uuid.as_deref().is_some_and(|own| {
+                groups::Groups::load(&self.state_dir).group(group).is_some_and(|g| sender == own || g.members.contains(sender))
+            })
+    }
+
+    /// One message of a group (GR7, §6.1). The bridge has read it; `groups::decide` says whether it
+    /// is a tag of an allowed group by someone who may ask. Everything else leaves no trace.
+    async fn on_group(&mut self, envelope: &envelope::Envelope, message: &envelope::GroupMessage) {
+        // A bridge with a number of its own is in none of the owner's groups: the message is only
+        // counted, as the gate always did (`strangersIgnored`), and nothing else is done with it.
+        if !self.linked() {
+            self.gate.ignored = self.gate.ignored.saturating_add(1);
+            self.save_conversation();
+            return;
+        }
+        // At `/airgapped on` the bridge sends nothing at all (§11), and a group is no exception.
+        if self.bridge.airgapped() {
+            return;
+        }
+        let own = groups::Own { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
+        let allowed = groups::Groups::load(&self.state_dir);
+        let linked = self.linked();
+        let decision = groups::decide(&allowed, &mut self.group_memory, linked, own, envelope.source_uuid.as_deref(), envelope.timestamp, now_ms(), message);
+        if let groups::Decision::Turn { group, sender, text, .. } = decision {
+            let todo = self.group_turns.message(&group, &sender, &text);
+            self.carry_out_groups(todo).await;
+        }
+    }
+
+    /// Carries out what the group turns decided.
+    async fn carry_out_groups(&mut self, todo: Vec<Do>) {
+        let mut todo = std::collections::VecDeque::from(todo);
+        while let Some(item) = todo.pop_front() {
+            match item {
+                Do::OpenThread { group, sender } => {
+                    if self.group_authorized(&group, &sender) {
+                        self.request("thread/start", json!({ "prompt": "ask" }), Pending::OpenGroupThread { group }).await;
+                    } else {
+                        self.group_turns.give_up(&group);
+                    }
+                }
+                Do::StartTurn { group, sender, thread, text } => {
+                    // A thread at `/airgapped on`, or whose level cannot be read, gets nothing.
+                    if self.bridge.airgapped() || agent::thread_airgap(self.config.port, &self.cookie, &thread).await != Ok(false) {
+                        self.group_turns.give_up(&group);
+                        continue;
+                    }
+                    if !self.group_authorized(&group, &sender) {
+                        todo.extend(self.group_turns.next(&group));
+                        continue;
+                    }
+                    let input = agent::turn_input(&text, &[]);
+                    self.request("turn/start", json!({ "threadId": thread, "input": input }), Pending::StartTurn { thread: thread.clone() }).await;
+                }
+                Do::Send { group, sender, parts } => {
+                    for part in parts {
+                        if let Some(thread) = self.group_turns.thread(&group)
+                            && agent::thread_airgap(self.config.port, &self.cookie, thread).await != Ok(false) {
+                            break;
+                        }
+                        if !self.group_authorized(&group, &sender) { break; }
+                        match self.signal.call("send", rpc::group_send_params(&group, &part)).await {
+                            Ok(result) => self.group_memory.note_sent(&group, rpc::sent_timestamp(&result).unwrap_or_else(now_ms)),
+                            Err(err) => {
+                                self.note_error(format!("could not send to a Signal group: {err}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                Do::Decline { id } => {
+                    if let Some(agent) = self.agent.as_mut()
+                        && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
+                    {
+                        self.disconnect().await;
                     }
                 }
             }
@@ -563,6 +708,13 @@ impl Daemon {
             self.forget(&downloaded);
             return;
         };
+        // A group message never reaches the owner's gate or conversation. Its attachments are
+        // never kept: group files are not read.
+        if let envelope::Body::Group(message) = &envelope.body {
+            self.on_group(&envelope, message).await;
+            self.forget(&downloaded);
+            return;
+        }
         let sender = envelope.source_uuid.clone().unwrap_or_default();
         // Linked mode needs no identity key (gate.rs, `check_linked`), and asking for one for every
         // message of every conversation on the owner's account would be work done on their mail.
@@ -928,6 +1080,7 @@ impl Daemon {
     }
 
     async fn disconnect_now(&mut self) {
+        self.group_turns.reset();
         let actions = self.bridge.on_agent(AgentEvent::Disconnected, now_ms());
         Box::pin(self.carry_out(actions)).await;
     }
@@ -1087,6 +1240,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pending_airgap_holds_only_a_verified_group_question_and_its_sender() {
+        let config = Config::from_json(&json!({"account":"bridge","ownUuid":"own","signalCli":"stand-in","mode":{"kind":"linked","ownDevice":2}})).unwrap();
+        let dir = std::env::temp_dir().join(format!("signal-hold-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        groups::Groups::apply(&dir, &groups::Change::Allow { group:"room",name:"Group" }).unwrap();
+        let mut memory = groups::Memory::default();
+        let mut msg = json!({"envelope":{"timestamp":10,"sourceUuid":"own","dataMessage":{"groupInfo":{"groupId":"room"},
+            "message":"chatter","attachments":[{"id":"private-file","contentType":"image/png"}]}}});
+        assert!(hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11).is_none());
+        msg["envelope"]["dataMessage"]["mentions"] = json!([{"uuid":"own"}]);
+        msg["envelope"]["dataMessage"]["message"] = json!("question");
+        assert!(hold_message(msg.clone(), HELD_MESSAGES, &config, &dir, &mut memory, 11).is_none());
+        let Some(Held::Tagged { group, sender, text, timestamp }) = hold_message(msg.clone(), 0, &config, &dir, &mut memory, 11) else { panic!("no tagged question") };
+        assert_eq!((group.as_str(), sender.as_str(), text.as_str(), timestamp), ("room","own","question",10));
+        msg["envelope"].as_object_mut().unwrap().remove("timestamp");
+        assert!(hold_message(msg, 0, &config, &dir, &mut memory, 11).is_none());
+        assert!(hold_message(json!({"text":"x".repeat(HELD_ENVELOPE_BYTES)}), 0, &config, &dir, &mut memory, 11).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_attachment_goes_after_two_minutes_or_an_hour_if_held() {
         assert!(!swept(Duration::from_secs(119), false));
         assert!(swept(Duration::from_secs(120), false));
@@ -1186,6 +1360,8 @@ mod tests {
             last_owner_message_ms: None,
             last_error: None,
             airgap_known: true,
+            group_turns: GroupTurns::default(),
+            group_memory: groups::Memory::default(),
             held: Vec::new(),
             held_attachments: HashSet::new(),
             night_seen: None,
