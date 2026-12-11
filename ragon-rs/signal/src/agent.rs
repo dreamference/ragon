@@ -219,10 +219,15 @@ fn activity(params: &Value) -> Option<String> {
 
 /// A raw HTTP/1.1 exchange on loopback; returns (status, headers, body).
 async fn http(port: u16, request: &[u8]) -> Result<(u16, String, Vec<u8>), String> {
+    http_limited(port, request, 32 * 1024 * 1024).await
+}
+
+async fn http_limited(port: u16, request: &[u8], limit: usize) -> Result<(u16, String, Vec<u8>), String> {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
     stream.write_all(request).await.map_err(|err| err.to_string())?;
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).await.map_err(|err| err.to_string())?;
+    stream.take(limit as u64 + 1).read_to_end(&mut response).await.map_err(|err| err.to_string())?;
+    if response.len() > limit { return Err("bridge HTTP response too large".into()); }
     let split = response.windows(4).position(|w| w == b"\r\n\r\n").ok_or("ragon web sent no HTTP response")?;
     let head = String::from_utf8_lossy(&response[..split]).into_owned();
     let status = head.split_whitespace().nth(1).and_then(|code| code.parse().ok()).ok_or("ragon web sent no status")?;
@@ -513,7 +518,7 @@ pub async fn thread_airgap(port: u16, cookie: &str, thread: &str) -> Result<bool
 async fn airgapped(port: u16, cookie: &str, path: &str) -> Result<Value, String> {
     let auth = credential_line(cookie);
     let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}\r\nConnection: close\r\n\r\n");
-    let (status, _, body) = http(port, request.as_bytes()).await?;
+    let (status, _, body) = http_limited(port, request.as_bytes(), 64 * 1024).await?;
     if status != 200 {
         return Err(format!("ragon web did not report the air-gap level (HTTP {status})"));
     }
@@ -680,6 +685,20 @@ mod tests {
 
     fn events(t: &mut Translator, message: Value) -> Vec<AgentEvent> {
         t.read(&message).into_iter().filter_map(|x| if let Translated::Event(e) = x { Some(e) } else { None }).collect()
+    }
+
+    #[tokio::test]
+    async fn oversized_airgap_replies_never_authorize_a_turn() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = client.read(&mut request).await;
+            let response = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}{}", r#"{"thread":"t","level":"off"}"#, " ".repeat(64 * 1024));
+            let _ = client.write_all(response.as_bytes()).await;
+        });
+        assert!(thread_airgap(port, "test", "t").await.is_err());
     }
 
     #[test]

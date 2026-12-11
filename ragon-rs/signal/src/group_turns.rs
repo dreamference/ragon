@@ -30,11 +30,11 @@ pub const INPUT_KEEP: usize = 8_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     /// `thread/start` with the ask prompt, for this group.
-    OpenThread { group: String },
+    OpenThread { group: String, sender: String },
     /// `turn/start` on the group's thread.
-    StartTurn { group: String, thread: String, text: String },
+    StartTurn { group: String, sender: String, thread: String, text: String },
     /// One message into the group, each part already carrying the prefix.
-    Send { group: String, parts: Vec<Styled> },
+    Send { group: String, sender: String, parts: Vec<Styled> },
     /// Decline a server request (an approval) with this id.
     Decline { id: serde_json::Value },
 }
@@ -43,9 +43,9 @@ pub enum Do {
 struct State {
     thread: Option<String>,
     opening: bool,
-    running: bool,
+    running: Option<String>,
     answer: String,
-    waiting: VecDeque<String>,
+    waiting: VecDeque<(String, String)>,
 }
 
 /// The group threads and their turns.
@@ -83,14 +83,18 @@ pub fn answer_parts(markdown: &str) -> Vec<Styled> {
     parts
 }
 
-fn notice(group: &str, text: &str) -> Do {
-    Do::Send { group: group.to_string(), parts: vec![format::prefixed(&Styled::plain(text), PREFIX)] }
+fn notice(group: &str, sender: &str, text: &str) -> Do {
+    Do::Send { group: group.to_string(), sender: sender.to_owned(), parts: vec![format::prefixed(&Styled::plain(text), PREFIX)] }
 }
 
 impl GroupTurns {
     /// Whether this thread is a group's.
     pub fn owns(&self, thread: &str) -> bool {
         self.groups.values().any(|s| s.thread.as_deref() == Some(thread))
+    }
+
+    pub(crate) fn thread(&self, group: &str) -> Option<&str> {
+        self.groups.get(group)?.thread.as_deref()
     }
 
     /// Whether this event belongs to a group's thread (and so must never reach `bridge`).
@@ -102,7 +106,7 @@ impl GroupTurns {
     /// thread is at `/airgapped on`, or its level could not be read).
     pub fn give_up(&mut self, group: &str) {
         if let Some(state) = self.groups.get_mut(group) {
-            state.running = false;
+            state.running = None;
             state.opening = false;
             state.answer.clear();
             state.waiting.clear();
@@ -115,28 +119,21 @@ impl GroupTurns {
     }
 
     /// A tagged message of an allowed group.
-    pub fn message(&mut self, group: &str, text: &str) -> Vec<Do> {
-        let text: String = text.chars().take(INPUT_KEEP).collect();
-        let state = self.groups.entry(group.to_string()).or_default();
-        if state.running || state.opening {
-            if state.waiting.len() >= WAITING {
-                return vec![notice(group, "I am still busy with earlier messages; ask again in a moment.")];
-            }
-            state.waiting.push_back(text);
+    pub fn message(&mut self, group: &str, sender: &str, text: &str) -> Vec<Do> {
+        if self.groups.len() >= 256 && !self.groups.contains_key(group) { return Vec::new(); }
+        let state = self.groups.entry(group.to_owned()).or_default();
+        if state.waiting.len() >= WAITING {
+            return vec![notice(group, sender, "I am still busy with earlier messages; ask again in a moment.")];
+        }
+        state.waiting.push_back((sender.to_owned(), text.chars().take(INPUT_KEEP).collect()));
+        if state.running.is_some() || state.opening {
             return Vec::new();
         }
-        match state.thread.clone() {
-            Some(thread) => {
-                state.running = true;
-                state.answer.clear();
-                vec![Do::StartTurn { group: group.to_string(), thread, text }]
-            }
-            None => {
-                state.opening = true;
-                state.waiting.push_back(text);
-                vec![Do::OpenThread { group: group.to_string() }]
-            }
+        if state.thread.is_some() {
+            return self.next(group);
         }
+        state.opening = true;
+        vec![Do::OpenThread { group: group.to_owned(), sender: sender.to_owned() }]
     }
 
     /// The answer to an `OpenThread`.
@@ -149,21 +146,22 @@ impl GroupTurns {
                 self.next(group)
             }
             Err(_) => {
+                let sender = state.waiting.pop_front().map(|(sender, _)| sender);
                 state.waiting.clear();
-                vec![notice(group, "I could not start a conversation for this group just now.")]
+                sender.map(|s| notice(group, &s, "I could not start a conversation for this group just now.")).into_iter().collect()
             }
         }
     }
 
-    fn next(&mut self, group: &str) -> Vec<Do> {
+    pub(crate) fn next(&mut self, group: &str) -> Vec<Do> {
         let Some(state) = self.groups.get_mut(group) else { return Vec::new() };
-        let (Some(thread), Some(text)) = (state.thread.clone(), state.waiting.pop_front()) else {
-            state.running = false;
+        let (Some(thread), Some((sender, text))) = (state.thread.clone(), state.waiting.pop_front()) else {
+            state.running = None;
             return Vec::new();
         };
-        state.running = true;
+        state.running = Some(sender.clone());
         state.answer.clear();
-        vec![Do::StartTurn { group: group.to_string(), thread, text }]
+        vec![Do::StartTurn { group: group.to_string(), sender, thread, text }]
     }
 
     /// An agent event for a group's thread; empty for any other.
@@ -173,19 +171,22 @@ impl GroupTurns {
         match event {
             AgentEvent::Delta { text, .. } => {
                 if let Some(state) = self.groups.get_mut(&group)
-                    && state.answer.chars().count() < ANSWER_KEEP
+                    && state.running.is_some()
                 {
-                    state.answer.push_str(text);
+                    let remaining = ANSWER_KEEP.saturating_sub(state.answer.chars().count());
+                    state.answer.extend(text.chars().take(remaining));
                 }
                 Vec::new()
             }
             // No approval is ever given in a group (GR2 brings them): the request is declined.
             AgentEvent::Approval { id, .. } => vec![Do::Decline { id: id.clone() }],
             AgentEvent::TurnCompleted { error, .. } => {
-                let answer = self.groups.get_mut(&group).map(|s| std::mem::take(&mut s.answer)).unwrap_or_default();
+                let state = self.groups.get_mut(&group).expect("group owning this thread");
+                let Some(sender) = state.running.take() else { return Vec::new() };
+                let answer = std::mem::take(&mut state.answer);
                 let mut done = match error {
-                    Some(_) => vec![notice(&group, "I could not answer that.")],
-                    None => vec![Do::Send { group: group.clone(), parts: answer_parts(answer.trim()) }],
+                    Some(_) => vec![notice(&group, &sender, "I could not answer that.")],
+                    None => vec![Do::Send { group: group.clone(), sender, parts: answer_parts(answer.trim()) }],
                 };
                 done.extend(self.next(&group));
                 done
@@ -201,11 +202,22 @@ mod tests {
     use serde_json::json;
 
     fn open(turns: &mut GroupTurns, group: &str) -> String {
-        assert_eq!(turns.message(group, "first"), vec![Do::OpenThread { group: group.to_string() }]);
+        assert_eq!(turns.message(group, "member", "first"), vec![Do::OpenThread { sender: "member".into(), group: group.to_string() }]);
         let thread = format!("t-{group}");
         let started = turns.opened(group, Ok(thread.clone()));
-        assert_eq!(started, vec![Do::StartTurn { group: group.to_string(), thread: thread.clone(), text: "first".to_string() }]);
+        assert_eq!(started, vec![Do::StartTurn { sender: "member".into(), group: group.to_string(), thread: thread.clone(), text: "first".to_string() }]);
         thread
+    }
+
+    #[test]
+    fn one_oversized_delta_is_bounded_and_queued_messages_keep_their_sender() {
+        let mut turns = GroupTurns::default();
+        let thread = open(&mut turns, "g1");
+        turns.message("g1", "other", "queued");
+        turns.event(&AgentEvent::Delta { thread:thread.clone(), text:"x".repeat(ANSWER_KEEP + 1) });
+        assert_eq!(turns.groups["g1"].answer.len(), ANSWER_KEEP);
+        let actions = turns.event(&AgentEvent::TurnCompleted { thread, error:None });
+        assert!(matches!(actions.as_slice(), [Do::Send { sender:a, .. }, Do::StartTurn { sender:b, .. }] if a == "member" && b == "other"));
     }
 
     #[test]
@@ -215,11 +227,11 @@ mod tests {
         assert!(turns.owns(&thread));
         turns.event(&AgentEvent::Delta { thread: thread.clone(), text: "four".to_string() });
         let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
-        let [Do::Send { group, parts }] = done.as_slice() else { panic!("{done:?}") };
+        let [Do::Send { group, parts, .. }] = done.as_slice() else { panic!("{done:?}") };
         assert_eq!(group, "g1");
         assert!(parts.iter().all(|p| p.text.starts_with(PREFIX)) && parts[0].text == "Ragon: four");
         // The next message reuses the thread.
-        assert_eq!(turns.message("g1", "next"), vec![Do::StartTurn { group: "g1".to_string(), thread, text: "next".to_string() }]);
+        assert_eq!(turns.message("g1", "member", "next"), vec![Do::StartTurn { sender: "member".into(), group: "g1".to_string(), thread, text: "next".to_string() }]);
     }
 
     #[test]
@@ -235,9 +247,9 @@ mod tests {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
         for n in 0..WAITING {
-            assert!(turns.message("g1", &format!("m{n}")).is_empty());
+            assert!(turns.message("g1", "member", &format!("m{n}")).is_empty());
         }
-        let refused = turns.message("g1", "too many");
+        let refused = turns.message("g1", "member", "too many");
         assert!(matches!(refused.as_slice(), [Do::Send { .. }]));
         let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: None });
         assert!(matches!(done.as_slice(), [Do::Send { .. }, Do::StartTurn { text, .. }] if text == "m0"));
@@ -252,7 +264,7 @@ mod tests {
         turns.event(&AgentEvent::Delta { thread: one.clone(), text: "for one".to_string() });
         turns.event(&AgentEvent::Delta { thread: two.clone(), text: "for two".to_string() });
         let done = turns.event(&AgentEvent::TurnCompleted { thread: two, error: None });
-        assert!(matches!(done.as_slice(), [Do::Send { group, parts }] if group == "g2" && parts[0].text == "Ragon: for two"));
+        assert!(matches!(done.as_slice(), [Do::Send { group, parts, .. }] if group == "g2" && parts[0].text == "Ragon: for two"));
     }
 
     #[test]
@@ -276,13 +288,13 @@ mod tests {
     #[test]
     fn a_failed_thread_or_turn_says_one_line_and_does_not_wedge_the_group() {
         let mut turns = GroupTurns::default();
-        assert_eq!(turns.message("g1", "hi").len(), 1);
+        assert_eq!(turns.message("g1", "member", "hi").len(), 1);
         let failed = turns.opened("g1", Err("boom".to_string()));
         assert!(matches!(failed.as_slice(), [Do::Send { parts, .. }] if parts[0].text.starts_with(PREFIX)));
         let thread = open(&mut turns, "g1");
         let done = turns.event(&AgentEvent::TurnCompleted { thread: thread.clone(), error: Some("x".to_string()) });
         assert!(matches!(done.as_slice(), [Do::Send { .. }]));
-        assert!(matches!(turns.message("g1", "again").as_slice(), [Do::StartTurn { .. }]));
+        assert!(matches!(turns.message("g1", "member", "again").as_slice(), [Do::StartTurn { .. }]));
     }
 
     #[test]
@@ -291,13 +303,13 @@ mod tests {
         let thread = open(&mut turns, "g1");
         turns.reset();
         assert!(!turns.owns(&thread));
-        assert_eq!(turns.message("g1", "again"), vec![Do::OpenThread { group: "g1".to_string() }]);
+        assert_eq!(turns.message("g1", "member", "again"), vec![Do::OpenThread { sender: "member".into(), group: "g1".to_string() }]);
     }
 
     #[test]
     fn a_message_is_cut_at_the_input_limit() {
         let mut turns = GroupTurns::default();
-        turns.message("g1", &"x".repeat(INPUT_KEEP + 50));
+        turns.message("g1", "member", &"x".repeat(INPUT_KEEP + 50));
         let started = turns.opened("g1", Ok("t".to_string()));
         assert!(matches!(started.as_slice(), [Do::StartTurn { text, .. }] if text.chars().count() == INPUT_KEEP));
     }

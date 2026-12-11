@@ -96,7 +96,7 @@ async fn fake_ragon_web_with(
     refuse_bearer: bool,
     credentials: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> u16 {
-    fake_ragon_web_keeping(seen, airgap, refuse_bearer, credentials, Arc::new(Mutex::new(None))).await
+    fake_ragon_web_keeping(seen, airgap, refuse_bearer, credentials, Arc::new(Mutex::new(None)), None).await
 }
 
 /// [`fake_ragon_web_with`], keeping a bound bridge's conversation in `kept` (`/api/bridge/conversation`).
@@ -106,14 +106,18 @@ async fn fake_ragon_web_keeping(
     refuse_bearer: bool,
     credentials: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     kept: Arc<Mutex<Option<Value>>>,
+    pause_turn: Option<Arc<tokio::sync::Notify>>,
 ) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let checked_thread = Arc::new(std::sync::atomic::AtomicBool::new(false));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let seen = seen.clone();
             let credentials = credentials.clone();
             let kept = kept.clone();
+            let mut pause_turn = pause_turn.clone();
+            let checked_thread = checked_thread.clone();
             tokio::spawn(async move {
                 // The air-gap poll and checks are plain HTTP. Anything else is the bridge.
                 let mut peek = [0u8; 32];
@@ -221,6 +225,11 @@ async fn fake_ragon_web_keeping(
                     let line = String::from_utf8_lossy(&request[..read]).lines().next().unwrap_or_default().to_string();
                     let thread = line.split_whitespace().nth(1).and_then(|path| path.split_once("?thread=")).map(|(_, id)| id.to_string());
                     let body = match (thread, airgap) {
+                        (Some(thread), "seal-on-send") => {
+                            let level = if checked_thread.swap(true, std::sync::atomic::Ordering::SeqCst) { "on" } else { "off" };
+                            json!({"level":level,"thread":thread}).to_string()
+                        }
+                        (None, "seal-on-send") => json!({"level":"off"}).to_string(),
                         (Some(thread), "sealed") => format!(r#"{{"level":"on","thread":"{thread}"}}"#),
                         (Some(thread), level) => format!(r#"{{"level":"{level}","thread":"{thread}"}}"#),
                         (None, "sealed") => r#"{"level":"off","source":"test"}"#.to_string(),
@@ -256,6 +265,8 @@ async fn fake_ragon_web_keeping(
                         Some("initialize") => socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap(),
                         Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))).await.unwrap(),
                         Some("turn/start") => {
+                            let pause = pause_turn.take();
+                            if let Some(gate) = &pause { gate.notified().await; }
                             for payload in [
                                 json!({ "id": id, "result": { "turn": { "id": "tu-1" } } }),
                                 json!({ "method": "turn/started", "params": { "threadId": "th-1", "turn": { "id": "tu-1" } } }),
@@ -264,6 +275,10 @@ async fn fake_ragon_web_keeping(
                                 json!({ "method": "turn/completed", "params": { "threadId": "th-1", "turn": { "status": "completed" } } }),
                             ] {
                                 socket.send(event(payload)).await.unwrap();
+                            }
+                            if pause.is_some() {
+                                // The daemon answers this after handling completion and all queued work.
+                                socket.send(event(json!({"id":992,"method":"item/commandExecution/requestApproval","params":{"threadId":"th-1"}}))).await.unwrap();
                             }
                         }
                         _ => {}
@@ -753,7 +768,7 @@ async fn a_bound_bridge_hands_its_conversation_to_the_account_s_home_and_keeps_n
     let log = dir.0.join("signal-cli.log");
     let (seen_tx, _seen) = tokio::sync::mpsc::unbounded_channel();
     let kept = Arc::new(Mutex::new(None));
-    let port = fake_ragon_web_keeping(seen_tx, "off", false, None, kept.clone()).await;
+    let port = fake_ragon_web_keeping(seen_tx, "off", false, None, kept.clone(), None).await;
     Config {
         mode: Mode::Dedicated,
         account: "+15550000".to_string(),
@@ -904,6 +919,80 @@ fn group_files_text(state: &Path) -> String {
         }
     }
     text
+}
+
+#[tokio::test]
+async fn sealing_the_thread_after_start_prevents_group_delivery() {
+    use ragon_signal::groups::{Groups,Change};
+    let dir = Scratch(std::env::temp_dir().join(format!("signal-seal-{:032x}",rand::random::<u128>())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let state = dir.0.join("state");
+    let log = dir.0.join("requests.log");
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    release.notify_one();
+    let port = fake_ragon_web_keeping(tx, "seal-on-send", false, None, Arc::default(), Some(release)).await;
+    let msg = group_message("me", "room", "question", true, now_ms());
+    linked_config(port, fake_signal_cli(&dir.0, &log, &[msg])).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    Groups::apply(&state,&Change::Allow {group:"room",name:"Group"}).unwrap();
+    let daemon = tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while seen.recv().await.unwrap()["message"]["id"] != 992 {}
+    }).await.expect("group completion barrier");
+    assert!(requests(&log).iter().all(|r| r["method"] != "send"));
+    daemon.abort();
+    let _ = daemon.await;
+}
+
+async fn revoke_during_group_turn(disallow: bool) {
+    use ragon_signal::groups::{Groups,Change};
+    let dir = Scratch(std::env::temp_dir().join(format!("signal-revoke-{:032x}",rand::random::<u128>())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let state = dir.0.join("state");
+    let log = dir.0.join("requests.log");
+    let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let port = fake_ragon_web_keeping(tx, "off", false, None, Arc::default(), Some(release.clone())).await;
+    let now = now_ms();
+    let msgs = (0..8).map(|i| group_message("member", "room", "question", true, now+i)).collect::<Vec<_>>();
+    linked_config(port, fake_signal_cli(&dir.0, &log, &msgs)).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    Groups::apply(&state, &Change::Allow { group:"room",name:"Group" }).unwrap();
+    Groups::apply(&state, &Change::AddMember { group:"room",user:"member" }).unwrap();
+    let daemon = tokio::spawn({
+        let state = state.clone();
+        async move { ragon_signal::serve::serve(&state, None).await }
+    });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while seen.recv().await.unwrap()["message"]["method"] != "turn/start" {}
+        // Queue pressure confirms the daemon has already accepted waiting work.
+        while !requests(&log).iter().any(|r| r["params"]["message"].as_str().is_some_and(|s| s.contains("busy with earlier messages"))) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let change = if disallow { Change::Disallow { group:"room" } } else { Change::RemoveMember { group:"room",user:"member" } };
+        assert!(Groups::apply(&state, &change).unwrap());
+        release.notify_one();
+        loop {
+            let frame = seen.recv().await.unwrap();
+            let message = &frame["message"];
+            assert_ne!(message["method"], "turn/start", "revoked queued work started");
+            if message["id"] == 992 && message["result"]["decision"] == "decline" { break; }
+        }
+        assert!(requests(&log).iter().all(|r| !r["params"]["message"].as_str().is_some_and(|s| s.contains("answer is"))), "revoked answer delivered");
+    }).await.expect("group completion barrier");
+    daemon.abort();
+    let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn disallow_during_a_turn_suppresses_the_answer_and_queued_work() {
+    revoke_during_group_turn(true).await;
+}
+
+#[tokio::test]
+async fn removing_the_sender_during_a_turn_suppresses_the_answer_and_queued_work() {
+    revoke_during_group_turn(false).await;
 }
 
 #[tokio::test]

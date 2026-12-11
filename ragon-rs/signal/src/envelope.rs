@@ -108,24 +108,26 @@ fn group_of(message: &Value) -> Option<GroupMessage> {
     let id = message.pointer("/groupInfo/groupId").or_else(|| message.pointer("/groupV2/id")).and_then(Value::as_str).unwrap_or_default();
     let text = message.get("message").and_then(Value::as_str).unwrap_or_default();
     // A mention is one object-replacement character in the text; the person is in `mentions`.
-    let text = text.replace('\u{fffc}', "").trim().to_string();
+    let text: String = text.chars().filter(|&c| c != '\u{fffc}').skip_while(|c| c.is_whitespace()).take(crate::group_turns::INPUT_KEEP).collect();
+    let text = text.trim_end().to_owned();
     let mentions = message
         .get("mentions")
         .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|m| m.get("uuid").and_then(Value::as_str)).map(str::to_string).collect())
+        .filter(|list| list.len() <= 256)
+        .map(|list| list.iter().filter_map(|m| m.get("uuid").and_then(Value::as_str).filter(|s| crate::groups::valid_id(s))).map(str::to_string).collect())
         .unwrap_or_default();
     let quote = message.get("quote").filter(|q| !q.is_null());
     Some(GroupMessage {
-        group_id: id.to_string(),
+        group_id: if crate::groups::valid_id(id) { id.to_owned() } else { String::new() },
         text,
         mentions,
         quote_author: quote.and_then(|q| q.get("authorUuid").or_else(|| q.get("author")).and_then(Value::as_str)).map(str::to_string),
         quote_timestamp: quote.and_then(|q| q.get("id")).and_then(Value::as_u64),
-        quote_text: quote.and_then(|q| q.get("text")).and_then(Value::as_str).map(str::to_string),
+        quote_text: None,
     })
 }
 
-fn is_group(message: &Value) -> bool {
+pub(crate) fn is_group(message: &Value) -> bool {
     message.get("groupInfo").is_some_and(|g| !g.is_null()) || message.get("groupV2").is_some_and(|g| !g.is_null())
 }
 
