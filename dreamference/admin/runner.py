@@ -2399,6 +2399,7 @@ class AdminRunner:
     @classmethod
     def server_logs(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Tails bounded Docker lifecycle events, with no request logs or container attributes."""
+        from dreamference.admin import start_failure
         from dreamference.node.node_advertiser import NodeAdvertiser
 
         port = inputs.get("port") or NodeAdvertiser.model_port()
@@ -2406,7 +2407,7 @@ class AdminRunner:
         events = ("start", "stop", "restart", "oom", SERVER_EXIT)
         now = int(time.time())
         try:
-            result = subprocess.run(
+            output = start_failure.docker_events(
                 [
                     "docker",
                     "events",
@@ -2422,15 +2423,12 @@ class AdminRunner:
                     "--format",
                     '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
                 ],
-                capture_output=True,
-                text=True,
-                check=True,
                 timeout=5,
             )
-        except (OSError, subprocess.SubprocessError):
-            return {"summary": "Server events unavailable", "fields": {}}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            output = None
         tail = []
-        for line in result.stdout.splitlines():
+        for line in (output or "").splitlines():
             name, _, entry = line.partition(" ")
             event, _, exit_code = entry.partition(" ")
             if (
@@ -2439,37 +2437,42 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
-        fields: dict[str, Any] = {"events": tail[-min(inputs["lines"], 100) :]}
-        failure = cls._last_start_failure(tail)
-        if failure:
-            fields["failure"] = failure
-        return {"summary": "Server events", "fields": fields}
+        fields = cls._last_start_failure(tail)
+        if output is not None:
+            fields["events"] = tail[-min(inputs["lines"], 100) :]
+        return {
+            "summary": "Server events" if output is not None else "Server events unavailable",
+            "fields": fields,
+        }
 
     @classmethod
-    def _last_start_failure(cls, events: Sequence[str]) -> str | None:
-        """The cause (`port`, `gpu`, `memory`) of the newest `server.start` job if it failed.
-
-        An `oom` event with no job text naming a cause reads as memory. The events carry no times,
-        so an old `oom` in the 15-minute tail can label a newer failed start whose log names no
-        cause; the page then offers a memory retry, which is harmless. Only the cause name leaves
-        here.
-        """
+    def _last_start_failure(cls, events: Sequence[str]) -> dict[str, Any]:
+        """Classify the latest failed start from its own bounded log and recorded inputs."""
         from dreamference.admin import start_failure
-        from dreamference.admin.jobs import LOG_FILE, STATE_FAILED, AdminJobs
+        from dreamference.admin.jobs import STATE_FAILED, AdminJobs
 
         for record in AdminJobs.records():
             if record.get("action") != SERVER_START_ACTION:
                 continue
             if record.get("state") != STATE_FAILED:
-                return None
+                return {}
             try:
-                text = (AdminJobs.job_dir(record["id"]) / LOG_FILE).read_text(errors="replace")
+                text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
             except (OSError, KeyError, ValueError):
                 text = ""
-            return start_failure.classify(text) or (
+            cause = start_failure.classify(text) or (
                 start_failure.MEMORY if OOM_EVENT in events else None
             )
-        return None
+            if not cause:
+                return {}
+            context = start_failure.attempted_context(
+                text, record.get("inputs", {}).get("maxContext")
+            )
+            return {
+                "failure": cause,
+                **({"failed_context": context} if context is not None else {}),
+            }
+        return {}
 
     @classmethod
     def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
