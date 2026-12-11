@@ -328,7 +328,8 @@ async fn serve(environment: &Environment) -> i32 {
     let telegram_config = TelegramConfig::load(&dir);
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
-    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() {
+    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
+    if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && hooks_config.is_none() {
         eprintln!("No messenger is set up: run `ragon chat telegram setup`, `ragon chat discord setup`, or `ragon-admin matrix start`.");
         return 1;
     }
@@ -409,12 +410,9 @@ async fn serve(environment: &Environment) -> i32 {
             Err(err) => eprintln!("ragon chat: Discord is not answering ({err}); `ragon chat start` tries again."),
         }
     }
-    if adapters == 0 {
-        return 1;
-    }
     // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
     // setup; otherwise no socket is opened. It answers nothing until the Kakao adapter is wired in.
-    let _hooks = match crate::hooks::HooksConfig::load(&environment.home) {
+    let hooks = match hooks_config {
         None => None,
         Some(config) => match crate::hooks::start(config, crate::hooks::refuse_all()).await {
             Ok(listener) => {
@@ -427,6 +425,11 @@ async fn serve(environment: &Environment) -> i32 {
             }
         },
     };
+    if adapters == 0 {
+        if hooks.is_none() { return 1; }
+        let _ = tokio::signal::ctrl_c().await;
+        return 0;
+    }
     let target = WebTarget { state: ragon_web_server::auth::state_dir(&environment.codex_home), ragon: Some(environment.ragon.clone()), key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
