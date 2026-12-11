@@ -15,14 +15,24 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import importlib
 import json
 import time
 from pathlib import Path
 from typing import Any, Final
 
+try:
+    from . import model_gate_io as gate_io
+except ImportError:  # standalone modules copied into the gate container
+    gate_io = importlib.import_module("model_gate_io")
+
+
 AUTH_FILE: Final[str] = "auth.json"
 # Who the node is, written by `ModelGate.write_node_info` beside `auth.json`.
 NODE_FILE: Final[str] = "node.json"
+# Which model an account is meant to use, name -> model id (placement hint, REMOTE_SESSIONS §7.2).
+MODELS_FILE: Final[str] = "account-models.json"
+MODEL_ID_LIMIT: Final[int] = 200
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
 KEY_PREFIX: Final[str] = "sk-ragon-"
@@ -267,7 +277,7 @@ class ModelGateAuth:
             try:
                 writer.write(request)
                 await writer.drain()
-                return await reader.read(-1)
+                return await gate_io.read_response(reader, gate_io.STATE_LIMIT)
             finally:
                 writer.close()
 
@@ -282,7 +292,7 @@ class ModelGateAuth:
             raise OSError("accounts service answered nothing usable") from error
         try:
             return status, json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     async def keys(self) -> tuple[dict[str, Any], str]:
@@ -340,7 +350,11 @@ class ModelGateAuth:
         user: dict[str, Any] | None = None
         if status == HTTP_OK and isinstance(body, dict):
             name = body.get("preferred_username") or body.get("email") or body.get("name")
-            user = {"name": str(name or body.get("sub") or "?"), "claims": claims}
+            user = {
+                "name": str(name or body.get("sub") or "?"),
+                "claims": claims,
+                "model": self.model_id(body.get("model")),
+            }
         elif status != HTTP_UNAUTHORIZED:
             raise OSError(f"accounts service answered {status}")
         if keep:
@@ -394,7 +408,33 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"]}
+        return {"verdict": SERVE, "user": user["name"], "model": self.account_model(user)}
+
+    @classmethod
+    def model_id(cls, value: Any) -> str | None:  # noqa: ANN401
+        """A model id from untrusted data: short printable text, else None (no hint)."""
+        if not isinstance(value, str) or not 0 < len(value) <= MODEL_ID_LIMIT:
+            return None
+        return value if value.isprintable() and value == value.strip() else None
+
+    def account_model(self, user: dict[str, Any]) -> str | None:
+        """The model an account is meant to use, for the placement hint; None when unknown.
+
+        The accounts service's own answer (`model` in the user info) wins; else the operator's
+        `account-models.json` (name -> model) in the gate's state folder. A missing, unreadable
+        or malformed file, or an entry that is not a plain model id, gives no hint (never an
+        error: the hint only narrows which nodes can take the account).
+        """
+        asked = self.model_id(user.get("model"))
+        if asked is not None:
+            return asked
+        try:
+            table = json.loads(
+                gate_io.read_regular(Path(self.state_dir) / MODELS_FILE, gate_io.STATE_LIMIT)
+            )
+        except (OSError, ValueError, RecursionError):
+            return None
+        return self.model_id(table.get(user.get("name"))) if isinstance(table, dict) else None
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

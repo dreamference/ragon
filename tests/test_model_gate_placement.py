@@ -25,6 +25,7 @@ from test_model_gate_session_ws import (
 )
 
 from dreamference.accounts.accounts_secondary import AccountsSecondary
+from dreamference.vllm_server import model_gate_io as gate_io
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -580,7 +581,8 @@ def test_the_primary_down_with_nothing_cached_is_401_authentication_server_unrea
 def test_a_primary_that_answers_a_refusal_is_not_a_primary_that_is_down(tmp_path):
     async def go():
         async with cluster(tmp_path, capacity=1) as c:
-            c.nodes["P"]["gate"].placement.reports["S"] = (time.time() + 1e6, None)  # S looks down
+            peer = c.nodes["P"]["gate"].placement.config().peers["S"]
+            peer.status = (time.time() + 1e6, None)  # S looks down
             c.nodes["P"]["gate"].placement.sessions = 5  # and the primary is full
             answer = await refused_at(c.nodes["S"], ALICE)
             return answer, c.frames("S")
@@ -899,6 +901,38 @@ def test_a_placement_file_that_is_there_but_unusable_refuses_every_attach(tmp_pa
     assert status(ticketed) == 503 and secondary == []
 
 
+@pytest.mark.parametrize("connected", [False, True])
+def test_cached_attach_fallback_depends_on_when_the_primary_times_out(
+    tmp_path, monkeypatch, connected
+):
+    from unittest.mock import AsyncMock, Mock
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            gate = c.nodes["S"]["gate"]
+            reader = AsyncMock()
+            reader.read.side_effect = TimeoutError
+            writer = Mock()
+            writer.drain = AsyncMock()
+
+            async def connect(*args, **kwargs):
+                if not connected:
+                    raise TimeoutError
+                return reader, writer
+
+            # Establish the cached identity before simulating either transport failure.
+            headers = [(b"authorization", f"Bearer {ALICE}".encode())]
+            admitted = await gate.auth.check_credential(ALICE, headers)
+            assert admitted["user"] == USERS[ALICE]
+            monkeypatch.setattr(gate.placement, "open_connection", connect)
+            decided = await gate.decide_placement(
+                gate.placement.config(), admitted["user"], headers
+            )
+            assert decided.kind == (mgp.REFUSE if connected else mgp.LOCAL)
+            if connected:
+                writer.close.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", ["missing-ca", "bad-status", "oversize"])
 def test_cached_attach_refuses_unusable_primary_answer(tmp_path, monkeypatch, failure):
     async def go():
@@ -927,7 +961,9 @@ def test_cached_attach_refuses_unusable_primary_answer(tmp_path, monkeypatch, fa
                 monkeypatch.setattr(c.nodes["P"]["gate"], "answer_place", answer)
             _, writer, head = await attach_at(c.nodes["S"], ALICE)
             writer.close()
-            assert status(head) == 502
+            # A primary CA that cannot be loaded makes the whole snapshot unusable (503): nothing
+            # is placed; a malformed or oversize answer is refused as unverified (502).
+            assert status(head) == (503 if failure == "missing-ca" else 502)
             assert not c.nodes["S"]["app"].heads
 
     run(go())
@@ -940,7 +976,9 @@ def test_account_model_skips_incompatible_secondary(tmp_path, entry):
             path = c.nodes["P"]["state"] / mgp.PLACEMENT_FILE
             data = json.loads(path.read_bytes())
             # Both peers have the same measured load. The first by ID is incompatible.
-            data["peers"].append({**data["peers"][0], "node_id": "A", "models": ["other"]})
+            other = {**data["peers"][0], "node_id": "A", "models": ["other"]}
+            other["key"] = "ab" * 32  # peers must not share a key (rs1 follow-up trust hardening)
+            data["peers"].append(other)
             (path.parent / mgp.MODELS_FILE).write_text(json.dumps({"bob": "compatible"}))
             path.write_text(json.dumps(data))
             held = await attach_at(c.nodes["P"], ALICE)
@@ -992,7 +1030,7 @@ def test_invalid_placement_inputs_refuse_configuration(tmp_path, kind):
     if kind == "peer-limit":
         value["peers"] = [
             {"node_id": str(i), "host": "peer", "port": 1, "key": KEY_HEX, "ca_file": "ca"}
-            for i in range(mgp.PEER_LIMIT + 1)
+            for i in range(mgp.MAX_PEERS + 1)
         ]
     raw = json.dumps(value).encode()
     if kind == "link":
@@ -1000,7 +1038,7 @@ def test_invalid_placement_inputs_refuse_configuration(tmp_path, kind):
         target.write_bytes(raw)
         path.symlink_to(target)
     else:
-        path.write_bytes(raw.ljust(mgp.STATE_LIMIT + 1) if kind == "oversize" else raw)
+        path.write_bytes(raw.ljust(gate_io.STATE_LIMIT + 1) if kind == "oversize" else raw)
     placement = mgp.GatePlacement(str(tmp_path))
     assert placement.config() is None and placement.unusable
 
