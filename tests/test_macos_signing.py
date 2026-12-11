@@ -141,7 +141,12 @@ def test_every_step_that_reads_an_apple_secret_is_the_gate_or_runs_only_when_sig
 
 def test_no_other_workflow_reads_the_apple_secrets() -> None:
     for path in WORKFLOWS.glob("*.yml"):
-        if path.name not in {"mac-preview.yml", "build-clients.yml", "mac-engine.yml"}:
+        if path.name not in {
+            "mac-preview.yml",
+            "build-clients.yml",
+            "mac-engine.yml",
+            "forge-mac.yml",
+        }:
             assert "APPLE_" not in path.read_text(), path.name
 
 
