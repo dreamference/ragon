@@ -43,8 +43,18 @@ pub enum Line<'a> {
     VersionRefused,
     /// Anything else that went wrong.
     Failed,
-    /// The adapter takes text only (files and images are KW5).
+    /// The adapter takes text only (kept for adapters without media).
     TextOnly,
+    /// An item is over the 20 MB limit (KW-1): not taken, not sent.
+    TooBig,
+    /// A kind the vendor's media path does not deliver (a video, a voice message, a sticker).
+    CantTake,
+    /// An item could not be fetched from, or decrypted from, the vendor.
+    NotReceived,
+    /// A file or image could not be sent through the vendor's media path.
+    NotSent,
+    /// What the vendor's media path takes, said at setup and under `/help` (KW-1).
+    MediaScope,
     /// An approval with more than two options: pick one by number.
     PickNumber { request: &'a str, code: &'a str },
 }
@@ -116,6 +126,21 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::TextOnly, En) => "Only text messages work in this chat for now.".into(),
         (Line::TextOnly, Ko) => "지금은 이 대화에서 텍스트 메시지만 사용할 수 있습니다.".into(),
         (Line::TextOnly, Zh) => "目前此对话只支持文字消息。".into(),
+        (Line::TooBig, En) => "That is over the 20 MB limit, so it was not taken or sent; send something smaller.".into(),
+        (Line::TooBig, Ko) => "20MB 제한을 넘어서 받거나 보내지 않았습니다. 더 작은 파일을 보내 주세요.".into(),
+        (Line::TooBig, Zh) => "超过 20 MB 上限,因此未接收或发送。请发送更小的文件。".into(),
+        (Line::CantTake, En) => "I can't take that kind here (video, voice or sticker); send text, an image or a file.".into(),
+        (Line::CantTake, Ko) => "이 대화에서는 동영상, 음성, 스티커를 받을 수 없습니다. 텍스트, 이미지 또는 파일을 보내 주세요.".into(),
+        (Line::CantTake, Zh) => "此对话无法接收视频、语音或表情。请发送文字、图片或文件。".into(),
+        (Line::NotReceived, En) => "I couldn't receive that attachment; send it again.".into(),
+        (Line::NotReceived, Ko) => "첨부 파일을 받지 못했습니다. 다시 보내 주세요.".into(),
+        (Line::NotReceived, Zh) => "未能接收该附件,请重新发送。".into(),
+        (Line::NotSent, En) => "I couldn't send that file here; open it in the app.".into(),
+        (Line::NotSent, Ko) => "파일을 보내지 못했습니다. 앱에서 열어 주세요.".into(),
+        (Line::NotSent, Zh) => "未能发送该文件,请在应用中打开。".into(),
+        (Line::MediaScope, En) => "Images and files up to 20 MB work both ways. Videos, voice messages and stickers are not taken here, and progress is one \"working…\" line, not a live edit.".into(),
+        (Line::MediaScope, Ko) => "20MB까지의 이미지와 파일을 주고받을 수 있습니다. 동영상, 음성 메시지, 스티커는 받지 않으며, 진행 상황은 실시간 수정 대신 \"작업 중…\" 한 줄로 알려 드립니다.".into(),
+        (Line::MediaScope, Zh) => "支持双向收发最大 20 MB 的图片和文件。不接收视频、语音和表情;进度只显示一条“处理中…”,不会实时编辑。".into(),
         (Line::PickNumber { request, code }, En) => format!("{request}\nReply with the number of your choice (code {code})"),
         (Line::PickNumber { request, code }, Ko) => format!("{request}\n선택한 번호로 답하세요 (코드 {code})"),
         (Line::PickNumber { request, code }, Zh) => format!("{request}\n请回复所选项的编号 (代码 {code})"),
