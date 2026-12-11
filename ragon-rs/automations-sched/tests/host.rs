@@ -17,7 +17,7 @@ fn a_held_lock_is_seen_without_taking_it() {
     assert_eq!(host::lock_held(&path), Some(false));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn only_one_scheduler_holds_a_store() {
     let dir = tempfile::TempDir::new().unwrap();

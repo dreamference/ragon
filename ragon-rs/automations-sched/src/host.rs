@@ -542,7 +542,14 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
 }

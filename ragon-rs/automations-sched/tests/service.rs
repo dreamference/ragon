@@ -151,7 +151,7 @@ fn the_windows_service_starts_at_boot_under_its_account_and_is_restarted() {
         commands,
         vec![
             vec![
-                "create", "RagonAutomations", "binPath=", r#""C:\Program Files\Ragon\ragon-automations-serve.exe" --label "a b""#,
+                "create", "RagonAutomations", "binPath=", r#""C:\Program Files\Ragon\ragon-automations-serve.exe" --service C:\Users\user C:\ProgramData\Ragon --label "a b""#,
                 "start=", "delayed-auto", "obj=", r".\ragon-svc", "DisplayName=", "Ragon automations",
             ]
             .into_iter()
@@ -193,32 +193,25 @@ fn the_home_directory_falls_back_to_the_windows_profile() {
     assert_eq!(home_dir_from(None, None), None);
 }
 
-/// A service host that is not a signal ends the loop through its own future.
-#[cfg(unix)]
-#[tokio::test]
-async fn the_loop_ends_when_the_hosts_stop_future_resolves() {
-    use std::os::unix::fs::PermissionsExt;
+#[cfg(windows)]
+#[test]
+fn the_service_entry_refuses_to_run_outside_the_service_manager() {
     let home = tempfile::TempDir::new().unwrap();
-    // The runner the loop checks for (Linux) sits beside the test binary.
-    let exe = std::env::current_exe().unwrap();
-    let runner = exe.canonicalize().unwrap().with_file_name(ragon_automations_sched::host::RUNNER_NAME);
-    let created = !runner.exists();
-    if created {
-        std::fs::write(&runner, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let store = home.path().join("store");
+    let mut process = std::process::Command::new(env!("CARGO_BIN_EXE_ragon-automations-serve"))
+        .arg("--service").arg(home.path()).arg(&store).spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(1));
+            assert!(!store.exists());
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            process.kill().unwrap();
+            process.wait().unwrap();
+            panic!("console launch entered the loop without an SCM connection");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let codex = home.path().join(".ragon");
-    let task = tokio::spawn({
-        let (codex, home) = (codex.clone(), home.path().to_path_buf());
-        async move { ragon_automations_sched::serve::run_until_stopped(codex, &home, None, async { rx.await.map_err(std::io::Error::other) }).await }
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(!task.is_finished(), "the loop runs until told to stop");
-    tx.send(()).unwrap();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), task).await.expect("stops").unwrap();
-    if created {
-        let _ = std::fs::remove_file(&runner);
-    }
-    result.unwrap();
 }

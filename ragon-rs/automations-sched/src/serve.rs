@@ -43,7 +43,7 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
     handle
 }
 
-fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) {
+fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
     let lock_path = store.sidecars_root().join(".scheduler.lock");
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
@@ -85,7 +85,7 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                 () = task.stop.notified() => break,
             }
         }
-    });
+    })
 }
 
 /// What `ragon web` and `ragon-automations-serve` share: the loop and the API handlers over the
@@ -160,13 +160,24 @@ pub async fn run_until_stopped<F>(codex_home: PathBuf, home: &Path, model_host: 
 where
     F: std::future::Future<Output = std::io::Result<()>>,
 {
-    let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
     let machine = HostMachine::new(home, &codex_home).with_model_host(model_host);
+    run_machine_until_stopped(codex_home, home, machine, stop).await
+}
+
+async fn run_machine_until_stopped(
+    codex_home: PathBuf,
+    home: &Path,
+    machine: HostMachine,
+    stop: impl std::future::Future<Output = std::io::Result<()>>,
+) -> std::io::Result<()> {
+    let settings = Settings::new(crate::host::machine_name(home), crate::host::local_timezone());
     #[cfg(target_os = "linux")]
     machine.require_executable_runner()?;
-    let handle = spawn(codex_home, settings, machine);
+    let handle = Handle::default();
+    let task = spawn_with_handle(codex_home, settings, machine, handle.clone());
     let result = stop.await;
     handle.stop();
+    task.await.map_err(std::io::Error::other)?;
     result
 }
 
@@ -208,3 +219,35 @@ pub fn web_handler(api: Arc<crate::api::Api>) -> Arc<WebHandler> {
 
 /// The shape of `ragon_web_server::automations::Handler`.
 pub type WebHandler = dyn Fn(&str, &str, &std::collections::HashMap<String, String>, &[u8]) -> Option<(u16, serde_json::Value)> + Send + Sync;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_service_stop_releases_the_instance_lock_before_returning() {
+        let home = tempfile::TempDir::new().unwrap();
+        let codex = home.path().join(".ragon");
+        let runner = tempfile::NamedTempFile::new_in(home.path()).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            runner.as_file().set_permissions(std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let machine = HostMachine::new(home.path(), &codex).with_runner(vec![runner.path().into()]);
+        let lock = AutomationStore::new(codex.clone()).sidecars_root().join(".scheduler.lock");
+        let stop = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !lock.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("loop started");
+            assert!(crate::host::acquire_instance_lock(&lock).is_none());
+            Ok(())
+        };
+        tokio::time::timeout(Duration::from_secs(5), run_machine_until_stopped(codex, home.path(), machine, stop))
+            .await.expect("loop stopped").unwrap();
+        assert!(crate::host::acquire_instance_lock(&lock).is_some());
+    }
+}

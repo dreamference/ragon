@@ -211,7 +211,12 @@ pub fn windows_service_commands(spec: &ServiceSpec) -> Result<Vec<Vec<String>>, 
     if lowered == "localsystem" || lowered == "system" || lowered.ends_with("\\system") {
         return Err("the scheduler service must not run as SYSTEM".to_string());
     }
-    let mut command_line = vec![windows_quote(&spec.program)];
+    let mut command_line = vec![
+        windows_quote(&spec.program),
+        "--service".to_owned(),
+        windows_quote(&spec.home),
+        windows_quote(&spec.codex_home),
+    ];
     command_line.extend(spec.args.iter().map(|arg| windows_quote(arg)));
     let list = |items: &[&str]| items.iter().map(|item| (*item).to_string()).collect::<Vec<_>>();
     let name = WINDOWS_SERVICE_NAME;
