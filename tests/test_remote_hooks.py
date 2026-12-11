@@ -567,3 +567,64 @@ def test_the_renewal_timer_is_installed_by_on_and_kept_while_the_name_is_on(worl
     finally:
         monkey.undo()
     assert "off" not in world.timer, "the hooks certificate still needs the daily timer"
+
+
+@pytest.mark.parametrize("failure", ["lego", "tunnel"])
+def test_failed_setup_restores_only_displaced_records_on_retry(world, failure):
+    original = {
+        "type": "A",
+        "name": HOOKS,
+        "content": world.records[0]["content"],
+        "proxied": True,
+        "comment": "before",
+    }
+    caa = {
+        "type": "CAA",
+        "name": HOOKS,
+        "data": {"flags": 0, "tag": "issue", "value": "example.org"},
+    }
+    unrelated = {"type": "AAAA", "name": HOOKS, "content": "later-address"}
+    world.add(original)
+    world.add(caa)
+    world.fail.add(failure)
+    assert RemoteHooks.on() == 1
+    world.add(unrelated)
+    world.fail.clear()
+    assert RemoteHooks.off() == 0
+    restored = [
+        {k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS
+    ]
+    assert len(restored) == 3 and all(record in restored for record in (original, caa, unrelated))
+    assert not list(RemotePublicCertificate.folder().glob(f"certificates/{HOOKS}.*"))
+
+
+def test_pending_cleanup_cannot_reenable_the_listener(world):
+    assert RemoteHooks.on() == 0
+    world.cloudflare_delete_fails = True
+    assert RemoteHooks.off() == 1
+    assert not RemoteHooks.renew(_record())
+    assert not RemoteSettings.path("hooks_secret").exists()
+
+
+def test_linked_path_secret_is_replaced_without_changing_the_target(world, tmp_path):
+    target = tmp_path / "original"
+    target.write_text("x" * 43)
+    target.chmod(0o644)
+    RemoteSettings.path("hooks_secret").symlink_to(target)
+    assert RemoteHooks.on() == 0
+    assert RemoteSettings.read_private("hooks_secret") != target.read_text()
+    assert target.stat().st_mode & 0o777 == 0o644
+
+
+def test_overflowing_dns_response_fails_before_changes(monkeypatch):
+    from dreamference.remote.hooks_certificate import HooksCertificate
+
+    class Stream(io.BytesIO):
+        status = 200
+
+    # Exercise the actual transport against an unknown-length response.
+    monkeypatch.setattr(RemotePublicCertificate, "token", lambda: "test")
+    limit = HooksCertificate.dns_response_limit
+    stream = Stream(b" " * (limit + 1) + b'{"result":[{"id":"zone"}]}')
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: stream)
+    assert HooksCertificate._cloudflare("GET", "/zones?name=example.test")[0] == 0
