@@ -12,6 +12,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
+import { buildSync } from "esbuild";
 import { expect, test } from "vitest";
 import { contentSecurityPolicy, webviewHtml } from "../src/webview";
 
@@ -812,8 +813,22 @@ export function auditPackedVsix(archiveBytes: Buffer): void {
   expect(manifestProblems(pkg)).toEqual([]);
   expect(foreignUrls(archive)).toEqual([]);
   const code = archive.filter(({ name }) => /\.(?:[cm]?[jt]sx?|html?)$/i.test(name));
-  expect(code.flatMap(({ name, text }) => networkCode(name, text))).toEqual([]);
+  expect(code.flatMap(({ name, text }) => {
+    if (name !== "extension/dist/ipc.js") return networkCode(name, text);
+    // Only the exact standalone compilation of the reviewed local socket module gets its source permission.
+    const expected = buildSync({
+      absWorkingDir: ROOT, entryPoints: ["src/ipc.ts"], platform: "node", format: "cjs",
+      target: "node20", write: false,
+    }).outputFiles[0].text;
+    if (text !== expected) throw new Error(name + ": differs from the built context socket");
+    return networkCode("src/ipc.ts", text);
+  })).toEqual([]);
 }
+
+test("a different module cannot inherit the packaged context socket permission", () => {
+  const unexpected = zipOf({ "extension/package.json": "{}", "extension/dist/ipc.js": "module.exports = {};" });
+  expect(() => auditPackedVsix(unexpected)).toThrow(/differs from the built context socket/);
+});
 
 /** A minimal zip with deflated entries, to prove the reader inflates what it scans. */
 function zipOf(files: Record<string, string>): Buffer {

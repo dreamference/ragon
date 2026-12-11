@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: buka di tab editor",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon sedang dimuat.",
+  "notInstalled": "Ragon belum terpasang di perangkat ini",
+  "noAskThreads": "Buka Ask di aplikasi Ragon untuk memulai percakapan Ask.",
+  "noPrompt": "Prompt {name} tidak dapat disusun.",
+  "unsupportedMessage": "Panel Ragon tidak dapat mengirim {type}.",
+  "description": "Tulis kode di editor bersama Ragon, rekan pemrograman lokal Anda.",
+  "executableMustBeAbsolute": "ragon.executable harus berupa jalur absolut (~ tidak diperluas)",
+  "executableNotRunnable": "ragon.executable bukan berkas yang dapat dijalankan"
+}

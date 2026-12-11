@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: ایڈیٹر ٹیب میں کھولیں",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon لوڈ ہو رہا ہے۔",
+  "notInstalled": "اس آلے پر Ragon انسٹال نہیں ہے",
+  "noAskThreads": "Ask میں گفتگو شروع کرنے کے لیے Ragon ایپ میں Ask کھولیں۔",
+  "noPrompt": "پرامپٹ {name} تیار نہیں کیا جا سکا۔",
+  "unsupportedMessage": "Ragon پینل {type} نہیں بھیج سکتا۔",
+  "description": "اپنے ایڈیٹر میں مقامی پروگرامنگ ساتھی Ragon کے ساتھ کوڈ لکھیں۔",
+  "executableMustBeAbsolute": "ragon.executable کے لیے مکمل راستہ درج کریں (~ کی توسیع نہیں ہوتی)",
+  "executableNotRunnable": "ragon.executable قابل عمل فائل نہیں ہے"
+}

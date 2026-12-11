@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: buɗe a shafin edita",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon na lodawa.",
+  "notInstalled": "Ba a shigar da Ragon a wannan na’urar ba",
+  "noAskThreads": "Buɗe Ask a cikin manhajar Ragon don fara tattaunawa a Ask.",
+  "noPrompt": "Ba a iya shirya umarnin {name} ba.",
+  "unsupportedMessage": "Bangaren Ragon ba zai iya aika {type} ba.",
+  "description": "Rubuta lamba a editanka tare da Ragon, abokin tsara manhaja da ke aiki a na’urarka.",
+  "executableMustBeAbsolute": "ragon.executable yana buƙatar cikakken hanyar fayil (ba a faɗaɗa ~)",
+  "executableNotRunnable": "ragon.executable ba fayil ne da za a iya gudanarwa ba"
+}

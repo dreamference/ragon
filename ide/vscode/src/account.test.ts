@@ -9,7 +9,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { accountView, isGate } from "../../../desktop/ui/src/account";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS, type Requester } from "../../../desktop/shared/login";
-import { AUTH_FILE, AccountGate, TEXT, isAccountMessage, type AccountHost, type Watch } from "./account";
+import { AUTH_FILE, AccountGate, isAccountMessage, type AccountHost, type Watch } from "./account";
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
 const VECTORS = path.resolve(__dirname, "../../../ragon-rs/web/vectors/account.json");
@@ -154,7 +154,7 @@ describe("the state the gate is drawn from", () => {
 
   it("says Ragon is not installed when no ragon was found, and passes on what a failed run said", async () => {
     const missing = gate({ ragon: null });
-    expect(await missing.gate.handle({ type: "account/state" })).toEqual({ [FAILED]: TEXT.notInstalled });
+    expect(await missing.gate.handle({ type: "account/state" })).toEqual({ [FAILED]: "Ragon ist auf diesem Gerät nicht installiert" });
     expect(missing.runs).toEqual([]);
     expect(await gate({ runFails: "error: the node's certificate changed" }).gate.handle({ type: "account/state" })).toEqual({ [FAILED]: "error: the node's certificate changed" });
   });

@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: Mở trong tab trình soạn thảo",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon đang tải.",
+  "notInstalled": "Thiết bị này chưa cài đặt Ragon",
+  "noAskThreads": "Hãy mở Ask trong ứng dụng Ragon để bắt đầu cuộc trò chuyện Ask.",
+  "noPrompt": "Không thể soạn lời nhắc {name}.",
+  "unsupportedMessage": "Bảng điều khiển Ragon không thể gửi {type}.",
+  "description": "Viết mã trong trình soạn thảo cùng Ragon, người bạn lập trình chạy trên máy của bạn.",
+  "executableMustBeAbsolute": "ragon.executable phải là đường dẫn tuyệt đối (~ không được mở rộng)",
+  "executableNotRunnable": "ragon.executable không phải là tệp thực thi"
+}
