@@ -298,7 +298,7 @@ describe("bridge delivery switch (AU-2)", () => {
     const create = (sidecar: Record<string, unknown>) =>
       call("POST", "/api/automations", {
         id: "daily-check", name: "Daily check", prompt: "Check.", status: "ACTIVE",
-        rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: ["/work/app"], sidecar,
+        rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: ["/work/app"], sidecar: { placement: "computer", ...sidecar },
       });
     const seed = (runId: string, at: number) => {
       const runDir = path.join(codexHome, "ragon-automations", "daily-check", "runs");
