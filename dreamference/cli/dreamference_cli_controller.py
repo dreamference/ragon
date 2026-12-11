@@ -196,6 +196,7 @@ _ARG_SYNC_MODEL: Final[str] = "sync-model"
 _ARG_TEST: Final[str] = "test"
 _ARG_VOICE: Final[str] = "voice"
 _ARG_WEB: Final[str] = "web"
+_ARG_PUBLIC: Final[str] = "public"
 _SLOT_BUSY_FRACTION: Final[float] = 0.5
 _HTTP_OK: Final[int] = 200
 _MIN_FENCE_PARTS: Final[int] = 2
@@ -1147,6 +1148,38 @@ class DreamferenceCLIController:
             print("usage: ragon-admin google {start,stop,status}")
             sys.exit(2)
         sys.exit(action())
+
+    @classmethod
+    def _web_public(cls, args: argparse.Namespace) -> int:
+        """`ragon-admin web public setup|remove` (PUBLIC_WEB PW-11, the box half).
+
+        Args:
+            args (argparse.Namespace): The parsed arguments.
+
+        Returns:
+            int: The exit code; 2 without a subcommand; 1 when no box is named and none is
+            remembered (nothing is sent).
+        """
+        from dreamference.remote.remote_public_route import RemotePublicRoute
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        command = getattr(args, "web_public_command", None)
+        if command not in (_ARG_SETUP, _ARG_REMOVE):
+            print("usage: ragon-admin web public {setup,remove}")
+            return 2
+        remembered = RemoteSettings.read() or {}
+        box = args.box_name or remembered.get("dns_name")
+        if not box:
+            print("❌ Name the box with --box, or run `ragon-admin remote setup` first.")
+            return 1
+        ssh_to = args.ssh_to or (
+            remembered.get("ssh") if box == remembered.get("dns_name") else None
+        )
+        if command == _ARG_REMOVE:
+            return RemotePublicRoute.remove_command(box, ssh_to=ssh_to, yes=args.yes)
+        return RemotePublicRoute.setup_command(
+            box, args.public_name, ssh_to=ssh_to, box_log=not args.no_box_log, yes=args.yes
+        )
 
     @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
@@ -3192,6 +3225,41 @@ class DreamferenceCLIController:
             "web", help="Launch Web Canvas UI interactive pair-programming pane"
         )
         web_parser.add_argument("--port", type=int, default=8501, help="Port for Web Canvas UI")
+        web_subparsers = web_parser.add_subparsers(dest="web_command")
+        web_public_parser = web_subparsers.add_parser(
+            "public", help="The phone page on the internet through your relay box (PUBLIC_WEB)"
+        )
+        web_public_subparsers = web_public_parser.add_subparsers(dest="web_public_command")
+        web_public_setup_parser = web_public_subparsers.add_parser(
+            "setup", help="Set up the box's second route for the public name (the box half)"
+        )
+        web_public_remove_parser = web_public_subparsers.add_parser(
+            "remove", help="Take the box's second route off again"
+        )
+        for public_parser in (web_public_setup_parser, web_public_remove_parser):
+            public_parser.add_argument(
+                "--box",
+                dest="box_name",
+                metavar="NAME",
+                default=None,
+                help="The box's DNS name (default: the box of `ragon-admin remote setup`)",
+            )
+            public_parser.add_argument(
+                "--ssh",
+                dest="ssh_to",
+                metavar="DESTINATION",
+                default=None,
+                help="Your SSH Host alias for the box, when `ssh <name>` itself does not log in",
+            )
+            public_parser.add_argument("--yes", action="store_true", help="Do not ask")
+        web_public_setup_parser.add_argument(
+            "public_name", help="The public page's DNS name (it must differ from the box's own)"
+        )
+        web_public_setup_parser.add_argument(
+            "--no-box-log",
+            action="store_true",
+            help="The box keeps no connection log (by default haproxy's log is kept 7 days)",
+        )
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
         # Without it `ragon-admin server` (or clear, model, …) matched no branch and exited 0
@@ -5486,6 +5554,9 @@ class DreamferenceCLIController:
                 )
                 sys.exit(2)
             sys.exit(action())
+
+        elif args.command == _ARG_WEB and getattr(args, "web_command", None) == _ARG_PUBLIC:
+            sys.exit(cls._web_public(args))
 
         elif args.command == _ARG_WEB:
             cls.display_header()

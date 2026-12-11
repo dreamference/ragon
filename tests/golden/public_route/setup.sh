@@ -9,6 +9,27 @@ if ! command -v haproxy >/dev/null; then
   echo 'haproxy=installed' >> "$manifest"
 elif [ "$fresh" = yes ]; then echo 'haproxy=present' >> "$manifest"; fi
 haproxy -c -q -f "$stage"/haproxy.cfg
+if ! command -v rsyslogd >/dev/null; then
+  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; else dnf install -y -q rsyslog logrotate; fi
+  echo 'rsyslog=installed' >> "$manifest"
+elif ! command -v logrotate >/dev/null; then
+  if command -v apt-get >/dev/null; then DEBIAN_FRONTEND=noninteractive apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q rsyslog logrotate; else dnf install -y -q rsyslog logrotate; fi
+fi
+old="$stage"/old-rules; mkdir -p "$old"
+if [ -f /etc/rsyslog.d/48-ragon-relay-haproxy.conf ]; then cp -p /etc/rsyslog.d/48-ragon-relay-haproxy.conf "$old"/rsyslog; fi
+if [ -f /etc/logrotate.d/ragon-relay-haproxy ]; then cp -p /etc/logrotate.d/ragon-relay-haproxy "$old"/logrotate; fi
+restore_rules() {
+  if [ -f "$old"/rsyslog ]; then cp -p "$old"/rsyslog /etc/rsyslog.d/48-ragon-relay-haproxy.conf;
+  else rm -f /etc/rsyslog.d/48-ragon-relay-haproxy.conf; fi
+  if [ -f "$old"/logrotate ]; then cp -p "$old"/logrotate /etc/logrotate.d/ragon-relay-haproxy;
+  else rm -f /etc/logrotate.d/ragon-relay-haproxy; fi
+}
+if ! install -m 0644 "$stage"/rsyslog.conf /etc/rsyslog.d/48-ragon-relay-haproxy.conf || ! install -m 0644 "$stage"/logrotate.conf /etc/logrotate.d/ragon-relay-haproxy; then
+  restore_rules; echo 'the log rules could not be written; the previous ones are back' >&2; exit 1; fi
+if ! rsyslogd -N1 -q || ! logrotate -d /etc/logrotate.d/ragon-relay-haproxy >/dev/null 2>&1; then
+  restore_rules; echo 'the log rules were refused; the previous ones are back' >&2; exit 1; fi
+systemctl enable rsyslog >/dev/null 2>&1 || true
+if ! systemctl restart rsyslog; then restore_rules; systemctl restart rsyslog || true; echo 'rsyslog did not restart; the previous log rules are back' >&2; exit 1; fi
 [ -f /etc/haproxy/haproxy.cfg.ragon-orig ] || cp /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-orig 2>/dev/null || true
 if ! grep -q 'ragon-public-route' /etc/haproxy/haproxy.cfg; then cp -p /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.ragon-prev; fi
 id -u ragon-tunnel >/dev/null 2>&1 || useradd --system --create-home --home-dir /var/lib/ragon-tunnel --shell /usr/sbin/nologin ragon-tunnel
