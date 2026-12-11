@@ -11,7 +11,7 @@ use ragon_automations::{
 };
 
 use crate::appserver::{ChildTransport, Client};
-use crate::env::{browser_declaration, browser_log_path, prepare_browser_log, run_env};
+use crate::env::{browser_declaration, run_env};
 use crate::limits::Limits;
 use crate::limits::scope_unit;
 use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
@@ -179,11 +179,7 @@ pub fn main_with(args: &[String]) -> i32 {
         let flags = if airgapped {
             Vec::new()
         } else {
-            let log = browser_log_path(&store, &automation_id, &input.run_id);
-            if let Err(e) = prepare_browser_log(&log) {
-                return Err(format!("cannot prepare the browser denial log: {e}"));
-            }
-            browser_declaration(&program, &log, &parsed.codex_home)
+            browser_declaration(&program, &parsed.codex_home)
         };
         let argv = app_server_command_with(&program, &flags, &limits, linux.then_some(unit.as_str()));
         ChildTransport::spawn(&argv, &env, cwd).map(Client::new).map_err(|e| e.to_string())
