@@ -44,6 +44,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from collections.abc import Awaitable, Callable
@@ -1422,6 +1423,9 @@ class ModelGateService:
         document, headers = given
         installation = dict(headers).get(gate_relay.INSTALLATION_HEADER, b"").decode("latin-1")
         if user is None:
+            current = self.relay.host_of_token(self.relay.token_of(dict(headers)))
+            if current is None or current is not host:
+                return self.relay.refusal(UNAUTHORIZED, "Host credential expired.", "invalid_token")
             host_call = self.relay.pair if route == gate_relay.PAIR_PATH else self.relay.pair_status
             return host_call(host, document)
         if route == gate_relay.REVOKE_PATH:
@@ -1432,7 +1436,12 @@ class ModelGateService:
             gate_relay.CLAIM_PATH: lambda: self.relay.claim(user, document),
             gate_relay.HOSTS_PATH: lambda: self.relay.list_hosts(user),
         }
-        return account_calls[route]()
+        status, answer = account_calls[route]()
+        if status == HTTP_OK_FLOOR and route in (gate_relay.ENROLL_PATH, gate_relay.REFRESH_PATH):
+            link = self.relay.links.get(answer.get("server_id"))
+            if link is not None and link.ws is not None and link.generation != link.host.token_hash:
+                await link.ws.close(gate_relay.CLOSE_POLICY, "host token rotated")
+        return status, answer
 
     async def answer_host_link(
         self,
@@ -1467,13 +1476,16 @@ class ModelGateService:
             await self.respond_empty(writer, (BAD_REQUEST, "Bad Request"))
             return
         assert key is not None
+        auth = (host.token_hash, host.token_expires)
         writer.write(gate_relay.WsConn.handshake_answer(key, gate_relay.HOST_FRAME_MAX))
         await writer.drain()
         ws = gate_relay.WsConn(reader, writer, gate_relay.HOST_FRAME_MAX)
         cursor = values.get(gate_relay.CURSOR_HEADER)
         self.log(f"relay host linked server={host.server_id}")
         try:
-            await self.relay.serve_host(host, ws, cursor.decode("latin-1") if cursor else None)
+            await self.relay.serve_host(
+                host, ws, cursor.decode("latin-1") if cursor else None, auth
+            )
         finally:
             await ws.close(gate_relay.CLOSE_GOING_AWAY)
             self.log(f"relay host unlinked server={host.server_id}")
@@ -1496,7 +1508,16 @@ class ModelGateService:
         if active is None:
             await self.respond_relay_unusable(writer)
             return True
-        kind, host = self.relay.choose(user)
+        resumes = [v for k, v in headers if k == gate_relay.RESUME_HEADER]
+        bearer = self.auth.credential(headers) or ""
+        if resumes and (len(resumes) != 1 or len(resumes[0]) != gate_relay.RESUME_BYTES * 2):
+            await self.respond_empty(writer, (FORBIDDEN, "Forbidden"))
+            return True
+        resume = gate_relay.sha(bearer + "\0" + resumes[0].decode("latin-1")) if resumes else None
+        kind, host = self.relay.choose(user, resume)
+        if resumes and host is None:
+            await self.respond_empty(writer, (FORBIDDEN, "Forbidden"))
+            return True
         if kind == gate_relay.NONE:
             return False
         key = dict(headers).get(b"sec-websocket-key")
@@ -1513,7 +1534,7 @@ class ModelGateService:
         elif not self.relay_key_ok(headers, key) or key is None:
             await self.respond_empty(writer, (BAD_REQUEST, "Bad Request"))
         else:
-            await self.carry_relayed(reader, writer, (host, user), key)
+            await self.carry_relayed(reader, writer, (host, user), key, (bearer, resume))
         return True
 
     @classmethod
@@ -1528,16 +1549,32 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         who: tuple[Any, str],
         key: bytes,
+        identity: tuple[str, str | None],
     ) -> None:
-        """Completes the upgrade and bridges the client to the host until either ends."""
+        """Reserves one stream before yielding, then sends its next private resume credential."""
         host, user = who
-        writer.write(gate_relay.WsConn.handshake_answer(key, gate_relay.CONTROLLER_MESSAGE_MAX))
-        await writer.drain()
+        bearer, resume = identity
+        link = self.relay.links[host.server_id]
+        stream = self.relay.stream_for(link, user, resume) if link.live() else None
+        answer = gate_relay.WsConn.handshake_answer(key, gate_relay.CONTROLLER_MESSAGE_MAX)
+        if stream is not None:
+            token = secrets.token_hex(gate_relay.RESUME_BYTES)
+            stream.resume_hash = gate_relay.sha(bearer + "\0" + token)
+            answer = answer[:-2] + gate_relay.RESUME_HEADER + b": " + token.encode() + b"\r\n\r\n"
         ws = gate_relay.WsConn(reader, writer, gate_relay.CONTROLLER_MESSAGE_MAX)
-        self.log(f"relay controller attached user={user} server={host.server_id}")
+        if stream is not None:
+            stream.ws, stream.server_closed = ws, False
         try:
-            await self.relay.serve_controller(host, user, ws)
+            writer.write(answer)
+            await writer.drain()
+            if stream is None or stream.ws is not ws or not link.live():
+                await ws.close(gate_relay.CLOSE_RETRY, "host not available")
+                return
+            self.log(f"relay controller attached user={user} server={host.server_id}")
+            await self.relay.serve_controller(link, stream, ws)
         finally:
+            if stream is not None:
+                await self.relay.after_controller(link, stream, ws)
             await ws.close(gate_relay.CLOSE_GOING_AWAY)
             self.log(f"relay controller closed user={user}")
 

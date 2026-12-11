@@ -28,7 +28,9 @@ import hmac
 import json
 import os
 import secrets
+import stat
 import struct
+import tempfile
 import time
 import uuid
 from collections import deque
@@ -87,7 +89,9 @@ CAP_HEADER: Final[bytes] = b"x-codex-websocket-max-unfragmented-message-bytes"
 HOST_FRAME_MAX: Final[int] = 1024 * 1024
 
 TOKEN_TTL_S: Final[float] = 3600.0
-TOKEN_GRACE_S: Final[float] = 120.0
+STATE_LIMIT: Final[int] = 4 * 1024 * 1024
+RESUME_HEADER: Final[bytes] = b"x-ragon-resume"
+RESUME_BYTES: Final[int] = 32
 PAIR_TTL_S: Final[float] = 300.0
 PAIR_PENDING_MAX: Final[int] = 8
 CLAIM_FAILURES_MAX: Final[int] = 5
@@ -368,6 +372,7 @@ class Stream:
     user: str
     client_id: str
     stream_id: str
+    resume_hash: str = ""
     next_seq: int = 0
     seen_seq: int = -1
     ws: WsConn | None = None
@@ -390,6 +395,8 @@ class HostLink:
         """Set up."""
         self.host = host
         self.ws: WsConn | None = None
+        self.generation = ""
+        self.deadline = 0.0
         self.connected_at = 0.0
         self.streams: dict[tuple[str, str], Stream] = {}
         self.counter = 0
@@ -398,7 +405,9 @@ class HostLink:
 
     def live(self) -> bool:
         """True when the host's WebSocket is up."""
-        return self.ws is not None and not self.ws.closed
+        return (
+            self.ws is not None and not self.ws.closed and self.generation == self.host.token_hash
+        )
 
 
 class Relay:
@@ -423,18 +432,33 @@ class Relay:
 
     # -- the files -------------------------------------------------------------------------------
 
+    @staticmethod
+    def read_state(path: Path) -> str:
+        """Reads bounded regular state from the same file that was inspected."""
+        expected = path.lstat()
+        if not stat.S_ISREG(expected.st_mode) or expected.st_size > STATE_LIMIT:
+            raise OSError("invalid relay state file")
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            if not os.path.samestat(expected, os.fstat(stream.fileno())):
+                raise OSError("relay state changed")
+            raw = stream.read(STATE_LIMIT + 1)
+        if len(raw) > STATE_LIMIT:
+            raise OSError("oversize relay state")
+        return raw.decode("utf-8")
+
     def enabled(self) -> bool | None:
         """True when `relay.json` enables the relay; False when absent or off; None when unusable."""
         path = self.state_dir / RELAY_FILE
         try:
-            text = path.read_text(encoding="utf-8")
+            text = self.read_state(path)
         except FileNotFoundError:
             return False
-        except OSError:
+        except (OSError, ValueError):
             return None
         try:
             document = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(document, dict) or not isinstance(document.get("enabled"), bool):
             return None
@@ -447,18 +471,21 @@ class Relay:
         path = self.state_dir / HOSTS_FILE
         hosts: dict[str, Host] = {}
         try:
-            text = path.read_text(encoding="utf-8")
+            text = self.read_state(path)
         except FileNotFoundError:
-            text = ""
-        except OSError:
+            text = None
+        except (OSError, ValueError):
             self.unusable = True
             return None
-        if text:
+        if text is not None:
             try:
-                for item in json.loads(text)["hosts"]:
+                rows = json.loads(text)["hosts"]
+                if not isinstance(rows, list) or len(rows) > HOSTS_MAX:
+                    raise ValueError("invalid host count")
+                for item in rows:
                     host = Host(**item)
                     hosts[host.server_id] = host
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):
                 self.unusable = True
                 return None
         self.unusable = False
@@ -471,12 +498,18 @@ class Relay:
             return False
         document = {"hosts": [host.__dict__ for host in self.hosts.values()]}
         target = self.state_dir / HOSTS_FILE
-        temporary = target.with_name(HOSTS_FILE + ".tmp")
         try:
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(document, handle)
-            temporary.replace(target)
+            raw = json.dumps(document).encode()
+            if len(raw) > STATE_LIMIT:
+                return False
+            descriptor, name = tempfile.mkstemp(dir=self.state_dir)
+            temporary = Path(name)
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(raw)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
         except OSError:
             return False
         return True
@@ -531,6 +564,7 @@ class Relay:
         found = next(
             (h for h in hosts.values() if h.user == user and h.installation_id == given), None
         )
+        before = None if found is None else (found.name, found.token_hash, found.token_expires)
         if found is None:
             mine = sum(1 for h in hosts.values() if h.user == user)
             if mine >= HOSTS_PER_USER_MAX or len(hosts) >= HOSTS_MAX:
@@ -549,7 +583,10 @@ class Relay:
         found.name = name
         answer = self.issue_token(found)
         if not self.save():
-            hosts.pop(found.server_id, None)
+            if before is None:
+                hosts.pop(found.server_id, None)
+            else:  # a host that was already enrolled keeps its name and its working token
+                found.name, found.token_hash, found.token_expires = before
             return self.refusal(503, "The relay cannot save its state.", "relay_unusable")
         return HTTP_OK, answer
 
@@ -569,8 +606,10 @@ class Relay:
             or installation != host.installation_id
         ):
             return self.refusal(404, "Remote app server not found", "not_found")
+        before = (host.token_hash, host.token_expires)
         answer = self.issue_token(host)
         if not self.save():
+            host.token_hash, host.token_expires = before  # the token on disk stays the live one
             return self.refusal(503, "The relay cannot save its state.", "relay_unusable")
         return HTTP_OK, answer
 
@@ -785,18 +824,22 @@ class Relay:
 
     async def push(self, link: HostLink, text: str) -> None:
         """Writes to the host when it is linked; a failed write is a lost link."""
-        if link.ws is None:
+        ws = link.ws
+        if ws is None or not link.live() or self.clock() >= link.deadline:
             return
         try:
-            await link.ws.send_text(text)
+            await ws.send_text(text)
         except (OSError, ConnectionError):
-            await self.drop_ws(link)
+            if link.ws is ws:
+                await self.drop_ws(link)
 
     async def drop_ws(self, link: HostLink) -> None:
         """The host's WebSocket is gone: controllers attached through it are told to retry."""
         ws, link.ws = link.ws, None
         if ws is not None:
             await ws.close(CLOSE_GOING_AWAY)
+        if link.ws is not None:
+            return
         for stream in list(link.streams.values()):
             await self.detach(link, stream, close=CLOSE_RETRY)
 
@@ -808,16 +851,27 @@ class Relay:
         if ws is not None:
             await ws.close(code)
 
-    async def serve_host(self, host: Host, ws: WsConn, cursor: str | None) -> None:
+    async def serve_host(
+        self, host: Host, ws: WsConn, cursor: str | None, auth: tuple[str, float]
+    ) -> None:
         """Carries the host's `/server` WebSocket until it ends.
 
         A second connection for the same host replaces the first (the old one may be half-open).
         A valid `x-codex-subscribe-cursor` replays the client messages the host did not see.
         """
+        generation, deadline = auth
+        if (
+            host.token_hash != generation
+            or self.clock() >= deadline
+            or (self.hosts or {}).get(host.server_id) is not host
+        ):
+            await ws.close(CLOSE_POLICY, "host authorization expired")
+            return
         link = self.links.get(host.server_id)
         if link is None or link.host is not host:
             link = self.links[host.server_id] = HostLink(host)
         old, link.ws = link.ws, ws
+        link.generation, link.deadline = generation, deadline
         link.connected_at = self.clock()
         if old is not None:
             await old.close(CLOSE_GOING_AWAY, "replaced")
@@ -836,20 +890,24 @@ class Relay:
     async def read_host(self, link: HostLink, ws: WsConn) -> None:
         """Reads the host's envelopes; any protocol error or silence ends the link."""
         while link.ws is ws and not ws.closed:
-            wait = self.host_idle
-            if link.host.token_expires + TOKEN_GRACE_S <= self.clock():
+            remaining = link.deadline - self.clock()
+            wait = min(self.host_idle, remaining)
+            if remaining <= 0 or not link.live():
                 await ws.close(CLOSE_POLICY, "token expired")
                 return
             try:
                 got = await asyncio.wait_for(ws.recv(), wait)
             except TimeoutError:
-                await ws.close(CLOSE_GOING_AWAY, "idle")
+                await ws.close(CLOSE_POLICY if self.clock() >= link.deadline else CLOSE_GOING_AWAY)
                 return
             except WsError as err:
                 await ws.close(err.code)
                 return
-            if got is None:
+            if link.ws is not ws or not link.live() or self.clock() >= link.deadline:
+                await ws.close(CLOSE_POLICY, "host authorization expired")
                 return
+            if got is None:
+                break
             opcode, payload = got
             if opcode == OP_CLOSE:
                 await ws.close(CLOSE_NORMAL)
@@ -863,7 +921,7 @@ class Relay:
         """The host's envelope when it is well formed (ids, type, `seq_id`); else None."""
         try:
             envelope = json.loads(payload.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(envelope, dict) or not is_id(envelope.get("client_id")):
             return None
@@ -996,10 +1054,10 @@ class Relay:
 
     # -- the controller bridge -------------------------------------------------------------------------
 
-    def choose(self, user: str) -> tuple[str, Host | None]:
+    def choose(self, user: str, resume_hash: str | None = None) -> tuple[str, Host | None]:
         """Where a controller's attach goes: ("host", host), ("none", None) or ("down", host).
 
-        A user with a dropped stream is sent back to that stream's host, and refused while the host
+        A controller with a matching resume credential returns to its own host and is refused while the host
         is down, not served on another machine behind their back. Otherwise the account's paired
         host that is linked is the first choice (the most recently linked one).
         """
@@ -1008,9 +1066,12 @@ class Relay:
             return DOWN, None
         for link in self.links.values():
             if link.host.user == user and any(
-                s.user == user and s.detached for s in link.streams.values()
+                s.user == user and s.detached and s.resume_hash == resume_hash
+                for s in link.streams.values()
             ):
                 return (HOST if link.live() else DOWN), link.host
+        if resume_hash is not None:
+            return DOWN, None
         linked = [
             link
             for link in self.links.values()
@@ -1020,15 +1081,17 @@ class Relay:
             return NONE, None
         return HOST, max(linked, key=lambda link: link.connected_at).host
 
-    def stream_for(self, link: HostLink, user: str) -> Stream | None:
+    def stream_for(self, link: HostLink, user: str, resume_hash: str | None) -> Stream | None:
         """The user's dropped stream to resume, else a new one; None when they have too many."""
         for stream in link.streams.values():
-            if stream.user == user and stream.detached:
+            if stream.user == user and stream.detached and stream.resume_hash == resume_hash:
                 if stream.timer is not None:
                     stream.timer.cancel()
                     stream.timer = None
                 stream.detached = False
                 return stream
+        if resume_hash is not None:
+            return None
         mine = sum(1 for s in link.streams.values() if s.user == user)
         if mine >= STREAMS_PER_HOST_USER_MAX:
             return None
@@ -1036,19 +1099,10 @@ class Relay:
         link.streams[(stream.client_id, stream.stream_id)] = stream
         return stream
 
-    async def serve_controller(self, host: Host, user: str, ws: WsConn) -> None:
-        """Bridges one attached client to the host until it closes or drops."""
-        link = self.links.get(host.server_id)
-        stream = self.stream_for(link, user) if link is not None and link.live() else None
-        if link is None or stream is None:
-            await ws.close(CLOSE_RETRY, "host not available")
-            return
-        stream.ws, stream.server_closed = ws, False
-        try:
-            await self.flush(link, stream)
-            await self.read_controller(link, stream, ws)
-        finally:
-            await self.after_controller(link, stream, ws)
+    async def serve_controller(self, link: HostLink, stream: Stream, ws: WsConn) -> None:
+        """Bridges the stream reserved for this controller's upgrade."""
+        await self.flush(link, stream)
+        await self.read_controller(link, stream, ws)
 
     async def after_controller(self, link: HostLink, stream: Stream, ws: WsConn) -> None:
         """What becomes of a stream whose client's connection ended.
