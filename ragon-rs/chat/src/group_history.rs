@@ -11,7 +11,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Seq
 const INSERT: &str = "INSERT INTO told(chat) VALUES (?) ON CONFLICT(chat) DO NOTHING";
 pub(super) const MAX_CHAT_BYTES: usize = 512;
 
-pub(super) fn existing_file(path: &Path) -> io::Result<Option<File>> {
+fn existing_file(path: &Path) -> io::Result<Option<File>> {
     let entry = match std::fs::symlink_metadata(path) {
         Ok(entry) => entry,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -75,7 +75,7 @@ pub(super) fn record(dir: &Path, chat: Option<&str>) -> io::Result<bool> {
 fn import(dir: &Path, db: &Connection) -> io::Result<bool> {
     let mut insert = db.prepare(INSERT).map_err(io::Error::other)?;
     let mut inline_history = false;
-    if let Some(config) = existing_file(&dir.join("groups.json"))? {
+    if let Some(config) = existing_policy(dir)? {
         let mut json = serde_json::Deserializer::from_reader(BufReader::new(config));
         json.deserialize_map(&mut Legacy { insert: &mut insert, inline_history: &mut inline_history })?;
         json.end()?;
@@ -136,8 +136,16 @@ fn open_regular(dir: &Path, name: &str, lock: bool) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn open_policy(dir: &Path) -> io::Result<File> {
+fn open_policy(dir: &Path) -> io::Result<File> {
     open_regular(dir, "groups.json", false)
+}
+
+pub(super) fn existing_policy(dir: &Path) -> io::Result<Option<File>> {
+    match open_policy(dir) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub(super) fn policy_lock(dir: &Path) -> io::Result<File> {

@@ -12,7 +12,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -58,10 +57,6 @@ pub struct Groups {
     inline_history: bool,
 }
 
-fn path(dir: &Path) -> PathBuf {
-    dir.join("groups.json")
-}
-
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && !id.chars().any(|c| c.is_control() || c.is_whitespace())
 }
@@ -73,17 +68,9 @@ impl Groups {
     }
 
     fn read(dir: &Path) -> std::io::Result<Groups> {
-        let Some(file) = crate::group_history::existing_file(&path(dir))? else {
-            return Ok(Self::default());
-        };
-        Self::from_file(file)
-    }
-
-    fn read_for_update(dir: &Path) -> std::io::Result<Groups> {
-        match crate::group_history::open_policy(dir) {
-            Ok(file) => Self::from_file(file),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e),
+        match crate::group_history::existing_policy(dir)? {
+            Some(file) => Self::from_file(file),
+            None => Ok(Self::default()),
         }
     }
 
@@ -131,7 +118,7 @@ impl Groups {
         let mut migration = None;
         loop {
             let lock = crate::group_history::policy_lock(dir)?;
-            let mut current = Self::read_for_update(dir)?;
+            let mut current = Self::read(dir)?;
             let Some(result) = edit(&mut current) else { return Ok(None) };
             if current.inline_history {
                 match migration {
@@ -246,7 +233,7 @@ impl Groups {
         };
         // A no-op needs neither a state directory nor a lock file. Check real edits again
         // under the lock in case another bridge changed the policy in the meantime.
-        if edit(&mut Self::read_for_update(dir)?).is_none() {
+        if edit(&mut Self::read(dir)?).is_none() {
             return Ok(false);
         }
         if let Some((_lock, (label, chat, user))) = Self::update(dir, revoking, edit)? {
@@ -274,7 +261,13 @@ fn log_change(dir: &Path, change: &str, chat: &str, user: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("groups.json")
+    }
 
     /// A fresh directory this test alone owns: `create_dir` fails on an existing one, so a
     /// directory that was there before is never taken over or deleted.
@@ -429,10 +422,16 @@ mod tests {
         let dir = &scratch.0;
         let chat = "matrix:!room";
         let config = json!({"allowed": {chat: {}}}).to_string();
+        // A current notice index can accept a claim without reopening the policy.
+        assert!(Groups::load(dir).mark_told(dir, "matrix:!seed"));
         let other = dir.join("original");
         std::fs::write(&other, &config).unwrap();
         std::os::unix::fs::symlink(&other, path(dir)).unwrap();
         assert!(Groups::apply(dir, &Change::Disallow { chat }).is_err());
+        let policy = Groups::load(dir);
+        assert!(!policy.is_allowed(chat));
+        assert!(!policy.mark_told(dir, "matrix:!unknown"));
+        assert!(!dir.join("group-admin.log").exists());
         assert!(path(dir).is_symlink());
         assert_eq!(std::fs::read_to_string(&other).unwrap(), config);
         std::fs::remove_file(path(dir)).unwrap();
@@ -445,6 +444,57 @@ mod tests {
         assert!(Groups::apply(dir, &Change::Disallow { chat }).unwrap());
         assert!(!Groups::load(dir).is_allowed(chat));
         assert_eq!(std::fs::read_to_string(other).unwrap(), config);
+        assert!(Groups::load(dir).mark_told(dir, "matrix:!unknown"));
+    }
+
+    // Exercise both policy writers against a lock already held by a different opener.
+    // The operation must leave the policy bytes alone and complete only after release.
+    fn assert_policy_write_waits(dir: &Path, write: impl FnOnce() -> bool + Send) {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let before = std::fs::read(path(dir)).unwrap();
+        std::thread::scope(|scope| {
+            let lock = crate::group_history::policy_lock(dir).unwrap();
+            let (started, ready) = mpsc::sync_channel(0);
+            let (finished, done) = mpsc::channel();
+            let worker = scope.spawn(move || {
+                started.send(()).unwrap();
+                let result = write();
+                finished.send(()).unwrap();
+                result
+            });
+            ready.recv().unwrap();
+            let pending = done.recv_timeout(Duration::from_millis(500));
+            let during = std::fs::read(path(dir)).unwrap();
+            drop(lock);
+            assert!(worker.join().unwrap());
+            assert_eq!(pending, Err(mpsc::RecvTimeoutError::Timeout));
+            assert_eq!(during, before);
+        });
+    }
+
+    #[test]
+    fn revocation_waits_for_the_policy_lock() {
+        let scratch = Scratch::new("revoke-lock");
+        let dir = &scratch.0;
+        let chat = "matrix:!room";
+        assert!(Groups::apply(dir, &Change::Allow { chat, name: "Room" }).unwrap());
+        assert_policy_write_waits(dir, || Groups::apply(dir, &Change::Disallow { chat }).unwrap());
+        assert!(!Groups::load(dir).is_allowed(chat));
+    }
+
+    #[test]
+    fn first_notice_compaction_waits_for_the_policy_lock() {
+        let scratch = Scratch::new("compact-lock");
+        let dir = &scratch.0;
+        let config = json!({"allowed": {}, "told": ["matrix:!old"]});
+        std::fs::write(path(dir), config.to_string()).unwrap();
+        assert_policy_write_waits(dir, || Groups::load(dir).mark_told(dir, "matrix:!new"));
+        let saved: Value = serde_json::from_slice(&std::fs::read(path(dir)).unwrap()).unwrap();
+        assert!(saved.get("told").is_none());
+        assert!(!Groups::load(dir).mark_told(dir, "matrix:!old"));
+        assert!(!Groups::load(dir).mark_told(dir, "matrix:!new"));
     }
 
     #[test]
@@ -611,14 +661,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn history_import_refuses_a_policy_link_installed_after_load() {
+        let scratch = Scratch::new("import-policy-link");
+        let dir = &scratch.0;
+        let groups = Groups::load(dir);
+        let target = dir.join("other-config");
+        let config = json!({"allowed": {}}).to_string();
+        std::fs::write(&target, &config).unwrap();
+        std::os::unix::fs::symlink(&target, path(dir)).unwrap();
+        assert!(!groups.mark_told(dir, "matrix:!new"));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), config);
+        std::fs::remove_file(path(dir)).unwrap();
+        assert!(Groups::load(dir).mark_told(dir, "matrix:!new"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn interrupted_compaction_resumes_without_replacing_a_policy_link() {
         let scratch = Scratch::new("linked-policy");
         let dir = &scratch.0;
         let original = json!({ "allowed": {}, "told": ["matrix:!old"] }).to_string();
         let target = dir.join("old-config");
-        std::fs::write(&target, &original).unwrap();
+        // Interrupt compaction after the index has committed the imported IDs (version 1).
+        std::fs::write(path(dir), &original).unwrap();
+        let lock = dir.join("groups-policy.lock");
+        std::fs::create_dir(&lock).unwrap();
+        assert!(!Groups::load(dir).mark_told(dir, "matrix:!new"));
+        std::fs::remove_dir(lock).unwrap();
+        std::fs::rename(path(dir), &target).unwrap();
         std::os::unix::fs::symlink(&target, path(dir)).unwrap();
         assert!(!Groups::load(dir).mark_told(dir, "matrix:!new"));
+        assert!(crate::group_history::record(dir, Some("matrix:!new")).is_err());
         assert!(path(dir).is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
         std::fs::remove_file(path(dir)).unwrap();
