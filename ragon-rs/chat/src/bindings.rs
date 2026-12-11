@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 3] = ["telegram", "discord", "matrix"];
+pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "wechat", "wecom"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -70,6 +70,10 @@ impl Bindings {
     /// Reads `bindings.json`; empty when there is none.
     pub fn load(dir: &Path) -> Bindings {
         let value: Value = std::fs::read_to_string(path(dir)).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
+        Self::from_value(&value)
+    }
+
+    fn from_value(value: &Value) -> Bindings {
         let mut map = BTreeMap::new();
         if let Some(items) = value.get("bindings").and_then(Value::as_object) {
             for (id, item) in items {
@@ -82,17 +86,50 @@ impl Bindings {
         Bindings { map }
     }
 
+    /// Remove only matching bindings. Missing storage is already revoked. A malformed
+    /// or unreadable store must not be overwritten or reported as a successful removal.
+    pub(crate) fn revoke(dir: &Path, kind: &str, identity: Option<&str>) -> std::io::Result<()> {
+        let path = path(dir);
+        let mut value = match crate::store::read_settings(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            other => other?,
+        };
+        let items = value.get_mut("bindings").and_then(Value::as_object_mut).ok_or(std::io::ErrorKind::InvalidData)?;
+        let before = items.len();
+        let prefix = format!("{kind}:");
+        items.retain(|key, _| !key.strip_prefix(&prefix).is_some_and(|id| identity.is_none_or(|who| id == who)));
+        if items.len() != before {
+            crate::store::save_settings(&path, &value)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn checked(dir: &Path) -> std::io::Result<Bindings> {
+        match crate::store::read_settings(&path(dir)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Bindings::default()),
+            result => {
+                let value = result?;
+                if !value.get("bindings").is_some_and(Value::is_object) { return Err(std::io::ErrorKind::InvalidData.into()); }
+                Ok(Self::from_value(&value))
+            }
+        }
+    }
+
     /// Saves the bindings, mode 0600.
     ///
     /// # Errors
     /// The file cannot be written.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        write_private(&path(dir), &serde_json::to_string_pretty(&self.value())?)
+    }
+
+    fn value(&self) -> Value {
         let items: serde_json::Map<String, Value> = self
             .map
             .iter()
             .map(|(id, b)| (id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })))
             .collect();
-        write_private(&path(dir), &serde_json::to_string_pretty(&json!({ "bindings": items }))?)
+        json!({ "bindings": items })
     }
 
     /// Binds (or moves) an identity: one identity maps to exactly one user.
@@ -364,7 +401,17 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = response.json().await.unwrap_or(Value::Null);
+        let value: Value = if matches!(kind, "wechat" | "wecom") {
+            let mut response = response;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| Refused::Unreachable)? {
+                if chunk.len() > (64 * 1024usize).saturating_sub(bytes.len()) { return Err(Refused::Unreachable); }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        } else {
+            response.json().await.unwrap_or(Value::Null)
+        };
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
@@ -432,11 +479,25 @@ impl Primary {
 /// # Errors
 /// [`Refused`], or `Unreachable` when the binding could not be saved.
 pub async fn pair(dir: &Path, home: &Path, kind: &str, code: &str, identity: &str, chat: &str) -> Result<(Redeemed, String), Refused> {
+    let setup = if kind == "wechat" {
+        Some(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Invalid)?)
+    } else { None };
     let primary = Primary::load(dir, home).ok_or(Refused::Unreachable)?;
     let redeemed = primary.redeem(code, kind, identity).await?;
-    let mut bindings = Bindings::load(dir);
+    let _lock = if let Some(expected) = setup {
+        let lock = crate::store::messenger_lock(dir).map_err(|_| Refused::Unreachable)?;
+        if crate::store::WechatConfig::load_unchecked(dir).as_ref() != Some(&expected) {
+            return Err(Refused::Invalid);
+        }
+        Some(lock)
+    } else { None };
+    let mut bindings = if matches!(kind, "wechat" | "wecom") { Bindings::checked(dir).map_err(|_| Refused::Unreachable)? } else { Bindings::load(dir) };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
-    bindings.save(dir).map_err(|_| Refused::Unreachable)?;
+    if matches!(kind, "wechat" | "wecom") {
+        crate::store::save_settings(&path(dir), &bindings.value())
+    } else {
+        bindings.save(dir)
+    }.map_err(|_| Refused::Unreachable)?;
     let line = whoami(&redeemed.username, &primary.node);
     Ok((redeemed, line))
 }

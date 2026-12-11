@@ -1038,6 +1038,7 @@ impl Renderer {
                     let _ = self.api.send(&channel, message(&escape(&format!("Discord refused the file {name} ({err})")))).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {}
             Outbound::ThreadNamed { .. } => {}
             Outbound::TurnEnded { .. } => self.end_turn(&chat, &channel).await,
         }

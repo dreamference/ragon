@@ -83,6 +83,19 @@ def test_bindings_a_code_binds_one_chat_and_the_bridge_key_works(oauth, world):
     assert [b["chat_identity"] for b in listed] == ["42"]
 
 
+@pytest.mark.parametrize("kind", ["wechat", "wecom"])
+def test_vendor_pairing_uses_a_one_time_code_bound_to_its_kind(oauth, world, kind):
+    member, _, service = world
+    status, _, issued = call(oauth, "POST", "/ragon/v1/bindings", member, {"chat_kind": kind})
+    assert status == 200
+    fields = {"code": issued["code"], "chat_kind": "matrix", "chat_identity": "member-7"}
+    route = "/ragon/v1/bindings/redeem"
+    assert call(oauth, "POST", route, service, fields)[0] == 400
+    fields["chat_kind"] = kind
+    assert call(oauth, "POST", route, service, fields)[0] == 200
+    assert call(oauth, "POST", route, service, fields)[0] == 400
+
+
 def test_bindings_a_code_is_consumed_by_its_first_use(oauth, world):
     alice, _, service = world
     _, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, {"chat_kind": "matrix"})

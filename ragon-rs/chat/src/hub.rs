@@ -38,6 +38,8 @@ use crate::store::Threads;
 /// What an adapter hands the hub, from a paired user only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inbound {
+    WecomText { chat: String, req_id: String, text: String },
+    WecomAnswer { chat: String, req_id: String, approval: String, choice: usize },
     /// A message, or a command (`/new`, …).
     Text { chat: String, text: String },
     /// A message with attachments (its caption as `text`), and what the adapter could not take,
@@ -53,6 +55,8 @@ pub enum Inbound {
 /// What the hub asks an adapter to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outbound {
+    /// Orders the callback ID with the output produced while processing it.
+    WecomCallback { chat: String, req_id: String },
     /// A turn is running; the answer so far (empty before the first word).
     Draft { chat: String, text: String },
     /// The final answer, in Markdown.
@@ -87,6 +91,7 @@ impl Outbound {
             | Outbound::RepoTypedRefusal { chat, .. }
             | Outbound::Approval { chat, .. }
             | Outbound::ApprovalClosed { chat, .. }
+            | Outbound::WecomCallback { chat, .. }
             | Outbound::ThreadNamed { chat, .. }
             | Outbound::File { chat, .. }
             | Outbound::TurnEnded { chat } => chat,
@@ -102,15 +107,27 @@ pub fn adapter_of(chat: &str) -> &str {
     chat.split(':').next().unwrap_or_default()
 }
 
-/// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord): it
+/// Whether `adapter`'s messenger carries the conversation off this machine (Telegram, Discord, WeChat): it
 /// is paused at `/airgapped on`, and typed text there is refused while a repository is current.
 pub fn off_node(adapter: &str) -> bool {
-    matches!(adapter, "telegram" | "discord")
+    matches!(adapter, "telegram" | "discord" | "wechat" | "kakao" | "wecom")
+}
+
+/// Whether the bridge's own pushes (Night Shift's morning report, automation reports, sync notices)
+/// may go to this messenger. WeChat's iLink and WeCom's bot only reply to a message (spec §6.2, §7): no push.
+pub fn pushable(adapter: &str) -> bool {
+    !matches!(adapter, "wechat" | "wecom")
 }
 
 /// An off-node messenger's name, as its user knows it.
 fn messenger_name(adapter: &str) -> &'static str {
-    if adapter == "discord" { "Discord" } else { "Telegram" }
+    match adapter {
+        "discord" => "Discord",
+        "kakao" => "KakaoTalk",
+        "wechat" => "WeChat",
+        "wecom" => "WeCom",
+        _ => "Telegram",
+    }
 }
 
 /// The one line an off-node messenger gets at `/airgapped on` instead of an answer.
@@ -191,6 +208,9 @@ pub struct HubConfig {
     /// After "answer now", how long before the interrupt; the final turn's time (limits.rs).
     pub grace: Duration,
     pub final_budget: Duration,
+    /// A shorter answer bound for one adapter (KakaoTalk's callback window, KAKAO_WECHAT §5.4);
+    /// never longer than the shared one.
+    pub adapter_answer: std::collections::BTreeMap<String, Duration>,
 }
 
 impl HubConfig {
@@ -209,6 +229,7 @@ impl HubConfig {
             repo_notice_interval: Duration::from_secs(2),
             grace: Duration::from_millis(limits::GRACE_MS),
             final_budget: Duration::from_millis(limits::FINAL_BUDGET_MS),
+            adapter_answer: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -515,6 +536,15 @@ pub fn file_limit(adapter: &str) -> u64 {
     match adapter {
         "telegram" => 50 * 1024 * 1024,
         _ => 20 * 1024 * 1024,
+    }
+}
+
+/// The answer bound of a turn in `adapter`'s chat: the shared bound, or the adapter's own when that
+/// is shorter (an adapter can only tighten it).
+pub fn adapter_answer_ms(config: &HubConfig, adapter: &str, shared: Option<u64>) -> Option<u64> {
+    match config.adapter_answer.get(adapter).map(|bound| bound.as_millis() as u64) {
+        Some(own) => Some(shared.map_or(own, |shared| shared.min(own))),
+        None => shared,
     }
 }
 
@@ -826,32 +856,42 @@ impl Hub {
         let _ = self.threads.save_keeping_topics(&self.config.dir, touched_chat);
     }
 
+    async fn on_text(&mut self, chat: String, text: String) {
+        if off_node(adapter_of(&chat)) && self.airgapped {
+            self.notice(&chat, &airgap_pause(adapter_of(&chat)));
+            return;
+        }
+        let trimmed = text.trim();
+        if off_node(adapter_of(&chat))
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('/')
+            && let Some(repo) = self.active_repo_for_chat(&chat).await
+        {
+            self.send(Outbound::RepoTypedRefusal { chat, repo });
+            return;
+        }
+        if self.answer_by_text(&chat, &text) {
+            return;
+        }
+        if trimmed.starts_with('/') {
+            self.command(&chat, trimmed).await;
+        } else if !trimmed.is_empty() {
+            self.message(&chat, trimmed).await;
+        }
+    }
+
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
         match message {
-            Inbound::Text { chat, text } => {
-                if off_node(adapter_of(&chat)) && self.airgapped {
-                    self.notice(&chat, &airgap_pause(adapter_of(&chat)));
-                    return;
-                }
-                let trimmed = text.trim();
-                if off_node(adapter_of(&chat))
-                    && !trimmed.is_empty()
-                    && !trimmed.starts_with('/')
-                    && let Some(repo) = self.active_repo_for_chat(&chat).await
-                {
-                    self.send(Outbound::RepoTypedRefusal { chat, repo });
-                    return;
-                }
-                if self.answer_by_text(&chat, &text) {
-                    return;
-                }
-                if trimmed.starts_with('/') {
-                    self.command(&chat, trimmed).await;
-                } else if !trimmed.is_empty() {
-                    self.message(&chat, trimmed).await;
-                }
+            Inbound::Text { chat, text } => self.on_text(chat, text).await,
+            Inbound::WecomText { chat, req_id, text } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), req_id });
+                self.on_text(chat, text).await;
+            }
+            Inbound::WecomAnswer { chat, req_id, approval, choice } => {
+                self.send(Outbound::WecomCallback { chat: chat.clone(), req_id });
+                self.answer(&chat, &approval, choice);
             }
             Inbound::Media { chat, text, attachments, dropped } => {
                 if off_node(adapter_of(&chat)) && self.airgapped {
@@ -1430,7 +1470,8 @@ impl Hub {
     /// when the user says so (MOONSHOT §3.7). Never at `/airgapped on`; never the user's own
     /// uploads; one too large for the messenger is named and kept.
     async fn offer_files(&mut self, chat: &str, thread: &str, since_ms: u64, answer: &str) {
-        if self.airgapped {
+        // Files out of WeChat and WeCom are KW5: none is offered until then.
+        if self.airgapped || matches!(adapter_of(chat), "wechat" | "wecom") {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
@@ -1645,6 +1686,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.night_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -1691,6 +1733,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.automation_report_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -1736,6 +1779,7 @@ impl Hub {
                 .keys()
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.sync_notices_to.iter().any(|m| m == adapter_of(key)))
+                .filter(|key| pushable(adapter_of(key)))
                 .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
@@ -2078,6 +2122,7 @@ impl Hub {
         let mut actions = Vec::new();
         for (thread, turn) in self.turns.iter_mut() {
             let Some(turn_id) = turn.id.clone() else { continue };
+            let limits = Limits { answer_ms: adapter_answer_ms(&self.config, adapter_of(&turn.chat), limits.answer_ms), ..limits };
             match turn.watch.check(now, &limits) {
                 Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), thread.clone(), turn_id, Some(text), None)),
                 Some(Verdict::Interrupt(reason)) => {
@@ -2465,10 +2510,23 @@ mod tests {
         assert_eq!(adapter_of("telegram:5/7"), "telegram");
         assert_eq!(adapter_of("matrix:!room:server"), "matrix");
         assert_eq!(adapter_of("bare"), "bare");
-        assert!(off_node("telegram") && off_node("discord"));
+        assert!(off_node("telegram") && off_node("discord") && off_node("wechat") && off_node("wecom") && off_node("kakao"));
+        assert!(pushable("telegram") && pushable("matrix") && !pushable("wechat") && !pushable("wecom"));
         assert!(!off_node("matrix") && !off_node("signal") && !off_node(""));
         assert!(airgap_pause("discord").contains("so Discord is paused"));
         assert!(airgap_pause("telegram").contains("so Telegram is paused"));
+        assert!(airgap_pause("kakao").contains("so KakaoTalk is paused"));
+    }
+
+    #[test]
+    fn an_adapter_can_tighten_the_answer_bound_never_loosen_it() {
+        let mut config = HubConfig::new(PathBuf::from("/nonexistent"));
+        assert_eq!(adapter_answer_ms(&config, "kakao", Some(180_000)), Some(180_000));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_secs(150));
+        assert_eq!(adapter_answer_ms(&config, "kakao", Some(180_000)), Some(150_000));
+        assert_eq!(adapter_answer_ms(&config, "kakao", Some(60_000)), Some(60_000), "a shorter shared bound stays");
+        assert_eq!(adapter_answer_ms(&config, "kakao", None), Some(150_000));
+        assert_eq!(adapter_answer_ms(&config, "telegram", Some(180_000)), Some(180_000));
     }
 
     #[test]
