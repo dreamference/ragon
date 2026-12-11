@@ -113,7 +113,7 @@ impl Fleet for Nodes {
 }
 
 /// A stand-in accounts service: `/internal/admin/identity` answers the profile of the Bearer token.
-async fn accounts(users: HashMap<String, Value>) -> String {
+async fn accounts(users: HashMap<String, Value>, oversized_chunked: Option<bool>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -131,12 +131,21 @@ async fn accounts(users: HashMap<String, Value>) -> String {
                     buffer.extend_from_slice(&chunk[..n]);
                 }
                 let head = String::from_utf8_lossy(&buffer).into_owned();
-                let token = head.lines().find_map(|line| line.strip_prefix("Authorization: Bearer ")).unwrap_or_default().trim().to_string();
-                let (status, body) = match users.get(&token) {
+                let token = head.lines().filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                    .and_then(|(_, value)| value.trim().strip_prefix("Bearer ")).unwrap_or_default();
+                let (status, mut body) = match users.get(token) {
                     Some(profile) if head.starts_with("GET /internal/admin/identity ") => ("200 OK", profile.to_string()),
                     _ => ("401 Unauthorized", "{}".to_string()),
                 };
-                let reply = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                if oversized_chunked.is_some() {
+                    body.push_str(&" ".repeat(1024 * 1024));
+                }
+                let reply = if oversized_chunked == Some(true) {
+                    format!("HTTP/1.1 {status}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len())
+                } else {
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                };
                 let _ = stream.write_all(reply.as_bytes()).await;
             });
         }
@@ -150,6 +159,7 @@ struct Google {
     redirects: Mutex<Vec<String>>,
     completed: Mutex<Vec<(String, String)>>,
     fail: Mutex<bool>,
+    next_url: Mutex<Option<String>>,
 }
 
 impl ConnectService for Google {
@@ -157,9 +167,9 @@ impl ConnectService for Google {
         self.redirects.lock().unwrap().push(redirect.to_string());
         let n = self.redirects.lock().unwrap().len();
         let fail = *self.fail.lock().unwrap();
-        let app = app.to_string();
+        let url = self.next_url.lock().unwrap().take().unwrap_or_else(|| format!("https://accounts.example.com/auth?app={app}"));
         Box::pin(async move {
-            if fail { Err("down".to_string()) } else { Ok((format!("https://accounts.example.com/auth?app={app}"), format!("state-{n}"))) }
+            if fail { Err("down".to_string()) } else { Ok((url, format!("state-{n}"))) }
         })
     }
     fn complete<'a>(&'a self, state: &'a str, code: &'a str) -> Reply<'a, ()> {
@@ -177,12 +187,16 @@ struct Env {
 }
 
 async fn env(tag: &str, public_names: &[&str]) -> Env {
+    env_with_profile(tag, public_names, None).await
+}
+
+async fn env_with_profile(tag: &str, public_names: &[&str], oversized_chunked: Option<bool>) -> Env {
     let dir = scratch(tag);
     let mut users = HashMap::new();
     users.insert(ADMIN_TOKEN.to_string(), json!({ "user_id": "u1", "username": "operator", "role": "admin" }));
     users.insert(MEMBER_TOKEN.to_string(), json!({ "user_id": "u3", "username": "member", "role": "user" }));
     let config = Config {
-        accounts_addr: accounts(users).await,
+        accounts_addr: accounts(users, oversized_chunked).await,
         public_names: public_names.iter().map(|name| name.to_string()).collect(),
         lan_names: vec!["192.168.1.2".to_string()],
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
@@ -403,6 +417,52 @@ async fn a_risky_action_is_judged_by_the_lan_rule_on_the_public_listener() {
     // on both; danger asks for the password on both (the admin case above).
     assert_eq!(both(&env, &pair(1)).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 2);
+}
+
+async fn oversized_identity_denies_the_admin_action(chunked: bool) {
+    let env = env_with_profile("profile-limit", &[NAME], Some(chunked)).await;
+    let action = Spec::run("dashboard.summary", json!({}), 1, ADMIN_TOKEN);
+    assert_eq!(send(&env, Side::Public, &action).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn oversized_fixed_length_identity_cannot_authorize() {
+    oversized_identity_denies_the_admin_action(false).await;
+}
+
+#[tokio::test]
+async fn oversized_chunked_identity_cannot_authorize() {
+    oversized_identity_denies_the_admin_action(true).await;
+}
+
+#[tokio::test]
+async fn oversized_connector_query_is_refused_before_contacting_the_provider() {
+    let env = env("query-limit", &[NAME]).await;
+    let path = format!("/api/apps/connect?app=gmail&extra={}", "x".repeat(8192));
+    let spec = Spec::post(&path).public_only(PUBLIC_COOKIE);
+    assert_eq!(send(&env, Side::Public, &spec).await.0, StatusCode::BAD_REQUEST);
+    assert!(env.google.redirects.lock().unwrap().is_empty());
+    let begin = Spec::post("/api/apps/connect?app=gmail").public_only(PUBLIC_COOKIE);
+    assert_eq!(send(&env, Side::Public, &begin).await.0, StatusCode::OK);
+    let callback = "/apps/callback?state=state-1&code=sample";
+    let oversized = Spec::get(&format!("{callback}&extra={}", "x".repeat(8192)));
+    assert_eq!(send(&env, Side::Public, &oversized).await.0, StatusCode::BAD_REQUEST);
+    assert!(env.google.completed.lock().unwrap().is_empty());
+    assert_eq!(send(&env, Side::Public, &Spec::get(callback)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn oversized_connector_redirect_is_not_returned_or_remembered() {
+    let env = env("redirect-limit", &[NAME]).await;
+    *env.google.next_url.lock().unwrap() = Some(format!("https://example.org/{}", "x".repeat(8192)));
+    let spec = Spec::post("/api/apps/connect?app=gmail").public_only(PUBLIC_COOKIE);
+    let (status, body, _) = send(&env, Side::Public, &spec).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(!body.contains("https://"));
+    let callback = Spec::get("/apps/callback?state=state-1&code=sample");
+    assert_eq!(send(&env, Side::Public, &callback).await.0, StatusCode::BAD_REQUEST);
+    assert!(env.google.completed.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
