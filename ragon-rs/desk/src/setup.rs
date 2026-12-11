@@ -287,6 +287,10 @@ pub fn ensure_installed(env: &Env) -> Result<(), String> {
 
 /// `ragon desk setup`; returns the exit code.
 pub fn run_setup(env: &Env, args: &[String], office_source: &dyn OfficeSource) -> i32 {
+    run_setup_with(env, args, |env, _| office::setup_office(env, office_source, &env.office_host_paths))
+}
+
+pub(crate) fn run_setup_with(env: &Env, args: &[String], setup_office: impl FnOnce(&Env, bool) -> i32) -> i32 {
     let parsed = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -324,7 +328,7 @@ pub fn run_setup(env: &Env, args: &[String], office_source: &dyn OfficeSource) -
         println!("✅ Memory cap set.");
     }
     if parsed.office {
-        return office::setup_office(env, office_source, &env.office_host_paths);
+        return setup_office(env, parsed.yes);
     }
     0
 }
@@ -366,6 +370,73 @@ mod tests {
             Item::Dir("extra"),
             Item::File(".conversion.lock", b"", 0o644),
         ])
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn office_setup_uses_the_installed_bundle_and_only_parsed_consent() {
+        use std::process::Command;
+
+        // A separate working directory lets --yes be a real bundle filename.
+        const CHILD: &str = "RAGON_DESK_OFFICE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let folder = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::office_setup_uses_the_installed_bundle_and_only_parsed_consent", "--nocapture"])
+                .env(CHILD, "1").current_dir(folder.path()).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let out = String::from_utf8(output.stdout).unwrap();
+            let binary = folder.path().canonicalize().unwrap().join("per-user-soffice");
+            assert!(out.contains(&format!("installed at {}", binary.display())), "{out}");
+            return;
+        }
+
+        struct Declines(std::cell::Cell<usize>);
+        impl crate::office_tool::Asker for Declines {
+            fn ask(&self, _: &str) -> Option<String> {
+                self.0.set(self.0.get() + 1);
+                Some("no".into())
+            }
+        }
+        let dir = std::env::current_dir().unwrap();
+        let env = env_without_network(&dir, false);
+        let asker = Declines(std::cell::Cell::new(0));
+        let setup = |flags: &[&str], platform: &str| {
+            run_setup_with(&env, &args(flags), |env, yes| crate::office_tool::setup(env, yes, platform, &asker))
+        };
+        let python = br#"#!/bin/sh
+root="${0%/desk/python/bin/python3}"
+binary="$root/per-user-soffice"
+case "$5" in
+_office_find) if test -f "$binary"; then printf '"%s"\n' "$binary"; else echo null; fi ;;
+_office_consent) echo 'Install LibreOffice?' ;;
+_office_setup) test "$6" = --yes || exit 1; echo installed >> "$binary" ;;
+*) exit 1 ;;
+esac
+"#;
+        let bundle = build(&[
+            Item::Dir("bin"), Item::File("bin/desk_tool.py", b"", 0o644),
+            Item::Dir("python"), Item::Dir("python/bin"), Item::File("python/bin/python3", python, 0o755),
+        ]);
+        fs::write("--yes", &bundle).unwrap();
+        let digest = fetch::sha256_hex(&bundle);
+        let from = ["--from", "--yes", "--sha256", &digest, "--office"];
+        assert_eq!(setup(&from, "macos"), 1);
+        assert_eq!(asker.0.get(), 1);
+        assert!(!dir.join("per-user-soffice").exists());
+
+        assert_eq!(setup(&["--office"], "linux"), 1);
+        assert_eq!(asker.0.get(), 1);
+        assert!(!dir.join("per-user-soffice").exists());
+
+        // Start clean again and install both tools in one invocation.
+        fs::remove_dir_all(env.desk_root()).unwrap();
+        let mut consent = from.to_vec();
+        consent.push("--yes");
+        assert_eq!(setup(&consent, "macos"), 0);
+        assert_eq!(setup(&["--office"], "macos"), 0);
+        assert_eq!(asker.0.get(), 1);
+        assert_eq!(fs::read_to_string(dir.join("per-user-soffice")).unwrap(), "installed\n");
     }
 
     #[test]

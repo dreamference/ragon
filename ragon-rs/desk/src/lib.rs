@@ -43,13 +43,9 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
 /// `ragon desk setup`: `--office` acquires the suite through the desk tool when it is installed
 /// (`--yes` once the user agreed elsewhere), else the source that says so.
 fn run_setup(env: &Env, args: &[String]) -> i32 {
-    match office_tool::PythonTool::of(&env.desk_root()) {
-        Some(tool) => {
-            let source = office_tool::DeskToolOffice { tool: &tool, asker: &office_tool::Terminal, yes: args.iter().any(|arg| arg == "--yes") };
-            setup::run_setup(env, args, &source)
-        }
-        None => setup::run_setup(env, args, &office::NotYetAvailable),
-    }
+    setup::run_setup_with(env, args, |env, yes| {
+        office_tool::setup(env, yes, std::env::consts::OS, &office_tool::Terminal)
+    })
 }
 
 /// The environment of this process, or the exit code to return when it cannot be built.
