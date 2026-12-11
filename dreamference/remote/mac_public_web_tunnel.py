@@ -1,6 +1,7 @@
 """Public-page lifecycle on a signed-in macOS primary."""
 
 import argparse
+import json
 import os
 import stat
 import sys
@@ -30,6 +31,23 @@ ACTIVATE_TUNNEL: Final[str] = "activate-tunnel"
 AIRGAP_OFF: Final[str] = "off"
 ROUTE_FILE: Final[str] = "mac-public-route"
 MAX_ROUTE_BYTES: Final[int] = 512
+MAX_REMOTE_SETTINGS_BYTES: Final[int] = 64 * 1024
+
+
+def _read_private_record(name: str, limit: int) -> bytes:
+    """Read one bounded, owner-only regular file from the same descriptor we validate."""
+    fd = os.open(RemoteSettings.path(name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode != (stat.S_IFREG | 0o600):
+            raise ValueError("unsafe public route settings")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("public route settings too large")
+        return data
+    finally:
+        os.close(fd)
 
 
 class MacPublicWebTunnel(PublicWebTunnel):
@@ -74,16 +92,7 @@ class MacPublicWebTunnel(PublicWebTunnel):
     def configured_route() -> tuple[str, str] | None:
         """Reads the primary's private public-route record, independently of remote access."""
         try:
-            fd = os.open(
-                RemoteSettings.path(ROUTE_FILE), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            )
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                if info.st_uid != os.getuid() or info.st_mode != (stat.S_IFREG | 0o600):
-                    return None
-                data = stream.read(MAX_ROUTE_BYTES + 1)
-            if len(data) > MAX_ROUTE_BYTES:
-                return None
+            data = _read_private_record(ROUTE_FILE, MAX_ROUTE_BYTES)
             box, public = data.decode("ascii").splitlines()
             return RemotePublicRoute.names(box, public)
         except (OSError, ValueError):
@@ -91,9 +100,18 @@ class MacPublicWebTunnel(PublicWebTunnel):
 
     @classmethod
     def box_name(cls) -> str | None:
-        """Returns the box whose public setup completed."""
+        """Return the public route's box only if any remote-access settings agree."""
         route = cls.configured_route()
-        return route[0] if route else None
+        if route is None:
+            return None
+        box, _ = route
+        try:
+            record = json.loads(_read_private_record("remote.json", MAX_REMOTE_SETTINGS_BYTES))
+        except FileNotFoundError:
+            return box  # Public-only setup needs no remote-access settings (PW-11).
+        except (OSError, ValueError, RecursionError):
+            return None
+        return box if isinstance(record, dict) and record.get("dns_name") == box else None
 
     @classmethod
     def _configured(cls, box: str) -> bool:

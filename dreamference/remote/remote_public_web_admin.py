@@ -455,7 +455,7 @@ class PublicWebAdmin:
                 "characters, not a common one): set one, because a page nobody can sign in to is a "
                 "configuration error."
             )
-        return None if self.dns_name() else "remote access to the relay box is not set up."
+        return None
 
     def enable(self, name: str, *, staging: bool) -> int:
         """Checks the gates, shows the notice, then gets the certificate, records the setting, starts the route.
@@ -467,10 +467,16 @@ class PublicWebAdmin:
             print(f"Not a usable public name: {name!r} (lowercase letters, digits, hyphens, dots).")
             return EXIT_USAGE
         reason = self._refusal()
-        if reason is not None:
+        dns_name = self.dns_name() if reason is None else None
+        if not dns_name:
+            if reason is None:
+                reason = (
+                    "cannot verify the relay box from its settings."
+                    if sys.platform == MACOS
+                    else "remote access to the relay box is not set up."
+                )
             print(f"The public page is not enabled: {reason}")
             return EXIT_FAILED
-        dns_name = self.dns_name() or ""
         if not self.first_notice.confirm(name, staging=staging):
             print("The public page is not enabled: the notice was not confirmed.")
             return EXIT_FAILED
