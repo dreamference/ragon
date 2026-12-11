@@ -126,6 +126,7 @@
 /scripts/release_notes.py                       @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
+/scripts/build_wsl_distribution.py            @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
@@ -427,3 +428,5 @@
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
 /tests/data/sidecar_conformance/check.wav       @dreamference/quality
+/tests/test_build_wsl_distribution.py          @dreamference/release
+/tests/test_install_wsl_ps1.py                @dreamference/release
