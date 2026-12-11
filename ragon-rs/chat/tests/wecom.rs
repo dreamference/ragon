@@ -871,6 +871,45 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     assert_eq!((kept.users, kept.groups), (vec![OWNER.to_string(), NAMED.to_string()], vec![GROUP.to_string()]));
 }
 
+/// `wecom setup` takes the messenger lock a pairing holds while it writes: it saves nothing until the lock is free.
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_waits_for_a_pairing_that_holds_the_messenger_lock() {
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let root = scratch("setup-lock");
+    let dir = root.path().to_path_buf();
+    let lock = std::fs::File::open(&dir).unwrap();
+    lock.lock().unwrap();
+    // The setup blocks on the lock, so it runs on its own thread and runtime; the stand answers from this one.
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = {
+        let (dir, url) = (dir.clone(), url.clone());
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
+            done.send(runtime.block_on(wecom::setup(&dir, &url, Lang::En, &mut io))).unwrap();
+        })
+    };
+    // The credentials check goes through; the save must still be waiting on the lock.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(finished.try_recv().is_err(), "setup finished while a pairing held the lock");
+    assert!(WecomConfig::load(&dir).is_none(), "setup saved while a pairing held the lock");
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let result = loop {
+        match finished.try_recv() {
+            Ok(result) => break result,
+            Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(_) => panic!("setup did not finish after the lock was released"),
+        }
+    };
+    worker.join().unwrap();
+    assert_eq!(result, SetupResult::Bound(OWNER.into()));
+    assert!(WecomConfig::load(&dir).is_some());
+}
+
 #[tokio::test]
 async fn setup_saves_nothing_when_wecom_refuses_the_credentials_or_an_id_is_odd() {
     let stand = Stand::default();
