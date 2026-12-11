@@ -99,9 +99,8 @@ you to type `yes`:
 Everything is closed until you open it. A group is read only when you have allowed it, and only
 a message that tags you (a mention of your account, or a quote of an answer the bridge sent) is
 answered; the answer goes into the group, every part of it starting with "Ragon:". A tag from anyone but you
-and the members you named (`ragon signal group member add GROUP-ID USER-ID`) runs only on the
-server's answers-only profile, in a thread of its own for each question; a bridge that holds no
-answers-only link drops it and gives no answer. Group turns are
+and the members you named (`ragon signal group member add GROUP-ID USER-ID`) is ignored: it
+starts no turn and gets no answer. Group turns are
 plain Ask turns; every approval in a group is declined. `ragon signal group disallow GROUP-ID`
 stops the bridge answering in a group from its next message, and `ragon signal group list` shows
 what is allowed. Groups need the linked mode; a bridge with a number of its own is in none of your
