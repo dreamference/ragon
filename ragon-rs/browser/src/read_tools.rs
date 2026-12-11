@@ -2641,10 +2641,11 @@ impl Drop for BrowserSession {
     }
 }
 
-/// Read the same eligibility inputs for the extension route and the native chooser.
-pub(crate) fn session_situation(home: &Path, requirements: &Path, thread: Option<&str>) -> Situation {
-    let airgapped = crate::origins::resolve_airgap_level(thread) == ragon_airgapped::Level::On;
-    session_situation_with(home, requirements, thread, |key| std::env::var_os(key), airgapped, ragon_airgapped::bridge_thread)
+/// The eligibility inputs the extension route and the native chooser both read.
+/// Whether one of `ids` is a thread a phone bridge answers. With no folder to read the marks
+/// from, nothing shows it is not: it is treated as one (the clean browser).
+pub(crate) fn marks_say_bridge(marks: Option<&Path>, ids: &[&str]) -> bool {
+    marks.is_none_or(|dir| ragon_airgapped::bridge_thread_in(dir, ids))
 }
 
 pub(crate) fn session_situation_with(
@@ -2662,12 +2663,38 @@ pub(crate) fn session_situation_with(
 }
 
 fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
+    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| codex_home.to_path_buf());
+    real_choice_in(
+        codex_home,
+        requirements,
+        ragon_airgapped::bridge_marks_dir(),
+        |name| std::env::var_os(name),
+        crate::origins::resolve_airgap_level,
+        Seams::real(&user_home),
+    )
+}
+
+/// [`real_choice`] with its inputs given: the folder of phone-bridge marks (`None`: none can be
+/// read, so the thread is never a bridge thread), the environment, the `/airgapped` reader and
+/// the browser seams. Production passes the real ones; tests pass stand-ins.
+pub(crate) fn real_choice_in(
+    codex_home: &Path,
+    requirements: &Path,
+    marks: Option<PathBuf>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + 'static,
+    airgap: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + 'static,
+    seams: Seams,
+) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
-    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
     LazyBrowserRuntime::new(
-        move |thread| session_situation(&home, &requirements, thread),
-        Seams::real(&user_home),
+        move |thread_id| {
+            let airgapped = airgap(thread_id) == ragon_airgapped::Level::On;
+            session_situation_with(&home, &requirements, thread_id, &var, airgapped, |ids| {
+                marks_say_bridge(marks.as_deref(), ids)
+            })
+        },
+        seams,
     )
 }
 

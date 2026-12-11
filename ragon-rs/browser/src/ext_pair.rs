@@ -163,21 +163,17 @@ pub struct ExtensionRoute {
     situation: Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync>,
 }
 
-/// Whether the conversation (or the process's own thread id) is one a phone bridge answers.
-/// With no folder to read the marks from, nothing shows it is not: it is treated as one.
-fn bridge_mark(marks: Option<&std::path::Path>, thread: &str, var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    let env_thread = var("CODEX_THREAD_ID").and_then(|v| v.into_string().ok()).unwrap_or_default();
-    let ids: Vec<&str> = [thread, env_thread.as_str()].into_iter().filter(|id| !id.is_empty()).collect();
-    marks.is_none_or(|dir| ragon_airgapped::bridge_thread_in(dir, &ids))
-}
-
 fn real_situation(home: std::path::PathBuf) -> Box<dyn Fn(&str) -> crate::choice::Situation + Send + Sync> {
     let marks = ragon_airgapped::bridge_marks_dir();
     Box::new(move |thread| {
-        let setting = crate::policy::MutationPolicy::load(&home, &system_requirements_file()).browser();
-        let var = |n: &str| std::env::var_os(n);
-        let bridge = bridge_mark(marks.as_deref(), thread, &var);
-        crate::choice::Situation::from_env(var, false, bridge, setting)
+        crate::read_tools::session_situation_with(
+            &home,
+            &system_requirements_file(),
+            Some(thread),
+            |n| std::env::var_os(n),
+            false,
+            |ids| crate::read_tools::marks_say_bridge(marks.as_deref(), ids),
+        )
     })
 }
 
@@ -213,7 +209,9 @@ impl ExtensionRoute {
         let inner = std::mem::replace(&mut self.situation, Box::new(|_| unreachable!()));
         self.situation = Box::new(move |thread| {
             let var = move |n: &str| (n == "CODEX_THREAD_ID").then(|| env_thread.map(std::ffi::OsString::from)).flatten();
-            crate::choice::Situation { bridge: bridge_mark(marks.as_deref(), thread, &var), ..inner(thread) }
+            let env_thread = var("CODEX_THREAD_ID");
+            let ids = [thread, env_thread.as_deref().and_then(|id| id.to_str()).unwrap_or_default()];
+            crate::choice::Situation { bridge: crate::read_tools::marks_say_bridge(marks.as_deref(), &ids), ..inner(thread) }
         });
         self
     }

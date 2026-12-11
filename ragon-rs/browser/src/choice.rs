@@ -739,4 +739,68 @@ mod tests {
         assert!(!headless.screen);
         let _ = channel;
     }
+
+    /// The production wiring of the bridge mark: `real_choice_in` reads the marks folder and both
+    /// thread ids, with no process-environment change.
+    fn bridge_runtime(
+        marks: Option<std::path::PathBuf>,
+        env_thread: Option<&'static str>,
+        log: &Arc<Mutex<Log>>,
+    ) -> LazyBrowserRuntime {
+        let var = move |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                n if n == crate::turn::CHANNEL_ENV => Some("1".into()),
+                "DISPLAY" => Some(":0".into()),
+                "CODEX_THREAD_ID" => env_thread.map(Into::into),
+                _ => None,
+            }
+        };
+        crate::read_tools::real_choice_in(
+            Path::new("/nonexistent-home"),
+            Path::new("/nonexistent-requirements.toml"),
+            marks,
+            var,
+            |_| ragon_airgapped::Level::Off,
+            seams(log, Box::new(|_| Ok(()))),
+        )
+    }
+
+    #[test]
+    fn a_marked_phone_bridge_thread_gets_the_clean_browser_and_never_tries_the_users() {
+        let marks = tempfile::tempdir().unwrap();
+        ragon_airgapped::mark_bridge_thread_in(marks.path(), "th1").unwrap();
+        let path = || Some(marks.path().to_path_buf());
+        // The thread id the call carries.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(path(), None, &log);
+        lazy.set_thread(Some("th1"));
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert!(lazy.take_notice().unwrap().contains("phone bridge"));
+        let (attaches, cleans) = {
+            let log = log.lock().unwrap();
+            (log.attaches, log.clean.len())
+        };
+        assert_eq!((attaches, cleans), (0, 1));
+        // The thread id the process was started with.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(path(), Some("th1"), &log);
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert_eq!(log.lock().unwrap().attaches, 0);
+        // An unmarked thread still gets the user's browser.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(path(), Some("th2"), &log);
+        lazy.set_thread(Some("th3"));
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Attached));
+        assert_eq!(log.lock().unwrap().attaches, 1);
+        // With no folder to read the marks from, nothing shows the thread is not a bridge's.
+        let log = Arc::new(Mutex::new(Log::default()));
+        let mut lazy = bridge_runtime(None, None, &log);
+        lazy.set_thread(Some("th2"));
+        lazy.runtime(Path::new("/home")).unwrap();
+        assert_eq!(lazy.kind(), Some(Kind::Clean));
+        assert_eq!(log.lock().unwrap().attaches, 0);
+    }
 }
