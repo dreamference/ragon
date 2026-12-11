@@ -269,7 +269,12 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         let dir = state_dir.to_path_buf();
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
-    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
+    // Whatever the reader drops leaves no file behind: the bridge acts on none of it (§19.1).
+    let discard: crate::rpc::Discard = {
+        let dir = state_dir.join("signal-cli").join("attachments");
+        std::sync::Arc::new(move |ids: &[String]| crate::rpc::remove_attachments(&dir, ids))
+    };
+    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES, Some(discard)).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
     gate.restore_seen(&conversation.seen);
@@ -1345,14 +1350,9 @@ mod tests {
         assert_eq!(STATUS_EDITS, 8, "§19.8: at most 8 edits");
     }
 
-    #[cfg(unix)]
-    fn test_daemon(port: u16) -> (Daemon, PathBuf) {
+    /// A daemon over a stand-in signal-cli that logs every request it gets (`sent.log` in `dir`), talking to a web stand-in on `port`.
+    fn fake_daemon(dir: &std::path::Path, port: u16) -> Daemon {
         use std::os::unix::fs::PermissionsExt;
-
-        use rand::Rng;
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let state = dir.join("state");
         std::fs::create_dir_all(state.join("signal-cli")).unwrap();
         let log = dir.join("sent.log");
@@ -1381,12 +1381,15 @@ mod tests {
             delivery: crate::bridge::Delivery::Messages,
         };
         let launch = Launch::json_rpc(cli, &state.join("signal-cli"), &config.account, vec![]);
-        let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
+        // A parallel test's fork can hold the script open for writing for a moment ("Text file busy"): retry.
+        let (signal, _rx) = (0..40)
+            .find_map(|_| SignalCli::spawn(&launch).map_err(|_| std::thread::sleep(Duration::from_millis(50))).ok())
+            .expect("the stand-in signal-cli starts");
         let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
         let mut bridge = Bridge::new(None, vec![], info);
         bridge.on_airgap(false, 0);
         let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
-        let daemon = Daemon {
+        let mut daemon = Daemon {
             state_dir: state.clone(),
             runtime_dir: None,
             config: config.clone(),
@@ -1403,6 +1406,7 @@ mod tests {
             next_attempt_ms: 0,
             last_owner_message_ms: None,
             last_error: None,
+            drops_told: false,
             airgap_known: true,
             group_turns: GroupTurns::default(),
             group_memory: groups::Memory::default(),
@@ -1414,12 +1418,19 @@ mod tests {
             automation_reports: true,
             sync_seen: None,
             sync_notices: true,
-            drops_told: false,
             status: None,
             timing: None,
         };
+        daemon
+    }
 
-        (daemon, dir)
+    #[cfg(unix)]
+    fn test_daemon(port: u16) -> (Daemon, PathBuf) {
+        use rand::Rng;
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("ragon-signal-{:032x}", rand::rng().random::<u128>()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        (fake_daemon(&dir, port), dir)
     }
 
     #[cfg(unix)]
@@ -1479,6 +1490,119 @@ mod tests {
         assert_eq!(Conversation::load(&state).automation_seen, Some(900));
         let sent = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(sent.matches("ragon://automations/run-2").count(), 1, "{sent}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[tokio::test]
+    async fn dropped_notifications_are_told_to_the_owner_once_and_counted_in_the_status() {
+        let dir = std::env::temp_dir().join(format!("ragon-signal-drops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("sent.log");
+        let sent = || std::fs::read_to_string(&log).unwrap_or_default().matches("Some incoming messages were dropped").count();
+        let mut daemon = fake_daemon(&dir, 1);
+        daemon.runtime_dir = Some(dir.join("run"));
+        let status = || -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join("run/status.json")).unwrap()).unwrap() };
+
+        // Nothing dropped: no notice, and the status says 0.
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        assert_eq!((sent(), status()["notificationsDropped"].clone()), (0, json!(0)));
+
+        // Drops: told once however often the tick runs, and the count is in the status.
+        daemon.signal.dropped.store(5, std::sync::atomic::Ordering::Relaxed);
+        daemon.tell_drops().await;
+        daemon.tell_drops().await;
+        daemon.write_status(true);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sent(), 1, "told exactly once");
+        assert_eq!(status()["notificationsDropped"], json!(5));
+        assert!(daemon.last_error.as_deref().is_some_and(|e| e.contains("5 incoming")));
+
+        // At /airgapped on the bridge sends nothing (the status still carries the count).
+        let mut sealed = fake_daemon(&dir.join("sealed"), 1);
+        sealed.bridge.on_airgap(true, 1);
+        sealed.signal.dropped.store(3, std::sync::atomic::Ordering::Relaxed);
+        sealed.tell_drops().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!sealed.drops_told, "not marked as told");
+        assert_eq!(std::fs::read_to_string(dir.join("sealed/sent.log")).unwrap_or_default().matches("Some incoming messages were dropped").count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first air-gap answer releases the held group tags, and each is checked again then
+    /// (GR7): a sender who is no longer named, a group no longer allowed and a tag older than a day
+    /// start nothing; a named sender's fresh tag asks `ragon web` for the group's thread.
+    #[tokio::test]
+    async fn a_held_group_tag_is_replayed_only_for_a_sender_still_authorized_and_fresh() {
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let dir = std::env::temp_dir().join(format!("ragon-signal-replay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recorded = asked.clone();
+        // `ragon web` stand-in: the air-gap level over HTTP, and the bridge's socket, whose requests it records.
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut peek = [0u8; 24];
+                let read = stream.peek(&mut peek).await.unwrap_or(0);
+                if peek[..read].starts_with(b"GET /api/airgapped") {
+                    let mut buf = [0u8; 2048];
+                    let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                    let body = json!({ "level": "off" }).to_string();
+                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    continue;
+                }
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                    while let Some(Ok(frame)) = socket.next().await {
+                        if let Ok(text) = frame.to_text()
+                            && let Ok(value) = serde_json::from_str::<Value>(text)
+                            && let Some(method) = value.pointer("/message/message/method").and_then(Value::as_str)
+                        {
+                            recorded.lock().unwrap().push(method.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        let mut daemon = fake_daemon(&dir, port);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        let state = daemon.state_dir.clone();
+        for room in ["named", "removed", "stale"] {
+            groups::Groups::apply(&state, &groups::Change::Allow { group: room, name: "Group" }).unwrap();
+        }
+        groups::Groups::apply(&state, &groups::Change::AddMember { group: "named", user: "friend" }).unwrap();
+        groups::Groups::apply(&state, &groups::Change::AddMember { group: "stale", user: "friend" }).unwrap();
+        let (now, held) = (now_ms(), |group: &str, sender: &str, timestamp: u64| Held::Tagged { group: group.into(), sender: sender.into(), text: "question".into(), timestamp });
+        // One tag per round, so each effect shows alone. "removed": the sender was named when the tag
+        // was held and is not now; "gone": the group is no longer allowed.
+        let cases = [
+            ("removed", "ex-member", now, 0),
+            ("stale", "friend", now - crate::gate::STALE_MS - 1, 0),
+            ("gone", "own", now, 0),
+            ("named", "friend", now, 1),
+        ];
+        for (room, sender, timestamp, requests) in cases {
+            let (connection, incoming) = Connection::open(port, "ragon_device=test").await.unwrap();
+            daemon.agent = Some(Agent { connection, incoming, starting: None });
+            daemon.airgap_known = false;
+            daemon.held = vec![held(room, sender, timestamp)];
+            asked.lock().unwrap().clear();
+            daemon.poll_airgap().await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(daemon.airgap_known && daemon.held.is_empty(), "{room}: the held message was released once");
+            let methods = asked.lock().unwrap().clone();
+            assert_eq!(methods.iter().filter(|m| *m == "thread/start").count(), requests, "{room}: {methods:?}");
+            assert!(methods.iter().all(|m| m == "thread/start"), "{room}: nothing else went to the app-server: {methods:?}");
+            daemon.group_turns.reset();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
