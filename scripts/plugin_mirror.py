@@ -102,7 +102,7 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def check_url(url: str, allowed_hosts: frozenset[str]) -> str:
+def check_url(url: str, allowed_hosts: frozenset[str] | None = None) -> str:
     """Refuse anything but an https address on an approved host with the default port."""
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").lower()
@@ -112,7 +112,11 @@ def check_url(url: str, allowed_hosts: frozenset[str]) -> str:
         raise MirrorError(f"refused address {url!r}: bad port") from error
     if parts.scheme != "https" or parts.username is not None or parts.password is not None:
         raise MirrorError(f"refused address {url!r}: only plain https addresses are fetched")
-    if port not in (None, 443) or host not in allowed_hosts:
+    if (
+        not host
+        or port not in (None, 443)
+        or (allowed_hosts is not None and host not in allowed_hosts)
+    ):
         raise MirrorError(f"refused address {url!r}: host or port is not approved")
     return url
 
@@ -147,7 +151,10 @@ def checked_fetch(
             if 300 <= response.status < 400:
                 if not response.location:
                     raise MirrorError(f"redirect from {current!r} without a location")
-                current = check_url(urllib.parse.urljoin(current, response.location), allowed_hosts)
+                current = check_url(
+                    urllib.parse.urljoin(current, response.location),
+                    frozenset({urllib.parse.urlsplit(url).hostname}),
+                )
                 continue
             if response.status != 200:
                 raise MirrorError(f"{current!r} answered {response.status}")
@@ -162,12 +169,25 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http_transport(url: str) -> Response:
+def _opener(https: urllib.request.BaseHandler | None = None) -> urllib.request.OpenerDirector:
+    """An opener with no FileHandler, FTPHandler or DataHandler: https, redirects returned to the caller, errors."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        https or urllib.request.HTTPSHandler(),
+        _NoRedirect(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+def http_transport(url: str, opener: urllib.request.OpenerDirector | None = None) -> Response:
     """The one place the build step touches the network (no redirect is followed here)."""
+    check_url(url)
     request = urllib.request.Request(url, headers={"User-Agent": "ragon-release-build"})
-    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        answer = opener.open(request, timeout=60)  # noqa: S310 (checked https, build machine only)
+        answer = (opener or _opener()).open(request, timeout=60)  # noqa: S310 (checked https, build machine only)
     except urllib.error.HTTPError as error:
         if 300 <= error.code < 400:
             return Response(error.code, error, error.headers.get("Location"))
@@ -194,7 +214,7 @@ def collect(
 
     ``fetch(url, limit)`` is already restricted to approved destinations.
     """
-    raw = fetch(catalogue_url, limits.catalogue_bytes)
+    raw = fetch(check_url(catalogue_url), limits.catalogue_bytes)
     if sha256(raw) != catalogue_sha256.lower():
         raise MirrorError("the catalogue does not match the pinned digest; nothing was built")
     catalogue = json.loads(raw)
@@ -221,16 +241,21 @@ def collect(
         if not source or not isinstance(source, str):
             log(f"dropped {name}: no source address")
             continue
-        want = str(plugin.get("sha256") or "").lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", want):
+        want = plugin.get("sha256")
+        if not isinstance(want, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", want):
             log(f"dropped {name}: the catalogue gives no source checksum")
+            continue
+        try:
+            check_url(source)
+        except MirrorError as error:
+            log(f"dropped {name}: {error}")
             continue
         try:
             body = fetch(source, min(limits.source_bytes, limits.total_bytes - total))
         except UnapprovedSource as error:
             log(f"dropped {name}: {error}")
             continue
-        if sha256(body) != want:
+        if sha256(body) != want.lower():
             raise MirrorError(f"{name}: source does not match the pinned checksum")
         seen.add(name)
         total += len(body)
@@ -312,10 +337,15 @@ def read_archive(archive: Path, limits: Limits = Limits()) -> dict[str, bytes]:
 
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:", tarinfo=CountedHeader) as tar:
         for member in tar:
+            components = member.name.split("/")
+            if (
+                not member.isfile()
+                or "\\" in member.name
+                or any(p in ("", ".", "..") for p in components)
+            ):
+                raise MirrorError(f"unsafe member {member.name!r}")
             if member.name in found:
                 raise MirrorError(f"duplicate archive member {member.name!r}")
-            if not member.isfile() or member.name.startswith("/") or ".." in member.name.split("/"):
-                raise ValueError(f"unsafe member {member.name!r}")
             limit = (
                 limits.catalogue_bytes
                 if member.name in (MANIFEST_NAME, CATALOGUE_NAME)
@@ -345,6 +375,8 @@ def verify(archive: Path, limits: Limits = Limits()) -> list[str]:
     listed, plugins = manifest.get("files"), manifest.get("plugins")
     if not isinstance(listed, dict) or not isinstance(plugins, list):
         return ["manifest file and plugin lists have an invalid format"]
+    if len(plugins) > limits.plugins or len(listed) > limits.members:
+        return ["manifest entries exceed the configured limits"]
     problems = []
     if manifest.get("schema") != SCHEMA:
         problems.append("manifest schema is not understood")
@@ -365,6 +397,8 @@ def verify(archive: Path, limits: Limits = Limits()) -> list[str]:
             problems.append("plugin entry lacks a path")
         elif plugin["path"] not in listed:
             problems.append(f"plugin {plugin.get('name')} points at a file the manifest lacks")
+        elif plugin.get("sha256") != listed[plugin["path"]]:
+            problems.append(f"plugin {plugin.get('name')} checksum differs from its file's")
     return problems
 
 

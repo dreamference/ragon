@@ -4,6 +4,7 @@ The check passes on a machine with no route to the vendor. The network is mocked
 downloaded.
 """
 
+import email.message
 import importlib.util
 import io
 import json
@@ -11,6 +12,8 @@ import shutil
 import socket
 import subprocess
 import tarfile
+import urllib.request
+import urllib.response
 from pathlib import Path
 
 import pytest
@@ -179,15 +182,30 @@ def test_changed_source_under_the_same_pin_is_not_shipped(tmp_path):
     assert not (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).exists()
 
 
-def test_archive_rejects_repeated_members(tmp_path):
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [
+        ("plugins/a/s", "duplicate"),
+        ("plugins/./a/s", "unsafe"),
+        ("plugins/a//s", "unsafe"),
+        ("plugins/a/s/", "unsafe"),
+        ("plugins/a/../a/s", "unsafe"),
+        ("/plugins/a/s", "unsafe"),
+        (r"plugins\a\s", "unsafe"),
+    ],
+)
+def test_archive_rejects_repeated_or_noncanonical_members(tmp_path, name, error):
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as archive:
-        for _ in range(2):
-            archive.addfile(tarfile.TarInfo("catalogue.json"))
+        for spelling, data in [("plugins/a/s", b"first"), (name, b"second")]:
+            member = tarfile.TarInfo(spelling)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
     path = tmp_path / "mirror.zst"
     path.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw.getvalue()))
-    with pytest.raises(mirror.MirrorError, match="duplicate"):
+    with pytest.raises(mirror.MirrorError, match=error):
         mirror.read_archive(path)
+    assert error in mirror.verify(path)[0]
 
 
 def test_archive_limit_counts_extended_headers(tmp_path):
@@ -285,19 +303,24 @@ def test_a_malformed_pin_or_missing_host_is_refused(tmp_path):
     "url",
     [
         "http://vendor.invalid/a.tgz",
-        "file:///etc/passwd",
+        "file:///fixture",
         "https://other.invalid/a.tgz",
         "https://user:pw@vendor.invalid/a.tgz",
         "https://vendor.invalid:8443/a.tgz",
-        "https://127.0.0.1/a.tgz",
+        "data:text/plain,fixture",
         "ftp://vendor.invalid/a.tgz",
     ],
 )
 def test_denied_destinations_never_reach_the_transport(url):
-    transport = Transport({url: b"x"})
+    calls = []
+
+    def transport(address):
+        calls.append(address)
+        pytest.fail("validation reached the transport")
+
     with pytest.raises(mirror.MirrorError):
         mirror.checked_fetch(url, transport, HOSTS, 100)
-    assert transport.asked == []
+    assert calls == []
 
 
 def test_denied_source_address_drops_the_plugin(tmp_path, capsys):
@@ -305,7 +328,7 @@ def test_denied_source_address_drops_the_plugin(tmp_path, capsys):
         {
             "name": "evil",
             "license": "MIT",
-            "source_url": "http://169.254.169.254/latest",
+            "source_url": "http://metadata.invalid/latest",
             "sha256": digest(b"x"),
         }
     ]
@@ -324,11 +347,23 @@ def redirect(to):
 
 def test_redirect_to_a_denied_destination_is_refused_before_it_is_fetched():
     start = "https://vendor.invalid/r"
-    for target in ("http://vendor.invalid/x", "https://evil.invalid/x", "https://10.0.0.1/x"):
+    for target in (
+        "http://vendor.invalid/x",
+        "https://evil.invalid/x",
+        "https://private.invalid/x",
+    ):
         transport = Transport({start: redirect(target)})
         with pytest.raises(mirror.MirrorError):
             mirror.checked_fetch(start, transport, HOSTS, 100)
         assert transport.asked == [start]
+
+
+def test_redirect_cannot_switch_even_between_two_approved_hosts():
+    url = "https://vendor.invalid/start"
+    transport = Transport({url: redirect("https://cdn.invalid/file")})
+    with pytest.raises(mirror.MirrorError):
+        mirror.checked_fetch(url, transport, HOSTS | {"cdn.invalid"}, 100)
+    assert transport.asked == [url]
 
 
 def test_redirects_to_an_approved_destination_work_and_are_capped():
@@ -457,6 +492,15 @@ def test_verify_passes_with_no_route_to_the_vendor(tmp_path, monkeypatch):
     assert mirror.main(["verify", str(archive)]) == 0
 
 
+def test_plugin_digest_must_match_its_manifest_file(tmp_path):
+    members = mirror.read_archive(built(tmp_path))
+    manifest = json.loads(members.pop("manifest.json"))
+    manifest["plugins"][0]["sha256"] = digest(b"other")
+    out = tmp_path / "mismatch.zst"
+    mirror.write_archive(manifest, members, out)
+    assert any("checksum differs" in error for error in mirror.verify(out))
+
+
 def test_verify_catches_tampering_and_garbage(tmp_path):
     archive = built(tmp_path)
     members = mirror.read_archive(archive)
@@ -491,3 +535,55 @@ def test_cli_requires_the_pin_and_hosts(tmp_path):
                 str(tmp_path / "n"),
             ]
         )
+
+
+class _StubHttps(urllib.request.HTTPSHandler):
+    """Answers https requests from a table: no socket is opened."""
+
+    def __init__(self, table):
+        super().__init__()
+        self.table = table
+        self.asked = []
+
+    def https_open(self, req):
+        self.asked.append(req.full_url)
+        code, body, location = self.table[req.full_url]
+        headers = email.message.Message()
+        if location:
+            headers["Location"] = location
+        response = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, code)
+        response.msg = "stub"
+        return response
+
+
+def test_real_https_handlers_use_the_checked_transport():
+    ok = "https://vendor.invalid/body"
+    moved = "https://vendor.invalid/moved"
+    missing = "https://vendor.invalid/missing"
+    stub = _StubHttps({ok: (200, b"body", None), moved: (302, b"", ok), missing: (404, b"", None)})
+    opener = mirror._opener(stub)
+
+    def transport(url):
+        return mirror.http_transport(url, opener)
+
+    assert mirror.checked_fetch(moved, transport, HOSTS, 4) == b"body"
+    with pytest.raises(mirror.MirrorError, match="404"):
+        mirror.checked_fetch(missing, transport, HOSTS, 4)
+    with pytest.raises(mirror.MirrorError, match="limit"):
+        mirror.checked_fetch(ok, transport, HOSTS, 3)
+    assert stub.asked == [moved, ok, missing, ok]
+
+
+def test_transport_rejects_non_https_before_opening():
+    class RecordingOpener:
+        def open(self, *args, **kwargs):
+            pytest.fail("validation reached the opener")
+
+    for url in ("file:///fixture", "http://vendor.invalid/x", "ftp://vendor.invalid/x"):
+        with pytest.raises(mirror.MirrorError):
+            mirror.http_transport(url, RecordingOpener())
+
+
+def test_verify_bounds_manifest_entries(tmp_path):
+    archive = built(tmp_path)
+    assert any("limits" in error for error in mirror.verify(archive, mirror.Limits(plugins=0)))
