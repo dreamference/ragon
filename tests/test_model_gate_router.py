@@ -119,7 +119,7 @@ class SimNode:
                 {"id": ident, "createdAt": 1000 + self.count, "updatedAt": 1000 + self.count}
             )
             await link.send(self.reply(message, {"thread": {"id": ident}}))
-            await link.send({"method": "thread/started", "params": {"threadId": ident}})
+            await link.send({"method": "thread/started", "params": {"thread": {"id": ident}}})
         elif method in ("thread/resume", "thread/fork"):
             ident = params["threadId"] if method == "thread/resume" else f"{self.name}-fork"
             await link.send(self.reply(message, {"thread": {"id": ident}}))
@@ -157,7 +157,11 @@ class SimNode:
                     {"id": message["id"], "error": {"code": -32600, "message": "thread not found"}}
                 )
         elif method == "thread/search":
-            await link.send(self.reply(message, self.page(params, thread=True)))
+            found = self.page(params, thread=True)
+            found["data"] = [
+                {"thread": item, "snippet": "..." + item["id"]} for item in found["data"]
+            ]
+            await link.send(self.reply(message, getattr(self, "search_override", None) or found))
         elif method == "fs/readFile":
             await link.send(self.reply(message, {"node": self.name}))
         elif method == "test/silence":
@@ -169,12 +173,8 @@ class SimNode:
         limit = params.get("limit", 25)
         offset = int(params.get("cursor") or 0)
         if thread:
-            key = (
-                "updatedAt"
-                if str(params.get("sortKey", "")).lower() in ("updatedat", "updated_at")
-                else "createdAt"
-            )
-            reverse = str(params.get("sortDirection", "desc")).lower() != "asc"
+            key = "updatedAt" if params.get("sortKey") == "updated_at" else "createdAt"
+            reverse = params.get("sortDirection", "desc") != "asc"
             ordered = sorted(
                 self.threads, key=lambda item: (item[key], item["id"]), reverse=reverse
             )
@@ -182,7 +182,11 @@ class SimNode:
             ordered = sorted(item["id"] for item in self.threads)
         chunk = ordered[offset : offset + limit]
         following = str(offset + limit) if offset + limit < len(ordered) else None
-        return {"data": chunk, "nextCursor": following}
+        result = {"data": chunk, "nextCursor": following}
+        if thread:
+            # Codex's reverse cursor includes the first row of the page as an anchor.
+            result["backwardsCursor"] = str(len(ordered) - offset - 1) if chunk else None
+        return result
 
 
 def thread(ident, created):
@@ -477,7 +481,7 @@ def test_a_node_cannot_take_over_or_forge_a_thread_another_node_holds():
             assert read["result"]["thread"]["node"] == "A"
             link = nodes["B"].links[0]
             await link.send({"method": "turn/started", "params": {"threadId": "a1"}})
-            await link.send({"method": "thread/started", "params": {"threadId": "a2"}})
+            await link.send({"method": "thread/started", "params": {"thread": {"id": "a2"}}})
             await link.send({"method": "turn/started", "params": {"threadId": "b1"}})
             mine = await rig.driver.until(lambda m: m.get("method") == "turn/started")
             assert mine["params"]["threadId"] == "b1"
@@ -1088,11 +1092,11 @@ def test_two_clients_share_nothing_through_the_router():
 
 def test_cursor_round_trip_and_method_binding():
     cursor = mgr.Cursor(b"k" * 32)
-    text = cursor.encode("thread/list", {"A": "3", "B": "done"}, [-5.0, "a1"])
-    assert cursor.decode("thread/list", text) == ({"A": "3", "B": "done"}, [-5.0, "a1"])
+    text = cursor.encode("thread/list", {"A": "3", "B": "done"}, [-5.0, ["a1"]], 2)
+    assert cursor.decode("thread/list", text) == ({"A": "3", "B": "done"}, [-5.0, ["a1"]], 2)
     assert cursor.decode("thread/search", text) is None
     assert mgr.Cursor(b"j" * 32).decode("thread/list", text) is None
-    bad = cursor.encode("thread/list", {"A": None}, [1])
+    bad = cursor.encode("thread/list", {"A": None}, [1], 2)
     assert cursor.decode("thread/list", bad) is None
 
 
@@ -1318,9 +1322,7 @@ def test_no_list_shows_a_thread_another_node_holds(method):
             nodes["A"].threads = [item for item in nodes["A"].threads if item["id"] != "a1"]
             nodes["B"].threads.append(thread("a1", 999))
             answer = await rig.driver.call(method, {"limit": 20})
-            listed = [
-                item if isinstance(item, str) else item["id"] for item in answer["result"]["data"]
-            ]
+            listed = [mgr.Order.identity(method, item) for item in answer["result"]["data"]]
             assert "a1" not in listed
             assert "b1" in listed
 
@@ -1336,7 +1338,11 @@ def test_admit_refuses_an_id_mapped_to_another_node_and_takes_the_holders_own(me
             router = rig.router
             router.threads["a1"] = "A"
             position = mgr.Order.sorter(method, {})
-            forged = "a1" if method == "thread/loaded/list" else {"id": "a1", "createdAt": 1}
+            forged = {
+                "thread/loaded/list": "a1",
+                "thread/list": {"id": "a1", "createdAt": 1},
+                "thread/search": {"thread": {"id": "a1", "createdAt": 1}, "snippet": "s"},
+            }[method]
             assert router.admit("B", method, forged, None, position) is False
             assert router.admit("A", method, forged, None, position) is True
 
@@ -1398,5 +1404,572 @@ def test_a_second_node_may_only_notify_about_threads_it_holds():
             assert (await rig.driver.until(lambda m: m.get("method") == "warning"))["params"][
                 "message"
             ] == "home"
+
+    run(go())
+
+
+# -- the shapes of rust-v0.158.0 (app-server-protocol v2 thread.rs) ----------------------------
+
+
+def test_a_search_result_is_a_thread_with_a_snippet_and_merges_in_the_sort_order():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call("thread/search", {"limit": 4})
+            data = answer["result"]["data"]
+            assert [item["thread"]["id"] for item in data] == ["b3", "a3", "b2", "a2"]
+            assert all(set(item) == {"thread", "snippet"} for item in data)
+            assert isinstance(answer["result"]["backwardsCursor"], str)
+            assert (
+                "backwardsCursor"
+                not in (await rig.driver.call("thread/loaded/list", {"limit": 2}))["result"]
+            )
+
+    run(go())
+
+
+def test_a_search_page_in_the_old_id_and_score_shape_is_not_taken_from_a_node():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            nodes["B"].search_override = {"data": [{"id": "b9", "score": 3}], "nextCursor": None}
+            answer = await rig.driver.call("thread/search", {"limit": 10})
+            listed = [item["thread"]["id"] for item in answer["result"]["data"]]
+            assert listed and all(name.startswith("a") for name in listed)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"sortKey": "updatedAt"},
+        {"sortKey": "bogus"},
+        {"sortKey": 3},
+        {"sortKey": []},
+        {"sortKey": {}},
+        {"sortDirection": []},
+        {"sortDirection": "DESC"},
+        {"sortDirection": "up"},
+    ],
+)
+@pytest.mark.parametrize("method", ["thread/list", "thread/search"])
+def test_a_sort_value_outside_codexs_enums_is_refused_before_any_node_is_asked(method, params):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            while not any(m.get("method") == "initialized" for m in nodes["A"].received):
+                await asyncio.sleep(0.01)  # the handshake's `initialized` has reached the home node
+            before = [len(node.received) for node in nodes.values()]
+            answer = await rig.driver.call(method, params)
+            assert answer["error"]["code"] == mgr.INVALID_PARAMS
+            assert [len(node.received) for node in nodes.values()] == before
+
+    run(go())
+
+
+def test_recency_sorts_by_recency_at_and_a_missing_one_falls_back_to_updated_at():
+    async def go():
+        nodes = {
+            "A": SimNode("A", [{"id": "a1", "createdAt": 1, "updatedAt": 50, "recencyAt": 10}]),
+            "B": SimNode("B", [{"id": "b1", "createdAt": 2, "updatedAt": 20, "recencyAt": None}]),
+        }
+        nodes, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call("thread/list", {"sortKey": "recency_at"})
+            assert ids(answer) == ["b1", "a1"]  # a1's 10 against b1's fallback, its updatedAt 20
+            answer = await rig.driver.call(
+                "thread/list", {"sortKey": "recency_at", "sortDirection": "asc"}
+            )
+            assert ids(answer) == ["a1", "b1"]
+
+    run(go())
+
+
+async def section_pages(rig, limit):
+    got, cursor = [], None
+    for _ in range(20):
+        params = {"sortKey": "section_position", "limit": limit}
+        if cursor:
+            params["cursor"] = cursor
+        answer = await rig.driver.call("thread/list", params)
+        got += ids(answer)
+        cursor = answer["result"]["nextCursor"]
+        if cursor is None:
+            break
+    return got
+
+
+def test_a_section_position_list_is_a_round_robin_of_every_node_paged_without_gaps():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            for limit in (1, 2, 4, 25):
+                got = await section_pages(rig, limit)
+                # the nth of every node before the n+1th of any, nodes by id; each node's own order
+                assert got == ["a3", "b3", "a2", "b2", "a1", "b1"], limit
+
+    run(go())
+
+
+def test_a_section_position_round_robin_with_uneven_nodes_loses_and_repeats_nothing():
+    async def go():
+        nodes = {
+            "A": SimNode("A", [thread(f"a{i}", i) for i in range(1, 6)]),
+            "B": SimNode("B", [thread("b1", 100)]),
+        }
+        _nodes, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            got = await section_pages(rig, 2)
+            assert got == ["a5", "b1", "a4", "a3", "a2", "a1"]
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/search", "thread/loaded/list"])
+def test_section_position_is_a_thread_list_sort_only(method):
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position"}
+            if method == "thread/search":
+                params["query"] = "x"
+            answer = await rig.driver.call(method, params)
+            if method == "thread/loaded/list":
+                assert "result" in answer  # the loaded list takes no sort key at all
+            else:
+                assert answer["error"]["code"] == -32602
+
+    run(go())
+
+
+def test_a_section_position_cursor_is_not_a_position_of_a_list_of_another_sort():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            first = await rig.driver.call(
+                "thread/list", {"sortKey": "section_position", "limit": 1}
+            )
+            cursor = first["result"]["nextCursor"]
+            # the same cursor on a list of the other sort is not a position of that list
+            answer = await rig.driver.call("thread/list", {"limit": 1, "cursor": cursor})
+            assert answer["error"]["code"] == -32600
+
+    run(go())
+
+
+def test_threads_tied_on_one_second_are_not_lost_or_repeated_across_pages():
+    """A node orders a tie by its own finer clock, not by id: the boundary names the ids taken."""
+
+    def in_own_order(node):
+        def page(params, thread):
+            start = int(params.get("cursor") or 0)
+            limit = params.get("limit", 25)
+            chunk = node.threads[start : start + limit]
+            more = start + limit < len(node.threads)
+            return {"data": chunk, "nextCursor": str(start + limit) if more else None}
+
+        return page
+
+    async def go():
+        nodes = {
+            "A": SimNode("A", [thread("z", 5), thread("a", 5), thread("m", 5)]),
+            "B": SimNode("B", [thread("y", 5), thread("b", 5)]),
+        }
+        for node in nodes.values():
+            node.page = in_own_order(node)
+        nodes, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            got, cursor = [], None
+            for _ in range(20):
+                params = {"limit": 1, **({"cursor": cursor} if cursor else {})}
+                answer = await rig.driver.call("thread/list", params)
+                got += ids(answer)
+                cursor = answer["result"]["nextCursor"]
+                if cursor is None:
+                    break
+            assert sorted(got) == ["a", "b", "m", "y", "z"]
+
+    run(go())
+
+
+def test_a_boundary_is_a_stamp_and_a_bounded_list_of_ids_and_nothing_else():
+    assert mgr.Order.boundary_ok([5.0, ["a"]])
+    for bad in ([5.0, []], [5.0, [1]], [True, ["a"]], ["x", ["a"]], [5.0], [5.0, ["a"] * 1001]):
+        assert not mgr.Order.boundary_ok(bad)
+    with pytest.raises(ValueError, match="share one timestamp"):
+        last = None
+        for index in range(mgr.MAX_TIED + 1):
+            last = mgr.Order.mark("thread/list", last, (-5.0, f"t{index}"))
+
+
+def test_a_section_position_cursor_stays_valid_when_a_node_misses_the_first_page():
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            real = nodes["B"].handle
+
+            async def mute(link, method, message):
+                if method == "thread/list":
+                    return
+                await real(link, method, message)
+
+            nodes["B"].handle = mute
+            params = {"sortKey": "section_position", "limit": 1}
+            first = await rig.driver.call("thread/list", params)
+            assert ids(first) == ["a3"]
+            cursor = first["result"]["nextCursor"]
+            assert cursor is not None
+            nodes["B"].handle = real  # B is back for page two
+            second = await rig.driver.call("thread/list", {**params, "cursor": cursor})
+            assert "error" not in second
+            assert ids(second) == ["b3"]
+
+    run(go())
+
+
+def test_a_section_position_continuation_with_a_smaller_limit_repeats_nothing():
+    async def go():
+        nodes = {
+            "A": SimNode("A", [thread(f"a{i}", i) for i in range(1, 9)]),
+            "B": SimNode("B", [thread(f"b{i}", 100 + i) for i in range(1, 9)]),
+        }
+        _nodes, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            got, cursor = [], None
+            for limit in (4, 1, 1, 1, 1, 1, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2):
+                params = {"sortKey": "section_position", "limit": limit}
+                if cursor:
+                    params["cursor"] = cursor
+                answer = await rig.driver.call("thread/list", params)
+                assert "error" not in answer
+                got += ids(answer)
+                cursor = answer["result"]["nextCursor"]
+                if cursor is None:
+                    break
+            assert len(got) == 16
+            assert len(set(got)) == 16
+
+    run(go())
+
+
+def test_ranked_cursor_beyond_the_hop_budget_finishes_at_limit_one():
+    async def go():
+        size = 2 * mgr.MAX_HOPS + 3
+        nodes = {
+            name: SimNode(name, [thread(f"{name}{i}", i) for i in range(size)])
+            for name in ("A", "B")
+        }
+        expected = [f"{name}{i}" for i in reversed(range(size)) for name in nodes]
+        _, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position", "limit": size - 1}
+            page = await rig.driver.call("thread/list", params)
+            got = ids(page)
+            assert got == expected[: size - 1]
+            for want in expected[size - 1 :]:
+                cursor = page["result"]["nextCursor"]
+                assert cursor
+                page = await rig.driver.call(
+                    "thread/list", {**params, "cursor": cursor, "limit": 1}
+                )
+                assert ids(page) == [want]
+            assert page["result"]["nextCursor"] is None
+
+    run(go())
+
+
+def test_ranked_merge_waits_for_the_next_rank_on_a_short_upstream_page():
+    async def go():
+        nodes, rig = make()
+        page = nodes["B"].page
+        nodes["B"].page = lambda params, thread: page({**params, "limit": 1}, thread)
+        async with rig:
+            await rig.start()
+            assert await section_pages(rig, 6) == ["a3", "b3", "a2", "b2", "a1", "b1"]
+
+    run(go())
+
+
+def test_an_overfull_upstream_page_is_refused_before_learning_or_delivering_its_rows():
+    async def go():
+        nodes, rig = make()
+        nodes["B"].page = lambda params, thread: {"data": nodes["B"].threads, "nextCursor": None}
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call("thread/list", {"limit": 1})
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+            assert "result" not in answer
+            assert "b1" not in rig.router.threads
+
+    run(go())
+
+
+def test_a_cursor_too_large_to_resume_never_leaves_the_router():
+    async def go():
+        nodes, rig = make()
+        nodes["A"].page = lambda params, thread: {
+            "data": [nodes["A"].threads[0]],
+            "nextCursor": "x" * 64000,
+        }
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call(
+                "thread/list", {"sortKey": "section_position", "limit": 1}
+            )
+            assert "result" not in answer
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+
+    run(go())
+
+
+@pytest.mark.parametrize("changed", [{"sortDirection": "desc"}, {"archived": True}])
+def test_a_ranked_cursor_from_a_different_query_is_refused_before_contact(changed):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position", "limit": 1}
+            page = await rig.driver.call("thread/list", params)
+            before = [len(node.received) for node in nodes.values()]
+            answer = await rig.driver.call(
+                "thread/list", {**params, **changed, "cursor": page["result"]["nextCursor"]}
+            )
+            assert answer["error"]["code"] == mgr.INVALID_REQUEST
+            assert before == [len(node.received) for node in nodes.values()]
+
+    run(go())
+
+
+@pytest.mark.parametrize(("sort", "opaque"), [({}, "done"), ({"sortKey": "section_position"}, "")])
+def test_an_opaque_upstream_cursor_cannot_mean_that_a_node_is_exhausted(sort, opaque):
+    async def go():
+        nodes, rig = make({"A": SimNode("A", [thread("one", 2), thread("two", 1)])})
+
+        def page(params, thread):
+            offset = int("cursor" in params)
+            if offset:
+                assert params["cursor"] == opaque
+            return {"data": [nodes["A"].threads[offset]], "nextCursor": None if offset else opaque}
+
+        nodes["A"].page = page
+        async with rig:
+            await rig.start()
+            params = {**sort, "limit": 1}
+            first = await rig.driver.call("thread/list", params)
+            assert ids(first) == ["one"]
+            cursor = first["result"]["nextCursor"]
+            assert cursor is not None
+            last = await rig.driver.call("thread/list", {**params, "cursor": cursor})
+            assert ids(last) == ["two"]
+            assert last["result"]["nextCursor"] is None
+
+    run(go())
+
+
+def test_ranked_cursor_checkpoints_empty_upstream_pages_at_the_work_limit():
+    async def go():
+        nodes, rig = make({"A": SimNode("A", [thread("one", 1)])})
+
+        def page(params, thread):
+            offset = int(params.get("cursor", "0"))
+            if offset < mgr.MAX_HOPS:
+                return {"data": [], "nextCursor": str(offset + 1)}
+            return {"data": nodes["A"].threads, "nextCursor": None}
+
+        nodes["A"].page = page
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position", "limit": 1}
+            first = await rig.driver.call("thread/list", params)
+            assert ids(first) == []
+            before = len(nodes["A"].received)
+            last = await rig.driver.call(
+                "thread/list", {**params, "cursor": first["result"]["nextCursor"]}
+            )
+            assert ids(last) == ["one"]
+            assert last["result"]["nextCursor"] is None
+            assert len(nodes["A"].received) == before + 1
+
+    run(go())
+
+
+@pytest.mark.parametrize("bad_cursor", ["repeat", "oversized"])
+def test_a_bad_upstream_continuation_is_refused_before_admitting_rows(bad_cursor):
+    async def go():
+        nodes, rig = make({"A": SimNode("A", [thread("unexpected", 1)])})
+
+        def page(params, thread):
+            if "cursor" not in params:
+                return {"data": [], "nextCursor": "again"}
+            cursor = params["cursor"] if bad_cursor == "repeat" else "x" * 65537
+            return {"data": nodes["A"].threads, "nextCursor": cursor}
+
+        nodes["A"].page = page
+        async with rig:
+            await rig.start()
+            answer = await rig.driver.call("thread/list", {"sortKey": "section_position"})
+            assert answer["error"]["code"] == mgr.INTERNAL_ERROR
+            assert "result" not in answer
+            assert "unexpected" not in rig.router.threads
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/list", "thread/search", "thread/loaded/list"])
+def test_sorted_merge_keeps_rows_beyond_a_short_upstream_page(method):
+    async def go():
+        nodes, rig = make()
+        page = nodes["A"].page
+        nodes["A"].page = lambda params, thread: page({**params, "limit": 1}, thread)
+        async with rig:
+            await rig.start()
+            params = {"limit": 6}
+            if method == "thread/search":
+                params["query"] = "x"
+            got = []
+            for _ in range(6):
+                result = (await rig.driver.call(method, params))["result"]
+                for item in result["data"]:
+                    got.append(mgr.Order.identity(method, item))
+                if result["nextCursor"] is None:
+                    break
+                params["cursor"] = result["nextCursor"]
+            assert result["nextCursor"] is None
+            expected = ["b3", "a3", "b2", "a2", "b1", "a1"]
+            assert got == (sorted(expected) if method == "thread/loaded/list" else expected)
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    ("width", "place"),
+    [
+        (True, [None, 0, 0]),
+        (0, [None, 0, 0]),
+        (mgr.MAX_PAGE + 1, [None, 0, 0]),
+        (1, [None, 1, 1]),
+        (2, [None, 1, 0]),
+        (2, [None, False, 0]),
+    ],
+)
+def test_inconsistent_signed_page_state_is_refused_before_any_node_request(width, place):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position"}
+            codec = rig.router.cursor
+            query = codec.query("thread/list", params)
+            cursor = codec.encode(query, {"A": place, "B": mgr.DONE}, None, width)
+            answer = await rig.driver.call("thread/list", {**params, "cursor": cursor})
+            assert answer["error"]["code"] == mgr.INVALID_REQUEST
+            assert not any(
+                msg.get("method") == "thread/list"
+                for node in nodes.values()
+                for msg in node.received
+            )
+
+    run(go())
+
+
+def test_protocol_started_accepts_new_secondary_and_rejects_conflicting_home():
+    async def go():
+        _, rig = make()
+        async with rig:
+            await rig.start()
+            secondary = mgr.Upstream("B", QueueLink())
+            home = mgr.Upstream("A", QueueLink())
+            params = {"thread": {"id": "secondary-thread"}}
+            assert rig.router.may_notify(secondary, "thread/started", params)
+            assert not rig.router.may_notify(home, "thread/started", params)
+            assert not rig.router.may_notify(home, "thread/started", {"thread": {}})
+            assert rig.router.threads == {"secondary-thread": "B"}
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/search", "thread/list"])
+def test_protocol_reverse_page_merges_both_nodes(method):
+    async def go():
+        _, rig = make()
+        async with rig:
+            await rig.start()
+            params = {"query": "match"} if method == "thread/search" else {}
+            params.update(sortKey="updated_at", limit=2)
+            first = (await rig.driver.call(method, params))["result"]
+            second = (await rig.driver.call(method, {**params, "cursor": first["nextCursor"]}))[
+                "result"
+            ]
+            rev = (
+                await rig.driver.call(
+                    method, {**params, "sortDirection": "asc", "cursor": second["backwardsCursor"]}
+                )
+            )["result"]
+            if method == "thread/search":
+                assert [v["snippet"] for v in rev["data"]] == ["...b2", "...a3"]
+                assert all(v["thread"]["id"] in ("b2", "a3") for v in rev["data"])
+            else:
+                assert [v["id"] for v in rev["data"]] == ["b2", "a3"]
+            wrong = await rig.driver.call(method, {**params, "cursor": second["backwardsCursor"]})
+            assert "error" in wrong and "result" not in wrong
+
+    run(go())
+
+
+def test_reverse_section_page_retains_exhausted_node_rank():
+    async def go():
+        nodes = {
+            "A": SimNode("A", [thread("a1", 1)]),
+            "B": SimNode("B", [thread(f"b{i}", i) for i in range(1, 5)]),
+        }
+        _, rig = make(nodes)
+        async with rig:
+            await rig.start()
+            params = {"sortKey": "section_position", "sortDirection": "asc", "limit": 2}
+            first = (await rig.driver.call("thread/list", params))["result"]
+            second = (
+                await rig.driver.call("thread/list", {**params, "cursor": first["nextCursor"]})
+            )["result"]
+            assert second["data"][0]["id"] == "b2"
+            backwards = await rig.driver.call(
+                "thread/list",
+                {
+                    **params,
+                    "limit": 3,
+                    "sortDirection": "desc",
+                    "cursor": second["backwardsCursor"],
+                },
+            )
+            assert ids(backwards) == ["b2", "b1", "a1"]
+
+    run(go())
+
+
+def test_oversized_reverse_cursor_refuses_before_learning_threads():
+    async def go():
+        nodes, rig = make()
+        nodes["B"].page = lambda params, thread: {
+            "data": [{"id": "unlearned", "createdAt": 3}],
+            "nextCursor": None,
+            "backwardsCursor": "z" * (mgr.MAX_CURSOR + 1),
+        }
+        async with rig:
+            await rig.start()
+            response = await rig.driver.call("thread/list", {})
+            assert "error" in response
+            assert "unlearned" not in rig.router.threads
 
     run(go())
