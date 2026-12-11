@@ -867,6 +867,7 @@ async fn wechat_setup(dir: &Path, user_config: &Path) -> i32 {
     match wechat_ilink::setup(dir, wechat_ilink::API_ROOT, &wechat_ilink::api_root, lang, wechat_ilink::SetupTiming::default(), &mut TerminalIo::new(std::io::stdout())).await {
         wechat_ilink::SetupResult::Bound(_) => {
             println!("WeChat is on, and this account is paired. Next: `ragon chat start`, then write to the bot in WeChat.");
+            println!("{}", crate::lines::render(&crate::lines::Line::MediaScope, lang));
             0
         }
         wechat_ilink::SetupResult::NoConsent => 1,

@@ -16,10 +16,12 @@ name = "ragon_chat"
 path = "src/lib.rs"
 
 [dependencies]
+aes = "0.8"
 png = "0.18"
 qrcodegen = "1.8"
 tempfile = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
+md-5 = "0.10"
 ragon-airgapped = { path = "../airgapped" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-web-server = { path = "../web" }
