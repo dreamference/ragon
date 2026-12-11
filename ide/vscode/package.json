@@ -2,7 +2,7 @@
   "name": "ragon",
   "displayName": "Ragon",
   "publisher": "dreamference",
-  "description": "Ragon, the local pair programmer, in the editor.",
+  "description": "%ragon.description%",
   "version": "0.9.10",
   "license": "AGPL-3.0-or-later",
   "private": true,
@@ -12,13 +12,14 @@
   "main": "./dist/extension.js",
   "activationEvents": [],
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p . && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/extension.js",
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
     "@types/vscode": "1.96.0",
+    "esbuild": "0.28.2",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   },
@@ -33,7 +34,7 @@
       "activitybar": [
         {
           "id": "ragon",
-          "title": "Ragon",
+          "title": "%ragon.viewContainerTitle%",
           "icon": "media/icon.svg"
         }
       ]
@@ -42,7 +43,7 @@
       "ragon": [
         {
           "id": "ragon.panel",
-          "name": "Ragon",
+          "name": "%ragon.panelTitle%",
           "type": "webview"
         }
       ]
@@ -50,7 +51,7 @@
     "commands": [
       {
         "command": "ragon.openInTab",
-        "title": "Ragon: Open in editor tab"
+        "title": "%ragon.openInTab%"
       }
     ]
   }

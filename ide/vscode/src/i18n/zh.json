@@ -1,0 +1,12 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon：在编辑器标签页中打开",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon 正在加载。",
+  "notInstalled": "此设备尚未安装 Ragon",
+  "noAskThreads": "请在 Ragon 应用中打开 Ask 以开始 Ask 对话。",
+  "noPrompt": "无法组合提示词 {name}。",
+  "unsupportedMessage": "Ragon 面板无法发送 {type}。",
+  "description": "在编辑器中与本地编程助手 Ragon 一起编程。"
+}

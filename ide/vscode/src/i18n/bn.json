@@ -1,0 +1,12 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: এডিটর ট্যাবে খুলুন",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon লোড হচ্ছে।",
+  "notInstalled": "এই ডিভাইসে Ragon ইনস্টল করা নেই",
+  "noAskThreads": "Ask থ্রেড শুরু করতে Ragon অ্যাপে Ask খুলুন।",
+  "noPrompt": "{name} প্রম্পটটি তৈরি করা যায়নি।",
+  "unsupportedMessage": "Ragon প্যানেল {type} পাঠাতে পারে না।",
+  "description": "সম্পাদকে স্থানীয় প্রোগ্রামিং সঙ্গী Ragon-এর সঙ্গে কোড লিখুন।"
+}

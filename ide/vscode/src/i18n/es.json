@@ -1,0 +1,12 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: abrir en una pestaña del editor",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon se está cargando.",
+  "notInstalled": "Ragon no está instalado en este equipo",
+  "noAskThreads": "Abre Ask en la aplicación Ragon para iniciar un hilo de Ask.",
+  "noPrompt": "No se pudo preparar la instrucción {name}.",
+  "unsupportedMessage": "El panel de Ragon no puede enviar {type}.",
+  "description": "Programa en tu editor con Ragon, tu compañero de programación local."
+}
