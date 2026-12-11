@@ -42,6 +42,13 @@ The install checks the Mac first: an Apple M5 or later, the macOS version, the m
 - **Image input**: arrives in **0.9.11**. In 0.9.10 a Mac node answers any request containing an image with a clear HTTP 400 refusal (`"images are not supported on the Metal backend"`); text requests are unaffected.
 - **Structured JSON output and the 64 GB serving pressure gate**: in final testing on Metal.
 
+## What a Mac node does not do in 0.9.10
+
+- **No image input.** A request with an image attachment is refused (`HTTP 400`); send text and code only, or use a DGX Spark node for images. Image input on a Mac node arrives in **0.9.11**.
+- **No egress audit.** `ragon audit egress` cannot check a Mac node: the audit exists for Linux (strace) and Windows only, and the installer skips it and says so. A Mac node therefore has no machine-checked proof that it opens no outside connection. A macOS audit is planned for **0.9.11**.
+
+Both are recorded as "not in 0.9.10 scope" by the Mac node's acceptance gate, not as passed checks.
+
 ## Where it is slower today
 
 - Reading long prompts, writing with four streams at once, and short single-stream answers are slower than Splash today; the table below shows each row and names where Ragon is slower.
