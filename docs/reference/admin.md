@@ -235,6 +235,8 @@ Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/
 
 Alias: `setup`.
 
+On macOS the browser runs without the sandbox confinement other platforms add.
+
 | Option | Description |
 |---|---|
 | `--from` | Unpack from a local Chrome for Testing .zip archive (offline / air-gapped) |

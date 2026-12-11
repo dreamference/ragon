@@ -121,6 +121,9 @@ BROWSER_PROFILE_PATH: Final[str] = f"{APPARMOR_DIR}/{BROWSER_PROFILE_NAME}"
 USERNS_SYSCTL: Final[str] = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 SYSCTL_RESTRICTED: Final[str] = "1"
 USERNS_RULE: Final[str] = "userns,"
+MACOS_NO_SANDBOX_NOTE: Final[str] = (
+    "On macOS the browser runs without the sandbox confinement other platforms add."
+)
 BROWSER_SANDBOX_STEP_NAME: Final[str] = "let the clean browser create its sandbox"
 SAFE_APPARMOR_PATH: Final[re.Pattern[str]] = re.compile(r"^/[A-Za-z0-9._/+ -]+$")
 OPEN_BRACE: Final[str] = "{"
@@ -1178,6 +1181,9 @@ class CleanBrowserInstaller:
 
     @classmethod
     def _print_linux_sandbox_hint(cls, exe: Path, norm_system: str) -> None:
+        if norm_system == SYSTEM_DARWIN:
+            cls._say(f"💡 {MACOS_NO_SANDBOX_NOTE}")
+            return
         if norm_system != SYSTEM_LINUX or not cls.userns_restricted():
             return
         if cls.covering_profile(str(exe)) is None:

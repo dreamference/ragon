@@ -201,6 +201,7 @@ export const bridgeTransport: Transport = {
   send: (message: object) => send<void>({ type: "work/send", message }),
 };
 
+export const browserStatus = () => send<{ dataBase64: string | null; switchable: boolean }>({ type: "work/browser-status" });
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<WorkTarget>({ type: "work/target" });

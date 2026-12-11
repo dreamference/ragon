@@ -85,6 +85,8 @@ export interface Prefs {
   gettingStarted: "open" | "collapsed" | "done";
   /** The first-run page was seen (DESKTOP §16 B6). */
   welcomed: boolean;
+  /** The first-run messages of browser use already shown, by key (browserFirstRun.ts, BU28). */
+  browserFirstRunSeen: string[];
   /** Names, paths and symbols dictation should spell as written (Settings › Voice), sent to the speech-to-text service as its prompt. */
   dictationWords: string[];
   /** Work's sidebar: threads by project (the default), or every thread by date (DESKTOP §16 B10). */

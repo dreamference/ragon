@@ -29,6 +29,7 @@ export const CHUNK_BYTES = 1 << 20;
 /** What the page sends. `work/send` carries one protocol message for `ragon app-server`. */
 export type FromView =
   | { type: "work/start" }
+  | { type: "work/browser-status" }
   | { type: "work/send"; message: unknown }
   | { type: "work/stop" }
   /**

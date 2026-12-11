@@ -18,7 +18,7 @@ import path from "node:path";
 import readline from "node:readline";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
-import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { MessagePrompts, askRoot, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel } from "./bridge";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
@@ -231,7 +231,7 @@ export class AppServer {
     const on = thread !== null
       ? await airgappedOn(launch.ragon, thread, this.places.get(thread) ?? null)
       : level !== null && countsAsOn(level);
-    const prompts = new MessagePrompts(root, prompt, on);
+    const prompts = new MessagePrompts(root, prompt, on, home ? browserSwitchableIn(home) : false);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.stdin.writable) throw new Error("the agent's server is not running");

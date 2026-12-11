@@ -108,6 +108,67 @@ export function linkThread(root: string, threadId: string, folder: string): void
   else fs.symlinkSync(path.basename(folder), link);
 }
 
+const BROWSER_NOTE_CAP = 64 * 1024;
+
+function sameEntry(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function ownedEntry(entry: fs.BigIntStats): boolean {
+  return !process.getuid || (entry.uid === BigInt(process.getuid()) && (entry.mode & 0o022n) === 0n);
+}
+
+/** Read one regular launcher file, using the checked descriptor through EOF. */
+function readBrowserNote(home: string, name: "first-run.json" | "switchable.json"): Buffer | null {
+  const parent = path.join(home, "browser");
+  const file = path.join(parent, name);
+  const stat = (entry: string) => fs.lstatSync(entry, { bigint: true });
+  let fd: number | undefined;
+  try {
+    const root = stat(home);
+    const dir = stat(parent);
+    const leaf = stat(file);
+    if (!root.isDirectory() || !dir.isDirectory() || !ownedEntry(dir) ||
+        !leaf.isFile() || !ownedEntry(leaf) || leaf.nlink !== 1n || leaf.size > BigInt(BROWSER_NOTE_CAP)) return null;
+    const c = fs.constants;
+    fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const stillCurrent = () => sameEntry(root, stat(home)) && sameEntry(dir, stat(parent)) && sameEntry(opened, stat(file));
+    if (!sameEntry(opened, leaf) || !stillCurrent()) return null;
+
+    const bytes = Buffer.alloc(Number(leaf.size) + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = fs.readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) return stillCurrent() ? bytes.subarray(0, used) : null;
+      used += count;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** Only the launcher's explicit settings-only marker permits a per-thread opt-in. */
+export function browserSwitchableIn(home: string): boolean {
+  const marker = readBrowserNote(home, "switchable.json");
+  if (!marker) return false;
+  try {
+    return JSON.parse(marker.toString("utf8"))?.switchable === true;
+  } catch {
+    return false;
+  }
+}
+
+export function browserStatusIn(home: string) {
+  return {
+    dataBase64: readBrowserNote(home, "first-run.json")?.toString("base64") ?? null,
+    switchable: browserSwitchableIn(home),
+  };
+}
+
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
 export class MessagePrompts implements PromptSource {
   /** The folder a vetted `thread/start` created, if it created one. */
@@ -118,7 +179,18 @@ export class MessagePrompts implements PromptSource {
     private readonly prompt: { name: string; text: string } | null,
     /** The configured air-gap level was `on` when the message arrived (`ragon airgapped`). */
     private readonly airgapped = false,
+    /** The launcher's note says browser use is off only in the user's settings (`browserSwitchable`). */
+    private readonly browserOffBySettings = false,
   ) {}
+
+  /**
+   * `@Browser` may switch browser use on for one thread (BROWSER_USE §10.3) only when the launcher
+   * said that the user's own settings have it off, and the air gap is not `on`; a managed
+   * requirement or a flag never leaves the note.
+   */
+  browserSwitchable(): boolean {
+    return this.browserOffBySettings && !this.airgapped;
+  }
 
   composed(name: string): string {
     if (this.prompt && this.prompt.name === name) return this.prompt.text;

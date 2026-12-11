@@ -5,9 +5,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
+import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserStatusIn, browserSwitchableIn, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
 import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
@@ -114,6 +114,87 @@ describe("Ask folders", () => {
     fs.mkdirSync(path.join(root, "..dots"));
     expect(isWorkFolder(root, path.join(root, "..dots"))).toBe(false);
     expect(new MessagePrompts(root, null).workFolder(repo)).toBe(true);
+  });
+
+  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", () => {
+    const home = scratch("browser");
+    expect(browserSwitchableIn(home)).toBe(false);
+    fs.mkdirSync(path.join(home, "browser"), { mode: 0o700 });
+    fs.writeFileSync(path.join(home, "outside"), "{}");
+    fs.symlinkSync(path.join(home, "outside"), path.join(home, "browser", "switchable.json"));
+    expect(browserSwitchableIn(home), "a link is not the launcher's note").toBe(false);
+    fs.rmSync(path.join(home, "browser", "switchable.json"));
+    fs.writeFileSync(path.join(home, "browser", "switchable.json"), "{}", { mode: 0o600 });
+    expect(browserSwitchableIn(home), "unknown marker").toBe(false);
+    fs.writeFileSync(path.join(home, "browser", "switchable.json"), '{"switchable":true}');
+    expect(browserSwitchableIn(home)).toBe(true);
+    expect(new MessagePrompts("", null, false, true).browserSwitchable()).toBe(true);
+    expect(new MessagePrompts("", null, true, true).browserSwitchable(), "never at /airgapped on").toBe(false);
+    expect(new MessagePrompts("", null).browserSwitchable()).toBe(false);
+  });
+
+  it("bounds both launcher files and refuses a substituted browser folder", () => {
+    const home = scratch("browser-status");
+    const dir = path.join(home, "browser");
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const note = path.join(dir, "first-run.json");
+    const marker = path.join(dir, "switchable.json");
+    fs.writeFileSync(note, "notice", { mode: 0o600 });
+    fs.writeFileSync(marker, '{"switchable":true}', { mode: 0o600 });
+    expect(browserStatusIn(home)).toEqual({ dataBase64: Buffer.from("notice").toString("base64"), switchable: true });
+    fs.appendFileSync(marker, " ".repeat(65536));
+    fs.appendFileSync(note, "x".repeat(65536));
+    const closed = { dataBase64: null, switchable: false };
+    expect(browserStatusIn(home)).toEqual(closed);
+    fs.writeFileSync(marker, '{"switchable":true}');
+    fs.writeFileSync(note, "foreign notice");
+    const moved = path.join(home, "moved");
+    fs.renameSync(dir, moved);
+    fs.symlinkSync(moved, dir, "junction");
+    expect(browserStatusIn(home)).toEqual(closed);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses hard-linked and group-writable notes", () => {
+    const home = scratch("private-notice");
+    const dir = path.join(home, "browser");
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const leaf = path.join(dir, "first-run.json");
+    fs.writeFileSync(leaf, "private", { mode: 0o600 });
+    const alias = path.join(home, "outside");
+    fs.linkSync(leaf, alias);
+    expect(browserStatusIn(home).dataBase64).toBeNull();
+    fs.unlinkSync(alias);
+    fs.chmodSync(leaf, 0o660);
+    expect(browserStatusIn(home).dataBase64).toBeNull();
+    fs.chmodSync(leaf, 0o600);
+    fs.chmodSync(dir, 0o770);
+    expect(browserStatusIn(home).dataBase64).toBeNull();
+  });
+
+  it("discards a note that grows or is replaced during its read", () => {
+    const home = scratch("changing-notice");
+    const dir = path.join(home, "browser");
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const leaf = path.join(dir, "first-run.json");
+    fs.writeFileSync(leaf, "original", { mode: 0o600 });
+    const read = fs.readSync;
+    const spy = vi.spyOn(fs, "readSync");
+    try {
+      spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
+        fs.appendFileSync(leaf, "x".repeat(65536));
+        return Reflect.apply(read, fs, args);
+      });
+      expect(browserStatusIn(home).dataBase64).toBeNull();
+      fs.writeFileSync(leaf, "original");
+      spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
+        fs.renameSync(leaf, path.join(dir, "previous"));
+        fs.writeFileSync(leaf, "replacement", { mode: 0o600 });
+        return Reflect.apply(read, fs, args);
+      });
+      expect(browserStatusIn(home).dataBase64).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("take attachments within the caps, under safe names, never over a file", () => {
