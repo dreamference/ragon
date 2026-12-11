@@ -203,6 +203,11 @@ class Driver:
     async def get(self):
         return await asyncio.wait_for(self.link.recv(), TIMEOUT)
 
+    def drain(self):
+        """Moves what already arrived into `seen`."""
+        while not self.link.inbox.empty():
+            self.seen.append(self.link.inbox.get_nowait())
+
     async def reply(self):
         while True:
             item = await self.get()
@@ -1255,5 +1260,143 @@ def test_a_node_that_answers_thread_start_with_a_thread_another_node_holds_is_re
             started = await rig.driver.call("thread/start", {})
             assert started["error"]["code"] == mgr.INTERNAL_ERROR
             assert "result" not in started
+
+    run(go())
+
+
+def test_a_home_node_outside_the_node_set_closes_the_client_and_opens_nothing():
+    async def go():
+        nodes = {"A": SimNode("A")}
+        rig = Rig(nodes, home="Z")
+        async with rig:
+            assert await rig.driver.get() is None
+            await asyncio.wait_for(rig.task, 5)
+            assert rig.opened == []
+
+    run(go())
+
+
+def test_the_router_refuses_to_open_a_node_outside_its_set():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            with pytest.raises(ConnectionError):
+                await rig.router.upstream("stranger")
+            assert "stranger" not in rig.opened
+
+    run(go())
+
+
+@pytest.mark.parametrize("hook", ["place", "locate"])
+def test_a_hook_that_returns_an_unhashable_value_means_the_home_node(hook):
+    async def go():
+        async def odd(*_args):
+            return ["B"]
+
+        _nodes, rig = make(**{hook: odd})
+        async with rig:
+            await rig.start()
+            if hook == "place":
+                answer = await rig.driver.call("thread/start", {})
+                assert answer["result"]["thread"]["id"].startswith("A-")
+            else:
+                answer = await rig.driver.call("thread/read", {"threadId": "b1"})
+                assert answer["error"]["message"] == "thread not found"
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/list", "thread/loaded/list", "thread/search"])
+def test_no_list_shows_a_thread_another_node_holds(method):
+    async def go():
+        nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            # A no longer lists a1; only B (which does not hold it) does, and it sorts first.
+            nodes["A"].threads = [item for item in nodes["A"].threads if item["id"] != "a1"]
+            nodes["B"].threads.append(thread("a1", 999))
+            answer = await rig.driver.call(method, {"limit": 20})
+            listed = [
+                item if isinstance(item, str) else item["id"] for item in answer["result"]["data"]
+            ]
+            assert "a1" not in listed
+            assert "b1" in listed
+
+    run(go())
+
+
+@pytest.mark.parametrize("method", ["thread/list", "thread/loaded/list", "thread/search"])
+def test_admit_refuses_an_id_mapped_to_another_node_and_takes_the_holders_own(method):
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            router = rig.router
+            router.threads["a1"] = "A"
+            position = mgr.Order.sorter(method, {})
+            forged = "a1" if method == "thread/loaded/list" else {"id": "a1", "createdAt": 1}
+            assert router.admit("B", method, forged, None, position) is False
+            assert router.admit("A", method, forged, None, position) is True
+
+    run(go())
+
+
+def test_nothing_from_a_node_in_its_handshake_reaches_the_client():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            held = mgr.Upstream("B", QueueLink())
+            blocked = ("warning", "turn/started", "item/fileChange/requestApproval")
+
+            async def speak():
+                await rig.router.node_notification(held, "turn/started", {"threadId": "b1"})
+                for params in ({"threadId": "b1"}, {}):
+                    message = {
+                        "id": 4,
+                        "method": "item/fileChange/requestApproval",
+                        "params": params,
+                    }
+                    await rig.router.node_request(held, "item/fileChange/requestApproval", message)
+
+            await speak()
+            await asyncio.sleep(0.05)
+            rig.driver.drain()
+            assert [m for m in rig.driver.seen if m.get("method") in blocked] == []
+            held.ready = True
+            await speak()
+            first = await rig.driver.until(lambda m: m.get("method") == "turn/started")
+            assert first["params"]["threadId"] == "b1"
+            request = await rig.driver.until(
+                lambda m: m.get("method") == "item/fileChange/requestApproval"
+            )
+            assert request["params"] == {"threadId": "b1"}
+
+    run(go())
+
+
+def test_a_second_node_may_only_notify_about_threads_it_holds():
+    async def go():
+        _nodes, rig = make()
+        async with rig:
+            await rig.start()
+            await rig.driver.call("thread/list", {"limit": 10})
+            link = _nodes["B"].links[0]
+            await link.send({"method": "warning", "params": {"message": "no thread"}})
+            await link.send({"method": "turn/started", "params": {"threadId": "unmapped"}})
+            await link.send({"method": "turn/started", "params": {"threadId": "b2"}})
+            seen = await rig.driver.until(lambda m: m.get("method") == "turn/started")
+            assert seen["params"]["threadId"] == "b2"
+            await asyncio.sleep(0.05)
+            assert [
+                m for m in rig.driver.seen if m.get("method") in ("warning", "turn/started")
+            ] == []
+            await _nodes["A"].links[0].send({"method": "warning", "params": {"message": "home"}})
+            assert (await rig.driver.until(lambda m: m.get("method") == "warning"))["params"][
+                "message"
+            ] == "home"
 
     run(go())

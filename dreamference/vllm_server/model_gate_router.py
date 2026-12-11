@@ -473,7 +473,7 @@ class Router:
                 )
             except NETWORK_ERRORS:
                 found = None
-            if found in self.settings.nodes:
+            if isinstance(found, str) and found in self.settings.nodes:
                 self.learn(str(found), thread)
                 return str(found)
         return self.settings.home
@@ -486,7 +486,9 @@ class Router:
             chosen = await asyncio.wait_for(self.settings.place(params), self.settings.node_timeout)
         except NETWORK_ERRORS:
             return self.settings.home
-        return str(chosen) if chosen in self.settings.nodes else self.settings.home
+        if isinstance(chosen, str) and chosen in self.settings.nodes:
+            return chosen
+        return self.settings.home
 
     # -- the upstreams -------------------------------------------------------------------------
 
@@ -678,10 +680,14 @@ class Router:
     async def node_request(self, held: Upstream, method: str, message: dict[str, Any]) -> None:
         """A server request: one id space for all nodes."""
         key = key_of(message["id"])
-        if key is None or (not held.ready and held.node_id != self.settings.home):
+        if key is None or not held.ready:
             return
         thread = thread_id_of(message.get("params"))
-        if thread is not None and self.threads.get(thread, held.node_id) != held.node_id:
+        home = held.node_id == self.settings.home
+        if (
+            thread is not None
+            and self.threads.get(thread, self.settings.home if home else None) != held.node_id
+        ):
             return
         if self.reverse_ids.get((held.node_id, key)) in self.server_ids:
             return
@@ -699,6 +705,8 @@ class Router:
 
     async def node_notification(self, held: Upstream, method: str, params: Any) -> None:  # noqa: ANN401
         """A notification: global ones once from the home node, thread ones only from the holder."""
+        if not held.ready:
+            return
         out: dict[str, Any] = {"method": method}
         if params is not None:
             out["params"] = params
@@ -709,14 +717,18 @@ class Router:
         if method == "serverRequest/resolved":
             await self.node_resolved(held, params)
             return
+        if self.may_notify(held, method, params):
+            await self.to_client(out)
+
+    def may_notify(self, held: Upstream, method: str, params: Any) -> bool:  # noqa: ANN401
+        """True when this node may speak of the thread (or of nothing): its holder, or the home node."""
         thread = thread_id_of(params)
-        if thread is not None:
-            if method == "thread/started":
-                if not self.learn(held.node_id, thread):
-                    return
-            elif self.threads.get(thread, held.node_id) != held.node_id:
-                return
-        await self.to_client(out)
+        home = held.node_id == self.settings.home
+        if thread is None:
+            return home
+        if method == "thread/started":
+            return self.learn(held.node_id, thread)
+        return self.threads.get(thread, self.settings.home if home else None) == held.node_id
 
     async def node_resolved(self, held: Upstream, params: Any) -> None:  # noqa: ANN401
         """`serverRequest/resolved`: the id is mapped to the client's id space; unknown ids drop."""
@@ -869,7 +881,11 @@ class Router:
         position: Callable[[Any], tuple[float, str]],
     ) -> bool:
         """True for an item after the boundary that this node may list (not another node's thread)."""
-        if method == "thread/list" and not self.learn(node_id, item["id"]):
+        identity = item if isinstance(item, str) else item["id"]
+        if method == "thread/list":
+            if not self.learn(node_id, identity):
+                return False
+        elif self.threads.get(identity, node_id) != node_id:
             return False
         return boundary is None or position(item) > tuple(boundary)
 
