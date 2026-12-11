@@ -1019,6 +1019,7 @@ async fn an_allowed_group_tag_is_answered_into_the_group_with_the_prefix_and_eve
 
 /// GR-9: a stranger's tag runs on the answers-only link's own session and never on the owner's;
 /// without that link (the test above) it starts nothing.
+#[cfg(feature = "stranger-dispatch")]
 #[tokio::test]
 async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_owners() {
     let dir = Scratch::fresh("answers");
@@ -1062,6 +1063,56 @@ async fn a_strangers_group_tag_runs_on_the_answers_only_link_and_never_on_the_ow
         }
         panic!("the stand-in stopped before the restricted socket closed");
     }).await.expect("the idle answers link survived removal of the last group");
+    daemon.abort();
+}
+
+/// The production default (no `stranger-dispatch`): a stranger's tag in an allowed group starts no
+/// turn, opens no answers link and sends nothing; the named member's tag is still answered.
+#[cfg(not(feature = "stranger-dispatch"))]
+#[tokio::test]
+async fn by_default_a_strangers_group_tag_starts_no_turn_and_opens_no_answers_link() {
+    let dir = Scratch::fresh("answers-closed");
+    let state = dir.0.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let log = dir.0.join("signal-cli.log");
+    let now = now_ms();
+    let messages = vec![group_message("stranger", "g1", "stranger question", true, now), group_message("friend", "g1", "member question", true, now + 1)];
+    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen_tx, "off").await;
+    linked_config(port, fake_signal_cli(&dir.0, &log, &messages)).save(&state).unwrap();
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    ANSWERS_SESSION_PORTS.lock().unwrap().push(port);
+    assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::Allow { group: "g1", name: "Team" }).unwrap());
+    assert!(ragon_signal::groups::Groups::apply(&state, &ragon_signal::groups::Change::AddMember { group: "g1", user: "friend" }).unwrap());
+    let daemon = {
+        let (state, runtime) = (state.clone(), dir.0.join("run"));
+        tokio::spawn(async move { ragon_signal::serve::serve(&state, Some(&runtime)).await })
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let sends = requests(&log).iter().filter(|r| r["method"] == "send" && r["params"]["groupId"] == "g1").count();
+        if sends >= 1 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no answer to the member; signal-cli saw: {:?}", requests(&log));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // Let the stranger's message and any answers link settle before looking.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let mut turns = Vec::new();
+    let mut answers_sessions = 0;
+    while let Ok(message) = seen.try_recv() {
+        if message.get("answers_session").is_some() {
+            answers_sessions += 1;
+        }
+        if message["message"]["method"] == "turn/start" {
+            turns.push(message["message"]["params"]["input"][0]["text"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    assert_eq!(turns, vec!["member question".to_string()], "only the member's question started a turn");
+    assert_eq!(answers_sessions, 0, "no answers-only link is opened by default");
+    let sends = requests(&log).iter().filter(|r| r["method"] == "send" && r["params"]["groupId"] == "g1").count();
+    assert_eq!(sends, 1, "nothing was sent for the stranger");
     daemon.abort();
 }
 
