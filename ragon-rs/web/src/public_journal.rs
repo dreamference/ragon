@@ -35,6 +35,8 @@ use crate::public_log::create_private_dir;
 pub const FILE_NAME: &str = "revocations.jsonl";
 /// Entries the journal holds: four times the session store's ceiling (the store's own queue bound).
 pub const MAX_ENTRIES: usize = 40_000;
+/// The most bytes read from the journal file on open (a full journal is far below this).
+const MAX_FILE_BYTES: u64 = 32 << 20;
 
 /// The key of a refresh token.
 pub fn key_of_refresh(refresh: &str) -> String {
@@ -124,13 +126,10 @@ impl FileJournal {
     pub fn open(dir: &Path) -> std::io::Result<FileJournal> {
         create_private_dir(dir)?;
         let path = dir.join(FILE_NAME);
-        if let Ok(meta) = std::fs::symlink_metadata(&path)
-            && !meta.file_type().is_file()
-        {
-            return Err(std::io::Error::other("the revocation journal is not a regular file"));
-        }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
+        // One no-follow, bounded read of the file itself: a link swapped in after a name check is
+        // refused, an oversized file is an error (never replaced by an empty one).
+        let text = match crate::public_cert::read_input(&path, false, MAX_FILE_BYTES) {
+            Ok((bytes, _)) => String::from_utf8(bytes).map_err(|_| std::io::Error::other("the revocation journal is not UTF-8"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             // A file that is there and cannot be read must not be replaced by an empty one.
             Err(e) => return Err(e),
@@ -314,6 +313,26 @@ mod tests {
         assert!(lines < 1100, "compacted, {lines} lines");
         drop(j);
         assert_eq!(FileJournal::open(&d).unwrap().owed().len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_linked_or_oversized_journal_is_refused_and_left_alone() {
+        let d = dir("hostile");
+        std::fs::create_dir_all(&d).unwrap();
+        // An oversized file is an error and is not replaced by an empty journal.
+        std::fs::write(d.join(FILE_NAME), vec![b'x'; (MAX_FILE_BYTES + 1) as usize]).unwrap();
+        assert!(FileJournal::open(&d).is_err());
+        assert_eq!(std::fs::metadata(d.join(FILE_NAME)).unwrap().len(), MAX_FILE_BYTES + 1);
+        std::fs::remove_file(d.join(FILE_NAME)).unwrap();
+        // A link where the journal should be is refused at the open and its target is untouched.
+        #[cfg(unix)]
+        {
+            std::fs::write(d.join("target"), b"{}\n").unwrap();
+            std::os::unix::fs::symlink(d.join("target"), d.join(FILE_NAME)).unwrap();
+            assert!(FileJournal::open(&d).is_err());
+            assert_eq!(std::fs::read(d.join("target")).unwrap(), b"{}\n");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }

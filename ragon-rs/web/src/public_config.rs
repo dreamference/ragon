@@ -135,17 +135,13 @@ pub fn parse(text: &str) -> Result<Loaded, String> {
 /// Reads and parses the file at `path`. A missing file is `Disabled`; anything else wrong is an
 /// error (see the module's header).
 pub fn load(path: &Path) -> Result<Loaded, String> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
+    // One no-follow open of the file itself; every check below is on that open handle and the read
+    // is bounded, so a link swapped in after a name check is never followed (read_input refuses it).
+    let (bytes, meta) = match crate::public_cert::read_input(path, false, MAX_FILE_BYTES) {
+        Ok(read) => read,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded::Disabled),
         Err(e) => return Err(format!("{FILE_NAME}: {e}")),
     };
-    if !meta.file_type().is_file() {
-        return Err(format!("{FILE_NAME}: not a regular file (a link is refused)"));
-    }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(format!("{FILE_NAME}: over 64 KiB"));
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -153,7 +149,9 @@ pub fn load(path: &Path) -> Result<Loaded, String> {
             return Err(format!("{FILE_NAME}: writable by group or others"));
         }
     }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{FILE_NAME}: {e}"))?;
+    #[cfg(not(unix))]
+    let _ = meta;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{FILE_NAME}: not UTF-8"))?;
     parse(&text)
 }
 
@@ -249,7 +247,15 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             let link = dir.join("link.toml");
             std::os::unix::fs::symlink(&path, &link).unwrap();
-            assert!(load(&link).unwrap_err().contains("not a regular file"));
+            assert!(load(&link).is_err(), "a link is refused, never followed");
+            // A link where the file was is refused too (the open itself does not follow).
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(dir.join("other.toml"), "enabled = true\nname = \"b.example\"\n").unwrap();
+            std::os::unix::fs::symlink(dir.join("other.toml"), &path).unwrap();
+            assert!(load(&path).is_err(), "a swapped-in link is not read");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, "enabled = true\nname = \"a.example\"\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         std::fs::write(&path, "#".repeat(70_000)).unwrap();
         assert!(load(&path).is_err());
