@@ -180,8 +180,6 @@ def office_command() -> Path | None:
     home = Path.home() if sys.platform == "darwin" else None
     platform = "win32" if WINDOWS else sys.platform
     found = candidates(ROOT, platform, dict(os.environ), home)
-    if sys.platform == "linux":
-        found.append(ROOT / "office" / "LibreOffice.AppImage")
     return next(
         (path for path in found if path.is_file() and os.access(path, os.X_OK)), None
     ) or native_command("soffice", "libreoffice")
@@ -322,9 +320,15 @@ def _apply_limit(cap: int) -> None:
 
 def office_consent() -> int:
     """Print the sentence the front end asks the user, with the size and source of the pins."""
-    from desk_office import CONSENT
+    import platform as host
+    from desk_office import CONSENT, UNPINNED, target
     from desk_office_pins import OFFICE_PINS
 
+    key = target("win32" if WINDOWS else sys.platform, host.machine())
+    pin = OFFICE_PINS.get("targets", {}).get(key, {})
+    if not pin.get("sha256") or not pin.get("url"):
+        print(UNPINNED, file=sys.stderr)
+        return 1
     print(CONSENT.format(size=OFFICE_PINS.get("approx_size_mb", 300), source=OFFICE_PINS.get("source")))
     return 0
 
@@ -334,15 +338,10 @@ def office_setup(args: list[str]) -> int:
     from desk_office import install
     from desk_office_pins import OFFICE_PINS
     import platform as host
-    import urllib.request
+    from desk_office import download
 
     flags = {arg for arg in args if arg.startswith("--")}
     local = next((Path(a) for a in args if not a.startswith("--")), None)
-
-    def fetch(url: str, path: Path) -> None:
-        if not url.startswith("https://"):
-            raise ValueError("The installer address must be https.")
-        urllib.request.urlretrieve(url, path)
 
     return install(
         OFFICE_PINS,
@@ -353,7 +352,7 @@ def office_setup(args: list[str]) -> int:
         consent="--yes" in flags,
         airgapped="--airgapped" in flags,
         installer=local,
-        fetch=fetch,
+        fetch=download,
     )
 
 
@@ -374,6 +373,12 @@ def main(name: str, args: list[str]) -> int:
         from desk_check import check
 
         return check(args, root=ROOT, worker_command=_worker, docs_command=docs_command())
+    if name == "_office_find":
+        import json
+
+        path = office_command()
+        print(json.dumps(str(path) if path else None))
+        return 0
     if name == "_office_setup":
         return office_setup(args)
     if name == "_office_consent":

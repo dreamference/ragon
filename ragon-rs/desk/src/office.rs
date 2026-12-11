@@ -48,8 +48,23 @@ pub fn detect(desk_root: &Path, host: &[PathBuf]) -> Option<PathBuf> {
 
 /// Runs `--office`; returns the exit code.
 pub fn setup_office(env: &Env, source: &dyn OfficeSource, host: &[PathBuf]) -> i32 {
+    setup_with_discovery(env, source, || Ok(detect(&env.desk_root(), host)))
+}
+
+pub(crate) fn setup_with_discovery(
+    env: &Env,
+    source: &dyn OfficeSource,
+    discover: impl Fn() -> Result<Option<PathBuf>, String>,
+) -> i32 {
     let root = env.desk_root();
-    if let Some(found) = detect(&root, host) {
+    let found = match discover() {
+        Ok(found) => found,
+        Err(error) => {
+            eprintln!("❌ {error}");
+            return 1;
+        }
+    };
+    if let Some(found) = found {
         println!("✅ The office suite is already there: {}", found.display());
         return 0;
     }
@@ -60,9 +75,11 @@ pub fn setup_office(env: &Env, source: &dyn OfficeSource, host: &[PathBuf]) -> i
         );
         return 2;
     }
-    match source.acquire(env, &root) {
-        Ok(()) => {
-            println!("✅ The office suite is installed in {}", root.join("office").display());
+    match source.acquire(env, &root).and_then(|()| {
+        discover()?.ok_or_else(|| "could not find LibreOffice after installation".to_string())
+    }) {
+        Ok(found) => {
+            println!("✅ The office suite is installed at {}", found.display());
             0
         }
         Err(error) => {
@@ -86,6 +103,15 @@ mod tests {
             std::fs::write(root.join("office/soffice"), b"").unwrap();
             Ok(())
         }
+    }
+
+    #[test]
+    fn successful_installer_without_a_discoverable_suite_is_an_error() {
+        let home = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), false);
+        let source = Counting(Cell::new(0));
+        assert_eq!(setup_with_discovery(&env, &source, || Ok(None)), 1);
+        assert_eq!(source.0.get(), 1);
     }
 
     #[test]
