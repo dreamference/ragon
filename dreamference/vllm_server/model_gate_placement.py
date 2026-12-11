@@ -776,7 +776,10 @@ class GatePlacement:
         connect = self.open_connection(
             target.host, target.port, ssl=target.context(), server_hostname=target.server_name
         )
-        reader, writer = await asyncio.wait_for(connect, CALL_TIMEOUT_S)
+        try:
+            reader, writer = await asyncio.wait_for(connect, CALL_TIMEOUT_S)
+        except TimeoutError as error:
+            raise NodeUnavailableError("node connection timed out") from error
         try:
             async with asyncio.timeout(CALL_TIMEOUT_S):
                 writer.write(request)
