@@ -404,6 +404,24 @@ async fn an_admin_reads_the_catalogue_and_a_user_gets_the_404_of_any_unknown_pat
 }
 
 #[tokio::test]
+async fn only_the_primary_home_owner_can_change_messenger_groups() {
+    let env = env("group-owner", true, &[]).await;
+    std::fs::write(env.server.config.state_dir.join("served-account.json"), r#"{"user_id":"u1"}"#).unwrap();
+    for (n, token, node) in [(1, BO, N1), (2, ANA, N2)] {
+        let request = Spec::post("run", run_body(node, "chat.group.allow", json!({
+            "messenger":"matrix", "group":"matrix:!room"
+        }), n)).as_token(token);
+        assert_eq!(send(&env, &request).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(runs(&env), 0);
+    }
+    let request = Spec::post("run", run_body(N1, "chat.group.member-add", json!({
+        "messenger":"matrix", "group":"matrix:!room", "user":"member"
+    }), 3));
+    assert_eq!(send(&env, &request).await.0, StatusCode::OK);
+    assert_eq!(env.runs.lock().unwrap()[0].action, "chat.group.member-add");
+}
+
+#[tokio::test]
 async fn a_demotion_takes_effect_on_the_next_request() {
     let env = env("t5-demote", true, &[]).await;
     assert_eq!(send(&env, &Spec::get("nodes")).await.0, StatusCode::OK);
