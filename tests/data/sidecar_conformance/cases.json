@@ -11,19 +11,19 @@
       "port": 8768,
       "cases": [
         {"name": "health", "method": "GET", "path": "/health", "status": 200, "shape": {"status": "str"}},
-        {"name": "search", "method": "POST", "path": "/search", "headers": {"X-Ragon-Image-Token": "conformance"},
+        {"name": "search", "method": "POST", "path": "/search", "auth": "authorized",
          "body": {"queries": ["a red bicycle"], "count": 2}, "status": 200,
          "shape": {"response": "str", "instructions": "str"}},
-        {"name": "bad token", "method": "POST", "path": "/search", "headers": {"X-Ragon-Image-Token": "wrong"},
+        {"name": "bad token", "method": "POST", "path": "/search", "auth": "invalid",
          "body": {"queries": ["x"]}, "status": 403, "shape": {"error": "str"}},
-        {"name": "empty queries", "method": "POST", "path": "/search", "headers": {"X-Ragon-Image-Token": "conformance"},
+        {"name": "empty queries", "method": "POST", "path": "/search", "auth": "authorized",
          "body": {"queries": []}, "status": 400, "shape": {"error": "str"}}
       ]
     },
     "speech": {
       "port": 8100,
       "cases": [
-        {"name": "transcription", "method": "POST", "path": "/v1/audio/transcriptions", "raw_body": "RIFF-conformance-clip",
+        {"name": "transcription", "method": "POST", "path": "/v1/audio/transcriptions", "multipart_audio": true,
          "status": 200, "shape": {"text": "str"}}
       ]
     },

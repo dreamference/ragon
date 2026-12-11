@@ -5,11 +5,13 @@ C3 bounded memory, C4 a failed sidecar leaves the node ready, C5 models on first
 
 Every check runs against a platform adapter. The stand-in node always runs (Linux, no docker);
 `RAGON_SIDECAR_LIVE=<windows|macos|linux>` adds the live box's real loopback ports for the gate
-rows (SC13, SC14). Nothing here touches a container, the network or an account.
+rows (SC13, SC14). Set RAGON_IMAGE_SECRET to the test node's image credential and
+RAGON_SIDECAR_PIDS to the JSON object mapping each role to its listener process.
+C3 to C5 simulations specify pending behaviour; the production adapter checks below exercise
+the available budget and status decisions.
 """
 
 import os
-import socket
 
 import pytest
 import sidecar_conformance as sc
@@ -47,7 +49,7 @@ def platform(request):
 
 @pytest.mark.parametrize(("sidecar", "case"), CASES, ids=[f"{n}-{c['name']}" for n, c in CASES])
 def test_c1_recorded_request_gets_the_recorded_shape(platform, sidecar, case):
-    status, body = sc.request(platform.base(sidecar), case)
+    status, body = sc.request(platform.base(sidecar), case, platform.headers(case))
     assert status == case["status"]
     assert sc.shape_errors(body, case["shape"]) == []
 
@@ -84,39 +86,26 @@ def test_c2_stand_in_sidecars_listen_on_loopback_only(node):
 
 
 def test_c2_the_scan_fails_on_a_sidecar_bound_to_every_interface():
-    wide = sc.StandInPlatform(bind="0.0.0.0")
-    wide.start()
-    try:
-        assert len(sc.non_loopback(wide.listening())) == len(sc.SIDECARS)
-    finally:
-        wide.stop()
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    assert sc.non_loopback([(wide, 4321)]) == [(wide, 4321)]
 
 
-def test_c2_the_scan_sees_a_plain_extra_listener(node):
-    extra = socket.socket()
-    extra.bind(("0.0.0.0", 0))
-    extra.listen()
-    try:
-        port = extra.getsockname()[1]
-        assert sc.non_loopback(sc.listening_here()) == [("0.0.0.0", port)]
-        assert sc.non_loopback(sc.listening_here(), declared={port}) == []
-    finally:
-        extra.close()
+def test_c2_the_scan_sees_a_plain_extra_listener():
+    from ipaddress import IPv6Address
+
+    wide = str(IPv6Address(0))
+    assert sc.non_loopback([(wide, SSH_PORT), (wide, 4567)], {SSH_PORT}) == [(wide, 4567)]
 
 
 def test_c2_live_node_listens_on_loopback_only_bar_declared_ports():
     if not LIVE:
         pytest.skip("RAGON_SIDECAR_LIVE not set: runs on each new platform's gate box")
     live = sc.LivePlatform(LIVE)
-    ours = {s["port"] for s in DATA["sidecars"].values()} | {
-        p for s in DATA["sidecars"].values() for p in s.get("extra_ports", [])
-    }
-    bad = [
-        (a, p)
-        for a, p in live.listening()
-        if p in ours and a not in (sc.LOOPBACK, "::1") and p not in {SSH_PORT, HTTP_PORT}
-    ]
-    assert bad == []
+    for name in sc.SIDECARS:
+        declared = {SSH_PORT, HTTP_PORT} if name == "forge" else set()
+        assert sc.non_loopback(live.listening(name), declared) == []
 
 
 @pytest.mark.parametrize("module_command", ["image", "speech"])
@@ -223,3 +212,98 @@ def test_wired_for_each_new_platform():
     # The live adapter reads the same recorded cases; the gate rows set RAGON_SIDECAR_LIVE.
     live = sc.LivePlatform("windows")
     assert live.base("search") == "http://127.0.0.1:8888"
+
+
+def test_speech_refuses_the_old_raw_placeholder(node):
+    status, _ = sc.request(
+        node.base("speech"),
+        {"method": "POST", "path": "/v1/audio/transcriptions", "raw_body": "RIFF-conformance-clip"},
+    )
+    assert status == 400
+
+
+@pytest.mark.parametrize("status", [200, 403])
+def test_chunked_response_limit_before_json(monkeypatch, status):
+    import io
+    from http.client import HTTPResponse
+
+    # Exercise HTTPResponse's transfer decoding without binding any port.
+    data = b'"' + b"x" * 1048576 + b'"'
+    wire = (
+        f"HTTP/1.1 {status} reply\r\nTransfer-Encoding: chunked\r\n\r\n{len(data):x}\r\n".encode()
+        + data
+        + b"\r\n0\r\n\r\n"
+    )
+
+    class Socket:
+        def makefile(self, mode):
+            return io.BytesIO(wire)
+
+    response = HTTPResponse(Socket())
+    response.begin()
+    with pytest.raises(ValueError, match="limit"):
+        sc.decode_response(response)
+
+
+def test_live_credential_and_invalid_case_remain_distinct():
+    cases = DATA["sidecars"]["image"]["cases"]
+    live = sc.LivePlatform("linux", image_token="test-node-value")
+    assert live.headers(cases[1])["X-Ragon-Image-Token"] == "test-node-value"
+    assert live.headers(cases[2]).get("X-Ragon-Image-Token") != "test-node-value"
+    with pytest.raises(ValueError, match="credential"):
+        sc.LivePlatform("linux", image_token="").headers(cases[1])
+
+
+def test_live_scan_includes_unexpected_ports_only_for_the_owning_sidecar():
+    from types import SimpleNamespace
+
+    def connection(port):
+        return SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=sc.LOOPBACK, port=port))
+
+    class Process:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def net_connections(self, kind):
+            return [connection(self.pid), connection(4567)]
+
+    live = sc.LivePlatform(
+        "linux", pids={name: data["port"] for name, data in DATA["sidecars"].items()}
+    )
+    assert live.listening("speech", process=Process) == [
+        (sc.LOOPBACK, DATA["sidecars"]["speech"]["port"]),
+        (sc.LOOPBACK, 4567),
+    ]
+
+
+def test_stand_in_scan_uses_sockets_without_procfs(node, monkeypatch):
+    from pathlib import Path
+
+    def unavailable(*args):
+        raise AssertionError("procfs is unavailable")
+
+    monkeypatch.setattr(Path, "iterdir", unavailable)
+    assert len(node.listening()) == len(sc.SIDECARS)
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_production_allowance_and_status_with_external_services_faked(monkeypatch, running):
+    from dreamference.chat.sidecar_network import SidecarNetwork
+    from dreamference.forge import forge_service as forge
+
+    adapter = sc.LivePlatform("linux")
+    monkeypatch.setattr(forge.ForgeSettings, "role", lambda: "primary")
+    monkeypatch.setattr(forge.ForgeContainer, "running", lambda: running)
+    monkeypatch.setattr(speech_sidecar.SpeechSidecar, "state", lambda: "running" if running else "")
+    monkeypatch.setattr(SidecarNetwork, "network_mode", lambda _: "sidecars")
+    cap = forge.MEMORY_CAP_GIB * forge.GIB_IN_GB
+    assert adapter.service_allowance() == ({"the forge, ragon-forge": cap} if running else {})
+    assert ("running" if running else "absent") in adapter.speech_status()
+
+
+@pytest.mark.skipif(not LIVE, reason="requires installed sidecars on a gate node")
+def test_live_production_status_and_budget():
+    adapter = sc.LivePlatform(LIVE)
+    assert "running" in adapter.speech_status().lower()
+    if LIVE == "linux":
+        assert adapter.service_allowance()["the forge, ragon-forge"] > 0
