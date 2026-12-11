@@ -10,7 +10,7 @@ symlinks intact. The launchers locate their runtimes relative to this directory.
 | `extra/` | Optional additional Python packages installed by `ragon desk add` |
 | `node/bin/node` (`node/node.exe` on Windows) | Node runtime when the Node pack is included |
 | `node/node_modules/` | Pinned Node packages and their installed manifests |
-| `office/soffice` or `office/LibreOffice.AppImage` | Optional Linux office install |
+| `office/soffice`, `office/LibreOffice.AppImage`, `office/LibreOffice.app` or `office/program/soffice.exe` | Optional packed office suite; macOS also finds `~/Applications` and `/Applications`, Windows `%LOCALAPPDATA%\Programs\LibreOffice` and the Program Files folders |
 | `memory-cap` | Optional text file containing the default Python memory cap, such as `512M` |
 
 For Windows, compile `bin/desk-tool-win.c` as a Unicode console executable
@@ -48,3 +48,5 @@ The shims do not fetch dependencies. Python, Node and native document tools
 run inside the desk thread's sandbox, which governs network access for code
 and documents supplied to those tools. In the absence of Poppler on the
 host's absolute PATH, the PDF shims use the bundled libraries.
+
+`python3 bin/desk_tool.py _office_setup [--yes] [--airgapped] [installer]` installs the suite per user on macOS and Windows: the official disk image copied into `~/Applications`, the official installer run per user. It asks first (`--yes` is the caller's recorded consent), checks the pinned sha256 before opening anything, and refuses without a pin. Addresses and hashes are in `bin/desk_office_pins.py`. The user's command is `ragon desk setup --office [--yes] [installer]` (`ragon-rs/desk/src/setup.rs`): it reads `/airgapped` itself (never from a flag), asks the consent sentence (`_office_consent`) at a terminal or takes `--yes` from the Work view's own dialog, and installs nothing on any other answer.

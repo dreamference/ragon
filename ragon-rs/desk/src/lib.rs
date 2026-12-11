@@ -5,6 +5,7 @@ pub mod bundle;
 pub mod env;
 pub mod fetch;
 pub mod office;
+pub mod office_tool;
 pub mod setup;
 pub mod undo;
 
@@ -28,7 +29,7 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
         Some("check") => run_check(&args[1..], codex_home, verifier),
         Some("undo") => run_undo(&args[1..], codex_home),
         Some("setup") => match process_env(codex_home, verifier) {
-            Ok(env) => setup::run_setup(&env, &args[1..], &office::NotYetAvailable),
+            Ok(env) => run_setup(&env, &args[1..]),
             Err(code) => code,
         },
         Some("add") => match process_env(codex_home, verifier) {
@@ -37,6 +38,14 @@ pub fn run_with(args: &[String], codex_home: Option<&Path>, verifier: Option<Sum
         },
         _ => usage(),
     }
+}
+
+/// `ragon desk setup`: `--office` acquires the suite through the desk tool when it is installed
+/// (`--yes` once the user agreed elsewhere), else the source that says so.
+fn run_setup(env: &Env, args: &[String]) -> i32 {
+    setup::run_setup_with(env, args, |env, yes| {
+        office_tool::setup(env, yes, std::env::consts::OS, &office_tool::Terminal)
+    })
 }
 
 /// The environment of this process, or the exit code to return when it cannot be built.
@@ -155,7 +164,7 @@ fn docs_binary_from(env_bin: Option<OsString>, home: Option<&Path>) -> Option<Pa
 
 fn usage() -> i32 {
     eprintln!(
-        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office] [--memory-cap <size>] | ragon desk add <package or .whl file>"
+        "Usage: ragon desk check <file> | ragon desk undo [options] | ragon desk setup [--from <bundle>] [--office [--yes]] [--memory-cap <size>] | ragon desk add <package or .whl file>"
     );
     2
 }
