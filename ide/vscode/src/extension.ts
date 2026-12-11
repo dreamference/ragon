@@ -21,7 +21,7 @@ import {
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { sessionCompatibility } from "./session";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
-import { STRINGS } from "./strings";
+import { stringsFor } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
 export const VIEW_ID = "ragon.panel";
@@ -87,7 +87,7 @@ function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
   webview.options = { enableScripts: true, localResourceRoots: [media] };
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style);
+  webview.html = webviewHtml(webview.cspSource, script, style, vscode.env.language);
 }
 
 /** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
@@ -241,7 +241,7 @@ function attachSurface(
           if (disposed) throw new Error("the panel is closed");
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
-          if (!found) throw new Error(notInstalled(setting, platform).message);
+          if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
           if (starting) throw new Error("A session start is already in progress.");
           const attempt = { cancelled: false };
           starting = attempt;
@@ -271,7 +271,7 @@ function attachSurface(
           ensureAuthWatch();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
-          if (!found) return { level: "off", source: notInstalled(setting, platform).message };
+          if (!found) return { level: "off", source: notInstalled(setting, platform, locale()).message };
           return checkAirgapped(found.path, typeof message.thread === "string" ? message.thread : null, env, workspaceFolder());
         }
         case "work/airgapped-default": {
@@ -281,7 +281,7 @@ function attachSurface(
           ensureAuthWatch();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
-          if (!found) throw new Error(notInstalled(setting, platform).message);
+          if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
           return updateAirgappedDefault(found.path, message.level, env);
         }
         case "work/send": {
@@ -364,7 +364,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     webviewOptions: { retainContextWhenHidden: true },
   });
   const commandRegistration = vscode.commands.registerCommand(OPEN_TAB_COMMAND, () => {
-    const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, STRINGS.tabTitle, vscode.ViewColumn.Beside, {
+    const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, stringsFor(vscode.env.language).tabTitle, vscode.ViewColumn.Beside, {
       enableScripts: true,
       retainContextWhenHidden: true,
     });

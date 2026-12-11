@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: Open in editor tab",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon is loading.",
+  "notInstalled": "Ragon is not installed on this machine",
+  "noAskThreads": "Open Ask in the Ragon app to start an Ask thread.",
+  "noPrompt": "The prompt {name} could not be composed.",
+  "unsupportedMessage": "The Ragon panel cannot send {type}.",
+  "description": "Ragon, the local pair programmer, in the editor.",
+  "executableMustBeAbsolute": "ragon.executable must be an absolute path (~ is not expanded)",
+  "executableNotRunnable": "ragon.executable is not an executable file"
+}

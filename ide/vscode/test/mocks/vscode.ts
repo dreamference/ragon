@@ -87,6 +87,7 @@ export class Uri {
 export const ViewColumn = { Beside: -2 } as const;
 
 export const env = {
+  set language(value: string) { registered.language = value; },
   get language(): string {
     return registered.language;
   },

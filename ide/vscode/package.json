@@ -2,7 +2,7 @@
   "name": "ragon",
   "displayName": "Ragon",
   "publisher": "dreamference",
-  "description": "Ragon, the local pair programmer, in the editor.",
+  "description": "%ragon.description%",
   "version": "0.9.10",
   "license": "AGPL-3.0-or-later",
   "private": true,
@@ -35,7 +35,7 @@
       "activitybar": [
         {
           "id": "ragon",
-          "title": "Ragon",
+          "title": "%ragon.viewContainerTitle%",
           "icon": "media/icon.svg"
         }
       ]
@@ -44,7 +44,7 @@
       "ragon": [
         {
           "id": "ragon.panel",
-          "name": "Ragon",
+          "name": "%ragon.panelTitle%",
           "type": "webview"
         }
       ]
@@ -52,7 +52,7 @@
     "commands": [
       {
         "command": "ragon.openInTab",
-        "title": "Ragon: Open in editor tab"
+        "title": "%ragon.openInTab%"
       }
     ],
     "configuration": {

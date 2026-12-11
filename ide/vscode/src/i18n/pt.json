@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: abrir em uma aba do editor",
+  "tabTitle": "Ragon",
+  "emptyBundle": "O Ragon está carregando.",
+  "notInstalled": "O Ragon não está instalado neste dispositivo",
+  "noAskThreads": "Abra Ask no aplicativo Ragon para iniciar uma conversa no Ask.",
+  "noPrompt": "Não foi possível preparar o prompt {name}.",
+  "unsupportedMessage": "O painel do Ragon não pode enviar {type}.",
+  "description": "Programe no seu editor com o Ragon, seu parceiro local de programação.",
+  "executableMustBeAbsolute": "ragon.executable deve ser um caminho absoluto (~ não é expandido)",
+  "executableNotRunnable": "ragon.executable não é um arquivo executável"
+}

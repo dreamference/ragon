@@ -20,7 +20,7 @@ import { command } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
 import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy } from "../../../desktop/shared/server";
 import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose } from "./policy";
-import { STRINGS } from "./strings";
+import { stringsFor } from "./strings";
 
 /** Which step of the finder answered: the panel shows it. */
 export type FoundVia = "setting" | "path" | "install";
@@ -28,8 +28,8 @@ export type Found = { path: string; via: FoundVia };
 
 /** The release page: the only link the panel offers when nothing is found (§3.2 step 4). */
 export const RELEASE_PAGE = "https://github.com/dreamference/ragon/releases";
-export const INSTALL_COMMAND = STRINGS.installCommandPosix;
-export const WINDOWS_INSTALL_COMMAND = STRINGS.installCommandWindows;
+export const INSTALL_COMMAND = "bash install.sh";
+export const WINDOWS_INSTALL_COMMAND = "powershell -ExecutionPolicy Bypass -File .\\install.ps1";
 
 export interface FinderInput {
   /** The value of `ragon.executable`, "" or undefined when unset. */
@@ -108,14 +108,16 @@ export function findRagon(input: FinderInput = {}): Found | null {
 export function notInstalled(
   setting?: string,
   platform: NodeJS.Platform = process.platform,
+  locale?: string,
 ): { message: string; command: string; link: string } {
   const named = setting?.trim();
   const absolute = platform === "win32" ? path.win32.isAbsolute : path.posix.isAbsolute;
-  let message: string = STRINGS.notInstalled;
+  const labels = stringsFor(locale);
+  let message = labels.notInstalled;
   if (named) {
     message = absolute(named)
-      ? `${STRINGS.executableNotRunnable}: ${named}`
-      : `${STRINGS.executableMustBeAbsolute}: ${named}`;
+      ? `${labels.executableNotRunnable}: ${named}`
+      : `${labels.executableMustBeAbsolute}: ${named}`;
   }
   return {
     message,
