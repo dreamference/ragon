@@ -131,6 +131,8 @@ struct Daemon {
     next_attempt_ms: u64,
     last_owner_message_ms: Option<u64>,
     last_error: Option<String>,
+    /// The owner was told once that notifications were dropped.
+    drops_told: bool,
     /// Whether `ragon web` has told the bridge the air-gap level yet. Until it has, messages are
     /// held, not acted on: at a user-level `on` the bridge must send nothing, not even a receipt,
     /// and it cannot know the level any other way (§11).
@@ -260,7 +262,14 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         &config.account,
         config.signal_cli_env.clone(),
     );
-    let (signal, mut messages) = SignalCli::spawn(&launch).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
+    // Linked: a message of a group the owner has not allowed is discarded in the reader, so a busy
+    // account's chatter cannot fill the queue ahead of the owner's own messages. A dedicated
+    // bridge keeps counting group messages as ignored (the 0.9.10 path), so it filters none.
+    let group_filter: Option<crate::rpc::GroupFilter> = matches!(config.mode, Mode::Linked { .. }).then(|| {
+        let dir = state_dir.to_path_buf();
+        std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
+    });
+    let (signal, mut messages) = SignalCli::spawn_filtered(&launch, group_filter, crate::rpc::QUEUE_ITEMS, crate::rpc::QUEUE_BYTES).map_err(|err| Stop::Failed(format!("could not start signal-cli ({}): {err}", config.signal_cli.display())))?;
     let mut gate = Gate::new(config.owner.clone());
     gate.binding = config.binding.clone();
     gate.restore_seen(&conversation.seen);
@@ -289,6 +298,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
         next_attempt_ms: 0,
         last_owner_message_ms: None,
         last_error: None,
+        drops_told: false,
         airgap_known: false,
         group_turns: GroupTurns::default(),
         group_memory: groups::Memory::default(),
@@ -348,6 +358,7 @@ pub async fn serve(state_dir: &Path, runtime_dir: Option<&Path>) -> Result<(), S
                 }
                 let actions = daemon.bridge.on_tick(now);
                 daemon.carry_out(actions).await;
+                daemon.tell_drops().await;
                 if now / 1000 % 5 == 0 {
                     daemon.write_status(true);
                 }
@@ -402,6 +413,19 @@ impl Daemon {
             self.automation_reports = settings.automation_reports;
             self.sync_notices = settings.sync_notices;
         }
+    }
+
+    /// Tell the owner, once, that signal-cli's queue overflowed and notifications were lost (never
+    /// at `/airgapped on`, where the bridge sends nothing; status.json carries the count always).
+    async fn tell_drops(&mut self) {
+        let dropped = self.signal.dropped.load(std::sync::atomic::Ordering::Relaxed);
+        if dropped == 0 || self.drops_told || self.bridge.airgapped() || self.config.owner.is_none() {
+            return;
+        }
+        self.drops_told = true;
+        self.note_error(format!("{dropped} incoming notification(s) were dropped: the queue was full"));
+        let reply = crate::format::reply("Some incoming messages were dropped because too many arrived at once. If one of yours got no answer, send it again.");
+        self.carry_out(vec![Action::Reply(reply)]).await;
     }
 
     /// Night Shift's morning reports since the last one sent, into the conversation (§19.7); the
@@ -1217,6 +1241,7 @@ impl Daemon {
             "strangersIgnored": if self.linked() { Value::Null } else { json!(self.gate.ignored) },
             "identityRefusals": self.gate.identity_refusals,
             "lastError": self.last_error,
+            "notificationsDropped": self.signal.dropped.load(std::sync::atomic::Ordering::Relaxed),
             // How the bridge reaches `ragon web`: `binding` (the account's key) or `device` (the
             // 0.9.8 device cookie), and when it last answered the owner over the binding.
             "credential": if self.cookie.starts_with(agent::BEARER) { "binding" } else { "device" },
@@ -1359,6 +1384,7 @@ mod tests {
             next_attempt_ms: 0,
             last_owner_message_ms: None,
             last_error: None,
+            drops_told: false,
             airgap_known: true,
             group_turns: GroupTurns::default(),
             group_memory: groups::Memory::default(),
