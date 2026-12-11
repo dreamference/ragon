@@ -2620,25 +2620,32 @@ impl Drop for BrowserSession {
     }
 }
 
-/// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
+/// Read the same eligibility inputs for the extension route and the native chooser.
+pub(crate) fn session_situation(home: &Path, requirements: &Path, thread: Option<&str>) -> Situation {
+    let airgapped = crate::origins::resolve_airgap_level(thread) == ragon_airgapped::Level::On;
+    session_situation_with(home, requirements, thread, |key| std::env::var_os(key), airgapped, ragon_airgapped::bridge_thread)
+}
+
+pub(crate) fn session_situation_with(
+    home: &Path,
+    requirements: &Path,
+    thread: Option<&str>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    airgapped: bool,
+    marked: impl FnOnce(&[&str]) -> bool,
+) -> Situation {
+    let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
+    let env_thread = var("CODEX_THREAD_ID");
+    let bridge = marked(&[thread.unwrap_or_default(), env_thread.as_deref().and_then(|id| id.to_str()).unwrap_or_default()]);
+    Situation::from_env(var, airgapped, bridge, setting)
+}
+
 fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
     LazyBrowserRuntime::new(
-        move |thread_id| {
-            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            let env_thread = std::env::var("CODEX_THREAD_ID").unwrap_or_default();
-            let ids: Vec<&str> = thread_id
-                .filter(|id| !id.is_empty())
-                .into_iter()
-                .chain(Some(env_thread.as_str()).filter(|id| !id.is_empty()))
-                .collect();
-            let bridge = ragon_airgapped::bridge_thread(&ids);
-            Situation::from_env(|name| std::env::var_os(name), airgapped, bridge, setting)
-        },
+        move |thread| session_situation(&home, &requirements, thread),
         Seams::real(&user_home),
     )
 }

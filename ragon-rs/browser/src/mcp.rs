@@ -214,6 +214,7 @@ fn serve_stdio() -> io::Result<()> {
     {
         let dispatcher =
             crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+        let ext_route = crate::ext_pair::ExtensionRoute::new(home.clone());
         let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
             crate::mutations::MutationGate::with_origin_gate(
                 home.clone(),
@@ -229,8 +230,9 @@ fn serve_stdio() -> io::Result<()> {
             enabled,
             |name, arguments, call| {
                 dispatcher.prepare_call(call);
-                let output = dispatcher
-                    .dispatch_read_tool(name, arguments, call)
+                let output = ext_route
+                    .dispatch(dispatcher.gate(), name, arguments, call)
+                    .or_else(|| dispatcher.dispatch_read_tool(name, arguments, call))
                     .or_else(|| {
                         act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call)
                     })
@@ -276,10 +278,12 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("pair") => crate::ext_pair::run_pair(&args[1..], &mut io::stdout(), &mut io::stderr()),
         #[cfg(unix)]
         Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
-            eprintln!("usage: ragon browser <serve|clear>");
+            eprintln!("usage: ragon browser <serve|pair|clear>");
             2
         }
     }
