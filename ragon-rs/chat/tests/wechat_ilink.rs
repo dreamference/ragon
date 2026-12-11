@@ -54,6 +54,7 @@ struct Call {
 #[derive(Clone, Default)]
 struct Stand {
     calls: Arc<Mutex<Vec<Call>>>,
+    revoke_after_send: Arc<Mutex<Option<std::path::PathBuf>>>,
     hold_poll: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     hold_ticket: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     typing_error: Arc<Mutex<Option<String>>>,
@@ -85,6 +86,13 @@ async fn ilink(State(stand): State<Stand>, method: Method, uri: Uri, headers: He
     let headers: HashMap<String, String> = headers.iter().map(|(k, v)| (k.as_str().to_ascii_lowercase(), v.to_str().unwrap_or_default().to_string())).collect();
     let call = Call { path: uri.path().to_string(), query: uri.query().unwrap_or_default().to_string(), headers, body: serde_json::from_slice(&body).unwrap_or(Value::Null) };
     stand.calls.lock().unwrap().push(call.clone());
+    if uri.path() == "/ilink/bot/sendmessage" {
+        if let Some(dir) = stand.revoke_after_send.lock().unwrap().take() {
+            let mut cfg = WechatConfig::load_unchecked(&dir).unwrap();
+            cfg.users.clear();
+            cfg.save(&dir).unwrap();
+        }
+    }
     if uri.path() == "/ilink/bot/getupdates" {
         let hold = stand.hold_poll.lock().unwrap().take();
         if let Some(hold) = hold { hold.notified().await; }
@@ -599,6 +607,29 @@ async fn a_long_answer_is_split_under_the_limit() {
     assert!(parts.iter().all(|p| p.chars().count() <= wechat_ilink::MESSAGE_LIMIT), "{:?}", parts.iter().map(|p| p.chars().count()).collect::<Vec<_>>());
     assert_eq!(parts.join(" ").split_whitespace().count(), 900, "no word is lost or cut in the split");
     assert!(parts.iter().all(|p| !p.trim().is_empty()));
+}
+
+#[tokio::test]
+async fn removal_after_the_first_part_stops_a_split_answer() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let dir = scratch("split-removal");
+    let cfg = config(&root);
+    cfg.save(&dir).unwrap();
+    let shared: wechat_ilink::SharedRef = Arc::default();
+    let api = IlinkApi::new(&root, TOKEN);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api.clone(), &cfg, dir.to_path_buf(), tx, shared.clone());
+    stand.queue_updates(batch("c", vec![msg(1, USER, "start", "ctx")]));
+    poller.step().await;
+    *stand.revoke_after_send.lock().unwrap() = Some(dir.to_path_buf());
+    let mut renderer = Renderer::new(api, dir.to_path_buf(), shared);
+    renderer.render(ragon_chat::hub::Outbound::Message {
+        chat: wechat_ilink::chat_key(USER),
+        markdown: "word ".repeat(900),
+    }).await;
+    assert!(WechatConfig::load_unchecked(&dir).unwrap().users.is_empty());
+    assert_eq!(stand.sent_texts().len(), 1);
 }
 
 #[tokio::test]

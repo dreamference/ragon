@@ -78,14 +78,12 @@ fn the_working_line_is_the_spec_text() {
 
 #[test]
 fn private_relay_consent_identifies_only_the_vendor_as_a_reader() {
-    for (lang, vendor, encrypted, shared) in [
-        (Lang::En, "KakaoTalk", "encrypted traffic", "shared relay"),
-        (Lang::Ko, "카카오톡", "암호화된 트래픽", "공유 중계"),
-        (Lang::Zh, "KakaoTalk", "加密流量", "共享中继"),
+    for (lang, expected) in [
+        (Lang::En, "KakaoTalk reads every message you and Ragon exchange. Your own relay box forwards encrypted traffic. TLS ends on your node. Type yes to continue."),
+        (Lang::Ko, "카카오톡은 Ragon과 주고받는 모든 메시지를 읽을 수 있습니다. 개인 중계 서버는 암호화된 트래픽만 전달하며 TLS 연결은 노드에서 종료됩니다. 계속하려면 yes를 입력하세요."),
+        (Lang::Zh, "KakaoTalk 可以读取您与 Ragon 往来的所有消息。您自己的中继仅转发加密流量，TLS 连接在您的节点上终止。要继续，请输入 yes。"),
     ] {
-        let own = render(&Line::ConsentKakao, lang);
-        assert!(own.contains(vendor) && own.contains(encrypted) && own.contains("TLS") && own.contains("yes"));
-        assert!(!own.contains(shared));
+        assert_eq!(render(&Line::ConsentKakao, lang), expected);
     }
 }
 

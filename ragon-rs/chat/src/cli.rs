@@ -1107,13 +1107,17 @@ mod tests {
 
     #[test]
     fn a_node_with_only_wechat_set_up_can_start_the_bridge() {
-        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-wechat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!a_messenger_is_set_up(&dir));
-        WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(&dir).unwrap();
-        assert!(a_messenger_is_set_up(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
+        fn with_empty_node(check: impl FnOnce(&Path)) {
+            let storage = tempfile::tempdir().unwrap();
+            check(storage.path());
+        }
+        with_empty_node(|dir| {
+            assert!(!a_messenger_is_set_up(dir));
+            WechatConfig { bot_token: "t".into(), ilink_bot_id: "b@im.bot".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u@im.wechat".into(), consented: 1, users: vec![] }.save(dir).unwrap();
+            // Starting another fixture in this process must leave the configured node intact.
+            with_empty_node(|other| assert!(!a_messenger_is_set_up(other)));
+            assert!(a_messenger_is_set_up(dir));
+        });
     }
 
     #[test]
