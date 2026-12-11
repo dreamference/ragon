@@ -602,6 +602,33 @@ async fn an_approval_is_asked_in_text_and_answered_by_yes() {
     assert_eq!(last.body["msg"]["context_token"], "ctx-2");
 }
 
+// The acceptance script's sequence (scripts/messenger_acceptance.py, spec §11.2): "ping" is answered
+// "pong", one approval is approved, the next is declined, in one conversation.
+#[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let mut rig = rig("acceptance", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "ping", "ctx-1")])).await;
+    until("the agent got ping", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "ping");
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "pong", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    until("pong", || rig.stand.sent_texts().iter().any(|t| t == "pong")).await;
+
+    let first = open_approval(&mut rig, 2, 61).await;
+    assert_eq!(first.len(), 4);
+    rig.poll(batch("a1", vec![msg(3, USER, "YES", "ctx-3")])).await;
+    until("approved", || rig.responses.lock().unwrap().len() == 1).await;
+    assert_eq!(rig.responses.lock().unwrap()[0].1["decision"], "accept");
+
+    rig.events.send(json!({ "id": 62, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
+    until("the second approval text", || rig.stand.sent_texts().iter().filter(|t| t.contains("Reply YES or NO (code ")).count() == 2).await;
+    rig.poll(batch("a2", vec![msg(4, USER, "NO", "ctx-4")])).await;
+    until("declined", || rig.responses.lock().unwrap().len() == 2).await;
+    let responses = rig.responses.lock().unwrap().clone();
+    assert_eq!((responses[0].0.clone(), responses[1].0.clone()), (json!(61), json!(62)));
+    assert_eq!(responses[1].1["decision"], "decline");
+}
+
 #[tokio::test]
 async fn an_approval_is_declined_by_the_chinese_no_and_by_no_with_its_code() {
     let mut rig = rig("no", false, false).await;

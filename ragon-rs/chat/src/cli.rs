@@ -1650,17 +1650,15 @@ async fn discord_off(dir: &Path) -> i32 {
 mod tests {
     use super::*;
 
-    fn status_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-chat-status-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn status_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(&format!("ragon-chat-status-{tag}-")).tempdir().unwrap()
     }
 
     #[test]
     fn kw8_the_status_page_carries_the_vendor_warning_while_a_bridge_is_on_and_not_when_it_is_off() {
         use wechat_ilink::Lang;
-        let dir = status_dir("kw8");
+        let scratch_guard = status_dir("kw8");
+        let dir = scratch_guard.path().to_path_buf();
         let off = vendor_status_lines(&dir, Lang::En).join("\n");
         assert!(off.contains("KakaoTalk: off") && off.contains("WeChat: off"), "{off}");
         assert!(!off.contains("reads every message"), "no warning for a bridge that is off: {off}");
@@ -1707,11 +1705,8 @@ mod tests {
         assert!(!is_bridge_command(&words(&["kakao", "users"])));
     }
 
-    fn kakao_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-chat-cli-kakao-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn kakao_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(&format!("ragon-chat-cli-kakao-{tag}-")).tempdir().unwrap()
     }
 
     const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
@@ -1719,7 +1714,8 @@ mod tests {
     /// Runs the setup with scripted answers; returns (exit code, what it said, what it complained of).
     #[test]
     fn kakao_cleanup_failures_return_an_error_and_block_bot_switch() {
-        let dir = kakao_dir("cleanup-errors");
+        let scratch_guard = kakao_dir("cleanup-errors");
+        let dir = scratch_guard.path().to_path_buf();
         assert_eq!(run_kakao_setup(&dir, true, None, Lang::En, &["yes", "original"]).0, 0);
         let bindings = dir.join("bindings.json");
         std::fs::create_dir(&bindings).unwrap();
@@ -1759,7 +1755,8 @@ mod tests {
 
     #[test]
     fn kakao_setup_needs_the_hooks_setup_then_a_typed_yes_and_a_plain_bot_id() {
-        let dir = kakao_dir("setup");
+        let scratch_guard = kakao_dir("setup");
+        let dir = scratch_guard.path().to_path_buf();
         // No hooks setup: it refuses before asking anything, names the command, and saves nothing.
         let (code, _, complained, asked) = run_kakao_setup(&dir, false, None, Lang::En, &["yes", "bot-1"]);
         assert_eq!((code, asked), (1, 0));
@@ -1795,7 +1792,8 @@ mod tests {
 
     #[test]
     fn kakao_setup_for_another_bot_drops_the_old_bots_pairings_and_the_same_bot_keeps_them() {
-        let dir = kakao_dir("rebot");
+        let scratch_guard = kakao_dir("rebot");
+        let dir = scratch_guard.path().to_path_buf();
         run_kakao_setup(&dir, true, Some("hooks.example.org"), Lang::En, &["yes", "bot-1"]);
         let mut config = crate::kakao::KakaoConfig::load(&dir).unwrap();
         config.users.insert("alice".into());
@@ -1824,13 +1822,14 @@ mod tests {
             assert!(text.contains("Kakao") || text.contains("카카오"), "{text}");
             assert!(text.contains("Signal"), "points at a private way");
         }
-        let (_, said, _, _) = run_kakao_setup(&kakao_dir("lang"), true, None, Lang::Ko, &["no"]);
+        let (_, said, _, _) = run_kakao_setup(kakao_dir("lang").path(), true, None, Lang::Ko, &["no"]);
         assert!(said.contains("카카오톡"));
     }
 
     #[test]
     fn kakao_pair_issues_a_local_code_only_without_accounts_and_only_after_setup() {
-        let dir = kakao_dir("pair");
+        let scratch_guard = kakao_dir("pair");
+        let dir = scratch_guard.path().to_path_buf();
         assert_eq!(kakao_pair(&dir, false), 1, "off: no code");
         assert!(!crate::kakao::pairing_dir(&dir).exists());
         crate::kakao::KakaoConfig::new("bot-1").save(&dir).unwrap();
@@ -1842,7 +1841,8 @@ mod tests {
 
     #[test]
     fn kakao_users_remove_and_off_cut_a_key_off_in_both_modes() {
-        let dir = kakao_dir("users");
+        let scratch_guard = kakao_dir("users");
+        let dir = scratch_guard.path().to_path_buf();
         assert_eq!(kakao_remove(&dir, "alice", false), 1, "off");
         let mut config = crate::kakao::KakaoConfig::new("bot-1");
         config.users.insert("alice".into());
