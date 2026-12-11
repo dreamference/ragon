@@ -12,8 +12,8 @@ way a messenger spells a group and a mention differs.
 
 | Role | Who | May |
 |---|---|---|
-| **Owner** | The account paired with the bridge on that messenger | Everything a one-to-one chat allows, in the group too; name and remove members; switch the group off |
-| **Named member** | A messenger user the owner added for that group | Start tasks in the group's folder, answer approvals for the group's tasks, ask |
+| **Owner** | The account paired with the bridge on that messenger | Ask questions, name and remove members, switch the group off. With a bound folder, start and approve group tasks. |
+| **Named member** | A messenger user the owner added for that group | Ask questions. With a bound folder, start and approve group tasks. |
 | **Anyone else** | Every other member of an allowed group | Ask: answers only |
 
 - Members are kept by the messenger's stable user id, never by display name, so a rename changes nothing.
@@ -29,11 +29,23 @@ The bot answers in a group only after the owner allows it on the primary node, w
 `ragon chat <messenger> group allow <group>` (or the Admin page). In any other group it says one line
 naming that step and stays silent from then on; it remains a member so you can allow the group later.
 
-Allowing a group asks you to confirm with a typed `yes`.
+When you allow the group, you can bind it to one folder or repository on your nodes.
+The owner and named members can start tasks in that folder. Without a bound folder,
+everyone gets answers only, including the owner and named members.
 
 !!! warning "Answers go to the whole group"
-    Every member of the group sees what the bot answers. Each messenger's own vendor can also read
-    the messages sent in its groups. Allow only groups where that is acceptable.
+    Every member of the group can read the bot's answers. Check who else has access before
+    you confirm with a typed `yes`.
+
+    - Signal group messages are end-to-end encrypted. The Signal service cannot read them.
+      Your linked device can read every message in every Signal group you belong to.
+      This includes groups you haven't allowed and messages that never tag you.
+      [Read what linking your Signal account shares.](signal.md#groups)
+    - Telegram can read messages in its cloud groups.
+    - Discord can read messages in its server channels.
+    - Your Matrix homeserver on the node can read messages in the bridge's rooms.
+    - Tencent can read messages in WeCom internal groups.
+    - Ragon does not answer in WeChat or KakaoTalk groups.
 
 Name members with `ragon chat <messenger> group members add|remove|list <group> <user>`.
 
