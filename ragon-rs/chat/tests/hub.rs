@@ -54,6 +54,7 @@ struct Rig {
     telegram: mpsc::UnboundedReceiver<Outbound>,
     matrix: mpsc::UnboundedReceiver<Outbound>,
     discord: mpsc::UnboundedReceiver<Outbound>,
+    kakao: mpsc::UnboundedReceiver<Outbound>,
     dir: std::path::PathBuf,
 }
 
@@ -218,10 +219,13 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     hub.add_adapter("matrix", mx_tx);
     let (dc_tx, discord) = mpsc::unbounded_channel();
     hub.add_adapter("discord", dc_tx);
+    let (kk_tx, kakao) = mpsc::unbounded_channel();
+    hub.add_adapter("kakao", kk_tx);
+    hub.enable_message_log();
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { log, inbound, events, telegram, matrix, discord, dir }
+    Rig { log, inbound, events, telegram, matrix, discord, kakao, dir }
 }
 
 const CHAT: &str = "telegram:7";
@@ -693,6 +697,35 @@ async fn an_answer_past_its_time_is_steered_then_interrupted_then_given_a_final_
     assert!(outs.contains(&Outbound::Message { chat: CHAT.into(), markdown: "The first one is quieter".into() }), "{outs:?}");
     assert!(outs.contains(&Outbound::Notice { chat: CHAT.into(), text: ragon_chat::limits::GAVE_UP.into() }), "{outs:?}");
     assert!(!outs.iter().any(|o| matches!(o, Outbound::Notice { text, .. } if text == "Stopped.")));
+}
+
+/// KakaoTalk's answer bound is its own and tighter (spec §5.4: the answer, the grace and the final
+/// turn must end inside the five-minute callback): a Kakao chat is steered at 200 ms while the
+/// shared bound is a minute, and a Telegram chat on the same hub is not.
+#[tokio::test]
+async fn an_adapters_own_answer_bound_steers_its_chats_only() {
+    let mut rig = rig("kakao-bound", default_script(), false, |config| {
+        config.settings.answer_budget = Some(Duration::from_secs(60));
+        config.adapter_answer.insert("kakao".to_string(), Duration::from_millis(200));
+        config.grace = Duration::from_millis(5_000);
+    });
+    rig.inbound.send(text("kakao:alice", "compare these two purifiers")).unwrap();
+    rig.inbound.send(text(CHAT, "and these two kettles")).unwrap();
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let steer = rig.log.params("turn/steer");
+    assert_eq!(steer.len(), 1, "{:?}", rig.log.methods());
+    assert!(steer[0]["input"][0]["text"].as_str().unwrap().contains("Stop now: run no more tools"));
+}
+
+/// KakaoTalk carries the conversation off the machine: `/airgapped on` pauses it by name.
+#[tokio::test]
+async fn kakao_is_paused_at_the_air_gap_by_name() {
+    let mut rig = rig("kakao-airgap", default_script(), true, |_| {});
+    rig.inbound.send(text("kakao:alice", "hello")).unwrap();
+    let Outbound::Notice { text: line, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    assert!(line.contains("so KakaoTalk is paused"), "{line}");
+    assert!(rig.log.params("turn/start").is_empty());
 }
 
 /// A `ragon web` from before the phone prompt refuses `chat`: the thread is an Ask thread anyway.
@@ -1782,4 +1815,63 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
         assert!(!matches!(&out, Outbound::Message { markdown, .. } if markdown.contains("ragon://automations/")), "Telegram only when named");
     }
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "2000");
+}
+
+#[tokio::test]
+async fn kw6_the_logged_bridges_leave_a_record_of_each_message_in_and_out_and_telegram_does_not() {
+    use ragon_chat::msglog::{Log, Reader};
+    let mut rig = rig("kw6", default_script(), false, |_| {});
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+    settle().await;
+    let records = Log::open(&rig.dir).read(&Reader::admin(Some("admin")).unwrap(), ragon_chat::store::now_secs());
+    let shape: Vec<(&str, &str, &str)> = records.iter().map(|r| (r.direction.as_str(), r.chat.as_str(), r.sender.as_str())).collect();
+    assert_eq!(shape, vec![("in", "kakao:alice", "alice"), ("out", "kakao:alice", "ragon")], "{records:?}");
+    assert_eq!(records[0].text, "/help");
+    assert!(records.iter().all(|r| r.time > 0));
+    assert!(!records.iter().any(|r| r.chat.starts_with("telegram")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(Log::path(&rig.dir)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn kw5_help_on_kakao_and_wechat_says_there_are_no_groups_in_the_users_language() {
+    let mut rig = rig("kw5help", default_script(), false, |_| {});
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    match next_settled(&mut rig.kakao).await {
+        Outbound::Notice { text, .. } => assert!(text.contains("Group chats do not work with this messenger"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    match next_settled(&mut rig.telegram).await {
+        Outbound::Notice { text, .. } => assert!(!text.contains("Group chats do not work"), "Telegram has groups"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn kw8_a_groups_words_never_reach_the_message_log_on_a_logged_bridge() {
+    use ragon_chat::msglog::{Log, Reader};
+    let mut rig = rig("kw8grouplog", default_script(), false, |_| {});
+    // A logged direct message first: it creates the log directory (0700), as a running hub's would.
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    // A WeCom group's message, its stop word and an approval tap, all on a logged bridge, with the log on.
+    rig.inbound.send(Inbound::Group { chat: "wecom:~team".into(), sender: "u1".into(), tagged: true, text: "a sentence only the group may hold".into() }).unwrap();
+    rig.inbound.send(Inbound::GroupStop { chat: "wecom:~team".into(), sender: "u1".into() }).unwrap();
+    rig.inbound.send(Inbound::GroupAnswer { chat: "wecom:~team".into(), sender: "u1".into(), approval: "ap1".into(), choice: 0 }).unwrap();
+    // A second logged message behind them proves the group input was handled and the log is still on.
+    rig.inbound.send(text("kakao:alice", "/help again")).unwrap();
+    assert!(matches!(next_settled(&mut rig.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    let records = Log::open(&rig.dir).read(&Reader::admin(Some("admin")).unwrap(), ragon_chat::store::now_secs());
+    assert!(records.iter().any(|r| r.chat == "kakao:alice" && r.text == "/help again"), "the log is on: {records:?}");
+    let shape: Vec<(String, String, String)> = records.iter().map(|r| (r.direction.clone(), r.chat.clone(), r.text.chars().take(50).collect())).collect();
+    // Only what members said is held back; the hub's own one-line reply to the group is an outbound record.
+    assert!(!records.iter().filter(|r| r.direction == "in").any(|r| r.chat.contains('~') || r.text.contains("only the group may hold") || r.text.contains("[stop]") || r.text.contains("[approval answer")), "{shape:?}");
 }

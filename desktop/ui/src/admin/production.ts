@@ -28,6 +28,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
+import { MESSAGE_LOG_REPLY_BYTES, messageLogRequest } from "./pages/messageLog/messageLog";
 import type { Action, AdminTransport, Inputs, Job, NodeInfo, Request, Result, StepUpRequired } from "./transport";
 
 registerSidecarsHelp(helpEn);
@@ -43,14 +44,47 @@ function object(value: unknown): ObjectValue {
   return value as ObjectValue;
 }
 
+async function messageLogBody(reply: Response): Promise<unknown> {
+  const reader = reply.body?.getReader();
+  if (!reader) throw new Error(en.failed);
+  const bytes = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  try {
+    if (Number(reply.headers.get("content-length")) > MESSAGE_LOG_REPLY_BYTES) throw new Error(en.failed);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + bytes.decode());
+      size += value.byteLength;
+      if (size > MESSAGE_LOG_REPLY_BYTES) throw new Error(en.failed);
+      text += bytes.decode(value, { stream: true });
+    }
+  } catch (error) {
+    await reader.cancel();
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // A same-origin POST carries the browser's own Origin. The Electron main process uses GET
 // for the equivalent read messages and keeps the primary's TLS pin and token outside the page.
 export async function webAdminMessage({ type, ...fields }: AdminMessage): Promise<Answer> {
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs|messageLog)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const token = localStorage.getItem("ragon.account.token");
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (match[1] === "messageLog") {
+    // A read: the primary answers GET (its page is the same for the web and the desktop host).
+    const query = new URLSearchParams({ after: String(fields.after), limit: String(fields.limit) });
+    const read = await fetch(`/api/admin/messageLog?${query}`, {
+      method: "GET", headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+    });
+    const readBody: unknown = read.headers.get("content-type")?.includes("application/json") ? await messageLogBody(read) : null;
+    return { status: read.status, body: readBody };
+  }
   const reply = await fetch(`/api/admin/${match[1]}`, {
     method: "POST", headers, body: JSON.stringify(fields), credentials: "same-origin", cache: "no-store", redirect: "error",
   });
@@ -440,6 +474,9 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       };
     },
     read,
+    async messageLog(after: number, limit: number) {
+      return successful(await send(messageLogRequest(after, limit)));
+    },
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     cancel(id) {
       const job = jobs.get(id);

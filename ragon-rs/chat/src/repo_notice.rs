@@ -404,7 +404,7 @@ fn valid_chat_key(s: &str) -> bool {
     let Some((bridge, chat)) = s.split_once(':') else {
         return false;
     };
-    if !matches!(bridge, "telegram" | "discord" | "signal" | "matrix" | "web") {
+    if !matches!(bridge, "telegram" | "discord" | "signal" | "matrix" | "wechat" | "web") {
         return false;
     }
     if chat.is_empty() || chat.len() > 64 || chat.contains("..") {
