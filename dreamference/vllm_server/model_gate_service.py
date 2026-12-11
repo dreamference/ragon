@@ -140,9 +140,12 @@ ACCOUNT_PATHS: Final[tuple[str, ...]] = (
     "/.well-known/jwks.json",
     "/.well-known/openid-configuration",
     "/ragon/v1/setup",
+    "/ragon/v1/feedback",
+    "/ragon/v1/update-policy",
 )
 # Added for a loopback peer only, any copy a client sends dropped: the accounts service makes the
 # node's first account only for a caller on the node itself (specs/DREAMFERENCE_AUTH.md §8.6).
+NODES_PATH: Final[str] = "/ragon/v1/nodes"
 LOCAL_HEADER: Final[bytes] = b"x-ragon-local"
 # The browser's address, which `ragon web` adds when it passes an account request on from the node:
 # such a request is on the node only when that browser is (ragon-rs/web/src/account.rs).
@@ -1050,6 +1053,12 @@ class ModelGateService:
             return False
         head_only = method == METHOD_HEAD
         if route == INSTALL_PATH:
+            config = self.placement.config()
+            if self.placement.unusable or (
+                config is not None and not await self.updates_enabled(config)
+            ):
+                await self.respond_empty(writer, (FORBIDDEN, "Forbidden"), [])
+                return True
             await self.respond_raw(
                 writer, (200, "OK", SCRIPT_TYPE), INSTALL_SCRIPT, head_only=head_only
             )
@@ -1066,6 +1075,16 @@ class ModelGateService:
         else:
             await self.respond_raw(writer, (200, "OK", PEM_TYPE), self.ca_pem, head_only=head_only)
         return True
+
+    async def updates_enabled(self, config: "Config") -> bool:
+        """Checks the primary's daemon update switch, failing closed when accounts is down."""
+        if config.role != gate_placement.PRIMARY:
+            return False
+        try:
+            status, body = await self.auth.fetch("/ragon/v1/update-policy")
+        except (OSError, ValueError):
+            return False
+        return status == HTTP_OK_FLOOR and isinstance(body, dict) and body.get("enabled") is True
 
     async def answer_here(
         self,
@@ -1858,6 +1877,7 @@ class ModelGateService:
                     self.mark_local(
                         head,
                         self.on_this_machine(writer, peer_address) and self.relayed_local(head),
+                        peer_address if path.split("?", 1)[0] == NODES_PATH else None,
                     ),
                 ),
                 framing,
@@ -1968,14 +1988,17 @@ class ModelGateService:
         return all(cls.is_loopback(address) for address in named)
 
     @classmethod
-    def mark_local(cls, head: bytes, local: bool) -> bytes:
+    def mark_local(cls, head: bytes, local: bool, site_peer: str | None = None) -> bytes:
         """Drops any `X-Ragon-Local` the client sent and adds the gate's own for a loopback peer."""
         lines = head.split(b"\r\n")
         kept = [lines[0]] + [
             line
             for line in lines[1:]
-            if line and line.partition(b":")[0].strip().lower() != LOCAL_HEADER
+            if line
+            and line.partition(b":")[0].strip().lower() not in (LOCAL_HEADER, b"x-ragon-site-peer")
         ]
+        if site_peer:
+            kept.append(b"X-Ragon-Site-Peer: " + site_peer.encode("ascii"))
         if local:
             kept.append(b"X-Ragon-Local: 1")
         return b"\r\n".join([*kept, b"", b""])
