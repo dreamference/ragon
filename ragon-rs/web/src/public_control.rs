@@ -4,33 +4,28 @@
 //! The limiter and the sessions live in the `ragon web` process, so the commands talk to it through
 //! files in `web-public/control/` of the node's state directory (0700, files 0600; the node's own
 //! user is the only one who can write them, which is the authority `ragon-admin` has too):
-//! - `denied`: the names barred from the internet, one canonical name ([`name_key`]) per line,
-//!   replaced whole and atomically under a lock. The node reads it again whenever its modification
-//!   time or length changes, on every standing check, so a `deny` bars the next sign-in and ends the
-//!   next request of every session of the name at once; the timer then ends the sessions that
-//!   nobody uses and revokes their tokens (PW-31);
-//! - `unlock/<random>.req`: one request to clear a lockout, holding the name. The node consumes it
-//!   (read, then delete) on its next tick and calls `Service::unlock`.
-//!
-//! Fail closed: a deny file that exists and cannot be read as a regular file, or whose read fails
-//! after a change, leaves the previous list in force, and at start the node refuses to open the
-//! listener ([`Deny::open`] errs); a name longer than 64 characters or with a character no name has
-//! is refused by the command instead of being cut to another account's name.
+//! The denied file stores each account's decision and last deny generation in a single rename.
+//! An allow retains the generation. Request checks and the idle-session sweep use that same
+//! generation. A missing, unreadable or malformed initialized file closes access until recovery.
+//! Unlock requests are published separately and consumed by the timer.
 //! The step-up the admin commands need (PW9) belongs to the `ragon-admin` surface, a later row.
 
-use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, DirBuilder, OpenOptions};
+#[cfg(unix)]
+use cap_std::fs::{DirBuilderExt, OpenOptionsExt};
 
 use futures::future::BoxFuture;
 
 use crate::public_limits::NAME_CHARS;
 use crate::public_limits::name_key;
-use crate::public_log::create_private_dir;
 use crate::public_session::Tokens;
 use crate::public_signin::Accounts;
 use crate::public_signin::Grant;
@@ -40,11 +35,18 @@ use crate::public_signin::Standing;
 pub const CONTROL_DIR: &str = "control";
 pub const DENIED_FILE: &str = "denied";
 pub const UNLOCK_DIR: &str = "unlock";
-/// Unlock requests read at one tick; the rest wait for the next.
 const UNLOCKS_PER_TICK: usize = 64;
+const MAX_UNLOCKS: usize = 1024;
 const MAX_REQUEST_BYTES: u64 = 512;
-/// Names the deny file may hold.
 const MAX_DENIED: usize = 100_000;
+const MAX_STATE_BYTES: u64 = 16 << 20;
+type Decisions = BTreeMap<String, Decision>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Decision {
+    barred: bool,
+    generation: u64,
+}
 
 pub fn control_dir(web_public_dir: &Path) -> PathBuf {
     web_public_dir.join(CONTROL_DIR)
@@ -52,12 +54,15 @@ pub fn control_dir(web_public_dir: &Path) -> PathBuf {
 
 /// The canonical name of a command argument, or why it is refused.
 pub fn canonical_arg(arg: &str) -> Result<String, String> {
-    let key = name_key(arg);
+    if arg.len() > MAX_REQUEST_BYTES as usize {
+        return Err("account argument too long".into());
+    }
+    let key = arg.trim().to_lowercase();
     if key.is_empty() {
         return Err("give an account name".into());
     }
-    if arg.trim().chars().count() > NAME_CHARS {
-        return Err(format!("an account name has at most {NAME_CHARS} characters"));
+    if key.chars().count() > NAME_CHARS {
+        return Err(format!("an account name has at most {NAME_CHARS} canonical characters"));
     }
     if key.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("an account name has no spaces or control characters".into());
@@ -65,73 +70,239 @@ pub fn canonical_arg(arg: &str) -> Result<String, String> {
     Ok(key)
 }
 
-fn read_names(path: &Path) -> std::io::Result<BTreeSet<String>> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(e),
-    };
-    if !meta.file_type().is_file() || meta.len() > 16 << 20 {
-        return Err(std::io::Error::other("the deny list is not a plain file of a sane size"));
-    }
-    let text = std::fs::read_to_string(path)?;
-    let names: BTreeSet<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-    // Never cut a list to fit: a name past the cut would be let in.
-    if names.len() > MAX_DENIED {
-        return Err(std::io::Error::other("the deny list is over its size limit"));
-    }
-    Ok(names)
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid public control state")
 }
 
-/// What tells that the file was replaced: its time, its length and (where there is one) its inode,
-/// which every atomic rewrite changes, so a same-length edit within the clock's granularity shows.
-type Stamp = (SystemTime, u64, u64);
-
-fn stamp_of(path: &Path) -> Option<Stamp> {
-    let m = std::fs::symlink_metadata(path).ok()?;
+fn open_private_child(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
+    let dir = parent.open_dir_nofollow(name)?;
     #[cfg(unix)]
-    let inode = std::os::unix::fs::MetadataExt::ino(&m);
-    #[cfg(not(unix))]
-    let inode = 0;
-    Some((m.modified().ok()?, m.len(), inode))
+    {
+        use cap_std::fs::MetadataExt;
+        let meta = dir.dir_metadata()?;
+        // SAFETY: geteuid has no preconditions or side effects.
+        if meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(invalid());
+        }
+    }
+    Ok(dir)
 }
 
-/// The node's view of the deny list.
-pub struct Deny {
-    path: PathBuf,
-    state: Mutex<(BTreeSet<String>, Option<Stamp>)>,
+fn private_child(parent: &Dir, name: &OsStr) -> io::Result<Dir> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match parent.create_dir_with(name, &builder) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    open_private_child(parent, name)
 }
+
+fn control(web: &Path) -> io::Result<Dir> {
+    let parent = web.parent().ok_or_else(invalid)?;
+    std::fs::create_dir_all(parent)?;
+    let parent = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+    let web = private_child(&parent, web.file_name().ok_or_else(invalid)?)?;
+    private_child(&web, CONTROL_DIR.as_ref())
+}
+
+fn options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    options.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    options
+}
+
+fn plain(dir: &Dir, name: &OsStr, options: &OpenOptions) -> io::Result<File> {
+    let file = dir.open_with(name, options)?.into_std();
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 || std::os::unix::fs::MetadataExt::mode(&meta) & 0o022 != 0 {
+        return Err(invalid());
+    }
+    if !meta.is_file() {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+fn read_text(file: &File, limit: u64) -> io::Result<String> {
+    if file.metadata()?.len() > limit {
+        return Err(invalid());
+    }
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+fn publish(dir: &Dir, name: &str, text: &str) -> io::Result<()> {
+    let staging = format!(".pending-{}", crate::auth::random_hex(16));
+    let mut file = plain(dir, staging.as_ref(), options().write(true).create_new(true))?;
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        dir.rename(&staging, dir, name)?;
+        #[cfg(unix)]
+        dir.open(".")?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = dir.remove_file(staging);
+    }
+    result
+}
+
+fn decode(text: &str) -> io::Result<Decisions> {
+    let mut lines = text.lines();
+    let count = lines
+        .next()
+        .and_then(|line| line.strip_prefix("deny-v1 "))
+        .and_then(|n| n.parse::<usize>().ok())
+        .ok_or_else(invalid)?;
+    if count > MAX_DENIED || !text.ends_with('\n') {
+        return Err(invalid());
+    }
+    let mut state = Decisions::new();
+    for line in lines {
+        let mut fields = line.split('\t');
+        let key = fields.next().ok_or_else(invalid)?;
+        let generation = fields.next().and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0).ok_or_else(invalid)?;
+        let barred = match fields.next() {
+            Some("blocked") => true,
+            Some("allowed") => false,
+            _ => return Err(invalid()),
+        };
+        if state.len() == count
+            || fields.next().is_some()
+            || canonical_arg(key).as_deref() != Ok(key)
+            || state.insert(key.to_string(), Decision { barred, generation }).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    if state.len() != count {
+        return Err(invalid());
+    }
+    Ok(state)
+}
+
+fn save(dir: &Dir, state: &Decisions) -> io::Result<()> {
+    use std::fmt::Write as _;
+    let mut text = format!("deny-v1 {}\n", state.len());
+    for (name, d) in state {
+        writeln!(text, "{name}\t{}\t{}", d.generation, if d.barred { "blocked" } else { "allowed" }).unwrap();
+        if text.len() as u64 > MAX_STATE_BYTES {
+            return Err(invalid());
+        }
+    }
+    publish(dir, DENIED_FILE, &text)
+}
+
+fn state_file(dir: &Dir) -> io::Result<File> {
+    plain(dir, DENIED_FILE.as_ref(), options().read(true))
+}
+
+/// The lock also records successful initialization. Once marked, a missing snapshot is an error,
+/// including after a restart. Old name-only lists can be imported only before this marker exists.
+fn with_lock<T>(dir: &Dir, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let mut lock = plain(dir, ".lock".as_ref(), options().read(true).write(true).create(true))?;
+    lock.lock()?;
+    match read_text(&lock, 16)?.as_str() {
+        "deny-v1" => {}
+        "" => {
+            let text = match state_file(dir) {
+                Ok(file) => read_text(&file, MAX_STATE_BYTES)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e),
+            };
+            if text.starts_with("deny-v1 ") {
+                decode(&text)?;
+            } else {
+                let mut state = Decisions::new();
+                for name in text.lines() {
+                    if canonical_arg(name).as_deref() != Ok(name)
+                        || state.len() >= MAX_DENIED
+                        || state.insert(name.to_string(), Decision { barred: true, generation: 1 }).is_some()
+                    {
+                        return Err(invalid());
+                    }
+                }
+                save(dir, &state)?;
+            }
+            lock.write_all(b"deny-v1")?;
+            lock.sync_all()?;
+        }
+        _ => return Err(invalid()),
+    }
+    f()
+}
+
+/// Cached contents of an open snapshot. Every lookup opens the current file, so an access
+/// failure closes the gate even when the last successful snapshot has been cached.
+pub struct Deny {
+    dir: Dir,
+    web: PathBuf,
+    cache: Mutex<Option<(File, Stamp, Arc<Decisions>)>>,
+}
+
+#[cfg(unix)]
+type Stamp = (u64, u64, i64, i64, u64);
+#[cfg(not(unix))]
+type Stamp = ();
 
 impl Deny {
-    /// Reads the list at start. An unreadable file is an error: the listener must not open.
-    pub fn open(web_public_dir: &Path) -> std::io::Result<Arc<Deny>> {
-        let dir = control_dir(web_public_dir);
-        create_private_dir(&dir)?;
-        let path = dir.join(DENIED_FILE);
-        let names = read_names(&path)?;
-        let stamp = stamp_of(&path);
-        Ok(Arc::new(Deny { path, state: Mutex::new((names, stamp)) }))
+    pub fn open(web: &Path) -> io::Result<Arc<Self>> {
+        let dir = control(web)?;
+        with_lock(&dir, || Ok(()))?;
+        let deny = Arc::new(Self { dir, web: web.to_owned(), cache: Mutex::new(None) });
+        deny.snapshot()?;
+        Ok(deny)
     }
 
-    /// Runs `f` on the list, read again first if the file changed. A failed read keeps what was
-    /// known (and is tried again next time: the stamp is left as it was).
-    fn with_list<T>(&self, f: impl FnOnce(&BTreeSet<String>) -> T) -> T {
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let now = stamp_of(&self.path);
-        if now != s.1
-            && let Ok(names) = read_names(&self.path)
+    fn snapshot(&self) -> io::Result<Arc<Decisions>> {
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        // A replaced control directory must not leave the listener reading the old inode while
+        // admin commands publish into the new one.
+        let parent = self.web.parent().ok_or_else(invalid)?;
+        let parent = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+        let web = open_private_child(&parent, self.web.file_name().ok_or_else(invalid)?)?;
+        let current = open_private_child(&web, CONTROL_DIR.as_ref())?;
+        let opened = self.dir.dir_metadata()?;
+        let live = current.dir_metadata()?;
+        if (cap_fs_ext::MetadataExt::dev(&opened), cap_fs_ext::MetadataExt::ino(&opened))
+            != (cap_fs_ext::MetadataExt::dev(&live), cap_fs_ext::MetadataExt::ino(&live))
         {
-            *s = (names, now);
+            return Err(invalid());
         }
-        f(&s.0)
+        let file = state_file(&current)?;
+        #[cfg(unix)]
+        let stamp = {
+            use std::os::unix::fs::MetadataExt;
+            let m = file.metadata()?;
+            (m.dev(), m.ino(), m.ctime(), m.ctime_nsec(), m.len())
+        };
+        #[cfg(not(unix))]
+        let stamp = ();
+        #[cfg(unix)]
+        if let Some((_, old, state)) = &*cache
+            && *old == stamp
+        {
+            return Ok(state.clone());
+        }
+        let state = Arc::new(decode(&read_text(&file, MAX_STATE_BYTES)?)?);
+        *cache = Some((file, stamp, state.clone()));
+        Ok(state)
     }
 
     pub fn contains(&self, key: &str) -> bool {
-        self.with_list(|l| l.contains(key))
-    }
-
-    pub fn names(&self) -> BTreeSet<String> {
-        self.with_list(BTreeSet::clone)
+        self.snapshot().map_or(true, |s| s.get(key).is_some_and(|d| d.barred))
     }
 }
 
@@ -145,9 +316,10 @@ pub struct DenyAccounts {
 impl Accounts for DenyAccounts {
     fn standing(&self, account: &str) -> Option<Standing> {
         let mut s = self.inner.standing(account)?;
-        if self.deny.contains(&name_key(account)) {
-            s.barred = true;
-        }
+        let key = name_key(account);
+        let decision = self.deny.snapshot().ok()?.get(&key).copied().unwrap_or_default();
+        s.barred |= decision.barred;
+        s.deny_generation = decision.generation;
         Some(s)
     }
     fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
@@ -174,95 +346,114 @@ pub struct Report {
 
 /// The node's end of the control files.
 pub struct Control {
-    dir: PathBuf,
     deny: Arc<Deny>,
-    known: Mutex<BTreeSet<String>>,
+    logged: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Control {
-    pub fn new(web_public_dir: &Path, deny: Arc<Deny>) -> std::io::Result<Control> {
-        let dir = control_dir(web_public_dir);
-        create_private_dir(&dir)?;
-        create_private_dir(&dir.join(UNLOCK_DIR))?;
-        let known = Mutex::new(deny.names());
-        Ok(Control { dir, deny, known })
+    pub fn new(web: &Path, deny: Arc<Deny>) -> io::Result<Self> {
+        if web != deny.web {
+            return Err(invalid());
+        }
+        private_child(&deny.dir, UNLOCK_DIR.as_ref())?;
+        let logged = deny.snapshot()?.iter().map(|(key, d)| (key.clone(), d.generation)).collect();
+        Ok(Self { deny, logged: Mutex::new(logged) })
     }
 
-    /// One tick: consume the unlock requests, end the sessions of names denied since the last tick.
     pub async fn poll(&self, service: &Service) -> Report {
         let mut report = Report::default();
-        let current = self.deny.names();
-        let added: Vec<String> = {
-            let mut known = self.known.lock().unwrap_or_else(|p| p.into_inner());
-            let added = current.difference(&known).cloned().collect();
-            *known = current;
-            added
-        };
-        for name in added {
-            report.ended_sessions += service.end_account(&name).await;
-            service.log_admin("deny", &name, "sessions ended");
-            report.newly_denied.push(name);
+        let Ok(current) = self.deny.snapshot() else { return report };
+        {
+            // Sample live accounts on every tick. Cancellation during a revoke leaves subsequent
+            // sessions eligible for the next sweep without advancing a consumption cursor.
+            let changes = service.sessions().stale_accounts(|key| current.get(key).map_or(0, |d| d.generation));
+            // A poll can resume after another deny, allow and sign-in. Its snapshot authorizes
+            // removal only of sessions older than the recorded generation.
+            for name in changes {
+                report.ended_sessions += service.end_before_deny(&name, current[&name].generation).await;
+            }
+            // Audit denials even when the account had no sessions or its last cookie was already
+            // rejected. Bound log I/O per tick independently of immediate cookie invalidation.
+            let mut logged = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+            for (key, d) in current.iter() {
+                if logged.get(key).copied().unwrap_or(0) < d.generation {
+                    service.log_admin("deny", key, "sessions ended");
+                    logged.insert(key.clone(), d.generation);
+                    report.newly_denied.push(key.clone());
+                    if report.newly_denied.len() == UNLOCKS_PER_TICK {
+                        break;
+                    }
+                }
+            }
         }
-        let Ok(entries) = std::fs::read_dir(self.dir.join(UNLOCK_DIR)) else { return report };
-        for entry in entries.flatten().take(UNLOCKS_PER_TICK) {
-            let path = entry.path();
-            let is_request = path.extension().is_some_and(|e| e == "req");
-            let plain = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file() && m.len() <= MAX_REQUEST_BYTES);
-            let text = if is_request && plain { std::fs::read_to_string(&path).ok() } else { None };
-            // Consumed whether or not it parsed: a junk file must not be read again every tick.
-            let _ = std::fs::remove_file(&path);
-            let Some(Ok(name)) = text.map(|t| canonical_arg(t.trim())) else { continue };
-            let had = service.unlock(&name);
-            service.log_admin("unlock", &name, if had { "cleared" } else { "nothing held" });
-            report.unlocked += 1;
+        let Ok(unlocks) = open_private_child(&self.deny.dir, UNLOCK_DIR.as_ref()) else { return report };
+        let Ok(entries) = unlocks.entries() else { return report };
+        let mut consumed = 0;
+        for entry in entries.take(MAX_UNLOCKS).flatten() {
+            let name = entry.file_name();
+            if Path::new(&name).extension().is_none_or(|ext| ext != "req") {
+                continue;
+            }
+            let account = match plain(&unlocks, &name, options().read(true)).and_then(|f| read_text(&f, MAX_REQUEST_BYTES)) {
+                Ok(text) => canonical_arg(text.trim()).ok(),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => None,
+                Err(_) if unlocks.symlink_metadata(&name).is_ok_and(|m| !m.is_file()) => None,
+                Err(_) => continue, // Retry transient failures without losing the request.
+            };
+            if unlocks.remove_file(&name).is_err() {
+                continue;
+            }
+            consumed += 1;
+            if let Some(account) = account {
+                let had = service.unlock(&account);
+                service.log_admin("unlock", &account, if had { "cleared" } else { "nothing held" });
+                report.unlocked += 1;
+            }
+            if consumed == UNLOCKS_PER_TICK {
+                break;
+            }
         }
         report
     }
 }
 
-fn with_lock<T>(dir: &Path, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
-    let lock = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(".lock"))?;
-    lock.lock()?;
-    let out = f();
-    let _ = lock.unlock();
-    out
-}
-
-fn write_names(path: &Path, names: &BTreeSet<String>) -> std::io::Result<()> {
-    let mut text = String::new();
-    for n in names {
-        text.push_str(n);
-        text.push('\n');
-    }
-    crate::auth::write_private(path, &text)
-}
-
-/// `deny` or `allow`: edits the list under a lock. Returns whether it changed.
-pub fn set_denied(web_public_dir: &Path, name: &str, deny: bool) -> Result<bool, String> {
+pub fn set_denied(web: &Path, name: &str, deny: bool) -> Result<bool, String> {
     let key = canonical_arg(name)?;
-    let dir = control_dir(web_public_dir);
-    create_private_dir(&dir).map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
-    let path = dir.join(DENIED_FILE);
+    let dir = control(web).map_err(|e| e.to_string())?;
     with_lock(&dir, || {
-        let mut names = read_names(&path)?;
-        if deny && names.len() >= MAX_DENIED && !names.contains(&key) {
-            return Err(std::io::Error::other("the deny list is full"));
+        let mut state = decode(&read_text(&state_file(&dir)?, MAX_STATE_BYTES)?)?;
+        let mut entry = state.get(&key).copied().unwrap_or_default();
+        if entry.barred == deny {
+            return Ok(false);
         }
-        let changed = if deny { names.insert(key.clone()) } else { names.remove(&key) };
-        if changed {
-            write_names(&path, &names)?;
+        if deny {
+            if state.len() == MAX_DENIED && entry.generation == 0 {
+                return Err(io::Error::other("the deny list is full"));
+            }
+            entry.generation = entry.generation.checked_add(1).ok_or_else(invalid)?;
         }
-        Ok(changed)
+        entry.barred = deny;
+        state.insert(key, entry);
+        save(&dir, &state)?;
+        Ok(true)
     })
     .map_err(|e| format!("cannot update the deny list: {e}"))
 }
 
-/// `unlock`: leaves a request for the node.
-pub fn request_unlock(web_public_dir: &Path, name: &str) -> Result<(), String> {
+pub fn request_unlock(web: &Path, name: &str) -> Result<(), String> {
     let key = canonical_arg(name)?;
-    let dir = control_dir(web_public_dir).join(UNLOCK_DIR);
-    create_private_dir(&dir).map_err(|e| format!("cannot prepare {}: {e}", dir.display()))?;
-    crate::auth::write_private(&dir.join(format!("{}.req", crate::auth::random_hex(8))), &key).map_err(|e| format!("cannot write the request: {e}"))
+    let dir = control(web).map_err(|e| e.to_string())?;
+    with_lock(&dir, || {
+        let requests = private_child(&dir, UNLOCK_DIR.as_ref())?;
+        for (index, entry) in requests.entries()?.enumerate() {
+            entry?;
+            if index + 1 == MAX_UNLOCKS {
+                return Err(io::Error::other("the unlock queue is full"));
+            }
+        }
+        publish(&requests, &format!("{}.req", crate::auth::random_hex(16)), &key)
+    })
+    .map_err(|e| format!("cannot write the request: {e}"))
 }
 
 pub const USAGE: &str = "Usage: ragon web public deny <user> | allow <user> | unlock <user> | denied";
@@ -286,8 +477,9 @@ pub fn run_cli(args: &[String], web_public_dir: &Path, out: &mut dyn Write, err:
         ["unlock", user] => request_unlock(web_public_dir, user).map(|()| {
             format!("Asked the node to clear the internet lockout of {}; it acts within seconds if `ragon web` is running.", name_key(user))
         }),
-        ["denied"] => read_names(&control_dir(web_public_dir).join(DENIED_FILE)).map(|names| {
-            if names.is_empty() { "No account is barred from the internet.".to_string() } else { names.into_iter().collect::<Vec<_>>().join("\n") }
+        ["denied"] => Deny::open(web_public_dir).and_then(|d| d.snapshot()).map(|state| {
+            let names: Vec<_> = state.iter().filter(|(_, d)| d.barred).map(|(key, _)| key.as_str()).collect();
+            if names.is_empty() { "No account is barred from the internet.".to_string() } else { names.join("\n") }
         }).map_err(|e| format!("cannot read the deny list: {e}")),
         _ => {
             let _ = writeln!(err, "{USAGE}");
@@ -311,8 +503,11 @@ mod tests {
     use super::*;
 
     fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("ragon-public-control-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = std::env::temp_dir().join(format!("ragon-public-control-{tag}-{}", crate::auth::random_hex(16)));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&d).unwrap();
         d
     }
 
@@ -327,20 +522,22 @@ mod tests {
     fn deny_allow_and_the_list_round_trip_and_the_node_sees_each_change_at_once() {
         let d = dir("deny");
         let deny = Deny::open(&d).unwrap();
-        assert!(!deny.contains("amy"));
-        assert_eq!(run(&["deny", " Amy "], &d).0, 0);
-        assert!(deny.contains("amy"), "read again at the next check, no restart");
-        assert!(run(&["deny", "amy"], &d).1.contains("already barred"));
-        assert_eq!(run(&["denied"], &d).1.trim(), "amy");
-        assert_eq!(run(&["allow", "amy"], &d).0, 0);
-        assert!(!deny.contains("amy"));
-        assert!(run(&["allow", "amy"], &d).1.contains("was not barred"));
+        assert!(!deny.contains("account-a"));
+        assert_eq!(run(&["deny", " Account-A "], &d).0, 0);
+        assert!(deny.contains("account-a"), "read again at the next check, no restart");
+        assert!(run(&["deny", "account-a"], &d).1.contains("already barred"));
+        assert_eq!(run(&["denied"], &d).1.trim(), "account-a");
+        assert_eq!(run(&["allow", "account-a"], &d).0, 0);
+        assert!(!deny.contains("account-a"));
+        assert!(run(&["allow", "account-a"], &d).1.contains("was not barred"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn bad_names_and_bad_usage_are_refused_never_cut_or_guessed() {
         let d = dir("bad");
+        assert!(canonical_arg(&" ".repeat(MAX_REQUEST_BYTES as usize + 1)).is_err());
+        assert!(canonical_arg(&"İ".repeat(NAME_CHARS)).is_err());
         assert_eq!(run(&["deny", &"a".repeat(65)], &d).0, 1);
         assert_eq!(run(&["deny", "a b"], &d).0, 1);
         assert_eq!(run(&["deny", "a\u{7}"], &d).0, 1);
@@ -349,15 +546,123 @@ mod tests {
         assert_eq!(run(&["deny", "a", "b"], &d).0, 2);
         assert_eq!(run(&["unlock"], &d).0, 2);
         assert_eq!(run(&[], &d).0, 2);
-        assert!(Deny::open(&d).unwrap().names().is_empty());
+        assert!(Deny::open(&d).unwrap().snapshot().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn legacy_barred_names_survive_migration_and_allow_retains_the_generation() {
+        let root = dir("migration");
+        let ctl = control(&root).unwrap();
+        publish(&ctl, DENIED_FILE, "account-a\n").unwrap();
+        let initial = Deny::open(&root).unwrap();
+        assert!(initial.contains("account-a"));
+        let cutoff = initial.snapshot().unwrap()["account-a"].generation;
+        set_denied(&root, "account-a", false).unwrap();
+        let restarted = Deny::open(&root).unwrap();
+        assert!(!restarted.contains("account-a"));
+        assert_eq!(restarted.snapshot().unwrap()["account-a"].generation, cutoff);
+        publish(&ctl, DENIED_FILE, "account-b\n").unwrap();
+        assert!(Deny::open(&root).is_err(), "initialized state never falls back to legacy");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_or_overflowing_generations_refuse_updates_without_writing() {
+        let root = dir("invalid");
+        let deny = Deny::open(&root).unwrap();
+        for bad in [
+            "deny-v1 2\naccount-a\t1\tblocked\n",
+            "deny-v1 1\naccount-a\t0\tallowed\n",
+            "deny-v1 1\naccount-a\t1\tunknown\n",
+            "deny-v1 2\naccount-a\t1\tblocked\naccount-a\t2\tallowed\n",
+            "deny-v1 1\nACCOUNT-A\t1\tblocked\n",
+            "deny-v1 1\naccount-a\t1\tblocked",
+        ] {
+            publish(&deny.dir, DENIED_FILE, bad).unwrap();
+            assert!(deny.contains("unlisted"));
+            assert!(set_denied(&root, "account-b", false).is_err());
+            assert_eq!(read_text(&state_file(&deny.dir).unwrap(), MAX_STATE_BYTES).unwrap(), bad);
+        }
+        let full = format!("deny-v1 1\naccount-a\t{}\tallowed\n", u64::MAX);
+        publish(&deny.dir, DENIED_FILE, &full).unwrap();
+        assert!(set_denied(&root, "account-a", true).is_err());
+        assert_eq!(read_text(&state_file(&deny.dir).unwrap(), MAX_STATE_BYTES).unwrap(), full);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_state_lock_and_control_directory_never_read_or_change_a_foreign_file() {
+        use std::os::unix::fs::symlink;
+        let root = dir("links");
+        let deny = Deny::open(&root).unwrap();
+        let outside = root.join("outside");
+        std::fs::write(&outside, "deny-v1 0\n").unwrap();
+        let ctl = control_dir(&root);
+        let state = ctl.join(DENIED_FILE);
+        std::fs::remove_file(&state).unwrap();
+        symlink(&outside, &state).unwrap();
+        assert!(deny.contains("unlisted"));
+        assert!(set_denied(&root, "account-a", true).is_err());
+        std::fs::remove_file(&state).unwrap();
+        std::fs::hard_link(&outside, &state).unwrap();
+        assert!(deny.contains("unlisted"));
+        std::fs::remove_file(ctl.join(".lock")).unwrap();
+        symlink(&outside, ctl.join(".lock")).unwrap();
+        assert!(set_denied(&root, "account-a", true).is_err());
+        let old = root.join("original");
+        std::fs::rename(&ctl, &old).unwrap();
+        symlink(&old, &ctl).unwrap();
+        assert!(deny.snapshot().is_err());
+        assert!(request_unlock(&root, "account-a").is_err());
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "deny-v1 0\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loose_permissions_refuse_both_lookup_and_publication() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = dir("loose-mode");
+        let deny = Deny::open(&root).unwrap();
+        let control = control_dir(&root);
+        let state = control.join(DENIED_FILE);
+        let before = std::fs::read(&state).unwrap();
+        for (path, bad, good) in [(&state, 0o666, 0o600), (&control, 0o770, 0o700)] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bad)).unwrap();
+            assert!(deny.snapshot().is_err());
+            assert!(set_denied(&root, "account-a", true).is_err());
+            assert_eq!(std::fs::read(&state).unwrap(), before);
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(good)).unwrap();
+        }
+        assert!(!deny.contains("account-a"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_snapshot_and_a_full_unlock_queue_fail_closed() {
+        let root = dir("bounds");
+        let deny = Deny::open(&root).unwrap();
+        let file = plain(&deny.dir, DENIED_FILE.as_ref(), options().write(true)).unwrap();
+        file.set_len(MAX_STATE_BYTES + 1).unwrap();
+        assert!(deny.snapshot().is_err());
+        assert!(set_denied(&root, "account-a", false).is_err());
+        assert_eq!(file.metadata().unwrap().len(), MAX_STATE_BYTES + 1);
+        let requests = private_child(&deny.dir, UNLOCK_DIR.as_ref()).unwrap();
+        for n in 0..MAX_UNLOCKS {
+            requests.create(format!("{n}.req")).unwrap();
+        }
+        assert!(request_unlock(&root, "account-a").is_err());
+        assert_eq!(requests.entries().unwrap().count(), MAX_UNLOCKS);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn files_and_directories_are_private() {
         let d = dir("mode");
-        assert_eq!(run(&["deny", "amy"], &d).0, 0);
-        assert_eq!(run(&["unlock", "amy"], &d).0, 0);
+        assert_eq!(run(&["deny", "account-a"], &d).0, 0);
+        assert_eq!(run(&["unlock", "account-a"], &d).0, 0);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -371,15 +676,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_deny_file_stops_the_start_and_a_later_bad_read_keeps_the_list() {
+    fn an_unreadable_deny_file_closes_access_to_every_account() {
         let d = dir("closed");
-        run(&["deny", "amy"], &d);
+        run(&["deny", "account-a"], &d);
         let path = control_dir(&d).join(DENIED_FILE);
         let deny = Deny::open(&d).unwrap();
-        // The file becomes a directory: the read fails, the known list stays in force.
+        // A directory cannot supply either a decision or its generation.
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(deny.contains("amy"), "the previous list stays");
+        assert!(deny.contains("account-a"));
+        assert!(deny.contains("unlisted"));
         assert!(Deny::open(&d).is_err(), "a start with an unreadable list refuses");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -389,7 +695,7 @@ mod tests {
         struct Inner;
         impl Accounts for Inner {
             fn standing(&self, a: &str) -> Option<Standing> {
-                (a != "ghost").then_some(Standing { barred: false, epoch: 3 })
+                (a != "ghost").then_some(Standing { barred: false, epoch: 3, deny_generation: 0 })
             }
             fn grant<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Grant> {
                 Box::pin(async { Grant::Denied })
@@ -407,9 +713,11 @@ mod tests {
         let d = dir("wrap");
         let deny = Deny::open(&d).unwrap();
         let a = DenyAccounts { inner: Arc::new(Inner), deny };
-        assert_eq!(a.standing("amy"), Some(Standing { barred: false, epoch: 3 }));
-        run(&["deny", "AMY"], &d);
-        assert_eq!(a.standing("Amy"), Some(Standing { barred: true, epoch: 3 }));
+        assert_eq!(a.standing("account-a"), Some(Standing { barred: false, epoch: 3, deny_generation: 0 }));
+        run(&["deny", "ACCOUNT-A"], &d);
+        let barred = a.standing("Account-A").unwrap();
+        assert!(barred.barred);
+        assert_ne!(barred.deny_generation, 0, "a deny changes the epoch, so sessions made before it end");
         run(&["deny", "ghost"], &d);
         assert_eq!(a.standing("ghost"), None);
         let _ = std::fs::remove_dir_all(&d);

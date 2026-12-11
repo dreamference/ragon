@@ -16,6 +16,8 @@ name = "ragon_web_server"
 path = "src/lib.rs"
 
 [dependencies]
+cap-std = "3.4.5"
+cap-fs-ext = "3.4.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The `/forge/` proxy's client to the node's forge on loopback (forge.rs); axum's own hyper.

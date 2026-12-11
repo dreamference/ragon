@@ -1261,15 +1261,15 @@ mod tests {
         };
         let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         let control = home.join(".local/state/dreamference/web-public/control");
-        assert_eq!(run_cli(&words(&["public", "deny", "Amy"]), environment.clone()).await, 0);
-        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "amy\n");
-        assert_eq!(run_cli(&words(&["public", "unlock", "amy"]), environment.clone()).await, 0);
+        assert_eq!(run_cli(&words(&["public", "deny", "Account-A"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "deny-v1 1\naccount-a\t1\tblocked\n");
+        assert_eq!(run_cli(&words(&["public", "unlock", "account-a"]), environment.clone()).await, 0);
         assert_eq!(std::fs::read_dir(control.join("unlock")).unwrap().count(), 1);
-        assert_eq!(run_cli(&words(&["public", "allow", "amy"]), environment.clone()).await, 0);
-        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "");
+        assert_eq!(run_cli(&words(&["public", "allow", "account-a"]), environment.clone()).await, 0);
+        assert_eq!(std::fs::read_to_string(control.join("denied")).unwrap(), "deny-v1 1\naccount-a\t1\tallowed\n");
         assert_eq!(run_cli(&words(&["public", "deny"]), environment.clone()).await, 2);
         assert_eq!(run_cli(&words(&["public", "deny", "two words"]), environment.clone()).await, 1);
-        assert_eq!(run_cli(&words(&["public", "frobnicate", "amy"]), environment).await, 2);
+        assert_eq!(run_cli(&words(&["public", "frobnicate", "account-a"]), environment).await, 2);
         let _ = std::fs::remove_dir_all(&home);
     }
 
