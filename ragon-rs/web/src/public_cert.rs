@@ -92,26 +92,84 @@ fn stamp(meta: &std::fs::Metadata) -> io::Result<Stamp> {
     Ok((meta.modified()?, meta.len(), inode))
 }
 
+/// Open the directory once. Every leaf is opened without following links and checked
+/// on the same handle used to read it. Callers supply fixed, single-component names.
+pub(crate) struct InputDirectory {
+    dir: std::fs::File,
+    #[cfg(windows)]
+    path: std::path::PathBuf,
+}
+
+impl InputDirectory {
+    pub(crate) fn open(path: &std::path::Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{open, Mode, OFlags};
+            let dir = open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+            Ok(Self { dir: dir.into() })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            // OPEN_REPARSE_POINT | BACKUP_SEMANTICS; omit FILE_SHARE_DELETE so the
+            // directory cannot be replaced while its children are being opened.
+            let dir = std::fs::OpenOptions::new().read(true).share_mode(1 | 2)
+                .custom_flags(0x0020_0000 | 0x0200_0000).open(path)?;
+            let meta = dir.metadata()?;
+            if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("expected a plain directory"));
+            }
+            Ok(Self { dir, path: path.into() })
+        }
+    }
+
+    pub(crate) fn regular(&self, name: &str, private: bool) -> io::Result<std::fs::File> {
+        #[cfg(unix)]
+        let file: std::fs::File = {
+            use rustix::fs::{openat, Mode, OFlags};
+            openat(&self.dir, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW, Mode::empty())?.into()
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let _ = (&self.dir, private);
+            let file = std::fs::OpenOptions::new().read(true).custom_flags(0x0020_0000).open(self.path.join(name))?;
+            if file.metadata()?.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("reparse point refused"));
+            }
+            file
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("expected a regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if private && (meta.permissions().mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() }) {
+                return Err(io::Error::other("expected an owner-only file"));
+            }
+        }
+        Ok(file)
+    }
+
+
+}
+
+pub(crate) fn read_input(path: &Path, private: bool, limit: u64) -> io::Result<(Vec<u8>, std::fs::Metadata)> {
+    let dir = InputDirectory::open(path.parent().ok_or_else(|| invalid("missing parent"))?)?;
+    let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| invalid("missing name"))?;
+    let file = dir.regular(name, private)?;
+    let meta = file.metadata()?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit { return Err(invalid("file exceeds its size limit")); }
+    Ok((bytes, meta))
+}
+
 fn load(path: &Path) -> io::Result<(CertifiedKey, Stamp)> {
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.file_type().is_file() {
-        return Err(invalid("not a plain file"));
-    }
-    if meta.len() == 0 || meta.len() > MAX_PEM {
-        return Err(invalid("empty or too large"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o077 != 0 {
-            return Err(invalid("open to other users"));
-        }
-        // SAFETY: geteuid has no preconditions.
-        if meta.uid() != unsafe { libc::geteuid() } {
-            return Err(invalid("belongs to another user"));
-        }
-    }
-    let bytes = std::fs::read(path)?;
+    let (bytes, meta) = read_input(path, true, MAX_PEM)?;
     let chain = CertificateDer::pem_slice_iter(&bytes).collect::<Result<Vec<_>, _>>().map_err(|e| invalid(e.to_string()))?;
     if chain.is_empty() {
         return Err(invalid("no certificate"));
@@ -195,12 +253,14 @@ pub struct PlainListener {
 
 impl PlainListener {
     /// `listener` must be a loopback one (`public::bind_loopback`).
-    pub fn new(listener: TcpListener) -> io::Result<Self> {
-        Self::with_sources(listener, Arc::new(is_route_source))
+    pub fn new(listener: TcpListener, secret: Vec<u8>) -> io::Result<Self> {
+        Self::with_sources(listener, secret, Arc::new(is_route_source))
     }
 
     /// As `new`, with the set of source addresses the route may connect from.
-    pub fn with_sources(listener: TcpListener, source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>) -> io::Result<Self> {
+    pub fn with_sources(listener: TcpListener, secret: Vec<u8>, source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>) -> io::Result<Self> {
+        if !crate::public::valid_secret(&secret) { return Err(invalid("invalid tunnel credential")); }
+        let secret: Arc<[u8]> = secret.into();
         let local = listener.local_addr()?;
         if !local.ip().is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the port-80 listener binds loopback only"));
@@ -220,11 +280,11 @@ impl PlainListener {
                     continue;
                 }
                 let Ok(permit) = setup.clone().try_acquire_owned() else { continue };
-                let sorted = sorted.clone();
+                let (sorted, secret) = (sorted.clone(), secret.clone());
                 tokio::spawn(async move {
-                    let Some(client) = read_proxy_header(&mut stream).await else { return };
+                    let Some(client) = read_proxy_header(&mut stream, &secret).await else { return };
+                    let _ = sorted.try_send((stream, client));
                     drop(permit);
-                    let _ = sorted.send((stream, client)).await;
                 });
             }
         });
@@ -277,11 +337,8 @@ fn plain(status: StatusCode) -> Response {
 
 async fn answer(folder: &Path, token: &str, head: bool) -> Response {
     let path = folder.join(token);
-    let Ok(meta) = tokio::fs::symlink_metadata(&path).await else { return plain(StatusCode::NOT_FOUND) };
-    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_ANSWER {
-        return plain(StatusCode::NOT_FOUND);
-    }
-    let Ok(text) = tokio::fs::read_to_string(&path).await else { return plain(StatusCode::NOT_FOUND) };
+    let Ok((text, _)) = read_input(&path, false, MAX_ANSWER) else { return plain(StatusCode::NOT_FOUND) };
+    if text.is_empty() { return plain(StatusCode::NOT_FOUND); }
     let mut response = plain(StatusCode::OK);
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
     if !head {
@@ -369,11 +426,8 @@ pub struct Banner {
 /// the status command says "unknown" instead.
 pub fn banner(dir: &Path, name: &str, now: u64) -> Option<Banner> {
     let path = dir.join(STATE);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_PEM {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let (bytes, _) = read_input(&path, false, MAX_PEM).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let not_after = value.get("not_after")?.as_u64()?;
     let failed = value.get("renewal_failed").and_then(serde_json::Value::as_bool).unwrap_or(false);
     let level = level(not_after, now, failed);

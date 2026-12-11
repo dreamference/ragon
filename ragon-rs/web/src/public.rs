@@ -138,7 +138,7 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn valid_secret(secret: &[u8]) -> bool {
+pub(crate) fn valid_secret(secret: &[u8]) -> bool {
     secret.len() == 64 && secret.iter().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 

@@ -18,6 +18,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+const TAG: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const NAME: &str = "chat.example.org";
 
 struct Pair {
@@ -168,11 +169,13 @@ impl ServerCertVerifier for AcceptAny {
 
 fn proxy_v2(port: u16) -> Vec<u8> {
     let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
-    out.extend([0x21, 0x11, 0, 12]);
+    out.extend([0x21, 0x11, 0, 79]);
     out.extend([203, 0, 113, 7]);
     out.extend([10, 0, 0, 1]);
     out.extend(port.to_be_bytes());
     out.extend(443u16.to_be_bytes());
+    out.extend([public::ROUTE_TLV, 0, TAG.len() as u8]);
+    out.extend(TAG);
     out
 }
 
@@ -212,7 +215,7 @@ async fn a_renewal_drops_no_open_connection_and_new_ones_see_the_new_certificate
     let config = public_cert::reloadable_tls_config(store.clone()).unwrap();
     let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = tcp.local_addr().unwrap().port();
-    let listener = PublicListener::new(tcp, config).unwrap();
+    let listener = PublicListener::new(tcp, config, TAG.to_vec()).unwrap();
     let app = public::public_router(PublicConfig::new(NAME, true).unwrap(), Router::new().route("/ok", get(|| async { "fine" })));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = tokio::spawn(public::serve_public(listener, app, async move {
@@ -277,8 +280,8 @@ async fn port80(sources: Option<Arc<dyn Fn(std::net::IpAddr) -> bool + Send + Sy
     let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = tcp.local_addr().unwrap().port();
     let listener = match sources {
-        Some(s) => PlainListener::with_sources(tcp, s).unwrap(),
-        None => PlainListener::new(tcp).unwrap(),
+        Some(s) => PlainListener::with_sources(tcp, TAG.to_vec(), s).unwrap(),
+        None => PlainListener::new(tcp, TAG.to_vec()).unwrap(),
     };
     let router = public_cert::challenge_router(NAME, folder.path().to_path_buf());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
