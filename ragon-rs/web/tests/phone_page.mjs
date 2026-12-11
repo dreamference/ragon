@@ -93,6 +93,8 @@ const click = async (el) => { el.onclick(); await flush(); await flush(); };
   await click(p.els.sessions.children[0]);
   p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: "A1 " } });
   p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t2", delta: "B1 " } });
+  // A delta for a thread that is not on screen is kept, never shown.
+  assert.equal(p.els.log.textContent, "A1 ");
   p.socket.emit(approval("a4", "t2"));
   p.socket.emit({ method: "item/agentMessage/delta", params: { threadId: "t1", delta: "A2" } });
   p.socket.emit({ method: "item/agentMessage/delta", params: { delta: "unrouted" } });
