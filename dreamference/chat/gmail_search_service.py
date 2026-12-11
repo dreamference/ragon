@@ -208,8 +208,12 @@ MAX_RECIPIENTS: Final[int] = 10
 SEND_TIMEOUT_SECONDS: Final[int] = 120
 MAX_SEND_TEXT: Final[int] = 20_000
 MAX_SEND_SUBJECT: Final[int] = 500
+MAX_MAILBOX_LENGTH: Final[int] = 254
+MAX_LOCAL_PART_LENGTH: Final[int] = 64
+_MAIL_ATOM: Final[str] = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_MAIL_LABEL: Final[str] = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 ADDRESS_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"^[^\s<>,;\"'()\\]+@[^\s<>,;\"'()\\@]+\.[^\s<>,;\"'()\\@]+$"
+    rf"{_MAIL_ATOM}(?:\.{_MAIL_ATOM})*@{_MAIL_LABEL}(?:\.{_MAIL_LABEL})+"
 )
 NOT_CONNECTED_MESSAGE: Final[str] = (
     "Gmail is not connected. Connect it with /apps in ragon, which opens this machine's Google sign-in."
@@ -1282,7 +1286,13 @@ class GmailSearchService:
         if (
             not isinstance(recipients, list)
             or not 0 < len(recipients) <= MAX_RECIPIENTS
-            or not all(isinstance(a, str) and ADDRESS_PATTERN.match(a) for a in recipients)
+            or not all(
+                isinstance(a, str)
+                and len(a) <= MAX_MAILBOX_LENGTH
+                and a.find("@") <= MAX_LOCAL_PART_LENGTH
+                and ADDRESS_PATTERN.fullmatch(a)
+                for a in recipients
+            )
         ):
             return {"error": f"to must list 1 to {MAX_RECIPIENTS} plain email addresses."}
         subject, body, name = (str(meta.get(k) or "") for k in ("subject", "body", "name"))
