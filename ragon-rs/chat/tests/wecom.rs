@@ -147,11 +147,8 @@ async fn serve(stand: &Stand) -> String {
     url
 }
 
-fn scratch(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-wecom-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(tag).tempdir().unwrap()
 }
 
 fn config() -> WecomConfig {
@@ -199,6 +196,7 @@ fn event(method: &str, params: Value) -> Value {
 type Script2 = Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync>;
 
 struct Rig {
+    _root: tempfile::TempDir,
     stand: Stand,
     dir: std::path::PathBuf,
     events: mpsc::UnboundedSender<Value>,
@@ -218,10 +216,15 @@ impl Rig {
 }
 
 async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Rig {
+    rig_with_accounts(tag, airgapped, timing, cfg, false).await
+}
+
+async fn rig_with_accounts(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, accounts: bool) -> Rig {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch(tag);
+    let root = scratch(tag);
+    let dir = root.path().to_path_buf();
     cfg.save(&dir).unwrap();
     // The owner allowed one group and named one member (`ragon chat wecom group ...`).
     assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Project room" }).unwrap());
@@ -279,8 +282,8 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     let (hub_in, bounded) = mpsc::channel(64);
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run_with_input(inbound_rx, events_rx, bounded));
-    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, timing);
-    let rig = Rig { stand, dir, events, out: out_tx, agent_log, responses, answers_log };
+    wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, accounts, None, timing);
+    let rig = Rig { _root: root, stand, dir, events, out: out_tx, agent_log, responses, answers_log };
     until("the subscription", || rig.stand.subscriptions() == 1).await;
     rig
 }
@@ -317,7 +320,8 @@ async fn the_first_connection_says_it_was_taken_over_in_its_status_and_does_not_
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("kicked-status");
+    let root = scratch("kicked-status");
+    let dir = root.path().to_path_buf();
     let cfg = config();
     cfg.save(&dir).unwrap();
     let (hub_in, _inbound_rx) = mpsc::channel(64);
@@ -343,7 +347,8 @@ async fn a_refused_secret_stops_the_link_and_says_so_without_the_secret() {
     let stand = Stand::default();
     *stand.secret.lock().unwrap() = "another-secret".to_string();
     let url = serve(&stand).await;
-    let dir = scratch("refused");
+    let root = scratch("refused");
+    let dir = root.path().to_path_buf();
     let cfg = config();
     cfg.save(&dir).unwrap();
     let (hub_in, _inbound_rx) = mpsc::channel(64);
@@ -367,7 +372,8 @@ async fn turning_wecom_off_closes_the_connection() {
 
 #[tokio::test]
 async fn an_address_outside_wecoms_name_gets_no_connection_and_no_secret() {
-    let dir = scratch("evil-url");
+    let root = scratch("evil-url");
+    let dir = root.path().to_path_buf();
     let cfg = config();
     cfg.save(&dir).unwrap();
     // A listener that records any connection attempt.
@@ -556,6 +562,39 @@ fn answer(rig: &Rig, text: &str) {
 }
 
 #[tokio::test]
+async fn oversized_callback_is_dropped_before_any_turn_or_reply() {
+    let rig = default_rig("oversized-callback").await;
+    rig.deliver(callback("large", "m1", OWNER, None, &"x".repeat(65_536)));
+    until("the link recovered after the oversized frame", || rig.stand.subscriptions() >= 2).await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(rig.stand.responses().is_empty());
+}
+
+#[tokio::test]
+async fn named_members_must_mention_this_bot_before_dispatch() {
+    let rig = default_rig("mention").await;
+    rig.deliver(callback("unmentioned", "m1", NAMED, Some(GROUP), "start a task"));
+    rig.deliver(callback("wrong-target", "m2", NAMED, Some(GROUP), "@Elsewhere start a task"));
+    rig.deliver(callback("marker", "m3", NAMED, Some(GROUP), "@Ragon /help"));
+    until("the tagged command was handled", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "marker")).await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(rig.stand.responses().iter().all(|f| f["headers"]["req_id"] == "marker"));
+}
+
+#[tokio::test]
+async fn a_second_callback_cannot_finish_the_first_callbacks_stream() {
+    let rig = default_rig("concurrent-callbacks").await;
+    rig.deliver(callback("first", "m1", OWNER, None, "start a task"));
+    until("the task started", || !rig.turn_starts().is_empty()).await;
+    rig.deliver(callback("second", "m2", OWNER, None, "/help"));
+    until("the second callback was answered", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "second")).await;
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "end", "text": "finished", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    until("the final answer", || rig.stand.texts().contains(&"finished".into())).await;
+    assert!(rig.stand.responses().iter().filter(|f| f["body"]["stream"]["content"] == "finished").all(|f| f["headers"]["req_id"] == "first"));
+}
+
+#[tokio::test]
 async fn a_group_message_that_tags_the_bot_is_answered_in_the_group() {
     let rig = default_rig("group").await;
     rig.deliver(callback("req-g", "mg", NAMED, Some(GROUP), "@Ragon what is 2+2?"));
@@ -625,7 +664,8 @@ async fn the_group_answers_a_stranger_and_only_a_named_member_can_approve() {
 
 #[tokio::test]
 async fn a_full_group_mailbox_preserves_one_allowed_slot_and_refuses_overflow() {
-    let dir = scratch("mailbox");
+    let root = scratch("mailbox");
+    let dir = root.path().to_path_buf();
     config().save(&dir).unwrap();
     assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Allowed" }).unwrap());
     let (hub, mut pending) = mpsc::channel(2);
@@ -744,6 +784,22 @@ async fn an_unknown_group_gets_one_line_then_silence_even_from_a_named_member() 
 }
 
 #[tokio::test]
+async fn an_unknown_groups_callback_carries_one_frame_and_nothing_later() {
+    let rig = default_rig("unknown-once").await;
+    rig.deliver(callback("control", "m0", OWNER, None, "/help"));
+    until("control callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "control")).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some("other-group"), "@Ragon hello"));
+    until("the line", || rig.stand.texts().iter().any(|t| t.contains("not allowed in this group yet"))).await;
+    let chat = wecom::group_key("other-group");
+    rig.out.send(Outbound::Notice { chat: chat.clone(), text: "late notice".into() }).unwrap();
+    rig.out.send(Outbound::Draft { chat: chat.clone(), text: "late draft".into() }).unwrap();
+    rig.out.send(Outbound::Message { chat, markdown: "late answer".into() }).unwrap();
+    rig.out.send(Outbound::Notice { chat: wecom::chat_key(OWNER), text: "barrier".into() }).unwrap();
+    until("renderer drained", || rig.stand.texts().contains(&"barrier".into())).await;
+    assert!(!rig.stand.texts().iter().any(|text| text.contains("late ")), "{:?}", rig.stand.texts());
+}
+
+#[tokio::test]
 async fn an_untagged_message_in_an_unknown_group_gets_no_line() {
     let rig = default_rig("unknown-untagged").await;
     rig.deliver(callback("req-1", "m1", NAMED, Some("other-group"), "good morning"));
@@ -809,6 +865,104 @@ async fn the_air_gap_pauses_a_group_turn_and_names_wecom() {
     rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
     until("the pause line", || rig.stand.texts().iter().any(|t| t.contains("WeCom is paused"))).await;
     assert!(rig.turn_starts().is_empty());
+}
+
+#[tokio::test]
+async fn removal_during_a_turn_suppresses_its_remaining_output() {
+    use ragon_chat::bindings::{Binding, Bindings};
+    // A group's replies depend on the hub's group model only (a named member who is removed is
+    // answers-only, the hub's per-turn role check); a direct chat depends on the pairing.
+    for revoke in ["direct", "group", "binding"] {
+        let accounts = revoke == "binding";
+        let mut cfg = config();
+        let rig = rig_with_accounts("turn-removal", false, fast(), cfg.clone(), accounts).await;
+        let mut bindings = Bindings::default();
+        for user in [OWNER, NAMED] {
+            bindings.bind("wecom", user, Binding { username: user.into(), key: "key".into(), chat: wecom::chat_key(user) });
+        }
+        bindings.save(&rig.dir).unwrap();
+        rig.deliver(callback("control", "control", OWNER, None, "/help"));
+        until("control callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "control")).await;
+        let group = (revoke == "group").then_some(GROUP);
+        let chat = group.map_or_else(|| wecom::chat_key(NAMED), wecom::group_key);
+        rig.deliver(callback("turn", "one", NAMED, group, "@Ragon start"));
+        until("first draft", || rig.stand.responses().iter().any(|frame| frame["headers"]["req_id"] == "turn")).await;
+        match revoke {
+            "direct" => cfg.users.retain(|user| user != NAMED),
+            "group" => assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP_KEY }).unwrap()),
+            "binding" => {
+                assert!(bindings.remove("wecom", NAMED));
+                bindings.save(&rig.dir).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        cfg.save(&rig.dir).unwrap();
+        let before = rig.stand.responses().len();
+        rig.out.send(Outbound::Draft { chat: chat.clone(), text: "late draft".into() }).unwrap();
+        rig.out.send(Outbound::Approval { chat: chat.clone(), id: "request".into(), text: "late approval".into(), options: vec!["yes".into(), "no".into()] }).unwrap();
+        rig.out.send(Outbound::TurnEnded { chat: chat.clone() }).unwrap();
+        rig.out.send(Outbound::Message { chat, markdown: "late answer".into() }).unwrap();
+        // A live recipient on the same renderer and socket fences all preceding output.
+        rig.out.send(Outbound::Notice { chat: wecom::chat_key(OWNER), text: "barrier".into() }).unwrap();
+        until("renderer drained", || rig.stand.texts().contains(&"barrier".into())).await;
+        assert_eq!(rig.stand.responses().len(), before + 1, "{revoke}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_group_member_cannot_adopt_a_revoked_turn() {
+    let rig = rig("turn-owner", false, fast(), config()).await;
+    rig.deliver(callback("control", "zero", OWNER, None, "/help"));
+    until("control callback", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "control")).await;
+    rig.deliver(callback("turn", "one", NAMED, Some(GROUP), "@Ragon start"));
+    until("first draft", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "turn")).await;
+    rig.deliver(callback("other", "two", OWNER, Some(GROUP), "@Ragon /help"));
+    // The hub does not answer a second tag while the first turn runs: give the handler time to take it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP_KEY }).unwrap());
+    let chat = wecom::group_key(GROUP);
+    rig.out.send(Outbound::Approval { chat: chat.clone(), id: "old".into(), text: "old prompt".into(), options: vec!["yes".into(), "no".into()] }).unwrap();
+    rig.out.send(Outbound::Message { chat: chat.clone(), markdown: "old answer".into() }).unwrap();
+    rig.out.send(Outbound::Notice { chat: wecom::chat_key(OWNER), text: "barrier".into() }).unwrap();
+    until("live callback", || rig.stand.texts().contains(&"barrier".into())).await;
+    assert!(!rig.stand.texts().iter().any(|text| text.contains("old ")));
+}
+
+#[tokio::test]
+async fn the_socket_rechecks_replies_that_were_already_rendered() {
+    use ragon_chat::hub::WecomRequest;
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let dir = scratch("queued-frame");
+    let mut cfg = config();
+    cfg.save(dir.path()).unwrap();
+    let timing = fast();
+    let (to_socket, incoming) = mpsc::channel(4);
+    let (events, _rx) = mpsc::channel(4);
+    let link = wecom::Link::new(&url, &cfg, dir.path().into(), events, incoming, timing);
+    tokio::spawn(link.run());
+    until("subscribed", || stand.subscriptions() == 1 && !stand.frames("ping").is_empty()).await;
+    let (tx, mut rendered) = mpsc::channel(4);
+    let replier = wecom::Replier::new(tx, &timing);
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), replier, &timing);
+    for member in [NAMED, OWNER] {
+        let chat = wecom::chat_key(member);
+        let request = WecomRequest { id: member.into(), member: member.into() };
+        renderer.render(Outbound::WecomCallback { chat: chat.clone(), request }).await;
+        renderer.render(Outbound::Notice { chat, text: member.into() }).await;
+    }
+    cfg.users.retain(|user| user != NAMED);
+    cfg.save(dir.path()).unwrap();
+    for _ in 0..2 {
+        to_socket.send(rendered.try_recv().unwrap()).await.unwrap();
+    }
+    until("socket drained", || stand.texts().contains(&OWNER.into())).await;
+    assert_eq!(stand.texts(), [OWNER]);
+    cfg.users.push(NAMED.into());
+    cfg.save(dir.path()).unwrap();
+    renderer.render(Outbound::Notice { chat: wecom::chat_key(NAMED), text: "stale".into() }).await;
+    assert!(rendered.try_recv().is_err(), "pairing again must not reopen the discarded callback");
 }
 
 // ---------------------------------------------------------------------------------- throttle and drafts
@@ -879,7 +1033,8 @@ async fn setup_needs_the_typed_yes_and_connects_to_nothing_without_it() {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("setup-no");
+    let root = scratch("setup-no");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["no", BOT, SECRET, OWNER]);
     assert_eq!(wecom::setup(&dir, &url, Lang::En, &mut io).await, SetupResult::NoConsent);
     assert!(io.said[0].contains("Tencent reads every message"));
@@ -895,7 +1050,8 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("setup-ok");
+    let root = scratch("setup-ok");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
     assert_eq!(wecom::setup(&dir, &url, Lang::En, &mut io).await, SetupResult::Bound(OWNER.into()));
     assert_eq!(io.secret_prompts, [true], "the secret is asked with echo off");
@@ -926,7 +1082,8 @@ async fn setup_saves_nothing_when_wecom_refuses_the_credentials_or_an_id_is_odd(
     let stand = Stand::default();
     *stand.secret.lock().unwrap() = "another-secret".to_string();
     let url = serve(&stand).await;
-    let dir = scratch("setup-refused");
+    let root = scratch("setup-refused");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER]);
     match wecom::setup(&dir, &url, Lang::En, &mut io).await {
         SetupResult::Failed(why) => assert!(why.contains("refused") && !why.contains(SECRET) && !why.contains(&url), "{why}"),
@@ -947,7 +1104,8 @@ async fn setup_saves_nothing_when_wecom_refuses_the_credentials_or_an_id_is_odd(
 
 #[tokio::test]
 async fn the_config_fails_closed_without_consent_secret_or_the_enabled_flag() {
-    let dir = scratch("config");
+    let root = scratch("config");
+    let dir = root.path().to_path_buf();
     let full = config();
     full.save(&dir).unwrap();
     assert!(WecomConfig::load(&dir).is_some());
@@ -969,11 +1127,38 @@ async fn setup_saves_a_valid_bot_name_and_drops_an_odd_one() {
     let stand = Stand::default();
     stand_secret(&stand);
     let url = serve(&stand).await;
-    let dir = scratch("setup-name");
+    let root = scratch("setup-name");
+    let dir = root.path().to_path_buf();
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "@Ragon Bot"]);
     wecom::setup(&dir, &url, Lang::En, &mut io).await;
     assert_eq!(WecomConfig::load(&dir).unwrap().bot_name, "Ragon Bot");
     let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "Bad\u{7}Name"]);
     wecom::setup(&dir, &url, Lang::En, &mut io).await;
     assert_eq!(WecomConfig::load(&dir).unwrap().bot_name, "Ragon Bot", "an odd name does not replace the saved one");
+}
+
+#[test]
+fn public_pair_command_accepts_wecom() {
+    assert!(ragon_chat::bindings::KINDS.contains(&"wecom"));
+}
+
+#[tokio::test]
+async fn oversized_chunked_pairing_reply_cannot_write_a_binding() {
+    use axum::{Router, body::{Body, Bytes}, routing::post};
+    use ragon_chat::bindings::{pair, write_primary};
+    let app = Router::new().route("/ragon/v1/bindings/redeem", post(|| async {
+        let chunks = vec![Bytes::from_static(br#"{"username":"member","key":"key"}"#), Bytes::from(vec![b' '; 65536])];
+        Body::from_stream(futures::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>)))
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("service-key"), "test-key").unwrap();
+    let dir = home.path().join(".ragon/chat");
+    write_primary(&dir, &endpoint, "node", None).unwrap();
+    assert!(pair(&dir, home.path(), "wecom", "ABC234", "member", "wecom:member").await.is_err());
+    assert!(!dir.join("bindings.json").exists());
 }
