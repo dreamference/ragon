@@ -561,15 +561,78 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
     }
   });
 
+  it("uses the owner login for a paired desktop notifier and keeps device requests restricted", async () => {
+    const home = makeTempDir("paired-notifier");
+    const web = path.join(home, "web");
+    fs.mkdirSync(web);
+    fs.writeFileSync(path.join(web, "device-cookie"), "paired-device");
+    const cookies: string[] = [];
+    let stamp = 1;
+    let count = 1;
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/login") {
+        const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "").digest("hex");
+        const code = path.join(web, "logins", hash);
+        if (!fs.existsSync(code)) { res.writeHead(403).end(); return; }
+        fs.unlinkSync(code);
+        res.writeHead(303, { "Set-Cookie": "ragon_session=owner-session; HttpOnly" }).end();
+        return;
+      }
+      const cookie = req.headers.cookie ?? "";
+      cookies.push(cookie);
+      const item = { run_id: "run-new", stamp_ms: stamp, summary: "Desktop finding" };
+      const reports = cookie === "ragon_session=owner-session" ? Array(count).fill(item) : [];
+      res.end(JSON.stringify({ latest: stamp, reports }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
+    try {
+      const addr = server.address() as { address: string; port: number };
+      const host = addr.address.includes(":") ? `[${addr.address}]` : addr.address;
+      const env = { RAGON_AUTOMATIONS_API_URL: `http://${host}:${addr.port}` };
+      const delivered: AutomationNotification[] = [];
+      const poller = new AutomationReportPoller({
+        codexHome: () => home, home, env, now: () => 1,
+        airgappedOn: async () => false, onNotify: item => delivered.push(item),
+      });
+      await poller.tick();
+      stamp = 2;
+      count = 1025;
+      await poller.tick();
+      expect(delivered).toEqual([]);
+      count = 1;
+      await poller.tick();
+      await poller.tick();
+      expect(delivered.map(item => item.body)).toEqual(["Desktop finding"]);
+      const result = await handleAutomationsRequest({
+        codexHome: home, home, env, request: { method: "GET", path: "/api/automations/reports?desktop=1" },
+      });
+      expect(result).toEqual({ latest: 2, reports: [] });
+      expect(cookies.at(-1)).toBe("ragon_device=paired-device");
+      const sent = cookies.length;
+      for (const invalid of ["x".repeat(4097), "invalid;cookie"]) {
+        fs.writeFileSync(path.join(web, "device-cookie"), invalid);
+        await expect(handleAutomationsRequest({
+          codexHome: home, home, env, request: { method: "GET", path: "/api/automations" },
+        })).rejects.toThrow(/cookie/);
+        expect(cookies.length).toBe(sent);
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("notifies on new findings while open and stays silent at /airgapped on (§4.7)", async () => {
     const root = makeTempDir("notify");
     const codexHome = path.join(root, ".ragon");
-    const env = { ...process.env, RAGON_AUTOMATIONS_NODE: "box-a", RAGON_WEB_PORT: "65531" };
+    const env = { RAGON_AUTOMATIONS_NODE: "box-a" };
+    const webTransport = async () => ({ handled: false as const });
 
     await handleAutomationsRequest({
       codexHome,
       home: root,
       env,
+      webTransport,
       request: {
         method: "POST",
         path: "/api/automations",
@@ -614,6 +677,7 @@ describe("loopback ragon web forwarding & OS notifications (§4.7)", () => {
       airgappedOn: async () => airgapped,
       onNotify: (item) => delivered.push(item),
       env,
+      webTransport,
       now: () => now,
     });
 
