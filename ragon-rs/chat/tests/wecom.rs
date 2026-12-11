@@ -41,8 +41,8 @@ use tokio::sync::mpsc;
 const BOT: &str = "aibot-1";
 const SECRET: &str = "wecom-SECRET-value";
 const OWNER: &str = "owner";
-const NAMED: &str = "lisi";
-const STRANGER: &str = "wangwu";
+const NAMED: &str = "member2";
+const STRANGER: &str = "visitor";
 const GROUP: &str = "group-1";
 const GROUP_KEY: &str = "wecom:~group-1";
 
@@ -155,7 +155,7 @@ fn scratch(tag: &str) -> std::path::PathBuf {
 }
 
 fn config() -> WecomConfig {
-    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()] }
+    WecomConfig { bot_id: BOT.into(), secret: SECRET.into(), bot_name: "Ragon".into(), consented: 1_700_000_000, users: vec![OWNER.into(), NAMED.into()] }
 }
 
 fn stand_secret(stand: &Stand) {
@@ -205,6 +205,7 @@ struct Rig {
     out: mpsc::UnboundedSender<Outbound>,
     agent_log: Arc<Mutex<Vec<(String, Value)>>>,
     responses: Arc<Mutex<Vec<(Value, Value)>>>,
+    answers_log: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
 impl Rig {
@@ -225,6 +226,8 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     // The owner allowed one group and named one member (`ragon chat wecom group ...`).
     assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Project room" }).unwrap());
     assert!(Groups::apply(&dir, &Change::AddMember { chat: GROUP_KEY, user: NAMED }).unwrap());
+    let folder_command = ["folder","set",GROUP,"/w"].map(str::to_owned);
+    assert_eq!(ragon_chat::cli::wecom_group(&dir, &folder_command, None), 0);
     let (agent, mut commands) = AgentHandle::channel();
     let agent_log = Arc::new(Mutex::new(Vec::new()));
     let responses = Arc::new(Mutex::new(Vec::new()));
@@ -255,14 +258,29 @@ async fn rig(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig) -> Ri
     });
     let mut hub_config = HubConfig::new(dir.clone());
     hub_config.draft_interval = Duration::from_millis(10);
-    let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped));
+    let (answers, mut requests) = AgentHandle::channel();
+    let answers_log = Arc::new(Mutex::new(Vec::new()));
+    let record = answers_log.clone();
+    tokio::spawn(async move {
+        while let Some(AgentCommand::Request { method, params, reply }) = requests.recv().await {
+            record.lock().unwrap().push((method.clone(), params));
+            let result = match method.as_str() {
+                "thread/start" => json!({"thread":{"id":"ask-thread"}}),
+                "turn/start" => json!({"turn":{"id":"ask-turn","status":"inProgress","items":[]}}),
+                _ => json!({}),
+            };
+            let _ = reply.send(Ok(result));
+        }
+    });
+    let mut hub = Hub::new(hub_config, agent, Box::new(move || airgapped)).with_answers_link(answers);
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("wecom", out_tx.clone());
-    let (hub_in, inbound_rx) = mpsc::unbounded_channel();
+    let (_, inbound_rx) = mpsc::unbounded_channel();
+    let (hub_in, bounded) = mpsc::channel(64);
     let (events, events_rx) = mpsc::unbounded_channel();
-    tokio::spawn(hub.run(inbound_rx, events_rx));
+    tokio::spawn(hub.run_with_input(inbound_rx, events_rx, bounded));
     wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, timing);
-    let rig = Rig { stand, dir, events, out: out_tx, agent_log, responses };
+    let rig = Rig { stand, dir, events, out: out_tx, agent_log, responses, answers_log };
     until("the subscription", || rig.stand.subscriptions() == 1).await;
     rig
 }
@@ -302,7 +320,7 @@ async fn the_first_connection_says_it_was_taken_over_in_its_status_and_does_not_
     let dir = scratch("kicked-status");
     let cfg = config();
     cfg.save(&dir).unwrap();
-    let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
+    let (hub_in, _inbound_rx) = mpsc::channel(64);
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
     wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
     until("the first subscription", || stand.subscriptions() == 1).await;
@@ -328,7 +346,7 @@ async fn a_refused_secret_stops_the_link_and_says_so_without_the_secret() {
     let dir = scratch("refused");
     let cfg = config();
     cfg.save(&dir).unwrap();
-    let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
+    let (hub_in, _inbound_rx) = mpsc::channel(64);
     let (_out_tx, out_rx) = mpsc::unbounded_channel();
     wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
     until("the status", || WecomState::load(&dir).refused).await;
@@ -363,7 +381,7 @@ async fn an_address_outside_wecoms_name_gets_no_connection_and_no_secret() {
         }
     });
     for url in [format!("ws://localhost:{port}"), format!("ws://127.0.0.1@evil.example:{port}"), format!("wss://127.0.0.1:{port}")] {
-        let (hub_in, _inbound_rx) = mpsc::unbounded_channel();
+        let (hub_in, _inbound_rx) = mpsc::channel(64);
         let (_out_tx, out_rx) = mpsc::unbounded_channel();
         wecom::start_with(&cfg, &url, dir.clone(), hub_in, out_rx, false, None, fast());
     }
@@ -574,20 +592,123 @@ async fn a_picture_or_file_in_a_group_is_dropped_without_a_word() {
 }
 
 #[tokio::test]
-async fn a_member_who_is_not_named_starts_no_task_and_answers_no_approval() {
-    let rig = default_rig("unnamed").await;
-    // A named member's task opens an approval request in the group.
-    rig.deliver(callback("req-a", "ma", NAMED, Some(GROUP), "@Ragon do something"));
-    until("the task", || !rig.turn_starts().is_empty()).await;
-    rig.events.send(json!({ "id": 57, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm -rf build", "reason": "clean", "cwd": "/w" } })).unwrap();
-    settle().await;
-    // A member nobody named tries to start a task and to answer, three ways (any code, bare yes, bare code).
-    for (n, text) in ["@Ragon run rm -rf /", "@Ragon yes", "@Ragon yes 1234", "@Ragon 1234"].iter().enumerate() {
-        rig.deliver(callback(&format!("req-s{n}"), &format!("ms{n}"), STRANGER, Some(GROUP), text));
+async fn the_group_answers_a_stranger_and_only_a_named_member_can_approve() {
+    let rig = default_rig("roles").await;
+    rig.deliver(callback("req-q","mq",STRANGER,Some(GROUP),"@Ragon question"));
+    until("restricted turn", || rig.answers_log.lock().unwrap().len() >= 2).await;
+    {
+        let seen = rig.answers_log.lock().unwrap();
+        assert_eq!(seen[0], ("thread/start".into(), json!({"prompt":"ask"})));
+        assert_eq!(seen[1].1["input"][0]["text"], "question");
+        assert_eq!(seen[1].1["threadId"], "ask-thread");
+    }
+    assert!(rig.agent_log.lock().unwrap().is_empty());
+    let item = json!({"type":"agentMessage","id":"a","text":"public answer","phase":"final_answer"});
+    rig.events.send(event("item/completed", json!({"threadId":"ask-thread","turnId":"ask-turn","item":item}))).unwrap();
+    rig.events.send(event("turn/completed", json!({"threadId":"ask-thread","turn":{"id":"ask-turn","status":"completed"}}))).unwrap();
+    until("stranger's group answer", || rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "req-q" && f["body"]["stream"]["content"] == "public answer")).await;
+    let code = open_approval(&rig, Some(GROUP), NAMED, 57).await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert!(rig.agent_log.lock().unwrap().iter().any(|(m,p)| m == "thread/start" && p["cwd"] == "/w"));
+    rig.deliver(callback("req-s","ms",STRANGER,Some(GROUP),&format!("@Ragon yes {code}")));
+    until("role refusal", || rig.stand.texts().iter().any(|t| t.starts_with("Only the owner or a named member"))).await;
+    assert!(rig.responses.lock().unwrap().is_empty());
+    let stale = if code == "1234" { "5678" } else { "1234" };
+    rig.deliver(callback("req-old","mo",NAMED,Some(GROUP),&format!("@Ragon yes {stale}")));
+    until("stale code refusal", || rig.stand.texts().iter().any(|t| t.contains("Nothing is waiting"))).await;
+    assert!(rig.responses.lock().unwrap().is_empty());
+    rig.deliver(callback("req-yes","my",NAMED,Some(GROUP),&format!("@Ragon yes {code}")));
+    until("named member's approval", || !rig.responses.lock().unwrap().is_empty()).await;
+    assert_eq!(*rig.responses.lock().unwrap(), vec![(json!(57),json!({"decision":"accept"}))]);
+    assert_eq!(rig.turn_starts().len(), 1);
+}
+
+#[tokio::test]
+async fn a_full_group_mailbox_preserves_one_allowed_slot_and_refuses_overflow() {
+    let dir = scratch("mailbox");
+    config().save(&dir).unwrap();
+    assert!(Groups::apply(&dir, &Change::Allow { chat: GROUP_KEY, name: "Allowed" }).unwrap());
+    let (hub, mut pending) = mpsc::channel(2);
+    let (frames, mut outgoing) = mpsc::channel(1);
+    let replier = wecom::Replier::new(frames, &fast());
+    let mut handler = wecom::Handler::new(dir, hub, Default::default(), replier, false).with_bot_name("Ragon");
+    for (id, group) in [("one", "one"), ("two", "two"), ("member", GROUP), ("full", GROUP)] {
+        let msg = wecom::parse_callback(&callback(id, id, NAMED, Some(group), "@Ragon question"), BOT).unwrap();
+        handler.handle(msg).await;
+    }
+    assert!(matches!(pending.try_recv(), Ok(ragon_chat::hub::Inbound::Group { chat, .. }) if chat == wecom::group_key("one")));
+    assert!(matches!(pending.try_recv(), Ok(ragon_chat::hub::Inbound::Group { chat, .. }) if chat == GROUP_KEY));
+    assert!(pending.try_recv().is_err() && outgoing.try_recv().is_err());
+    let retry = wecom::parse_callback(&callback("again", "again", NAMED, Some("two"), "@Ragon question"), BOT).unwrap();
+    handler.handle(retry).await;
+    assert!(matches!(pending.try_recv(), Ok(ragon_chat::hub::Inbound::Group { chat, .. }) if chat == wecom::group_key("two")));
+}
+
+#[tokio::test]
+async fn oversized_or_misdirected_callbacks_start_no_group_turn() {
+    let rig = default_rig("bad-callbacks").await;
+    let mut other = callback("r1","m1",NAMED,Some(GROUP),"@Ragon task");
+    other["body"]["aibotid"] = json!("different-bot");
+    rig.deliver(other);
+    rig.deliver(callback("r2",&"x".repeat(257),NAMED,Some(GROUP),"@Ragon task"));
+    rig.deliver(callback("r3","m3",NAMED,Some(GROUP),&format!("@Ragon {}", "x".repeat(129*1024))));
+    until("oversized frame dropped and reconnected", || rig.stand.subscriptions() >= 2).await;
+    assert!(rig.turn_starts().is_empty() && rig.answers_log.lock().unwrap().is_empty());
+    assert!(rig.stand.responses().is_empty());
+}
+
+#[tokio::test]
+async fn a_message_to_another_member_or_bot_is_not_a_tag_and_reaches_nothing() {
+    let rig = default_rig("other-tag").await;
+    for (n, text) in ["@Member please run this", "@Ragonx run this", "@ragon run this", "@Member @Ragon run this"].iter().enumerate() {
+        rig.deliver(callback(&format!("req-t{n}"), &format!("mt{n}"), NAMED, Some(GROUP), text));
     }
     settle().await;
-    assert_eq!(rig.turn_starts().len(), 1, "only the named member's task started");
-    assert!(rig.responses.lock().unwrap().iter().all(|(_, result)| result["decision"] != "accept"), "nothing was approved by the stranger");
+    assert!(rig.turn_starts().is_empty(), "no task for a message addressed to someone else");
+    assert!(rig.agent_log.lock().unwrap().is_empty(), "nothing reached the agent");
+    assert!(rig.stand.responses().is_empty(), "nothing was said in the group");
+    // The real tag still works afterwards, with a space or U+2005 after the name.
+    rig.deliver(callback("req-ok", "mok", NAMED, Some(GROUP), "@Ragon\u{2005}hello"));
+    until("the tagged task", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "hello");
+}
+
+#[tokio::test]
+async fn a_message_to_another_member_in_an_unknown_group_gets_no_line_and_is_not_remembered() {
+    let rig = default_rig("other-tag-unknown").await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some("other-group"), "@Member hello"));
+    settle().await;
+    assert!(rig.stand.texts().is_empty(), "no unknown-group line for a message that did not tag the bot");
+    assert!(Groups::load(&rig.dir).mark_told("wecom:~other-group"), "the group was not marked told");
+}
+
+#[tokio::test]
+async fn with_no_bot_name_no_group_message_is_a_tag() {
+    let mut cfg = config();
+    cfg.bot_name = String::new();
+    let rig = rig("no-name", false, fast(), cfg).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon hello"));
+    rig.deliver(callback("req-2", "m2", NAMED, Some(GROUP), "@ hello"));
+    settle().await;
+    assert!(rig.turn_starts().is_empty());
+    assert!(rig.stand.responses().is_empty());
+    // One to one is unaffected.
+    rig.deliver(callback("req-3", "m3", OWNER, None, "hello"));
+    until("the one-to-one task", || !rig.turn_starts().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_bot_name_with_spaces_is_a_tag_and_a_name_that_is_a_prefix_of_it_is_not() {
+    let mut cfg = config();
+    cfg.bot_name = "Ragon Bot".into();
+    let rig = rig("name-spaces", false, fast(), cfg).await;
+    rig.deliver(callback("req-1", "m1", NAMED, Some(GROUP), "@Ragon do it"));
+    rig.deliver(callback("req-2", "m2", NAMED, Some(GROUP), "@Ragon Bot do it"));
+    until("the task", || !rig.turn_starts().is_empty()).await;
+    settle().await;
+    assert_eq!(rig.turn_starts().len(), 1);
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "do it");
 }
 
 #[tokio::test]
@@ -782,6 +903,7 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     let saved = WecomConfig::load(&dir).unwrap();
     assert_eq!((saved.bot_id.as_str(), saved.secret.as_str(), saved.users.clone()), (BOT, SECRET, vec![OWNER.to_string()]));
     assert!(saved.consented > 0);
+    assert_eq!(saved.bot_name, "", "no name answered: groups stay off");
     let subscribe = stand.frames("aibot_subscribe");
     assert_eq!(subscribe.len(), 1);
     #[cfg(unix)]
@@ -840,4 +962,18 @@ async fn the_config_fails_closed_without_consent_secret_or_the_enabled_flag() {
     value["consented"] = json!(0);
     std::fs::write(WecomConfig::path(&dir), value.to_string()).unwrap();
     assert!(WecomConfig::load(&dir).is_none());
+}
+
+#[tokio::test]
+async fn setup_saves_a_valid_bot_name_and_drops_an_odd_one() {
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let dir = scratch("setup-name");
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "@Ragon Bot"]);
+    wecom::setup(&dir, &url, Lang::En, &mut io).await;
+    assert_eq!(WecomConfig::load(&dir).unwrap().bot_name, "Ragon Bot");
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, "Bad\u{7}Name"]);
+    wecom::setup(&dir, &url, Lang::En, &mut io).await;
+    assert_eq!(WecomConfig::load(&dir).unwrap().bot_name, "Ragon Bot", "an odd name does not replace the saved one");
 }
