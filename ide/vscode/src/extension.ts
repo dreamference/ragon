@@ -1,16 +1,86 @@
-/** Ragon's VS Code extension: entry point. Registers the panel view and the editor tab. */
+/** Ragon's VS Code extension: entry point. Registers the panel view, editor tab, child router, and auth watcher. */
 
-import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import * as vscode from "vscode";
-import { createSessionGate, type SessionHost } from "./session";
+import type { Run } from "../../../desktop/electron/src/account";
+import { codexHome } from "../../../desktop/electron/src/bridge";
+import type { RestartPolicy } from "../../../desktop/shared/server";
+import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
+import {
+  AppServer,
+  findRagon,
+  notInstalled,
+  readAirgapped,
+  writeAirgappedDefault,
+  type AirgapStatus,
+  type AppServerOptions,
+  type FinderInput,
+  type Found,
+} from "./node";
+import { FAILED, PolicyFilter, isRefusal } from "./policy";
+import { sessionCompatibility } from "./session";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
 export const VIEW_ID = "ragon.panel";
 export const OPEN_TAB_COMMAND = "ragon.openInTab";
 export const TAB_VIEW_TYPE = "ragon.tab";
+export const ACCOUNT_UPDATED_FRAME = {
+  channel: "work://message",
+  payload: { method: "account/updated", params: {} },
+} as const;
 
-/** Points a webview at the extension's `media/` folder and fills it with the (empty) bundle's page. */
+/** Host dependencies injectable by tests; production defaults use the editor API and local filesystem. */
+export interface ExtensionOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  locale?: () => string;
+  executableSetting?: () => string | undefined;
+  workspaceFolder?: () => string | null;
+  findRagon?: (input: FinderInput) => Found | null;
+  compatibility?: typeof sessionCompatibility;
+  spawnServer?: AppServerOptions["spawn"];
+  restart?: RestartPolicy | null;
+  requestTimeoutMs?: number;
+  run?: Run;
+  watch?: Watch;
+  authSettleMs?: number;
+  dirExists?: (dir: string) => boolean;
+  composePrompt?: AppServerOptions["composePrompt"];
+  airgapped?: (ragon: string, thread: string | null, env: NodeJS.ProcessEnv, cwd: string | null) => Promise<AirgapStatus>;
+  airgappedOn?: AppServerOptions["airgappedOn"];
+  setAirgappedDefault?: (ragon: string, level: "off" | "on", env: NodeJS.ProcessEnv) => Promise<string>;
+}
+
+interface WebviewSurface {
+  readonly webview: vscode.Webview;
+  onDidDispose?(listener: () => unknown): vscode.Disposable;
+}
+
+const activeSessions = new Set<vscode.Disposable>();
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+interface DirectoryIdentity {
+  dev: bigint;
+  ino: bigint;
+  birthtimeNs: bigint;
+}
+
+function statDirectory(dir: string): DirectoryIdentity | null {
+  try {
+    const stat = fs.statSync(dir, { bigint: true });
+    return stat.isDirectory()
+      ? { dev: stat.dev, ino: stat.ino, birthtimeNs: stat.birthtimeNs }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Points a webview at the extension's `media/` folder and fills it with the bundle's page. */
 function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
   const media = vscode.Uri.joinPath(extensionUri, MEDIA_DIR);
   webview.options = { enableScripts: true, localResourceRoots: [media] };
@@ -19,46 +89,306 @@ function fill(webview: vscode.Webview, extensionUri: vscode.Uri): void {
   webview.html = webviewHtml(webview.cspSource, script, style);
 }
 
-/** Asks the installed `ragon` for its version: no shell, a short timeout, a small output cap; the last line is the answer. */
-function readRagonVersion(): Promise<string | null> {
-  return new Promise((resolve, reject) => {
-    execFile("ragon", ["--version"], { timeout: 5000, maxBuffer: 4096, windowsHide: true }, (error, stdout) => {
-      if (error) return reject(error);
-      resolve(stdout.trim().split("\n").pop() ?? null);
+/** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
+function attachSurface(
+  surface: WebviewSurface,
+  extensionUri: vscode.Uri,
+  options: ExtensionOptions,
+  onDisposed?: () => void,
+): vscode.Disposable {
+  fill(surface.webview, extensionUri);
+
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const locale = options.locale ?? (() => vscode.env?.language || "en");
+  const executableSetting =
+    options.executableSetting ??
+    (() => vscode.workspace?.getConfiguration("ragon").get<string>("executable"));
+  const workspaceFolder =
+    options.workspaceFolder ??
+    (() => {
+      const first = vscode.workspace?.workspaceFolders?.[0]?.uri;
+      return first ? (first.fsPath ?? first.path) : null;
     });
-  });
-}
+  const locateRagon = options.findRagon ?? findRagon;
+  const directoryIdentity = (dir: string): DirectoryIdentity | null => {
+    if (options.dirExists) {
+      if (!options.dirExists(dir)) return null;
+      return statDirectory(dir) ?? { dev: 0n, ino: 0n, birthtimeNs: 0n };
+    }
+    return statDirectory(dir);
+  };
+  const watchImpl = options.watch ?? watchFolder;
+  const checkAirgapped = options.airgapped ?? readAirgapped;
+  const updateAirgappedDefault = options.setAirgappedDefault ?? writeAirgappedDefault;
 
-const defaultHost = (): SessionHost => ({
-  readVersion: readRagonVersion,
-  showWarning: (message) => void vscode.window.showWarningMessage(message),
-  showError: (message) => void vscode.window.showErrorMessage(message),
-});
+  let disposed = false;
+  let starting: { cancelled: boolean } | null = null;
+  let authWatch: {
+    home: string;
+    dev: bigint;
+    ino: bigint;
+    birthtimeNs: bigint;
+    handle: { close(): void };
+  } | null = null;
 
-/**
- * Activates the extension: the side-bar view and the command that opens the same page as an editor tab.
- * Both load the page only after the version check lets the session start; on a refusal they stay empty.
- */
-export function activate(context: vscode.ExtensionContext, host: SessionHost = defaultHost()): void {
-  const mayStart = createSessionGate(host);
-  const provider: vscode.WebviewViewProvider = {
-    async resolveWebviewView(view) {
-      if (await mayStart()) fill(view.webview, context.extensionUri);
+  const post = (payload: unknown): void => {
+    if (disposed || typeof surface.webview.postMessage !== "function") return;
+    try {
+      void Promise.resolve(surface.webview.postMessage(payload)).catch(() => undefined);
+    } catch {
+      // The webview is already closing.
+    }
+  };
+
+  const resolveBinary = (): Found | null =>
+    locateRagon({ setting: executableSetting(), env, platform });
+
+  const filter = new PolicyFilter();
+  const server = new AppServer(
+    {
+      message: (payload) => {
+        ensureAuthWatch();
+        post({ channel: "work://message", payload });
+      },
+      protocolError: (line) => post({ channel: "work://protocol-error", payload: line }),
+      stderr: (line) => {
+        ensureAuthWatch();
+        post({ channel: "work://stderr", payload: line });
+      },
+      exit: (code) => post({ channel: "work://exit", payload: code }),
+    },
+    {
+      env,
+      cwd: workspaceFolder() ?? undefined,
+      restart: options.restart,
+      filter,
+      spawn: options.spawnServer,
+      composePrompt: options.composePrompt,
+      airgappedOn: options.airgappedOn,
+      requestTimeoutMs: options.requestTimeoutMs,
+    },
+  );
+
+  const gate = new AccountGate(
+    {
+      server,
+      ragon: () => server.ragonPath ?? resolveBinary()?.path ?? null,
+      locale,
+      run: options.run,
+      env,
+      refresh: () => post({ channel: ACCOUNT_UPDATED_FRAME.channel, payload: { method: "account/updated", params: {} } }),
+    },
+    filter,
+  );
+
+  function ensureAuthWatch(): void {
+    if (disposed) return;
+    const home = codexHome(env);
+    const dir = home ? directoryIdentity(home) : null;
+    if (!home || !dir) {
+      if (authWatch) {
+        authWatch.handle.close();
+        authWatch = null;
+      }
+      return;
+    }
+    if (
+      authWatch &&
+      authWatch.home === home &&
+      authWatch.dev === dir.dev &&
+      authWatch.ino === dir.ino &&
+      authWatch.birthtimeNs === dir.birthtimeNs
+    ) {
+      return;
+    }
+    if (authWatch) {
+      authWatch.handle.close();
+      authWatch = null;
+    }
+    let attached = false;
+    const selfName = path.basename(home);
+    const handle = gate.watchAuth(
+      home,
+      (folder, listener) => {
+        const inner = watchImpl(folder, (name) => {
+          listener(name);
+          if (name !== null && name !== AUTH_FILE && path.basename(name) === selfName) {
+            ensureAuthWatch();
+          }
+        });
+        attached = true;
+        return inner;
+      },
+      options.authSettleMs,
+    );
+    if (attached) {
+      authWatch = { home, dev: dir.dev, ino: dir.ino, birthtimeNs: dir.birthtimeNs, handle };
+    }
+  }
+
+  async function dispatchMessage(message: unknown): Promise<unknown> {
+    if (isAccountMessage(message)) {
+      const answer = await gate.handle(message);
+      ensureAuthWatch();
+      if (isRefusal(answer)) throw new Error(answer[FAILED]);
+      return answer;
+    }
+    if (isRecord(message) && typeof message.type === "string") {
+      switch (message.type) {
+        case "work/start": {
+          if (disposed) throw new Error("the panel is closed");
+          const setting = executableSetting();
+          const found = locateRagon({ setting, env, platform });
+          if (!found) throw new Error(notInstalled(setting, platform).message);
+          if (starting) throw new Error("A session start is already in progress.");
+          const attempt = { cancelled: false };
+          starting = attempt;
+          try {
+            const result = await (options.compatibility ?? sessionCompatibility)(found.path, env);
+            if (disposed || attempt.cancelled) throw new Error("The session start was cancelled.");
+            if (result.level === "refuse") throw new Error(result.message);
+            if (result.level === "warn") void vscode.window.showWarningMessage(result.message);
+            const started = server.start(found);
+            ensureAuthWatch();
+            return started;
+          } finally {
+            starting = null;
+          }
+        }
+        case "work/stop":
+          if (starting) starting.cancelled = true;
+          server.stop();
+          return null;
+        case "work/target":
+          ensureAuthWatch();
+          return { cwd: workspaceFolder(), thread: null };
+        case "work/airgapped": {
+          if (message.thread !== undefined && message.thread !== null && typeof message.thread !== "string") {
+            throw new Error("thread must be a string or null");
+          }
+          ensureAuthWatch();
+          const setting = executableSetting();
+          const found = locateRagon({ setting, env, platform });
+          if (!found) return { level: "off", source: notInstalled(setting, platform).message };
+          return checkAirgapped(found.path, typeof message.thread === "string" ? message.thread : null, env, workspaceFolder());
+        }
+        case "work/airgapped-default": {
+          if (message.level !== "off" && message.level !== "on") {
+            throw new Error("the level is off or on");
+          }
+          ensureAuthWatch();
+          const setting = executableSetting();
+          const found = locateRagon({ setting, env, platform });
+          if (!found) throw new Error(notInstalled(setting, platform).message);
+          return updateAirgappedDefault(found.path, message.level, env);
+        }
+        case "work/send": {
+          if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
+            throw new Error("work/send carries only type and message");
+          }
+          await server.send(message.message);
+          ensureAuthWatch();
+          return null;
+        }
+        default: {
+          const label = /^[A-Za-z0-9/_-]{1,64}$/.test(message.type) ? message.type : "that message";
+          throw new Error(`the Ragon panel does not send ${label}`);
+        }
+      }
+    }
+    await server.send(message);
+    ensureAuthWatch();
+    return null;
+  }
+
+  async function onRawMessage(raw: unknown): Promise<void> {
+    if (disposed || !isRecord(raw)) return;
+    const id = raw.ragonRequest;
+    if (typeof id !== "number" || !Number.isFinite(id) || !Object.hasOwn(raw, "message")) return;
+    try {
+      const result = await dispatchMessage(raw.message);
+      post({ ragonReply: id, result });
+    } catch (error) {
+      post({ ragonReply: id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  ensureAuthWatch();
+
+  const messageSub =
+    typeof surface.webview.onDidReceiveMessage === "function"
+      ? surface.webview.onDidReceiveMessage((raw: unknown) => {
+          void onRawMessage(raw);
+        })
+      : undefined;
+
+  let disposeSub: vscode.Disposable | undefined;
+  const session: vscode.Disposable = {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      activeSessions.delete(session);
+      onDisposed?.();
+      if (authWatch) {
+        authWatch.handle.close();
+        authWatch = null;
+      }
+      server.stop();
+      messageSub?.dispose();
+      disposeSub?.dispose();
     },
   };
-  context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider(VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
-    vscode.commands.registerCommand(OPEN_TAB_COMMAND, async () => {
-      if (!(await mayStart())) return;
-      const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, STRINGS.tabTitle, vscode.ViewColumn.Beside, {
-        enableScripts: true,
-        retainContextWhenHidden: true,
+
+  disposeSub = surface.onDidDispose?.(() => session.dispose());
+  activeSessions.add(session);
+  return session;
+}
+
+/** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
+export function activate(context: vscode.ExtensionContext, options: ExtensionOptions = {}): void {
+  let viewSession: vscode.Disposable | null = null;
+  const tabSessions = new Set<vscode.Disposable>();
+
+  const provider: vscode.WebviewViewProvider = {
+    resolveWebviewView(view) {
+      viewSession?.dispose();
+      viewSession = attachSurface(view, context.extensionUri, options, () => {
+        viewSession = null;
       });
-      fill(panel.webview, context.extensionUri);
-    }),
+    },
+  };
+
+  const viewRegistration = vscode.window.registerWebviewViewProvider(VIEW_ID, provider, {
+    webviewOptions: { retainContextWhenHidden: true },
+  });
+  const commandRegistration = vscode.commands.registerCommand(OPEN_TAB_COMMAND, () => {
+    const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, STRINGS.tabTitle, vscode.ViewColumn.Beside, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+    });
+    const tabSession = attachSurface(panel, context.extensionUri, options, () => {
+      tabSessions.delete(tabSession);
+    });
+    tabSessions.add(tabSession);
+  });
+
+  context.subscriptions.push(
+    {
+      dispose() {
+        viewSession?.dispose();
+        viewRegistration.dispose();
+      },
+    },
+    {
+      dispose() {
+        for (const tabSession of [...tabSessions]) tabSession.dispose();
+        commandRegistration.dispose();
+      },
+    },
   );
 }
 
 export function deactivate(): void {
-  // The subscriptions the context holds are disposed by the editor.
+  for (const session of [...activeSessions]) session.dispose();
 }
