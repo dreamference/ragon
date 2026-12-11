@@ -765,16 +765,21 @@ def test_mac_status_uses_observed_sleep_and_reports_sign_in(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("role", "airgap", "owned", "succeeds"),
+    ("case", "challenge_only", "ports", "succeeds"),
     [
-        ("primary", "off", True, True),
-        ("secondary", "off", True, False),
-        ("primary", "on", True, False),
-        ("primary", "off", False, False),
+        ("enabled", False, [3480, 3443], True),
+        ("secondary", False, [], False),
+        ("airgapped", False, [], False),
+        ("notice missing", False, [], False),
+        ("stale route", False, [], False),
+        ("shared key", False, [], False),
+        ("http unowned", True, [3480], False),
+        ("tls down", False, [3480, 3443], False),
+        ("tls down", True, [3480], True),
     ],
 )
 def test_launchd_rechecks_policy_and_socket_ownership_on_wake(
-    monkeypatch, role, airgap, owned, succeeds
+    monkeypatch, case, challenge_only, ports, succeeds
 ):
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
     from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
@@ -783,16 +788,25 @@ def test_launchd_rechecks_policy_and_socket_ownership_on_wake(
     from dreamference.remote.remote_settings import RemoteSettings
 
     monkeypatch.setattr("sys.platform", "darwin")
-    _key()
-    RemoteSettings.write_private("mac-public-route", f"{NAME}\n{PUBLIC}\n")
+    _key(mode=0o644 if case == "shared key" else 0o600)
+    recorded = "old.example.org" if case == "stale route" else PUBLIC
+    RemoteSettings.write_private("mac-public-route", f"{NAME}\n{recorded}\n")
     PublicWebSettings().write(PUBLIC, staging=True)
+    role = "secondary" if case == "secondary" else "primary"
+    level = "on" if case == "airgapped" else "off"
     monkeypatch.setattr("dreamference.remote.mac_public_web_tunnel.NodeSettings.role", lambda: role)
     monkeypatch.setattr(
-        "dreamference.remote.mac_public_web_tunnel.AirgappedResolver.level", lambda: airgap
+        "dreamference.remote.mac_public_web_tunnel.AirgappedResolver.level", lambda: level
     )
-    monkeypatch.setattr(PublicWebFirstNotice, "accepted", lambda self: True)
-    monkeypatch.setattr(RemoteLaunchd, "owns_listener", lambda port: owned)
-    monkeypatch.setattr(RemoteLaunchd, "ready", lambda: owned)
+    monkeypatch.setattr(PublicWebFirstNotice, "accepted", lambda self: case != "notice missing")
+    queried = []
+
+    def owns(port):
+        queried.append(port)
+        return port != 3480 or case != "http unowned"
+
+    monkeypatch.setattr(RemoteLaunchd, "owns_listener", owns)
+    monkeypatch.setattr(RemoteLaunchd, "_connect", lambda port: port == 3443 and case != "tls down")
     executed = []
 
     def stand_in(program, args):
@@ -800,16 +814,68 @@ def test_launchd_rechecks_policy_and_socket_ownership_on_wake(
         raise SystemExit(0)
 
     monkeypatch.setattr("os.execv", stand_in)
-    argv = plistlib.loads(RemoteLaunchd.render_plist(NAME))["ProgramArguments"]
+    argv = plistlib.loads(RemoteLaunchd.render_plist(NAME, challenge_only=challenge_only))[
+        "ProgramArguments"
+    ]
     parsed = DreamferenceCLIController.build_parser().parse_args(argv[1:])
     if succeeds:
         with pytest.raises(SystemExit) as result:
             MacPublicWebTunnel.command(parsed)
         assert result.value.code == 0
-        assert executed == [("/usr/bin/ssh", RemoteLaunchd.arguments(NAME))]
+        assert executed == [
+            ("/usr/bin/ssh", RemoteLaunchd.arguments(NAME, challenge_only=challenge_only))
+        ]
     else:
         assert MacPublicWebTunnel.command(parsed) == 1
         assert not executed
+    assert queried == ports
+
+
+@pytest.mark.parametrize("role,box", [("secondary", NAME), ("primary", "other.example.net")])
+def test_mac_setup_refuses_before_configuring_the_box(monkeypatch, role, box):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.remote.remote_public_route import RemotePublicRoute
+    from dreamference.remote.remote_settings import RemoteSettings
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(NodeSettings, "role", lambda: role)
+    RemoteSettings.write({"dns_name": NAME})
+    monkeypatch.setattr(RemotePublicRoute, "setup_command", lambda *a, **kw: pytest.fail("setup"))
+    args = DreamferenceCLIController.build_parser().parse_args(
+        ["web", "public", "setup", PUBLIC, "--box", box, "--yes"]
+    )
+    assert DreamferenceCLIController._web_public(args) == 1
+    assert not RemoteSettings.path("mac-public-route").exists()
+
+
+def test_mac_install_refuses_a_stale_route_before_launchctl(monkeypatch):
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+    from dreamference.remote.remote_public_web_settings import PublicWebSettings
+    from dreamference.remote.remote_settings import RemoteSettings
+
+    _key()
+    RemoteSettings.write_private("mac-public-route", f"{NAME}\nold.example.org\n")
+    PublicWebSettings().write(PUBLIC, staging=True)
+    calls = _calls(monkeypatch)
+    assert not MacPublicWebTunnel.install(NAME)
+    assert not calls
+    assert not any(RemoteLaunchd.plist_path(label).exists() for label in (LISTENER_LABEL, LABEL))
+
+
+@pytest.mark.parametrize("ready,mode", [(False, 0o600), (True, 0o644)])
+def test_tls_promotion_keeps_the_challenge_only_route_on_refusal(monkeypatch, ready, mode):
+    from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+
+    _key(mode=mode)
+    path = RemoteLaunchd.plist_path()
+    path.parent.mkdir(parents=True)
+    challenge = RemoteLaunchd.render_plist(NAME, challenge_only=True)
+    path.write_bytes(challenge)
+    calls = _calls(monkeypatch)
+    monkeypatch.setattr(RemoteLaunchd, "ready", lambda: ready)
+    assert not MacPublicWebTunnel.open_tls_route(NAME)
+    assert not calls and path.read_bytes() == challenge
 
 
 def test_a_shared_launch_agent_directory_is_rejected_before_launchctl(monkeypatch):

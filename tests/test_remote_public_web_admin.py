@@ -205,6 +205,18 @@ def test_a_refused_or_failed_enable_leaves_the_page_off(setup: Setup, capsys) ->
     assert setup.rig.store.serving(NAME, staging=True) is None
 
 
+@pytest.mark.parametrize("role", ["secondary", "single"])
+def test_mac_enable_requires_a_primary_before_the_notice(setup: Setup, monkeypatch, capsys, role):
+    from dreamference.node.node_settings import NodeSettings
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(NodeSettings, "role", lambda: role)
+    assert setup.admin.enable(NAME, staging=True) == 1
+    assert "only a primary node" in capsys.readouterr().out
+    assert setup.asked == setup.restarts == FakeTimer.installs == 0
+    assert not setup.settings.path.exists() and not setup.rig.authority.log
+
+
 def test_a_bad_name_is_refused_before_anything_is_asked(setup: Setup) -> None:
     for bad in ("", "Alice.example.org", "10.0.0.1", "a b.example.org", "../x"):
         assert setup.admin.enable(bad, staging=True) == 2, bad
