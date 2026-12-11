@@ -713,8 +713,68 @@ def _mac_service_manager(monkeypatch):
     return routes, loaded
 
 
-@pytest.mark.parametrize("valid_cert", [True, False])
-def test_mac_enable_only_adds_tls_after_verified_issuance(monkeypatch, tmp_path, valid_cert):
+@pytest.mark.parametrize(
+    ("case", "refusal"),
+    [
+        ("missing route", "run `ragon-admin web public setup` first"),
+        ("different box", "cannot verify the relay box"),
+        ("oversize settings", "cannot verify the relay box"),
+        ("malformed settings", "cannot verify the relay box"),
+        ("non-object settings", "cannot verify the relay box"),
+        ("symlink settings", "cannot verify the relay box"),
+        ("shared settings", "cannot verify the relay box"),
+    ],
+)
+def test_mac_enable_refuses_unverified_box_before_notice(
+    monkeypatch, tmp_path, capsys, case, refusal
+):
+    from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+    from dreamference.remote.remote_settings import RemoteSettings
+    from tests.test_remote_public_web_admin import Setup
+
+    rig = Setup(tmp_path)
+    rig.typed.clear()
+    monkeypatch.setattr("sys.platform", "darwin")
+    admin = PublicWebAdmin.for_platform()
+    admin.airgapped = rig.admin.airgapped
+
+    def eligible_accounts():
+        assert case != "missing route", "setup must refuse before checking accounts"
+        return 1
+
+    admin.accounts = eligible_accounts
+    admin.first_notice = rig.first_notice
+    calls = _calls(monkeypatch)
+
+    box = "other.example.net" if case == "different box" else NAME
+    RemoteSettings.write({"dns_name": box, "public_route_ready": True})
+    path = RemoteSettings.path("remote.json")
+    if case != "missing route":
+        RemoteSettings.write_private("mac-public-route", f"{NAME}\n{PUBLIC}\n")
+    if case == "oversize settings":
+        path.write_text(path.read_text() + " " * 65536)
+    elif case == "malformed settings":
+        path.write_text("{")
+    elif case == "non-object settings":
+        path.write_text("[]")
+    elif case == "symlink settings":
+        target = path.rename(tmp_path / "saved-settings")
+        path.symlink_to(target)
+    elif case == "shared settings":
+        path.chmod(0o644)
+
+    assert admin.enable(PUBLIC, staging=True) == 1
+    assert rig.asked == 0 and not calls
+    assert not admin.settings.path.exists()
+    assert refusal in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("valid_cert", "remote_access"), [(True, False), (True, True), (False, False)]
+)
+def test_mac_enable_only_adds_tls_after_verified_issuance(
+    monkeypatch, tmp_path, valid_cert, remote_access
+):
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
     from dreamference.remote.mac_public_web_timer import MacPublicWebTimer
     from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
@@ -733,12 +793,12 @@ def test_mac_enable_only_adds_tls_after_verified_issuance(monkeypatch, tmp_path,
     selected.certificate = rig.admin.certificate
     selected.accounts = rig.admin.accounts
     selected.airgapped = rig.admin.airgapped
-    selected.setup = lambda: True
-    selected.dns_name = lambda: NAME
     selected.serves = lambda name, leaf: valid_cert and name == CERTIFICATE_NAME and bool(leaf)
     selected.listening = lambda port: port == 3480
     monkeypatch.setattr(RemoteLaunchd, "ready", lambda: True)
     RemoteSettings.write_private("mac-public-route", f"{NAME}\n{CERTIFICATE_NAME}\n")
+    if remote_access:
+        RemoteSettings.write({"dns_name": NAME})
     monkeypatch.setattr(PublicWebAdmin, "for_platform", lambda: selected)
     routes, loaded = _mac_service_manager(monkeypatch)
     args = DreamferenceCLIController.build_parser().parse_args(
