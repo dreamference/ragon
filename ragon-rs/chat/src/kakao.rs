@@ -551,6 +551,7 @@ impl Kakao {
     fn spawn_post(&self, user: String, callback: Callback, body: Value, taken: Vec<Item>, minted: Vec<String>) {
         let shared = self.shared.clone();
         let Ok(permit) = shared.posts.clone().try_acquire_owned() else {
+            shared.lock().media.revoke(&minted);
             shared.restore_page(&user, taken);
             return;
         };
@@ -1261,6 +1262,23 @@ fn inline(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_post_slot_revokes_the_minted_image_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = KakaoConfig::new("bot1");
+        let (hub, _rx) = mpsc::channel(4);
+        let kakao = Kakao::new(dir.path().to_path_buf(), &config, hub, Options::new(&config));
+        let held = kakao.shared.posts.clone().try_acquire_many_owned(MAX_POSTS as u32).unwrap();
+        let bytes = Arc::new(vec![1u8; 8]);
+        let token = kakao.shared.lock().media.mint(&bytes, "image/png", Duration::from_secs(60)).unwrap();
+        assert_eq!(kakao.shared.lock().media.live.len(), 1);
+        let callback = Callback { url: reqwest::Url::parse("https://bot-api.kakao.com/x").unwrap(), at: Instant::now() };
+        kakao.spawn_post("user1".into(), callback, Value::Null, Vec::new(), vec![token.clone()]);
+        assert!(kakao.shared.lock().media.live.is_empty(), "the never-sent token must not hold a live slot");
+        assert!(kakao.shared.lock().media.take(&token).is_none());
+        drop(held);
+    }
 
     #[test]
     fn a_bot_user_key_is_short_plain_text() {
