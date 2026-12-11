@@ -2,7 +2,8 @@
 
 Written by `ragon-admin web public enable`, read by `ragon web serve` (`ragon-rs/web/src/public_wiring.rs`,
 which refuses a file that is not ours, is writable by others, or does not parse). It is the node's, never
-the repository's: nothing here reads a checkout. The file holds three keys, no secret. A sibling .resume file holds one start permission.
+the repository's: nothing here reads a checkout. The file holds three keys, no secret.
+A sibling .resume file holds one start permission.
 The service consumes it before binding.
 """
 

@@ -1,0 +1,236 @@
+//! The phone page (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §8, RS-3): a page for a small
+//! screen that lists the sessions of every node through the primary, attaches to one, answers its
+//! approvals and starts a cloud task. The session traffic is the page's own `/ws` (the same relay
+//! every tab uses, so the router of §7.3 and the relay of §7.4 serve it unchanged); this module adds
+//! the page, its route check and the one call `/ws` cannot make, the cloud-task create.
+//!
+//! Three ways reach the page, and every one needs a signed-in credential: the LAN (and this
+//! machine), the user's overlay, and the internet through the user's relay box. A request that
+//! came through a front the server does not know by name is the internet route, the strictest, so
+//! an unknown route never gets more than the internet's. A request the public listener took (PUBLIC_WEB PW-58) is the internet route
+//! whatever its headers say, and that listener's own switch is the only one; its credential is the
+//! public sign-in alone, a paired device's cookie being dropped before the page sees it (PW-59). The internet route is separate work
+//! (RS16): it is refused here unless the user has switched it on (`phone-internet` in the state
+//! folder, absent by default), and even then it is refused to a request with no credential.
+//!
+//! Everything that decides is a plain function, tested without a server.
+
+use std::path::Path;
+
+use axum::http::HeaderMap;
+use axum::http::header;
+use serde_json::Value;
+use serde_json::json;
+
+/// The page and its script, compiled in.
+pub const PHONE_HTML: &str = include_str!("../static/phone.html");
+pub const PHONE_JS: &str = include_str!("../static/phone.js");
+/// The marker that turns the internet route on; absent means off.
+pub const INTERNET_MARKER: &str = "phone-internet";
+/// The marker naming the primary's loopback address (`127.0.0.1:PORT`) for cloud tasks.
+pub const PRIMARY_MARKER: &str = "phone-primary";
+/// The longest prompt a phone may send.
+pub const PROMPT_MAX: usize = 16 << 10;
+
+/// How a request reached the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Lan,
+    Overlay,
+    Internet,
+}
+
+impl Route {
+    pub fn name(self) -> &'static str {
+        match self {
+            Route::Lan => "lan",
+            Route::Overlay => "overlay",
+            Route::Internet => "internet",
+        }
+    }
+}
+
+/// Which route a request came by. `public_host` is whether `Host` is one of the overlay front's
+/// configured names (`Server::public_host`); `forwarded` whether the request carries a forwarding
+/// header (`Server::through_proxy` without the host test). Fail closed: anything forwarded that is
+/// not the configured overlay front is the internet.
+pub fn route_of(host: Option<&str>, public_host: bool, forwarded: bool) -> Route {
+    let host = host.map(|h| h.trim().to_ascii_lowercase()).unwrap_or_default();
+    let name = host.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map_or(host.as_str(), |(n, _)| n);
+    if public_host || name.ends_with(".netbird.selfhosted") {
+        // A client that adds a forwarding header to a request for the overlay's name is no more than
+        // the front itself, which adds the same.
+        return Route::Overlay;
+    }
+    if forwarded { Route::Internet } else { Route::Lan }
+}
+
+/// Whether the internet route is switched on.
+pub fn internet_on(state: &Path) -> bool {
+    state.join(INTERNET_MARKER).is_file()
+}
+
+/// Why a request is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    SignIn,
+    InternetOff,
+    WatchOnly,
+}
+
+impl Refusal {
+    pub fn status(self) -> u16 {
+        match self {
+            Refusal::SignIn => 401,
+            Refusal::InternetOff | Refusal::WatchOnly => 403,
+        }
+    }
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Refusal::SignIn => "Sign in first.",
+            Refusal::InternetOff => "The phone page is not switched on for the internet.",
+            Refusal::WatchOnly => "This device may watch threads only.",
+        }
+    }
+}
+
+/// The decision for one request: the credential comes first on every route.
+pub fn decide(route: Route, signed_in: bool, watch_device: bool, internet_enabled: bool, changes: bool) -> Result<(), Refusal> {
+    if !signed_in {
+        return Err(Refusal::SignIn);
+    }
+    if route == Route::Internet && !internet_enabled {
+        return Err(Refusal::InternetOff);
+    }
+    if changes && watch_device {
+        return Err(Refusal::WatchOnly);
+    }
+    Ok(())
+}
+
+/// The body of a cloud-task create (`/backend-api/wham/tasks`, §7.5), from the page's fields, or
+/// why they are not acceptable. Nothing but these two fields and a branch name is passed on.
+pub fn cloud_task_body(input: &Value) -> Result<Value, &'static str> {
+    let environment = input.get("environment_id").and_then(Value::as_str).unwrap_or("");
+    let prompt = input.get("prompt").and_then(Value::as_str).unwrap_or("");
+    let branch = input.get("branch").and_then(Value::as_str).unwrap_or("main");
+    let id_ok = |s: &str| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    if !id_ok(environment) {
+        return Err("environment_id is missing or not an id");
+    }
+    if !id_ok(branch) || branch.contains("..") {
+        return Err("branch is not a branch name");
+    }
+    if prompt.trim().is_empty() || prompt.len() > PROMPT_MAX {
+        return Err("prompt is empty or too long");
+    }
+    Ok(json!({
+        "new_task": { "environment_id": environment, "branch": branch, "run_environment_in_qa_mode": false },
+        "input_items": [{ "type": "message", "role": "user", "content": [{ "content_type": "text", "text": prompt }] }],
+    }))
+}
+
+/// The primary's address for cloud tasks: loopback only, so the call never leaves the machine and
+/// the credential of the page is never sent to another host.
+pub fn primary_address(state: &Path) -> Option<String> {
+    let bytes = crate::public_relay::read_plain(&state.join(PRIMARY_MARKER), 256).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?.trim();
+    let (host, port) = text.rsplit_once(':')?;
+    let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    (loopback && port.parse::<u16>().is_ok_and(|p| p != 0)).then(|| text.to_string())
+}
+
+/// POSTs the create call to the primary on loopback and returns its status and JSON answer.
+pub async fn post_to_primary(authority: &str, payload: &Value) -> Result<(u16, Value), String> {
+    use axum::body::Body;
+    use hyper_util::rt::TokioIo;
+    let wait = std::time::Duration::from_secs(10);
+    let stream = tokio::time::timeout(wait, tokio::net::TcpStream::connect(authority))
+        .await
+        .map_err(|_| "the primary did not answer in time".to_string())?
+        .map_err(|_| "the primary is not answering".to_string())?;
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|_| "the primary is not answering".to_string())?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/backend-api/wham/tasks")
+        .header(header::HOST, authority)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.to_string()))
+        .map_err(|_| "bad request".to_string())?;
+    let response = tokio::time::timeout(wait, sender.send_request(request))
+        .await
+        .map_err(|_| "the primary did not answer in time".to_string())?
+        .map_err(|_| "the primary closed the connection".to_string())?;
+    let status = response.status().as_u16();
+    let bytes = tokio::time::timeout(wait, axum::body::to_bytes(Body::new(response.into_body()), 1 << 20))
+        .await
+        .map_err(|_| "the primary did not answer in time".to_string())?
+        .map_err(|_| "the primary's answer was too large".to_string())?;
+    let answer = serde_json::from_slice(&bytes).map_err(|_| "the primary's answer was not JSON".to_string())?;
+    Ok((status, answer))
+}
+
+/// `Host`, as the page's route check reads it.
+pub fn host_of(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::HOST).and_then(|v| v.to_str().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_fail_toward_the_internet() {
+        assert_eq!(route_of(Some("192.168.1.5:8000"), false, false), Route::Lan);
+        assert_eq!(route_of(Some("127.0.0.1:8000"), false, false), Route::Lan);
+        assert_eq!(route_of(None, false, false), Route::Lan);
+        assert_eq!(route_of(Some("ragon-1.netbird.selfhosted:8000"), false, false), Route::Overlay);
+        assert_eq!(route_of(Some("front.example"), true, true), Route::Overlay);
+        assert_eq!(route_of(Some("home.example.org"), false, true), Route::Internet);
+        // A forged overlay-looking suffix inside another name is no overlay name.
+        assert_eq!(route_of(Some("x.netbird.selfhosted.evil.example"), false, true), Route::Internet);
+    }
+
+    #[test]
+    fn nothing_opens_without_a_credential() {
+        for route in [Route::Lan, Route::Overlay, Route::Internet] {
+            for on in [false, true] {
+                assert_eq!(decide(route, false, false, on, false), Err(Refusal::SignIn));
+            }
+        }
+        assert_eq!(decide(Route::Internet, true, false, false, false), Err(Refusal::InternetOff));
+        assert_eq!(decide(Route::Internet, true, false, true, false), Ok(()));
+        assert_eq!(decide(Route::Lan, true, true, false, true), Err(Refusal::WatchOnly));
+        assert_eq!(decide(Route::Lan, true, true, false, false), Ok(()));
+    }
+
+    #[test]
+    fn a_cloud_task_body_takes_only_checked_fields() {
+        let ok = cloud_task_body(&json!({ "environment_id": "env-1", "prompt": "fix it", "branch": "main", "x": 1 })).unwrap();
+        assert_eq!(ok["new_task"]["environment_id"], "env-1");
+        assert!(ok.get("x").is_none());
+        assert!(cloud_task_body(&json!({ "environment_id": "a b", "prompt": "p" })).is_err());
+        assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "  " })).is_err());
+        assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "p", "branch": "../x" })).is_err());
+        assert!(cloud_task_body(&json!({ "environment_id": "e", "prompt": "p".repeat(PROMPT_MAX + 1) })).is_err());
+    }
+
+    #[test]
+    fn the_primary_is_loopback_only() {
+        let dir = std::env::temp_dir().join(format!("ragon-phone-primary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = |v: &str| std::fs::write(dir.join(PRIMARY_MARKER), v).unwrap();
+        set("127.0.0.1:8000\n");
+        assert_eq!(primary_address(&dir).as_deref(), Some("127.0.0.1:8000"));
+        set("10.0.0.2:8000");
+        assert_eq!(primary_address(&dir), None);
+        set("127.0.0.1:0");
+        assert_eq!(primary_address(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(primary_address(&dir), None);
+    }
+}

@@ -28,11 +28,9 @@ from dreamference.remote import (
     RemoteSettings,
     RemoteTunnel,
 )
-from dreamference.remote.remote_box import HAPROXY_CONFIG
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route import (
     BOX_LOG_FILE,
-    LOGROTATE_FILE,
     NODE_HTTP_PORT,
     NODE_PUBLIC_PORT,
     PUBLIC_HTTP_TUNNEL_PORT,
@@ -44,7 +42,6 @@ from dreamference.remote.remote_public_route import (
 )
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_route_record import PublicRouteRecord
-from dreamference.remote.remote_settings import BOX_RELAY_DIR, BOX_TUNNEL_USER
 
 BOX = "relay.example.org"
 PUBLIC = "home.example.net"
@@ -142,10 +139,6 @@ def test_the_rsyslog_rule_takes_haproxy_lines_to_their_own_file_and_stops():
     assert "48-" in RSYSLOG_DROP_IN  # read before the distribution's own 49-haproxy rule
 
 
-
-
-
-
 @pytest.mark.parametrize("box_log", [True, False])
 def test_the_setup_script_is_valid_bash(box_log, tmp_path):
     path = tmp_path / "s.sh"
@@ -163,8 +156,6 @@ def test_setup_stages_the_log_rules_only_with_the_log(monkeypatch):
     names = _archive(calls[0][1])
     assert "rsyslog.conf" not in names and "logrotate.conf" not in names
     assert "no log" in _archive(calls[0][1])["haproxy.cfg"]
-
-
 
 
 # -- the record ------------------------------------------------------------------------------------------
@@ -518,18 +509,6 @@ def test_the_listener_learns_the_real_client_address_from_the_header_and_refuses
 # -- the cross-family review of PR 224 -------------------------------------------------------------------
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.skipif(shutil.which("logrotate") is None, reason="logrotate is not installed")
 def test_archived_logs_age_out_after_traffic_stops(tmp_path):
     log = tmp_path / "h.log"
@@ -554,16 +533,6 @@ def test_archived_logs_age_out_after_traffic_stops(tmp_path):
     )
     kept += "".join(p.read_bytes().decode("latin-1") for p in tmp_path.glob("h.log.*.gz"))
     assert "client-6" not in kept  # the seventh day's archive is gone although nothing was logged
-
-
-
-
-
-
-
-
-
-
 
 
 def _removes(monkeypatch):
@@ -597,7 +566,9 @@ def test_remove_command_fails_when_the_tunnel_does_not_restart(monkeypatch, caps
     assert "did not restart" in capsys.readouterr().out
 
 
-def test_a_redeploy_without_the_nodes_route_secret_sends_nothing(monkeypatch, tmp_path, _secret_file):
+def test_a_redeploy_without_the_nodes_route_secret_sends_nothing(
+    monkeypatch, tmp_path, _secret_file
+):
     RemotePublicRecord.write(PublicRouteRecord(BOX, PUBLIC, True))
     _secret_file.unlink()
     calls = []

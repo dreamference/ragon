@@ -17,7 +17,7 @@ use serde_json::json;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::UnboundedSender;
+use crate::relay::{RelaySender, SendFrame};
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
 use crate::relay::next_internal_id;
@@ -100,7 +100,7 @@ pub struct Login {
     addr: String,
     handoff: Mutex<Option<Handoff>>,
     verified: Mutex<HashMap<String, (Instant, Identity)>>,
-    upstreams: Mutex<HashMap<u64, UnboundedSender<UpstreamMessage>>>,
+    upstreams: Mutex<HashMap<u64, RelaySender<UpstreamMessage>>>,
     /// Ids of the `account/login/start` requests sent, whose answers the page never sees.
     sent: Mutex<std::collections::HashSet<i64>>,
 }
@@ -132,6 +132,16 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
     fields.iter().map(|(name, value)| format!("{}={}", escape(name), escape(value))).collect::<Vec<_>>().join("&")
 }
 
+/// Keep the entire wire reply, including chunk framing, or reject it before parsing any identity.
+async fn read_reply(reader: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    reader.take(MAX_ANSWER_BYTES + 1).read_to_end(&mut raw).await?;
+    if raw.len() as u64 > MAX_ANSWER_BYTES {
+        return Err(std::io::Error::other("accounts reply is too large"));
+    }
+    Ok(raw)
+}
+
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
     let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
@@ -153,9 +163,7 @@ pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)]
     let exchange = async {
         stream.write_all(head.as_bytes()).await?;
         stream.write_all(payload.as_bytes()).await?;
-        let mut raw = Vec::new();
-        (&mut stream).take(MAX_ANSWER_BYTES).read_to_end(&mut raw).await?;
-        Ok::<_, std::io::Error>(raw)
+        read_reply(&mut stream).await
     };
     let raw = match tokio::time::timeout(ANSWER_TIMEOUT, exchange).await {
         Ok(Ok(raw)) => raw,
@@ -266,7 +274,7 @@ impl Login {
             Some(Handoff { access_token: access_token.to_string(), refresh_token: refresh_token.to_string(), identity: identity.clone() });
         let mut told = 0;
         for tx in self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values() {
-            if tx.send(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
+            if tx.send_frame(UpstreamMessage::text(self.login_request(access_token, &identity).to_string())).is_ok() {
                 told += 1;
             }
         }
@@ -284,10 +292,11 @@ impl Login {
     }
 
     /// A new app-server connection: remembered for later hand-overs, and given the tokens now.
-    pub fn register(&self, tab: u64, tx: UnboundedSender<UpstreamMessage>) {
+    pub fn register(&self, tab: u64, tx: impl Into<RelaySender<UpstreamMessage>>) {
+        let tx = tx.into();
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if let Some(held) = held {
-            let _ = tx.send(UpstreamMessage::text(self.login_request(&held.access_token, &held.identity).to_string()));
+            let _ = tx.send_frame(UpstreamMessage::text(self.login_request(&held.access_token, &held.identity).to_string()));
         }
         self.upstreams.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(tab, tx);
     }
@@ -331,6 +340,15 @@ impl Login {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_streamed_account_reply_one_byte_over_the_limit_is_refused() {
+        let first = vec![b' '; MAX_ANSWER_BYTES as usize];
+        assert_eq!(read_reply(first.as_slice()).await.unwrap().len(), first.len());
+        let reply = first.as_slice().chain(&b"x"[..]);
+        assert!(read_reply(reply).await.is_err());
+    }
+
 
     #[test]
     fn bearer_needs_the_scheme_and_a_value() {

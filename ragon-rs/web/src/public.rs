@@ -496,10 +496,33 @@ pub enum WiringError {
 #[derive(Clone, Copy, Debug)]
 pub struct FromPublic;
 
+/// The verified account of a public request, put in the extensions by the credential check (a
+/// client cannot set an extension): the relay binds a socket to it (PW-60).
+#[derive(Clone)]
+pub struct PublicAccount {
+    pub name: String,
+    pub caps: Arc<dyn crate::public_relay::Caps>,
+}
+
+/// Caps that refuse everything: what a listener with no sign-in counts against.
+struct NoCaps;
+
+impl crate::public_relay::Caps for NoCaps {
+    fn ws_open(&self, _: &str, _: u64) -> Result<Option<u64>, ()> {
+        Err(())
+    }
+    fn ws_close(&self, _: &str, _: u64) {}
+    fn turn_start(&self, _: &str) -> bool {
+        false
+    }
+    fn turn_end(&self, _: &str) {}
+}
+
 /// A live public session's store key and its node-held account credential (PW-29).
 pub struct VerifiedSession {
     key: String,
     authorization: HeaderValue,
+    account: String,
 }
 
 impl VerifiedSession {
@@ -512,7 +535,13 @@ impl VerifiedSession {
         }
         let mut authorization = HeaderValue::from_str(&format!("Bearer {access}")).ok()?;
         authorization.set_sensitive(true);
-        Some(Self { key: key.to_owned(), authorization })
+        Some(Self { key: key.to_owned(), authorization, account: String::new() })
+    }
+
+    /// The account the session belongs to: the relay binds a socket to it (PW-60).
+    pub fn with_account(mut self, account: &str) -> Self {
+        self.account = account.to_owned();
+        self
     }
 }
 
@@ -523,6 +552,11 @@ pub trait PublicAuth: Send + Sync {
     /// Mount login and session checks around the application when supplied by the verifier.
     fn session_routes(self: Arc<Self>, protected: Router) -> Router {
         protected
+    }
+
+    /// The per-account caps the relay counts sockets and running turns against (PUBLIC_WEB §8).
+    fn caps(self: Arc<Self>) -> Arc<dyn crate::public_relay::Caps> {
+        Arc::new(NoCaps)
     }
 }
 
@@ -581,6 +615,11 @@ fn session_exempt(method: &Method, path: &str) -> bool {
     *method == Method::GET && path == "/apps/callback"
 }
 
+/// The account of the verified session, between `authorize` and the credential layer that binds the
+/// caps to it.
+#[derive(Clone)]
+struct VerifiedAccount(String);
+
 /// Prepare a shared route with the verified session's identity. The guard keeps its
 /// capability valid through dispatch and removes it on completion or cancellation.
 fn authorize<'a>(
@@ -594,7 +633,12 @@ fn authorize<'a>(
         request.headers_mut().remove(header::COOKIE);
         return Ok(None);
     }
+    // Never a client's: a request extension cannot be set from outside the process.
+    request.extensions_mut().remove::<PublicAccount>();
     let session = auth.verified_session(request).ok_or(StatusCode::UNAUTHORIZED)?;
+    if !session.account.trim().is_empty() {
+        request.extensions_mut().insert(VerifiedAccount(session.account.clone()));
+    }
     let forwarded = sessions.begin(&session).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let mut cookie = HeaderValue::from_str(&format!("{}={}", crate::auth::SESSION_COOKIE, forwarded.token))
         .expect("generated session cookie is ASCII");
@@ -610,6 +654,19 @@ fn empty_response(status: StatusCode) -> Response {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = status;
     response
+}
+
+/// The public listener's application with the sign-in service as its credential (PW-28 to PW-32,
+/// PW-60): `public_app` with the service as the verifier, so a request without a live session of
+/// `service` is refused 401, only the connector's return is open, and the account of the session is
+/// what the relay binds a socket to.
+pub fn signed_in_app(
+    server: Arc<crate::server::Server>,
+    config: PublicConfig,
+    connect: Arc<crate::apps_connect::ConnectState>,
+    service: Arc<crate::public_signin::Service>,
+) -> Result<Router, WiringError> {
+    public_app(server, config, connect, service)
 }
 
 /// The public listener's application (PW8): the LAN listener's own router over the same `server`,
@@ -634,7 +691,12 @@ pub fn public_app(
         let server = server.clone();
         async move {
             match authorize(auth.as_ref(), &server.public_requests, &mut request) {
-                Ok(_guard) => next.run(request).await,
+                Ok(_guard) => {
+                    if let Some(VerifiedAccount(name)) = request.extensions_mut().remove::<VerifiedAccount>() {
+                        request.extensions_mut().insert(PublicAccount { name, caps: auth.clone().caps() });
+                    }
+                    next.run(request).await
+                }
                 Err(status) => empty_response(status),
             }
         }

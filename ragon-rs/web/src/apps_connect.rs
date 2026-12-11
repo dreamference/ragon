@@ -103,6 +103,21 @@ pub(super) fn split_routes(server: Arc<Server>, state: Arc<ConnectState>) -> (Ro
     };
     let callback = get(callback).with_state(state);
     (Router::new().route("/api/apps/connect", connect), Router::new().route("/apps/callback", callback))
+
+}
+
+/// The connect request, which needs the caller's session.
+pub fn connect_route(server: Arc<Server>, state: Arc<ConnectState>) -> Router {
+    let connect = post(move |uri: Uri, headers: HeaderMap| {
+        let (server, state) = (server.clone(), state.clone());
+        async move { begin(server, state, uri, headers).await }
+    });
+    Router::new().route("/api/apps/connect", connect)
+}
+
+/// The connector's return: its `state` is the credential, so it needs no session.
+pub fn callback_route(state: Arc<ConnectState>) -> Router {
+    Router::new().route("/apps/callback", get(callback).with_state(state))
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response {

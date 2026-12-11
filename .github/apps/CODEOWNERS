@@ -177,6 +177,8 @@
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
+/ragon-rs/web/src/public_relay.rs                  @dreamference/web
+/ragon-rs/web/tests/phone_harness.js              @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /scripts/search_eval.py                           @dreamference/web
 /scripts/search_eval/                             @dreamference/web

@@ -598,11 +598,34 @@ impl crate::public::PublicAuth for Service {
     fn verified_session(&self, request: &Request) -> Option<crate::public::VerifiedSession> {
         let view = &request.extensions().get::<PublicSession>()?.0;
         let store = self.sessions();
-        crate::public::VerifiedSession::new(&view.key, store.access_token(&view.key)?)
+        crate::public::VerifiedSession::new(&view.key, store.access_token(&view.key)?).map(|session| session.with_account(&view.account))
     }
 
     fn session_routes(self: Arc<Self>, protected: Router) -> Router {
         router(self, protected)
+    }
+
+    fn caps(self: Arc<Self>) -> Arc<dyn crate::public_relay::Caps> {
+        self
+    }
+}
+
+impl crate::public_relay::Caps for Service {
+    fn frame_limit(&self) -> usize {
+        usize::try_from(self.limiter().config().ws_frame_max).unwrap_or(usize::MAX)
+    }
+
+    fn ws_open(&self, account: &str, id: u64) -> Result<Option<u64>, ()> {
+        self.limiter().ws_open(account, id)
+    }
+    fn ws_close(&self, account: &str, id: u64) {
+        self.limiter().ws_close(account, id);
+    }
+    fn turn_start(&self, account: &str) -> bool {
+        self.limiter().turn_start(account)
+    }
+    fn turn_end(&self, account: &str) {
+        self.limiter().turn_end(account);
     }
 }
 

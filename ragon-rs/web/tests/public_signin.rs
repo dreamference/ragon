@@ -1105,3 +1105,119 @@ async fn overlapping_wrong_old_passwords_share_one_failure_budget() {
     assert_ne!(third.status, 403);
     assert_eq!(r.accts.changes.load(Ordering::SeqCst), 1);
 }
+
+/// Runs the phone page's script against stand-ins (tests/phone_harness.js) and returns what it sent.
+/// `node` is the declared runtime of these tests (the `RAGON_TEST_NODE` variable names another
+/// binary): a machine without it fails the test with the launch error, it never skips it.
+fn run_phone_page(csrf: &str, mode: &str) -> serde_json::Value {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let node = std::env::var_os("RAGON_TEST_NODE").unwrap_or_else(|| "node".into());
+    let out = std::process::Command::new(&node)
+        .args([format!("{root}/tests/phone_harness.js"), format!("{root}/static/phone.js"), csrf.to_string(), mode.to_string()])
+        .output()
+        .unwrap_or_else(|err| panic!("the phone page's tests need node ({}): {err}", node.to_string_lossy()));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&out.stdout).expect("the harness prints one JSON object")
+}
+
+#[test]
+fn the_phone_pages_script_carries_the_public_token_on_its_socket_and_its_posts() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/static/phone.js")).unwrap();
+    for needle in ["/auth/csrf", "ragon-csrf.", "x-ragon-csrf", "turn/interrupt"] {
+        assert!(src.contains(needle), "{needle}");
+    }
+}
+
+/// Finding 1 of the PR #201 review: what the page itself puts on the wire (its subprotocol and
+/// its header), run through the real sign-in layer, is accepted with the token and refused without.
+#[tokio::test]
+async fn what_the_phone_page_sends_passes_the_real_sign_in_layer() {
+    let r = rig();
+    let app = r.app();
+    let (id, csrf) = signed_in(&r, &app, "ann").await;
+    let page = run_phone_page(&csrf, "speak");
+    let socket = &page["sockets"][0];
+    let protocols: Vec<&str> = socket["protocols"].as_array().expect("the page offers the token as a subprotocol").iter().filter_map(|p| p.as_str()).collect();
+    let post = page["fetches"].as_array().unwrap().iter().find(|f| f["url"] == "/api/phone/cloud-task").unwrap();
+    let header_value = post["headers"]["x-ragon-csrf"].as_str().expect("the page's POST carries the token");
+    let upgrade = |protocols: &[&str]| {
+        let mut b = Request::get("/ws").header(header::COOKIE, format!("__Host-ragon_session={id}")).header(header::UPGRADE, "websocket");
+        if !protocols.is_empty() {
+            b = b.header("sec-websocket-protocol", protocols.join(", "));
+        }
+        b.body(Body::empty()).unwrap()
+    };
+    assert_eq!(send(&app, upgrade(&protocols)).await.status, 200, "{protocols:?}");
+    let task = Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).header("x-ragon-csrf", header_value).body(Body::empty()).unwrap();
+    assert_eq!(send(&app, task).await.status, 200);
+    // The page that never obtained the token (the old script) is refused on both.
+    assert_eq!(send(&app, upgrade(&[])).await.status, 403);
+    assert_eq!(send(&app, Request::post("/thing").header(header::COOKIE, format!("__Host-ragon_session={id}")).body(Body::empty()).unwrap()).await.status, 403);
+    // The page offers the interrupt for the active turn: turn id from the turn's answer.
+    let frames = page["frames"].as_array().unwrap();
+    let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
+    assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-9" }));
+    // On the LAN (no token route) nothing is attached and nothing breaks.
+    let lan = run_phone_page("none", "speak");
+    assert!(lan["sockets"][0]["protocols"].is_null());
+    assert!(lan["fetches"].as_array().unwrap().iter().all(|f| f["headers"].get("x-ragon-csrf").is_none()));
+}
+
+/// Finding 2 of the #402 review: attaching to a session whose turn already runs (started on the
+/// other listener, or before a reconnect) shows the interrupt and sends it with that turn's id;
+/// a session with no running turn offers none.
+#[test]
+fn a_turn_already_running_in_the_attached_session_can_be_interrupted_from_the_page() {
+    let page = run_phone_page("tok", "running");
+    let frames = page["frames"].as_array().unwrap();
+    let sent = |method: &str| frames.iter().filter(|f| f["message"]["message"]["method"] == method).count();
+    assert_eq!(sent("turn/start"), 0, "the page started no turn of its own");
+    assert_eq!(page["stopShown"], true, "the interrupt is offered at once");
+    let interrupt = frames.iter().find(|f| f["message"]["message"]["method"] == "turn/interrupt").expect("an interrupt was sent");
+    assert_eq!(interrupt["message"]["message"]["params"], serde_json::json!({ "threadId": "t1", "turnId": "turn-7" }));
+    let turns = frames.iter().find(|f| f["message"]["message"]["method"] == "thread/turns/list").expect("the page asked which turn runs");
+    assert_eq!(turns["message"]["message"]["params"]["threadId"], "t1");
+    let idle = run_phone_page("tok", "idle");
+    assert_eq!(idle["stopShown"], false);
+    assert!(idle["frames"].as_array().unwrap().iter().all(|f| f["message"]["message"]["method"] != "turn/interrupt"), "nothing runs, nothing is interrupted");
+}
+
+
+#[test]
+fn switching_sessions_ignores_a_delayed_start_and_an_older_turn_completion() {
+    for csrf in ["none", "tok"] {
+        let page = run_phone_page(csrf, "switch");
+        assert_eq!(page["stopShown"], true);
+        let interrupts: Vec<_> = page["frames"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| &f["message"]["message"])
+            .filter(|m| m["method"] == "turn/interrupt")
+            .collect();
+        assert_eq!(interrupts.len(), 1);
+        assert_eq!(interrupts[0]["params"], serde_json::json!({ "threadId": "t2", "turnId": "turn-7" }));
+    }
+}
+
+
+#[test]
+fn the_phone_stops_without_a_public_token_and_cancels_an_oversized_streamed_answer() {
+    let page = run_phone_page("tok", "missing-token");
+    assert!(page["sockets"].as_array().unwrap().is_empty());
+    assert!(page["fetches"].as_array().unwrap().iter().all(|f| f["method"] == "GET"));
+    let page = run_phone_page("tok", "oversized");
+    assert_eq!(page["cancelled"], true);
+    assert_eq!(page["taskout"], "Response is too large.");
+}
+
+
+#[test]
+fn a_completion_before_the_start_reply_applies_only_to_the_turn_it_names() {
+    for (mode, running) in [("ended", false), ("older", true)] {
+        let page = run_phone_page("tok", mode);
+        assert_eq!(page["stopShown"], running);
+        let sent = page["frames"].as_array().unwrap().iter().any(|f| f["message"]["message"]["method"] == "turn/interrupt");
+        assert_eq!(sent, running);
+    }
+}

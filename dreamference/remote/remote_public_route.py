@@ -523,7 +523,7 @@ echo {PUBLIC_READY_MARK}
             str: Shell text for the f-string of `setup_script` (braces already doubled there).
         """
         if not box_log:
-            return f"""rm -f "$rsyslog" "$logrotate" "$logfile" "$logfile".*
+            return """rm -f "$rsyslog" "$logrotate" "$logfile" "$logfile".*
 if command -v rsyslogd >/dev/null; then systemctl restart rsyslog 2>/dev/null || true; fi
 """
         install = (
