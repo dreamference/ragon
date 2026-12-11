@@ -10,6 +10,7 @@ daemon whose state cannot be read is reported, never assumed fine.
 import json
 import os
 import plistlib
+import secrets
 import stat
 import sys
 import tempfile
@@ -145,6 +146,26 @@ def _write_plist(path: Path, content: bytes) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _prepare_search(data: Path) -> None:
+    """Initialize the native daemon's settings before its first bootstrap."""
+    if data.is_symlink():
+        raise ValueError("the sidecar settings directory must not be a link")
+    data.mkdir(parents=True, exist_ok=True)
+    path = data / "settings.yml"
+    try:
+        _read_config(path)
+    except FileNotFoundError:
+        settings = searxng_macos.SearxngSettings.render(secrets.token_urlsafe(32))
+        with tempfile.NamedTemporaryFile(dir=data) as staged:
+            staged.write(settings.encode())
+            staged.flush()
+            os.fchmod(staged.fileno(), 0o644)
+            try:
+                os.link(staged.name, path)
+            except FileExistsError:
+                _read_config(path)
+
+
 class MacSidecars:
     """Builds, installs and reports the three LaunchDaemons."""
 
@@ -193,6 +214,9 @@ class MacSidecars:
             dict[str, bool]: Per sidecar, whether `launchctl bootstrap` succeeded.
         """
         documents = cls.plists(layout, caps, data_root, log_dir)
+        if SEARXNG in names:
+            _prepare_search(data_root / "searxng")
+        log_dir.mkdir(parents=True, exist_ok=True)
         launch_daemons.mkdir(parents=True, exist_ok=True)
         results: dict[str, bool] = {}
         for name in names:
@@ -288,7 +312,9 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
         _err("--bundle must be an absolute path")
         return 2
     try:
-        results = MacSidecars.install(Layout(Path(bundle)), caps, run)
+        results = MacSidecars.install(
+            Layout(Path(bundle)), caps, run, LAUNCH_DAEMONS, DATA_ROOT, LOG_DIR
+        )
     except (searxng_macos.LayoutError, ValueError, OSError) as exc:
         _err(f"refused: {exc}")
         return 2

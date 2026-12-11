@@ -202,17 +202,6 @@ def test_installer_main(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", tmp_path / "ld")
     monkeypatch.setattr(mac_sidecars, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(mac_sidecars, "LOG_DIR", tmp_path / "log")
-    # defaults are bound at definition time, so call install through patched keywords
-    real = MacSidecars.install.__func__
-    monkeypatch.setattr(
-        MacSidecars,
-        "install",
-        classmethod(
-            lambda cls, lay, caps, run: real(
-                cls, lay, caps, run, tmp_path / "ld", tmp_path / "data", tmp_path / "log"
-            )
-        ),
-    )
     run = PerLabelLaunchctl({})
     assert mac_sidecars.main(["install", "--bundle", str(layout.root)], run) == 0
     assert "bootstrapped" in capsys.readouterr().out
@@ -246,7 +235,9 @@ def test_node_status_uses_installed_limits_and_refuses_untrusted_plist(
     monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
     caps = PlatformCaps.parse({"sidecar_memory_bytes": {IMAGES: 3 * GIB}})
     run = PerLabelLaunchctl({})
-    MacSidecars.install(make_bundle(tmp_path / "runtime"), caps, run, ld)
+    MacSidecars.install(
+        make_bundle(tmp_path / "runtime"), caps, run, ld, tmp_path / "data", tmp_path / "log"
+    )
     monkeypatch.setattr(NodeAdvertiser, "status", classmethod(lambda cls: "node available"))
     monkeypatch.setattr(mac_sidecars.searxng_macos, "_run", run)
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -265,7 +256,12 @@ def test_failed_bootout_keeps_plist_and_cli_reports_retry(tmp_path, monkeypatch)
     ld = tmp_path / "daemons"
     monkeypatch.setattr(mac_sidecars, "LAUNCH_DAEMONS", ld)
     MacSidecars.install(
-        make_bundle(tmp_path / "runtime"), PlatformCaps.parse(None), PerLabelLaunchctl({}), ld
+        make_bundle(tmp_path / "runtime"),
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        ld,
+        tmp_path / "data",
+        tmp_path / "log",
     )
     plist = ld / f"{mac_sidecars.IMAGES_LABEL}.plist"
     original = plist.read_bytes()
@@ -289,6 +285,11 @@ def test_stale_plist_temporary_link_is_never_followed(tmp_path):
     target.write_bytes(b"untouched")
     (ld / f"{mac_sidecars.IMAGES_LABEL}.plist.new").symlink_to(target)
     MacSidecars.install(
-        make_bundle(tmp_path / "runtime"), PlatformCaps.parse(None), PerLabelLaunchctl({}), ld
+        make_bundle(tmp_path / "runtime"),
+        PlatformCaps.parse(None),
+        PerLabelLaunchctl({}),
+        ld,
+        tmp_path / "data",
+        tmp_path / "log",
     )
     assert target.read_bytes() == b"untouched"

@@ -491,6 +491,20 @@ mac_account() {
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+
+# Place the separately released desk environment in the root-owned engine stage.
+# launchd keeps a stable bundle path when the engine is replaced.
+mac_unpack_sidecars() {
+    [ -n "$DESK_ARCHIVE" ] || return 0
+    local stage="$1" copy="$1/.desk-archive" dest="$1/sidecars"
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] && [ ! -e "$copy" ] && [ ! -L "$copy" ] || return 1
+    mac_root install -m 0444 -o root -g wheel "$WORK/$DESK_ARCHIVE" "$copy" \
+        && [ "$(sha256 "$copy")" = "$DESK_DIGEST" ] \
+        && mac_root mkdir "$dest" \
+        && mac_root tar --no-same-owner -xf "$copy" -C "$dest" \
+        && mac_root rm "$copy"
+}
+
 # The state folder belongs to the role account (0750): this user reads its files through sudo.
 mac_size() { $SUDO sh -c '[ -f "$1" ] && wc -c < "$1" | tr -d " "' sh "$1" 2>/dev/null < /dev/null || true; }
 mac_sha() { $SUDO cat "$1" 2>/dev/null | sha256 /dev/stdin; }
@@ -724,14 +738,15 @@ fi
 
 # Whether a tag is SIGNED_SINCE or newer. A tag that is not a version is treated as new: a name
 # nobody can read is no reason to skip the check (`ragon update` decides the same way).
-signing_required() {
-    awk -v tag="${1#v}" -v since="$SIGNED_SINCE" 'BEGIN {
+version_at_least() {
+    awk -v tag="${1#v}" -v since="$2" 'BEGIN {
         if (tag !~ /^[0-9]+\.[0-9]+\.[0-9]+/) exit 0
         split(tag, a, /[.+-]/); split(since, b, ".")
         for (i = 1; i <= 3; i++) { if (a[i] + 0 > b[i] + 0) exit 0; if (a[i] + 0 < b[i] + 0) exit 1 }
         exit 0
     }'
 }
+signing_required() { version_at_least "$1" "$SIGNED_SINCE"; }
 signers() {  # the allowed-signers lines for the keys of a public-key file on stdin
     awk 'NF && $1 !~ /^#/ { print "ragon-release " $1 " " $2 }'
 }
@@ -983,6 +998,7 @@ done
 # listed in SHA256SUMS. It is checked here with everything else, before anything is placed; one the
 # sums do not list, or that does not match them, or whose members are not all relative paths inside
 # it, stops the install. The model's file list and the free space are checked here too.
+DESK_ARCHIVE=""
 ENGINE=""
 MODEL_LIST=""
 if [ "$MAC_NODE" = 1 ]; then
@@ -1003,6 +1019,17 @@ if [ "$MAC_NODE" = 1 ]; then
     fi
     if tar -tvzf "$WORK/$engine" 2>/dev/null | grep -Eq '^[lh]'; then
         fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
+    fi
+    if version_at_least "$TAG" 0.9.11; then
+        DESK_ARCHIVE="ragon-desk-$TARGET.tar.zst"
+        DESK_DIGEST="$(manifest_digest "$DESK_ARCHIVE")"
+        [ "$RELEASE_SIGNED" = 1 ] && [ -n "$DESK_DIGEST" ] \
+            || fail "release $TAG has no signed checksum for $DESK_ARCHIVE; nothing was installed."
+        # Bound both downloads and copies from a local release bundle (512-byte blocks).
+        (ulimit -f 4194304 && fetch "$DESK_ARCHIVE") \
+            || fail "could not fetch the desk archive within the size limit; nothing was installed."
+        [ "$(sha256 "$WORK/$DESK_ARCHIVE")" = "$DESK_DIGEST" ] \
+            || fail "$DESK_ARCHIVE does not match its signed checksum; nothing was installed."
     fi
     ENGINE="$engine"
     if [ "$MODEL" = 1 ]; then
@@ -1477,6 +1504,7 @@ if [ "$MAC_NODE" = 1 ]; then
     if mac_root rm -rf "$staged" \
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
         && mac_root tar -xzf "$WORK/$ENGINE" -C "$staged" \
+        && mac_unpack_sidecars "$staged" \
         && mac_root chown -R root:wheel "$staged" \
         && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
         && { [ ! -e "$MAC_PREFIX/engine-$engine_version" ] \
@@ -1522,10 +1550,9 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
     fi
 
-    # Releases carrying the packed sidecars install them from the verified,
-    # root-owned engine payload. Older payloads contain only the engine.
+    # Invoke the packed, root-owned interpreter only on sidecar releases.
     sidecars="$MAC_PREFIX/engine/sidecars"
-    if [ -z "$MAC_BROKEN" ] && [ -d "$sidecars" ]; then
+    if [ -z "$MAC_BROKEN" ] && [ -n "$DESK_ARCHIVE" ]; then
         sidecar_args=(install --bundle "$sidecars")
         if [ -f "$sidecars/platform.json" ]; then sidecar_args+=(--entry "$sidecars/platform.json"); fi
         if mac_root "$sidecars/python/bin/python3" -I -m dreamference.chat.mac_sidecars "${sidecar_args[@]}"; then

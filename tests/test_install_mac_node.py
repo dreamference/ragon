@@ -4,10 +4,15 @@ Every Mac tool is a stand-in in the test's own HOME (sysctl, sw_vers, sudo that 
 on the test's own folders): nothing is read from or written to the machine running the tests.
 """
 
+import gzip
 import hashlib
 import io
 import json
+import plistlib
 import re
+import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -194,7 +199,7 @@ def serve_model(home, drafter=b"drafter-weights", head=b"sparse-head-bytes", tar
 
 def dry_run(tmp_path, release_server, **env):
     # A dry run never reaches the network: the server is a stand-in that must stay unasked.
-    server = release_server(mac_release())
+    server = release_server(mac_release(), tag="v0.9.10")
     env = prepare(tmp_path, **env)
     return run_install(
         tmp_path,
@@ -233,7 +238,7 @@ def test_a_dry_run_on_an_m5_checks_prints_every_step_and_changes_nothing(tmp_pat
 
 
 def test_a_dry_run_needs_no_preview_flag_and_a_real_install_does(tmp_path, release_server):
-    server = release_server(mac_release())
+    server = release_server(mac_release(), tag="v0.9.10")
     env = prepare(tmp_path)
     env.pop("RAGON_MAC_NODE_PREVIEW")
     result = run_install(
@@ -267,7 +272,7 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
 
 
 def test_a_real_install_refuses_the_same_way_before_downloading(tmp_path, release_server):
-    server = release_server(mac_release())
+    server = release_server(mac_release(), tag="v0.9.10")
     env = prepare(tmp_path, FAKE_CHIP="Apple M2 Max")
     result = run_install(
         tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64", env_extra=env
@@ -317,12 +322,12 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, **env):
+def installed(tmp_path, release_server, *args, release=None, tag="v0.9.10", **env):
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
         tmp_path,
-        release_server(release),
+        release_server(release, tag=tag),
         "--role",
         "node",
         "--no-app",
@@ -364,7 +369,7 @@ def run_with_dscl(tmp_path, release_server, answers):
     (tmp_path / "fakebin/dscl").chmod(0o755)
     return run_install(
         tmp_path,
-        release_server(mac_release()),
+        release_server(mac_release(), tag="v0.9.10"),
         "--role",
         "node",
         "--no-app",
@@ -520,17 +525,73 @@ def test_the_model_goes_where_the_daemon_looks():
     assert 'pub const DRAFTER_DIR: &str = "drafter";' in engine
 
 
-def test_mac_node_installer_propagates_packed_sidecar_install_failure(tmp_path, release_server):
-    # The next release's signed engine includes the packed sidecars. Record the
-    # invocation and fail as a failed launchctl bootstrap would.
-    tarball = engine_tarball(
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="desk archive uses zstd")
+def test_mac_node_installer_propagates_packed_sidecar_install_failure(
+    tmp_path, release_server, monkeypatch
+):
+    # Run the production installer through the packed interpreter shim, using
+    # a temporary system layout and the recording launchctl in fakebin.
+    driver = tmp_path / "sidecar-driver.py"
+    driver.write_text(
+        "import os, sys\nfrom pathlib import Path\n"
+        "sys.path.insert(0, os.environ['FIXTURE_SOURCE'])\n"
+        "from dreamference.chat import mac_sidecars as sc\n"
+        "root = Path.home() / 'mac'\n"
+        "sc.LAUNCH_DAEMONS, sc.DATA_ROOT, sc.LOG_DIR = root/'plists', root/'data', root/'log'\n"
+        "assert sys.argv[1:4] == ['-I', '-m', 'dreamference.chat.mac_sidecars']\n"
+        "raise SystemExit(sc.main(sys.argv[4:]))\n"
+    )
+    launchctl = MAC_TOOLS["launchctl"]
+    monkeypatch.setitem(
+        MAC_TOOLS,
+        "launchctl",
+        launchctl.replace(
+            "exit 0",
+            """
+[ "$1" = print ] && exit 113
+[ "$1" = bootstrap ] && exit 1
+exit 0""",
+        ),
+    )
+    release = mac_release()
+    packed = engine_tarball(
         {
-            "bin/ragon-serve": b"#!/bin/sh\n",
-            "sidecars/python/bin/python3": b'#!/bin/sh\necho "$*" > "$HOME/sidecars.args"\nexit 1\n',
+            "python/bin/python3": b'#!/bin/sh\nexec "$FIXTURE_PYTHON" "$HOME/sidecar-driver.py" "$@"\n',
+            "python/lib/python3.12/site-packages/searx/webapp.py": b"",
+            "platform.json": b'{"sidecar_memory_bytes":{"images":3221225472}}',
         }
     )
-    result = installed(tmp_path, release_server, "--no-model", release=mac_release(tarball=tarball))
+    release[f"ragon-desk-{MAC_TARGET}.tar.zst"] = subprocess.run(
+        ["zstd", "-q", "-c"], input=gzip.decompress(packed), capture_output=True, check=True
+    ).stdout
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=sign(release),
+        tag="v0.9.11",
+        FIXTURE_PYTHON=sys.executable,
+        FIXTURE_SOURCE=str(REPO_ROOT),
+    )
     assert result.returncode != 0
-    args = (tmp_path / "sidecars.args").read_text().split()
-    assert args[:4] == ["-I", "-m", "dreamference.chat.mac_sidecars", "install"]
-    assert args[4:] == ["--bundle", str(tmp_path / "mac/lib/engine/sidecars")]
+    assert logged(tmp_path, "launchctl.log").count("launchctl bootstrap system") == 3
+    assert (tmp_path / "mac/data/searxng/settings.yml").is_file()
+    image = tmp_path / "mac/plists/ai.dreamference.ragon.images.plist"
+    assert (
+        plistlib.loads(image.read_bytes())["HardResourceLimits"]["ResidentSetSize"] == 3 * 1024**3
+    )
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_next_mac_node_refuses_missing_or_corrupt_desk_before_placement(
+    tmp_path, release_server, corrupt
+):
+    release = mac_release()
+    if corrupt:
+        name = f"ragon-desk-{MAC_TARGET}.tar.zst"
+        release[name] = b"wrong"
+        release = sign(release, listed={name: sha(b"expected")})
+    result = installed(tmp_path, release_server, "--no-model", release=release, tag="v0.9.11")
+    assert result.returncode != 0
+    assert "desk" in result.stderr
+    assert not (tmp_path / "mac/lib/engine").exists()
