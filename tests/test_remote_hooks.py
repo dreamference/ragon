@@ -23,6 +23,7 @@ from dreamference.remote import (
     RemoteSettings,
     RemoteTunnel,
 )
+from dreamference.remote.hooks_certificate import JOURNAL
 from dreamference.remote.remote_settings import HOOKS_ACCOUNT_ID
 
 BOX = "remote.example.org"
@@ -640,6 +641,34 @@ def test_a_setup_rerun_on_the_same_box_carries_the_hooks_name_and_another_box_do
     assert "hooks_name" not in RemoteAccess._carried(old, "other.example.org")
     assert RemoteAccess._carried(None, BOX) == {}
     assert RemoteAccess._carried({"dns_name": BOX}, BOX) == {}
+
+
+def test_a_setup_rerun_keeps_the_cleanup_journal_so_hooks_off_still_restores_the_records(world):
+    original = {
+        "type": "A",
+        "name": HOOKS,
+        "content": world.records[0]["content"],
+        "proxied": True,
+        "comment": "before",
+    }
+    caa = {"type": "CAA", "name": HOOKS, "data": {"flags": 0, "tag": "issue", "value": "example.org"}}
+    world.add(original)
+    world.add(caa)
+    assert RemoteHooks.on() == 0
+    old = _record()
+    assert old.get(JOURNAL) and old.get("hooks_name") == HOOKS
+    # What a same-box rerun writes: the base record plus what `_carried` keeps.
+    RemoteSettings.write({"dns_name": BOX, "ssh": "the-box", **RemoteAccess._carried(old, BOX)})
+    assert _record().get(JOURNAL) == old[JOURNAL]
+    assert RemoteHooks.off() == 0
+    restored = [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
+    assert original in restored and caa in restored
+
+
+def test_the_cleanup_journal_is_carried_even_when_the_box_changed():
+    old = {"dns_name": BOX, "hooks_name": HOOKS, "hooks_cleanup": {"name": HOOKS, "marker": "m"}}
+    carried = RemoteAccess._carried(old, "other.example.org")
+    assert carried == {"hooks_cleanup": {"name": HOOKS, "marker": "m"}}
 
 
 def test_reopen_gives_the_redeployed_box_and_tunnel_the_hooks_rule_again(world):

@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from dreamference.remote.hooks_certificate import JOURNAL as HOOKS_JOURNAL
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
@@ -412,7 +413,7 @@ class RemoteAccess:
         """What a setup rerun keeps of the old `remote.json`.
 
         What `remote certificate` recorded survives (spec §15). A hooks name belongs to the box it
-        was opened on: a rerun on the same box keeps it (`_stage_hooks` then gives the redeployed box
+        was opened on: a rerun on the same box keeps it (with its cleanup journal, which any rerun keeps) (`_stage_hooks` then gives the redeployed box
         and tunnel the rule again); another box starts without one.
 
         Args:
@@ -423,7 +424,9 @@ class RemoteAccess:
             dict[str, Any]: The keys to copy into the new record.
         """
         old = existing or {}
-        keys = ["public_certificate", *RECORD_KEYS]
+        # The cleanup journal of the hooks name's DNS and CAA edits always survives: without it
+        # `hooks off` cannot restore the records and `hooks on` refuses ("no cleanup record").
+        keys = ["public_certificate", HOOKS_JOURNAL, *RECORD_KEYS]
         if old.get("dns_name") == dns_name:
             keys.append(HOOKS_RECORD_KEY)
         return {key: old[key] for key in keys if old.get(key)}
