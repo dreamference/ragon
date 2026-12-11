@@ -166,14 +166,16 @@ impl Registry {
                     if item.get("days").and_then(Value::as_object).is_some_and(|days| days.len() > 31) {
                         return Err(io::ErrorKind::InvalidData.into());
                     }
+                    // Strict: a table with any malformed day or counter is never opened as a partial one.
+                    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "malformed relay name table");
                     let mut days = BTreeMap::new();
-                    for (day, c) in item.get("days").and_then(Value::as_object).into_iter().flatten() {
-                        let Ok(day) = day.parse::<u64>() else { continue };
-                        days.insert(day, Counters {
-                            requests: c.get("requests").and_then(Value::as_u64).unwrap_or(0),
-                            bytes: c.get("bytes").and_then(Value::as_u64).unwrap_or(0),
-                            refusals: c.get("refusals").and_then(Value::as_u64).unwrap_or(0),
-                        });
+                    for (day, c) in item.get("days").and_then(Value::as_object).ok_or_else(malformed)? {
+                        let day: u64 = day.parse().map_err(|_| malformed())?;
+                        let counter = |key: &str| c.get(key).and_then(Value::as_u64).ok_or_else(malformed);
+                        let counts = Counters { requests: counter("requests")?, bytes: counter("bytes")?, refusals: counter("refusals")? };
+                        if days.insert(day, counts).is_some() {
+                            return Err(malformed());
+                        }
                     }
                     registry.entries.insert(name.clone(), Entry { token_hash: hash.to_string(), created, last_seen: last, days });
                 }

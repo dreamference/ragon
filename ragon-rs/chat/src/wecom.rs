@@ -582,6 +582,13 @@ pub async fn setup(dir: &Path, url: &str, lang: Lang, io: &mut dyn SetupIo) -> S
         Ok((_, Subscribed::Refused)) => return SetupResult::Failed("WeCom refused the BotID or the Secret; nothing was saved.".to_string()),
         _ => return SetupResult::Failed("WeCom did not answer the connection; nothing was saved.".to_string()),
     }
+    // One setup change at a time with a pairing in flight; a pairing that began under the old setup
+    // finds this one and writes nothing.
+    let _lock = match crate::store::messenger_lock(dir) {
+        Ok(lock) => Some(lock),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return SetupResult::Failed(format!("Could not lock the WeCom settings: {err}")),
+    };
     let mut config = WecomConfig::load(dir).unwrap_or_default();
     config.bot_id = bot_id;
     config.secret = secret;

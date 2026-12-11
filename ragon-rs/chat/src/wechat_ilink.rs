@@ -1123,7 +1123,7 @@ impl Renderer {
             }
             Outbound::Notice { text, .. } => {
                 // `/help` is the hub's list; here it also says what this messenger takes (KW-1).
-                let help = text == crate::hub::HELP;
+                let help = text.starts_with(crate::hub::HELP);
                 self.send(&chat, &text).await;
                 if help {
                     let lang = self.language.or_else(|| lock(&self.shared).langs.get(&chat).copied()).unwrap_or(Lang::En);

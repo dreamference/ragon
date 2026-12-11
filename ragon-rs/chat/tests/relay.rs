@@ -686,8 +686,28 @@ async fn a_full_tunnel_side_does_not_stop_kakao_requests_and_a_full_public_side_
 
 /// A table that cannot be written whoever runs the test (root included): a directory sits where the
 /// temporary file of the atomic write goes, so opening it for writing fails.
-fn block_writes(state: &Path) {
-    std::fs::create_dir_all(state.with_extension("tmp")).unwrap();
+/// Makes the folder of `state` refuse new files, so the table cannot be published whatever name the
+/// staged file gets. False when this process may write there anyway (a privileged user): the caller
+/// then skips, since the failure cannot be produced.
+#[cfg(unix)]
+fn block_writes(state: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = state.parent().unwrap();
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = parent.join(".probe");
+    if std::fs::File::create(&probe).is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("skipped: this user can write to a read-only folder");
+        return false;
+    }
+    true
+}
+
+#[cfg(unix)]
+fn unblock_writes(state: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(state.parent().unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[tokio::test]
@@ -695,7 +715,7 @@ async fn no_name_is_issued_when_the_table_cannot_be_written() {
     let root = scratch("flush-fails");
     let state = root.path().join("server").join("names.json");
     let w = world(&root.path(), Some(&state)).await;
-    block_writes(&state);
+    if !block_writes(&state) { return; }
     let result = relay_client::setup(&w.dir, Some(&w.endpoint), false, &w.client_tls, &|_| {}, &|_: &str| Some("yes".to_string())).await;
     assert!(matches!(result, Err(SetupError::Refused(_))), "{result:?}");
     assert!(ClientConfig::load(&w.dir).is_none());
@@ -724,6 +744,8 @@ fn a_malformed_name_table_is_never_opened_as_an_empty_or_partial_registry() {
     }
     for value in broken {
         std::fs::write(&state, value.to_string()).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         assert_eq!(relay::Registry::open(&state).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(std::fs::read_to_string(&state).unwrap(), value.to_string());
     }
@@ -753,14 +775,14 @@ async fn opting_out_does_not_confirm_a_failed_registry_write() {
     let state = root.path().join("server").join("names.json");
     let w = world(&root.path(), Some(&state)).await;
     let config = opt_in(&w).await;
-    block_writes(&state);
+    if !block_writes(&state) { return; }
 
     assert_eq!(relay_client::off(&w.dir, &w.client_tls).await.unwrap(), Some(false));
     assert!(ClientConfig::load(&w.dir).is_none());
     assert_eq!(w.relay.names(), 0);
     assert!(relay::Registry::open(&state).unwrap().contains(&config.name));
 
-    std::fs::remove_dir(state.with_extension("tmp")).unwrap();
+    unblock_writes(&state);
     w.relay.shutdown().await.unwrap();
     assert!(!relay::Registry::open(&state).unwrap().contains(&config.name));
 }
@@ -790,7 +812,7 @@ async fn a_failed_final_write_is_reported_by_the_stop() {
     let state = root.path().join("server").join("names.json");
     let w = world(&root.path(), Some(&state)).await;
     let _ = opt_in(&w).await;
-    block_writes(&state);
+    if !block_writes(&state) { return; }
     assert!(w.relay.shutdown().await.is_err());
 }
 
@@ -811,7 +833,7 @@ async fn the_service_exits_non_zero_when_its_final_write_fails() {
     let mut child = ChildGuard(std::process::Command::new(env!("CARGO_BIN_EXE_ragon-kakao-relay")).arg(&conf_path).spawn().unwrap());
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(child.try_wait().unwrap().is_none(), "the service did not start");
-    block_writes(&server.join("names.json"));
+    if !block_writes(&server.join("names.json")) { return; }
     assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
     let until = Instant::now() + Duration::from_secs(8);
     let status = loop {

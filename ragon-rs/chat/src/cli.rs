@@ -268,7 +268,22 @@ fn wecom_groups(dir: &Path) -> i32 {
 }
 
 /// Adds or removes a paired member (`group` false) or an allowed group (`group` true).
+/// Serializes a WeCom setting change with a pairing in flight (the twin of `wechat off`): held until the
+/// change is saved, so a redemption that returns later finds the changed setup and writes nothing.
+/// A folder that does not exist has nothing to race with.
+fn wecom_lock(dir: &Path) -> Result<Option<std::fs::File>, i32> {
+    match store::messenger_lock(dir) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => {
+            eprintln!("Cannot lock WeCom settings: {err}");
+            Err(1)
+        }
+    }
+}
+
 fn wecom_edit(dir: &Path, id: &str, add: bool, group: bool) -> i32 {
+    let _lock = match wecom_lock(dir) { Ok(lock) => lock, Err(code) => return code };
     let Some(mut config) = WecomConfig::load(dir) else {
         eprintln!("WeCom is off.");
         return 1;
@@ -306,6 +321,7 @@ fn wecom_edit(dir: &Path, id: &str, add: bool, group: bool) -> i32 {
 }
 
 fn wecom_member(dir: &Path, group: &str, member: &str, add: bool) -> i32 {
+    let _lock = match wecom_lock(dir) { Ok(lock) => lock, Err(code) => return code };
     let Some(mut config) = WecomConfig::load(dir) else { return 1 };
     if !wecom::valid_id(member) || !config.groups.iter().any(|g| g == group) {
         eprintln!("Choose an allowed group and a valid member ID.");
@@ -323,6 +339,7 @@ fn wecom_member(dir: &Path, group: &str, member: &str, add: bool) -> i32 {
 }
 
 fn wecom_off(dir: &Path) -> i32 {
+    let _lock = match wecom_lock(dir) { Ok(lock) => lock, Err(code) => return code };
     let mut failed = false;
     for path in [WecomConfig::path(dir), store::WecomState::path(dir)] {
         if let Err(err) = std::fs::remove_file(path) {
@@ -1964,6 +1981,31 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.path().join("bindings.json")).unwrap();
         assert_ne!(wecom_off(root.path()), 0);
         assert_eq!(std::fs::read(outside).unwrap(), text);
+    }
+
+    /// A WeCom setting change takes the messenger lock a pairing holds while it writes: it waits for it.
+    #[test]
+    fn wecom_changes_wait_for_a_pairing_that_holds_the_messenger_lock() {
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_path_buf();
+        WecomConfig { bot_id: "b".into(), secret: "s".into(), consented: 1, users: vec!["owner".into()], groups: vec!["g1".into()], ..Default::default() }.save(&dir).unwrap();
+        let changes: [(&str, fn(&Path) -> i32); 3] = [
+            ("edit", |dir| wecom_edit(dir, "lisi", true, false)),
+            ("member", |dir| wecom_member(dir, "g1", "owner", true)),
+            ("off", wecom_off),
+        ];
+        for (name, change) in changes {
+            let lock = store::messenger_lock(&dir).unwrap();
+            let (done, finished) = std::sync::mpsc::channel();
+            let path = dir.clone();
+            let worker = std::thread::spawn(move || done.send(change(&path)).unwrap());
+            assert!(finished.recv_timeout(Duration::from_millis(400)).is_err(), "wecom {name} ran while a pairing held the lock");
+            drop(lock);
+            assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(0), "wecom {name} after the lock was released");
+            worker.join().unwrap();
+        }
+        assert!(WecomConfig::load(&dir).is_none());
     }
 
     #[test]
