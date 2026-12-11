@@ -270,6 +270,8 @@
 /tests/test_monitor_fleet_config.py          @dreamference/nodes
 /tests/test_node_monitor_status.py           @dreamference/nodes @dreamference/security
 /ragon-rs/src/host_safety_macos.rs               @dreamference/nodes
+/scripts/mac_engine_tarball.py                  @dreamference/nodes
+/tests/test_mac_engine_tarball.py               @dreamference/nodes
 /scripts/auth_e2e.sh                             @dreamference/nodes @dreamference/security
 /scripts/auth_e2e_node.py                        @dreamference/nodes @dreamference/security
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
@@ -285,6 +287,7 @@
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
+/ragon-rs/src/supervisor_macos.rs                @dreamference/nodes
 /ragon-rs/src/supervisor_windows.rs              @dreamference/nodes
 /ragon-rs/src/node_job_windows.rs                @dreamference/nodes
 /specs/DREAMFERENCE_MONITORING.md                @dreamference/nodes
@@ -296,6 +299,7 @@
 /ragon-rs/src/node_advertise_windows.rs          @dreamference/nodes
 /ragon-rs/vectors/node-txt-keys.json             @dreamference/nodes
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
+/ragon-rs/src/mac_engine.rs                     @dreamference/nodes
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
@@ -356,6 +360,9 @@
 /codex-patches/0045-*                           @dreamference/security @dreamference/agent
 /codex-patches/0046-*                           @dreamference/security @dreamference/agent
 /dreamference/vllm_server/sandbox_prerequisite.py   @dreamference/security @dreamference/models
+/.github/workflows/mac-engine.yml               @dreamference/release @dreamference/security
+/.github/workflows/desk-macos.yml               @dreamference/release @dreamference/quality
+/.github/workflows/launcher-macos.yml           @dreamference/release @dreamference/quality
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security

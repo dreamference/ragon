@@ -18,7 +18,7 @@ HERO_HTML = WEBSITE / "src" / "next" / "sections" / "hero.html"
 HERO_CSS = WEBSITE / "src" / "next" / "css" / "hero.css"
 HERO_EN = WEBSITE / "i18n" / "next" / "hero" / "en.json"
 OLD_EN = WEBSITE / "i18n" / "en.json"
-HEADLINE = "Frontier AI on hardware you own."
+HEADLINE = "Frontier AI on hardware you own. Fully compatible with Claude and OpenAI."
 CLAMP = re.compile(r"font-size:\s*clamp\(\s*48px,\s*5\.25vw,\s*75\.6px\s*\);")
 
 
