@@ -617,42 +617,6 @@ pub(crate) fn full_access_selected(user_args: &[String]) -> bool {
     full_access_source(user_args, &config_layers()).is_some()
 }
 
-/// Whether this launch may run without an approval card: Full Access, or an approval policy of
-/// `never`, named on the command line (`-a never`, `--ask-for-approval never`, `-c approval_policy="never"`)
-/// or anywhere in the configuration files (top level or any profile, so a profile chosen later
-/// cannot reopen it). The send verbs of the apps are withheld then (DESK_WORK §8.1a).
-pub(crate) fn approvals_off(user_args: &[String]) -> bool {
-    approvals_off_in(user_args, &config_layers())
-}
-
-fn approvals_off_in(user_args: &[String], layers: &[(String, toml::Table)]) -> bool {
-    if full_access_source(user_args, layers).is_some() {
-        return true;
-    }
-    let never = |text: &str| text.trim().trim_matches(['"', '\'']) == "never";
-    let mut args = user_args.iter().map(String::as_str);
-    while let Some(arg) = args.next() {
-        let value = match arg {
-            "-a" | "--ask-for-approval" => args.next(),
-            "-c" | "--config" => args.next().and_then(|text| text.strip_prefix("approval_policy=")),
-            _ => arg
-                .strip_prefix("--ask-for-approval=")
-                .or_else(|| arg.strip_prefix("--config=approval_policy="))
-                .or_else(|| arg.strip_prefix("-a=")),
-        };
-        if value.is_some_and(never) {
-            return true;
-        }
-    }
-    layers.iter().any(|(_, table)| {
-        let top = table.get("approval_policy").and_then(toml::Value::as_str) == Some("never");
-        let profiles = table.get("profiles").and_then(toml::Value::as_table).is_some_and(|profiles| {
-            profiles.values().any(|profile| profile.get("approval_policy").and_then(toml::Value::as_str) == Some("never"))
-        });
-        top || profiles
-    })
-}
-
 /// What selects Full Access for this launch, if anything does, following Codex's precedence: a
 /// sandbox flag, then `-c`, then the configuration files (the selected profile's keys before the
 /// top level's, a later file before an earlier one). `layers` are (name, table), lowest first.
@@ -1548,27 +1512,4 @@ mod tests {
         assert!(!dir.join("a").exists());
     }
 
-    #[test]
-    fn approvals_are_off_for_full_access_and_for_a_never_policy_anywhere() {
-        let args = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
-        let none: Vec<(String, toml::Table)> = Vec::new();
-        for off in [
-            vec!["ragon", "--yolo"],
-            vec!["ragon", "-a", "never"],
-            vec!["ragon", "--ask-for-approval", "never"],
-            vec!["ragon", "--ask-for-approval=never"],
-            vec!["ragon", "-c", "approval_policy=\"never\""],
-        ] {
-            assert!(approvals_off_in(&args(&off), &none), "{off:?}");
-        }
-        for on in [vec!["ragon"], vec!["ragon", "-a", "on-request"], vec!["ragon", "-c", "approval_policy=\"untrusted\""]] {
-            assert!(!approvals_off_in(&args(&on), &none), "{on:?}");
-        }
-        let top: toml::Table = "approval_policy = \"never\"".parse().expect("toml");
-        let profiled: toml::Table = "[profiles.fast]\napproval_policy = \"never\"".parse().expect("toml");
-        let asking: toml::Table = "approval_policy = \"on-request\"".parse().expect("toml");
-        assert!(approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), top)]));
-        assert!(approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), profiled)]));
-        assert!(!approvals_off_in(&args(&["ragon"]), &[("user.toml".into(), asking)]));
-    }
 }

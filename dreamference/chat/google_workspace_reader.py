@@ -10,7 +10,8 @@ service, so it imports nothing but the standard library.
 **Read-only by construction.** GNOME's OAuth client is refused the read-only scopes, so the tokens
 carry the full `drive` and `calendar` scopes (§11.1 item 5). The only requests made here are
 `files.list`, `files.get`, `files.export`, `calendarList.list`, `events.list` and `events.get`:
-there is no method that writes, and none is to be added.
+there is no method that writes except the two send verbs (`drive_upload` here and the Gmail send in
+`gmail_search_service`), each for a call the user approved (DESK_WORK §8.1a); no other is to be added.
 """
 
 import datetime
