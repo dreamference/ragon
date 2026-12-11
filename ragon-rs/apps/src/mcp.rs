@@ -654,7 +654,7 @@ fn write_new(folder: &Path, name: &str, bytes: &[u8], project_docs: &[String]) -
 
 /// Finds the one file a send verb may read: a plain name (no folder, no path, no hidden file) of a
 /// regular file that, once links are resolved, still sits directly in the working folder.
-fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
+pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, Vec<u8>), String> {
     let plain = !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\', '\0', '\r', '\n'])
