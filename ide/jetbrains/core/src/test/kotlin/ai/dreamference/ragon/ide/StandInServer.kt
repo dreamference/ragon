@@ -21,6 +21,7 @@ object StandInServer {
             println(Json.stringify(obj(DIAGNOSTIC to "bridge says hello")))
         }
         val reader = System.`in`.bufferedReader()
+        var starts = 0
         while (true) {
             val line = reader.readLine() ?: break
             val message = Json.asObject(Json.parse(line)) ?: continue
@@ -34,7 +35,18 @@ object StandInServer {
                 message["method"] == "initialized" -> println(Json.stringify(obj("method" to "stand-in/initialized-seen", "params" to obj())))
                 message["method"] == "feedback/upload" -> println(Json.stringify(obj(FAILED to "the Ragon UI does not send feedback/upload", "id" to id)))
                 message["method"] == "thread/read" -> println(Json.stringify(obj("id" to id, "error" to obj("code" to -32000L, "message" to "no"))))
+                message["method"] == "thread/start" -> {
+                    starts++
+                    if (mode == "refuse-first-thread" && starts == 1) {
+                        println(Json.stringify(obj("id" to id, FAILED to "refused")))
+                    } else {
+                        println(Json.stringify(obj("id" to id, "result" to obj("thread" to obj("id" to "thread-$starts")))))
+                    }
+                }
                 message["method"] == "turn/start" -> {
+                    if (mode == "composer" || mode == "refuse-first-thread") {
+                        println(Json.stringify(obj("method" to "stand-in/turn", "params" to message["params"])))
+                    }
                     println(Json.stringify(obj("id" to id, "result" to obj("turn" to obj("id" to "turn-1")))))
                     println(Json.stringify(obj("id" to "approve-1", "method" to "item/commandExecution/requestApproval", "params" to obj("threadId" to "t1"))))
                 }

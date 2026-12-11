@@ -70,5 +70,13 @@ class RagonProjectService(private val project: Project) : Disposable {
         return s.send(message)
     }
 
+    val composer = ai.dreamference.ragon.ide.ComposerContext()
+
+    fun submit(text: String): Map<String, Any?>? {
+        val s = controller.currentSession()
+        if (s == null || controller.state !is RagonState.Ready) return mapOf("__ragonFailed" to "ragon app-server is not ready")
+        return composer.submit(s, text) { ContextCollector.collect(project) }
+    }
+
     override fun dispose() = controller.dispose()
 }

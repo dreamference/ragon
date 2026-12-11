@@ -51,6 +51,53 @@ class AppServerSessionTest {
 
     @AfterTest fun tearDown() { session?.stop() }
 
+    @Test fun staleGenerationCannotSubmitToTheCurrentChild() {
+        val s = open("composer")
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        val reply = s.request("turn/start", mapOf("threadId" to "old"), s.generation - 1).get(5, TimeUnit.SECONDS)
+        assertTrue(isRefusal(reply))
+        assertFalse(messages.any { it["method"] == "stand-in/turn" })
+    }
+
+    @Test fun oversizedFragmentAndItsSuffixAreNeverDelivered() {
+        val seen = mutableListOf<String>()
+        val input = ("ok\n" + "x".repeat(8193) + "\n{}\n").byteInputStream()
+        assertFalse(readFrames(input, 8192, seen::add))
+        assertEquals(listOf("ok"), seen)
+    }
+
+    private fun submitFirst(chipOn: Boolean) {
+        val s = open("composer")
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        var reads = 0
+        val chip = ComposerContext(chipOn)
+        assertEquals(null, chip.submit(s, "first message") {
+            reads++
+            IdeContext(null, listOf(FileDescriptor("one.kt", "one.kt")))
+        })
+        awaitUntil("typed turn") { messages.any { it["method"] == "stand-in/turn" } }
+        val params = Json.asObject(messages.first { it["method"] == "stand-in/turn" }["params"])!!
+        assertEquals("thread-1", params["threadId"])
+        val text = Json.asObject((params["input"] as List<*>).single())!!["text"] as String
+        assertEquals(if (chipOn) 1 else 0, reads)
+        if (chipOn) assertTrue(text.contains("one.kt") && text.endsWith("first message")) else assertEquals("first message", text)
+    }
+
+    @Test fun firstSendWithChipOn() = submitFirst(true)
+    @Test fun firstSendWithChipOff() = submitFirst(false)
+
+    @Test fun refusedThreadStartDoesNotSendATurnOrBlockRetry() {
+        val s = open("refuse-first-thread")
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        val chip = ComposerContext(false)
+        assertTrue(isRefusal(chip.submit(s, "first") { error("chip is off") }))
+        assertFalse(messages.any { it["method"] == "stand-in/turn" })
+        assertEquals(null, chip.submit(s, "retry") { error("chip is off") })
+        awaitUntil("only retry delivered") { messages.count { it["method"] == "stand-in/turn" } == 1 }
+        val params = Json.asObject(messages.first { it["method"] == "stand-in/turn" }["params"])!!
+        assertEquals("thread-2", params["threadId"])
+    }
+
     @Test fun theHandshakeSendsClientInfoAndThenInitialized() {
         open()
         awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }

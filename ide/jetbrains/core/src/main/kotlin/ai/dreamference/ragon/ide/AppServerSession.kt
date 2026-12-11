@@ -95,6 +95,7 @@ class AppServerSession(
     }
 
     val running: Boolean get() = child.running
+    val generation: Int get() = child.currentGeneration
 
     /** Starts the child; nothing after `stop`: a stopped session never spawns again (a superseded start must not leave a child). */
     fun start() { if (!closed) child.start() }
@@ -120,14 +121,17 @@ class AppServerSession(
         if (!child.write(message)) refusal("ragon ide-bridge is not running") else null
 
     /** A request whose answer arrives as the future's value; a refusal completes it with the refusal. */
-    fun request(method: String, params: Map<String, Any?>): CompletableFuture<Map<String, Any?>> {
+    fun request(method: String, params: Map<String, Any?>, expectedGeneration: Int? = null): CompletableFuture<Map<String, Any?>> {
         val id = INTERNAL_ID_PREFIX + ids.incrementAndGet()
         val future = CompletableFuture<Map<String, Any?>>()
-        waiting[Json.stringify(id)] = future
-        val refused = write(linkedMapOf("id" to id, "method" to method, "params" to params))
-        if (refused != null) {
-            waiting.remove(Json.stringify(id))
-            future.complete(refused)
+        val key = Json.stringify(id)
+        synchronized(waiting) {
+            if (waiting.size >= 256) return CompletableFuture.completedFuture(refusal("too many pending requests"))
+            waiting[key] = future
+        }
+        future.orTimeout(30, TimeUnit.SECONDS).whenComplete { _, _ -> waiting.remove(key, future) }
+        if (!child.write(linkedMapOf("id" to id, "method" to method, "params" to params), expectedGeneration)) {
+            future.complete(refusal("ragon ide-bridge is not running or the session changed"))
         }
         return future
     }

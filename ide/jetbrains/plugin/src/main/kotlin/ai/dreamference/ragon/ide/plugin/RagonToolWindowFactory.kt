@@ -14,6 +14,8 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.content.ContentFactory
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBTextField
 import javax.swing.JButton
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
@@ -40,6 +42,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private val log = JBTextArea().apply { isEditable = false; lineWrap = true }
     private val restart = JButton("Restart")
     private var link: String? = null
+    private val input = JBTextField()
+    private val send = JButton("Send")
+    /** The editor-context chip (spec §4.1): on by default; off sends the plain text and reads nothing from the editor. */
+    private val contextChip = JBCheckBox("Editor context", service.composer.enabled)
 
     init {
         val top = JPanel(BorderLayout())
@@ -52,6 +58,23 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         top.add(help, BorderLayout.CENTER)
         add(top, BorderLayout.NORTH)
         add(JBScrollPane(log), BorderLayout.CENTER)
+        val composer = JPanel(BorderLayout())
+        composer.add(contextChip, BorderLayout.WEST)
+        composer.add(input, BorderLayout.CENTER)
+        composer.add(send, BorderLayout.EAST)
+        add(composer, BorderLayout.SOUTH)
+        contextChip.addActionListener { service.composer.enabled = contextChip.isSelected }
+        val submit = {
+            val text = input.text
+            if (text.isNotBlank()) {
+                input.text = ""
+                ApplicationManager.getApplication().executeOnPooledThread {
+                    service.submit(text)?.let { refusal -> ui { log.append("not sent: " + ai.dreamference.ragon.ide.Json.stringify(refusal) + "\n") } }
+                }
+            }
+        }
+        send.addActionListener { submit() }
+        input.addActionListener { submit() }
         restart.addActionListener { service.restart() }
         install.addActionListener { link?.let(BrowserUtil::browse) }
         service.addObserver(this)
@@ -71,6 +94,9 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private fun render(state: RagonState) {
         help.text = ""
         install.isVisible = false
+        val ready = state is RagonState.Ready
+        send.isEnabled = ready
+        input.isEnabled = ready
         status.text = when (state) {
             RagonState.Idle -> "Ragon is not started"
             is RagonState.MissingBinary -> {
