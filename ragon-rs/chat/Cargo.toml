@@ -35,6 +35,9 @@ tokio-tungstenite = { version = "0.28.0", default-features = false, features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
 
+[dependencies.tempfile]
+version = "3"
+
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "ws"] }

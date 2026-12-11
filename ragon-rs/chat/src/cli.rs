@@ -36,7 +36,7 @@ use crate::telegram;
 
 pub const UNIT_NAME: &str = "ragon-chat.service";
 
-const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | wechat setup | wechat users | wechat remove <id> | wechat off | wecom setup | wecom users | wecom add <userid> | wecom remove <userid> | wecom group allow <chatid> | wecom group remove <chatid> | wecom group name <chatid> <userid> | wecom group unname <chatid> <userid> | wecom group list | wecom off | repos full-access on | repos full-access off";
+const USAGE: &str = "Usage: ragon chat start | stop | status | serve | telegram setup | telegram pair | telegram users | telegram remove <id> | telegram off | discord setup | discord pair | discord users | discord remove <id> | discord off | kakao setup | kakao relay on | kakao relay off | kakao relay status | repos full-access on | repos full-access off";
 
 pub const TELEGRAM_WARNING: &str = "Telegram is the less private way to reach Ragon:\n\
 - everything you send the bot, and every answer, passes through Telegram's servers, unencrypted;\n\
@@ -368,6 +368,8 @@ fn has_extra_words(args: &[String]) -> bool {
             Some("name" | "unname") => 5,
             _ => 3,
         },
+        (Some("kakao"), Some("relay")) => 3,
+        (Some("kakao"), Some("setup")) => 2,
         _ => return false,
     };
     args.len() > takes
@@ -381,7 +383,8 @@ pub fn is_bridge_command(args: &[String]) -> bool {
     matches!(
         (args.first().map(String::as_str), args.get(1).map(String::as_str)),
         (Some("start" | "serve"), None) | (Some("telegram" | "discord" | "wechat" | "wecom"), Some("setup"))
-    )
+    ) || matches!(args, [a, b, c] if a == "kakao" && b == "relay" && c == "on")
+        || matches!(args, [a, b] if a == "kakao" && b == "setup")
 }
 
 /// Refuses a bridge-starting command on a secondary node with the spec's one-line message (§2.2).
@@ -504,9 +507,72 @@ pub async fn run_cli_with_browse(
                 2
             }
         },
+        Some("kakao") => match (args.get(1).map(String::as_str), args.get(2).map(String::as_str)) {
+            (Some("setup"), None) | (Some("relay"), Some("on")) => kakao_relay_on(&dir, &environment).await,
+            (Some("relay"), Some("off")) => kakao_relay_off(&dir).await,
+            (Some("relay"), Some("status")) => {
+                println!("{}", crate::relay_client::status(&dir));
+                0
+            }
+            _ => {
+                eprintln!("{USAGE}");
+                2
+            }
+        },
         _ => {
             eprintln!("{USAGE}");
             2
+        }
+    }
+}
+
+/// `ragon chat kakao relay on` (KW14, SR-1): offered only without a relay box, after SR-3's sentence
+/// and a typed `yes`.
+async fn kakao_relay_on(dir: &Path, environment: &Environment) -> i32 {
+    if !stdin_is_terminal() {
+        eprintln!("`ragon chat kakao relay on` asks for your consent at a terminal; run it in one.");
+        return 1;
+    }
+    let text = crate::relay::read_settings(&environment.user_config(), 1024 * 1024, false).unwrap_or_default();
+    let endpoint = crate::relay_client::Endpoint::from_config(&text);
+    let relay_box = crate::hooks::HooksConfig::load(&environment.home).is_some();
+    let say = |line: &str| println!("{line}\n");
+    let ask = |prompt: &str| read_line(prompt, false);
+    kakao_consent(dir, endpoint.as_ref(), relay_box, &None, crate::relay_client::consent_language(&text), &say, &ask).await
+}
+
+/// The guarded consent step behind `kakao setup` and `kakao relay on`: with a relay box configured
+/// the shared relay is refused before anything is asked; otherwise SR-3's sentence and a typed `yes`.
+async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoint>, relay_box: bool, tls: &crate::relay_client::Tls, lang: crate::lines::Lang, say: &(impl Fn(&str) + ?Sized), ask: &(impl Fn(&str) -> Option<String> + ?Sized)) -> i32 {
+    match crate::relay_client::setup_in(dir, endpoint, relay_box, tls, lang, say, ask).await {
+        Ok(url) => {
+            println!("The shared relay is on. Paste this skill URL into the chatbot admin center (keep it private):\n{url}\nThen `ragon chat kakao pair` and `ragon chat start`.");
+            0
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+async fn kakao_relay_off(dir: &Path) -> i32 {
+    match crate::relay_client::off(dir, &None).await {
+        Err(err) => {
+            eprintln!("Could not turn the shared relay off: the setup file could not be removed ({err}). It may still be connected; remove {} by hand.", dir.join(crate::relay_client::CONFIG_FILE).display());
+            1
+        }
+        Ok(None) => {
+            println!("The shared relay is already off.");
+            0
+        }
+        Ok(Some(true)) => {
+            println!("The shared relay is off and its name is freed.");
+            0
+        }
+        Ok(Some(false)) => {
+            println!("The shared relay is off on this node. The relay could not be reached, so it frees the name itself after 30 days without a request.");
+            0
         }
     }
 }
@@ -516,8 +582,8 @@ async fn serve(environment: &Environment) -> i32 {
     let telegram_config = TelegramConfig::load(&dir);
     let matrix_config = MatrixConfig::load(&dir);
     let discord_config = DiscordConfig::load(&dir);
-    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
     let kakao_config = crate::kakao::KakaoConfig::load(&dir);
+    let hooks_config = crate::hooks::HooksConfig::load(&environment.home);
     let wechat_config = WechatConfig::load(&dir);
     let wecom_config = WecomConfig::load(&dir);
     if telegram_config.is_none() && matrix_config.is_none() && discord_config.is_none() && hooks_config.is_none() && kakao_config.is_none() && wechat_config.is_none() && wecom_config.is_none() {
@@ -611,9 +677,11 @@ async fn serve(environment: &Environment) -> i32 {
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
     let mut hooks_handler = crate::hooks::refuse_all();
     let mut kakao_transport = None;
+    let relay_config = if hooks_config.is_none() { crate::relay_client::ClientConfig::load(&dir) } else { None };
+    let mut _relay_tunnel = None;
     if let Some(config) = kakao_config {
-        if hooks_config.is_none() {
-            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
+        if hooks_config.is_none() && relay_config.is_none() {
+            eprintln!("ragon chat: KakaoTalk is set up but no way in is: run `ragon-admin remote hooks on` (own relay box) or `ragon chat kakao relay on`; no Kakao request can arrive.");
         } else {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
             let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
@@ -639,6 +707,7 @@ async fn serve(environment: &Environment) -> i32 {
         adapters += 1;
         eprintln!("ragon chat: WeCom: answering as bot {bot}");
     }
+    let relay_handler = hooks_handler.clone();
     let hooks = match hooks_config {
         None => None,
         Some(config) => match crate::hooks::start(config, hooks_handler).await {
@@ -653,12 +722,17 @@ async fn serve(environment: &Environment) -> i32 {
         },
     };
     let mut kakao = None;
-    if hooks.is_some() && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
+    if (hooks.is_some() || relay_config.is_some()) && let Some((adapter, out_tx, out_rx, rx)) = kakao_transport {
         tokio::spawn(adapter.run(out_rx));
         hub.add_adapter(crate::kakao::ADAPTER, out_tx);
         kakao = Some(rx);
         adapters += 1;
-        eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+        if let Some(relay) = relay_config {
+            eprintln!("ragon chat: KakaoTalk: answering through the shared relay (outbound tunnel)");
+            _relay_tunnel = Some(crate::relay_client::run_watched(Some(dir.clone()), relay, relay_handler, None));
+        } else {
+            eprintln!("ragon chat: KakaoTalk: answering through the hooks listener");
+        }
     }
     if adapters == 0 {
         if hooks.is_none() { return 1; }
@@ -1683,5 +1757,45 @@ mod tests {
         assert_eq!(run_cli_with_browse(&words(&["discord", "remove", "123456789012345678"]), env, &never_called).await, 1);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// `kakao setup` reaches the guarded consent (it is not a usage error) and with a private relay
+    /// box configured it refuses before it asks anything and writes nothing.
+    #[tokio::test]
+    async fn kakao_setup_asks_consent_only_without_a_private_relay() {
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_bridge_command(&words(&["kakao", "setup"])));
+        assert!(has_extra_words(&words(&["kakao", "setup", "--yes"])));
+        assert!(!has_extra_words(&words(&["kakao", "setup"])));
+        let parent = tempfile::tempdir().unwrap();
+        let allocate = || tempfile::Builder::new().prefix("kakao-setup-").tempdir_in(parent.path()).unwrap();
+        let first = allocate();
+        std::fs::write(first.path().join("marker"), b"keep").unwrap();
+        let root = allocate();
+        assert_ne!(root.path(), first.path());
+        assert_eq!(std::fs::read(first.path().join("marker")).unwrap(), b"keep");
+        let dir = root.path();
+        let endpoint = crate::relay_client::Endpoint { url: "wss://relay.invalid:1".to_string(), domain: "relay.invalid".to_string() };
+        let asked = std::sync::atomic::AtomicBool::new(false);
+        let ask = |_: &str| {
+            asked.store(true, std::sync::atomic::Ordering::SeqCst);
+            Some("no".to_string())
+        };
+        // with a private relay box: refused, the sentence is never shown, nothing asked
+        let shown = std::sync::Mutex::new(String::new());
+        let say = |line: &str| shown.lock().unwrap().push_str(line);
+        assert_eq!(kakao_consent(&dir, Some(&endpoint), true, &None, crate::lines::Lang::En, &say, &ask).await, 1);
+        assert!(!asked.load(std::sync::atomic::Ordering::SeqCst) && shown.lock().unwrap().is_empty());
+        // without one: the sentence and the typed reply; anything but `yes` leaves the relay off
+        assert_eq!(kakao_consent(&dir, Some(&endpoint), false, &None, crate::lines::Lang::En, &say, &ask).await, 1);
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(shown.lock().unwrap().contains(crate::relay_client::SENTENCE));
+        for (code, lang) in [("ko", crate::lines::Lang::Ko), ("zh", crate::lines::Lang::Zh)] {
+            shown.lock().unwrap().clear();
+            let config = format!("[chat]\nlanguage = \"{code}\"");
+            assert_eq!(kakao_consent(dir, Some(&endpoint), false, &None, crate::relay_client::consent_language(&config), &say, &ask).await, 1);
+            assert_eq!(*shown.lock().unwrap(), crate::lines::render(&crate::lines::Line::ConsentKakaoShared, lang));
+        }
+        assert!(crate::relay_client::ClientConfig::load(&dir).is_none());
     }
 }

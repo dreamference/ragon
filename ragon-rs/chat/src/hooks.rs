@@ -140,7 +140,7 @@ fn valid_secret(secret: &str) -> bool {
 
 /// Equality that does not stop at the first difference. Lengths are compared first: they are not
 /// secret (the secret's length is fixed).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -174,14 +174,14 @@ fn load_certified_key(cert: &Path, key: &Path) -> Option<Arc<CertifiedKey>> {
 /// Presents the certificate in the files and re-reads them when either changes. A file that is
 /// half written (a renewal in progress) leaves the last good certificate in place.
 #[derive(Debug)]
-struct ReloadingCertificate {
+pub(crate) struct ReloadingCertificate {
     cert: PathBuf,
     key: PathBuf,
     current: Mutex<(Stamp, Arc<CertifiedKey>)>,
 }
 
 impl ReloadingCertificate {
-    fn new(cert: &Path, key: &Path) -> Option<Self> {
+    pub(crate) fn new(cert: &Path, key: &Path) -> Option<Self> {
         let first = load_certified_key(cert, key)?;
         Some(Self { cert: cert.to_path_buf(), key: key.to_path_buf(), current: Mutex::new((stamp(cert, key), first)) })
     }
@@ -310,7 +310,7 @@ fn ok_response(body: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Parsed {
+pub(crate) enum Parsed {
     Body(Vec<u8>),
     TooLarge,
     Refuse,
@@ -319,6 +319,12 @@ enum Parsed {
 /// Reads one request: the head (at most 8 KiB), the method and path, then the body by its length.
 /// No body byte is read before the method and path are right.
 async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io::Result<Parsed> {
+    read_post(stream, &|target| constant_time_eq(target.as_bytes(), expected.as_bytes()), &mut String::new()).await
+}
+
+/// [`request`] with the path rule as a predicate; the accepted target is left in `target_out`
+/// (the shared relay forwards it, the node's listener checks the secret in it).
+pub(crate) async fn read_post<S: AsyncReadExt + Unpin>(stream: &mut S, path_ok: &(dyn Fn(&str) -> bool + Sync), target_out: &mut String) -> io::Result<Parsed> {
     let mut buffer: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let end = loop {
@@ -345,10 +351,12 @@ async fn request<S: AsyncReadExt + Unpin>(stream: &mut S, expected: &str) -> io:
     let right = method == Some("POST")
         && extra.is_none()
         && matches!(version, Some("HTTP/1.1" | "HTTP/1.0"))
-        && target.is_some_and(|target| constant_time_eq(target.as_bytes(), expected.as_bytes()));
+        && target.is_some_and(path_ok);
     if !right {
         return Ok(Parsed::Refuse);
     }
+    target_out.clear();
+    target_out.push_str(target.unwrap_or_default());
     let mut length: Option<usize> = None;
     for header in lines {
         let Some((name, value)) = header.split_once(':') else { return Ok(Parsed::Refuse) };
