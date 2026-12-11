@@ -216,6 +216,17 @@ fn model_url(host: &str, port: u16, path: &str) -> Option<reqwest::Url> {
     Some(url)
 }
 
+/// Reads at most `limit` bytes of `body` as UTF-8 text, chunked or not (the limit counts the decoded
+/// bytes the reader yields). `None` when the body is longer than `limit`, not text, or unreadable.
+pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
+    let mut bytes = Vec::new();
+    body.take((limit as u64).saturating_add(1)).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > limit {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 struct Child_ {
     run_id: String,
     automation_id: String,
