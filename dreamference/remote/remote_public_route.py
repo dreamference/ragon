@@ -431,9 +431,13 @@ class RemotePublicRoute:
         ports = f"{BOX_HTTP_PORT}/tcp"
         return "\n".join(
             [
-                "set -u",
+                "set -uo pipefail",
                 f"manifest={BOX_RELAY_DIR}/MANIFEST",
-                'has() { grep -qx "$1" "$manifest" 2>/dev/null; }',
+                "records=''",
+                'if [ -e "$manifest" ] || [ -L "$manifest" ]; then',
+                '  [ -f "$manifest" ] && records=$(cat "$manifest") || exit 1',
+                "fi",
+                """has() { [[ $'\\n'"$records"$'\\n' == *$'\\n'"$1"$'\\n'* ]]; }""",
                 # A piece that is absent is skipped by its own test; a step that is tried and
                 # fails is counted, and the success mark is printed only when none failed.
                 "failed=0",
@@ -453,22 +457,30 @@ class RemotePublicRoute:
                 f"{BOX_PUBLIC_PORT}/tcp; fi",
                 "  if has public_firewall=firewalld; then must firewall-cmd --quiet --permanent --remove-port="
                 f"{BOX_PUBLIC_PORT}/tcp; must firewall-cmd --quiet --reload; fi",
-                "  if has rsyslog=installed; then",
-                "    must systemctl disable --now rsyslog",
-                # A purged package's record goes at once, so a retry after a later failure does
-                # not disable a unit that is already gone; a failed purge keeps it.
-                "    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q rsyslog'; else pk='dnf remove -y -q rsyslog'; fi",
-                "    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^rsyslog=installed$/d' \"$manifest\" || failed=1; "
-                "else echo \"failed: $pk\" >&2; failed=1; fi",
-                "  fi",
-                "  if has haproxy=installed; then",
-                "    must systemctl disable --now haproxy",
-                # A purged package's record goes at once, so a retry after a later failure does
-                # not disable a unit that is already gone; a failed purge keeps it.
-                "    if command -v apt-get >/dev/null; then pk='apt-get purge -y -q haproxy'; else pk='dnf remove -y -q haproxy'; fi",
-                "    if DEBIAN_FRONTEND=noninteractive $pk; then sed -i '/^haproxy=installed$/d' \"$manifest\" || failed=1; "
-                "else echo \"failed: $pk\" >&2; failed=1; fi",
-                "  fi",
+                # Query the complete database: a successful query with no matching name
+                # proves absence. A failed query must keep the ownership record for retry.
+                "  purge_owned() {",
+                '    local pkg="$1" state',
+                "    if command -v apt-get >/dev/null; then",
+                "      state=$(dpkg-query -W -f='${Package} ${db:Status-Status}\\n' |",
+                "        awk -v p=\"$pkg\" '$1 == p {print $2}') || return 1",
+                "    else",
+                "      state=$(rpm -qa --qf '%{NAME} installed\\n' |",
+                "        awk -v p=\"$pkg\" '$1 == p {print $2}') || return 1",
+                "    fi",
+                '    case "$state" in',
+                "      ''|not-installed) ;;",
+                "      installed|config-files)",
+                '        if [ "$state" = installed ]; then systemctl disable --now "$pkg" || return 1; fi',
+                "        if command -v apt-get >/dev/null; then",
+                '          DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "$pkg" || return 1',
+                '        else dnf remove -y -q "$pkg" || return 1; fi ;;',
+                '      *) echo "unexpected package state for $pkg: $state" >&2; return 1 ;;',
+                "    esac",
+                '    sed -i "/^${pkg}=installed$/d" "$manifest"',
+                "  }",
+                "  if has rsyslog=installed; then must purge_owned rsyslog; fi",
+                "  if has haproxy=installed; then must purge_owned haproxy; fi",
                 f"  if [ -f {cfg}.ragon-orig ]; then must mv -f {cfg}.ragon-orig {cfg}; fi",
                 f"  must rm -f {SSHD_DROP_IN}",
                 "  if sshd -t; then systemctl reload ssh 2>/dev/null || must systemctl reload sshd; "
