@@ -23,8 +23,28 @@ public static class Sc1Host
 {
     public static readonly string Base = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "RagonSc1");
 
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern bool AuditEnumeratePerUserPolicy(out IntPtr policies);
+    [DllImport("advapi32.dll")]
+    private static extern void AuditFree(IntPtr buffer);
+
+    private static int PerUserPolicyCount()
+    {
+        IntPtr policies;
+        if (!AuditEnumeratePerUserPolicy(out policies) || policies == IntPtr.Zero) return 1;
+        try
+        {
+            // POLICY_AUDIT_SID_ARRAY starts with a ULONG UsersCount. No SID list is needed.
+            Console.WriteLine(Marshal.ReadInt32(policies));
+            return 0;
+        }
+        finally { AuditFree(policies); }
+    }
+
     public static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "audit-user-count") return PerUserPolicyCount();
         if (args.Length >= 2 && args[0] == "service")
         {
             ServiceBase.Run(new Sc1Service(args[1]));
@@ -41,7 +61,7 @@ public static class Sc1Host
         {
             return Lsa.Change(args[1] == "add", args[2], args[3]);
         }
-        Console.Error.WriteLine("usage: sc1-host service|run <variant> | rights add|remove <account> <right>");
+        Console.Error.WriteLine("usage: sc1-host audit-user-count | service|run <variant> | rights add|remove <account> <right>");
         return 2;
     }
 

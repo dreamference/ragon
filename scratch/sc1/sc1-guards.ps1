@@ -113,7 +113,10 @@ function Boot-History([datetime]$Boot, [datetime]$Launch, [datetime]$Now) {
     $Policy = $Rows | ConvertFrom-Csv
     $Fields = @($Policy.PSObject.Properties.Value)
     if ($Fields -notcontains $Logon -or $Fields[-1] -notin '1','3') { throw "successful logon auditing unverified" }
-    $Filter = @{LogName='Security'; Id=4608,4624,4719,1100,1101,1102,1104,1108,4612; StartTime=$Boot; EndTime=$Now}
+    $Users = Invoke-BoundedNative $Host_ @('audit-user-count') 64
+    if ($Users.Code -ne 0 -or $Users.Lines.Count -ne 1 -or $Users.Lines[0] -cne '0') { throw 'per-user audit coverage unverified' }
+    # Include changes through the policy reads, even if inspection took several seconds.
+    $Filter = @{LogName='Security'; Id=4608,4624,4719,4912,1100,1101,1102,1104,1108,4612; StartTime=$Boot; EndTime=[DateTime]::UtcNow}
     $Events = @(Get-WinEvent -FilterHashtable $Filter -MaxEvents 4097 -ErrorAction Stop)
     if ($Events.Count -gt 4096) { throw "security history exceeds limit" }
     $Anchors = 0

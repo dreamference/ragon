@@ -66,14 +66,20 @@ $Shell = (Get-Process -Id $PID).Path
 $Native = Invoke-BoundedNative $Shell @('-NoProfile','-Command',"'hello'") 16
 if ($Native.Code -ne 0 -or $Native.Lines[0] -ne 'hello') { throw 'native capture failed' }
 Refuses 'output exceeds limit' { Invoke-BoundedNative $Shell @('-NoProfile','-Command',"'x'*256") 64 }
-function Invoke-BoundedNative { @{Code=0;Lines=@('Machine,Subcategory GUID,Setting Value', "standin,{0CCE9215-69AE-11D9-BED3-505054503030},$Policy")} }
+$UserCount='0'; $AuditExit=0
+function Invoke-BoundedNative($File,$Arguments) {
+    if ($Arguments -contains 'audit-user-count') { return @{Code=$AuditExit;Lines=@($UserCount)} }
+    @{Code=0;Lines=@('Machine,Subcategory GUID,Setting Value', "standin,{0CCE9215-69AE-11D9-BED3-505054503030},$Policy")} }
 $Anchor=@{Id=4608;ProviderName='Microsoft-Windows-Security-Auditing';TimeCreated=$Boot}
-$Events=@($Anchor); function Get-WinEvent { $Events }; Boot-History $Boot $Launch $Now
+$Events=@($Anchor); function Get-WinEvent($FilterHashtable) { $Events | Where-Object { $FilterHashtable.Id -contains $_.Id } }; Boot-History $Boot $Launch $Now
 $Logon=@{Id=4624;ProviderName=$Anchor.ProviderName;TimeCreated=$Launch.AddSeconds(-1);Properties=(@($null)*8 + @{Value=10})}
 $Events=@($Anchor,$Logon); Refuses 'interactive' { Boot-History $Boot $Launch $Now }
 $Events=@(); Refuses 'anchor' { Boot-History $Boot $Launch $Now }
 $Events=@($Anchor)*4097; Refuses 'exceeds limit' { Boot-History $Boot $Launch $Now }
 $Events=@($Anchor,@{Id=4719}); Refuses 'interrupted' { Boot-History $Boot $Launch $Now }
+$Events=@($Anchor,@{Id=4912}); Refuses 'interrupted' { Boot-History $Boot $Launch $Now }
+$Events=@($Anchor); $UserCount='1'; Refuses 'per-user audit coverage' { Boot-History $Boot $Launch $Now }; $UserCount='0'
+$AuditExit=1; Refuses 'per-user audit coverage' { Boot-History $Boot $Launch $Now }; $AuditExit=0
 $Events=@($Anchor); $Policy='0'; Refuses 'auditing unverified' { Boot-History $Boot $Launch $Now }
 $File=Join-Path $Temporary 'limited.txt'; [IO.File]::WriteAllText($File,'12345')
 Refuses 'oversized' { Read-Lines $File 4 }; if ((Read-Lines $File 5) -ne '12345') { throw 'exact byte limit' }

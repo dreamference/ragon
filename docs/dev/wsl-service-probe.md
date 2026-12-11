@@ -130,7 +130,7 @@ How the harness keeps to what it made, and what it records:
 - **Boot evidence is fresh evidence.** `afterboot` prints one `VERDICT <variant> PASS|FAIL|UNKNOWN` line
   per variant. PASS needs an identity file (user and session) and a heartbeat written after this
   boot, a heartbeat at most 60 s old, and at least two `distro-alive` lines stamped after the
-  boot with a rising distro uptime. The host must start within five minutes of a boot after arming. A PASS also requires continuous Security log coverage from boot to launch, successful logon auditing and a matching current WSL2 registration under the recorded SID. An unreadable, interrupted, or oversized history yields UNKNOWN. The boot set includes both services and their same-account startup tasks. `task-user` is a separate diagnostic.
+  boot with a rising distro uptime. The host must start within five minutes of a boot after arming. A PASS also requires continuous Security log coverage from boot to launch, successful logon auditing without per-user overrides and a matching current WSL2 registration under the recorded SID. An unreadable, interrupted, or oversized history yields UNKNOWN. The boot set includes both services and their same-account startup tasks. `task-user` is a separate diagnostic.
 
 How to read the result (from `4-summary.txt` and `4-afterboot.txt`; a variant counts only with
 `VERDICT ... PASS`):
