@@ -217,27 +217,73 @@ impl BrowserConfig {
     /// managed requirements still override all user settings.
     pub fn origin_access_tiers(&self, origin: &str) -> OriginAccessTiers {
         let origin = canonical_origin(origin);
+        // A trailing-dot host names the same server as the plain host (RT-02): a rule written
+        // for either spelling that DENIES applies to both; an allow stays with its own spelling.
+        let alias = origin.as_deref().and_then(dot_twin);
         let managed = &self.managed.browser_use;
         let managed_origin = origin
             .as_ref()
             .and_then(|origin| managed.origins.get(origin));
+        let managed_alias = alias.as_ref().and_then(|a| managed.origins.get(a));
         let user = &self.user.browser_use;
         let user_origin = origin.as_ref().and_then(|origin| user.origins.get(origin));
+        let user_alias = alias.as_ref().and_then(|a| user.origins.get(a));
+        let managed_rule = managed_origin;
         OriginAccessTiers {
-            managed_origin_access: managed_origin.and_then(|rule| rule.access),
+            managed_origin_access: deny_wins(
+                managed_origin.and_then(|r| r.access),
+                managed_alias.and_then(|r| r.access),
+            ),
             managed_default_access: managed.default_origin_policy.access,
-            user_origin_access: user_origin.and_then(|rule| rule.access),
+            user_origin_access: deny_wins(
+                user_origin.and_then(|r| r.access),
+                user_alias.and_then(|r| r.access),
+            ),
             user_default_access: user.default_origin_policy.access,
-            access_approval_lifetime: managed_origin
+            access_approval_lifetime: managed_rule
                 .and_then(|rule| rule.access_approval_lifetime)
                 .or(managed.default_origin_policy.access_approval_lifetime)
                 .unwrap_or_default(),
             persistent_approval_permitted: managed.allow_global_persistent_approval != Some(false)
-                && managed_origin
+                && managed_origin.and_then(|r| r.persistent_approval) != Some(false)
+                && managed_alias.and_then(|r| r.persistent_approval) != Some(false)
+                && managed_rule
                     .and_then(|rule| rule.persistent_approval)
                     .or(managed.default_origin_policy.persistent_approval)
                     != Some(false),
         }
+    }
+}
+
+/// The other spelling of a domain origin: the host with its one trailing dot removed, or with
+/// one added. `None` for an IP literal.
+pub(crate) fn dot_twin(origin: &str) -> Option<String> {
+    let (scheme, rest) = origin.split_once("://")?;
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) if !rest.ends_with(']') && p.bytes().all(|b| b.is_ascii_digit()) => {
+            (h, Some(p))
+        }
+        _ => (rest, None),
+    };
+    if host.starts_with('[') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let host = match host.strip_suffix('.') {
+        Some(plain) => plain.to_owned(),
+        None => format!("{host}."),
+    };
+    Some(match port {
+        Some(p) => format!("{scheme}://{host}:{p}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// The own spelling's verdict, unless the other spelling denies.
+fn deny_wins(own: Option<Access>, twin: Option<Access>) -> Option<Access> {
+    if twin == Some(Access::Deny) {
+        Some(Access::Deny)
+    } else {
+        own
     }
 }
 
