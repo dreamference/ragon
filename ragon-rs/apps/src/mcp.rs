@@ -694,7 +694,6 @@ pub fn sendable_file(folder: &Path, name: &str, cap: usize) -> Result<(String, V
     Ok((name.to_string(), bytes))
 }
 
-/// The content type for a file name, from its extension; anything else is plain bytes.
 /// `O_NOFOLLOW` (the value differs by platform; no libc dependency for one constant).
 #[cfg(target_os = "linux")]
 fn libc_nofollow() -> i32 {
@@ -705,6 +704,7 @@ fn libc_nofollow() -> i32 {
     0x100
 }
 
+/// The content type for a file name, from its extension; anything else is plain bytes.
 fn content_type(name: &str) -> &'static str {
     match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
         Some("pdf") => "application/pdf",

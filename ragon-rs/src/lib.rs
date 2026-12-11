@@ -952,7 +952,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(args, &declared_apps);
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
     let images_admin = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
     let args = images::with_server(args, images_admin.as_deref());

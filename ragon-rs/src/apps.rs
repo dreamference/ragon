@@ -104,10 +104,135 @@ pub async fn declared(air_gapped: bool, host_is_local: bool, codex_home: &Path, 
 
 /// Adds the `-c mcp_servers.ragon_<app>.…` arguments that make Codex start each app's server.
 /// A declaration of the user's own for the same server wins: nothing is added for it.
-pub fn with_servers(args: Vec<OsString>, apps: &[(App, Vec<String>)]) -> Vec<OsString> {
-    let Ok(binary) = std::env::current_exe() else { return args };
-    let text: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
-    with_servers_for(args, apps, &binary.to_string_lossy(), crate::airgapped::approvals_off(&text))
+pub async fn with_servers(
+    command: &clap::Command,
+    args: Vec<OsString>,
+    apps: &[(App, Vec<String>)],
+    home: &std::path::Path,
+) -> Vec<OsString> {
+    let Ok(binary) = std::env::current_exe() else {
+        return args;
+    };
+    let offers_send = apps
+        .iter()
+        .any(|(app, _)| matches!(app, App::Gmail | App::Drive));
+    let attended = offers_send && desk_send_allowed(command, &args, home).await == Some(true);
+    with_servers_for(args, apps, &binary.to_string_lossy(), !attended)
+}
+
+/// A send tool can request consent only in an attended client with user-reviewed
+/// MCP elicitations. Use the same CLI grammar, overrides and config layers as the client.
+async fn desk_send_allowed(
+    command: &clap::Command,
+    args: &[std::ffi::OsString],
+    home: &std::path::Path,
+) -> Option<bool> {
+    use codex_config::{LoaderOverrides, ProfileV2Name};
+    use codex_core::config::{ConfigBuilder, ConfigOverrides, resolve_profile_v2_config_path};
+    use codex_protocol::{
+        config_types::ApprovalsReviewer, models::PermissionProfile, protocol::AskForApproval,
+    };
+    use codex_utils_cli::{ApprovalModeCliArg, CliConfigOverrides, SandboxModeCliArg};
+
+    let parsed = command.clone().try_get_matches_from(args).ok()?;
+    if parsed.subcommand_name().is_some()
+        || parsed.try_get_one::<String>("remote").ok()?.is_some()
+        || parsed
+            .try_get_one::<String>("remote_auth_token_env")
+            .ok()?
+            .is_some()
+        || *parsed.try_get_one::<bool>("auto_review").ok()??
+        || *parsed
+            .try_get_one::<bool>("dangerously_bypass_approvals_and_sandbox")
+            .ok()??
+    {
+        return Some(false);
+    }
+    let mut raw_overrides: Vec<String> = parsed
+        .try_get_many::<String>("raw_overrides")
+        .ok()?
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    for (flag, enabled) in [("enable", true), ("disable", false)] {
+        for feature in parsed
+            .try_get_many::<String>(flag)
+            .ok()?
+            .into_iter()
+            .flatten()
+        {
+            if !codex_features::is_known_feature_key(feature) {
+                return None;
+            }
+            raw_overrides.push(format!("features.{feature}={enabled}"));
+        }
+    }
+    let overrides = CliConfigOverrides { raw_overrides }
+        .parse_overrides()
+        .ok()?;
+    let profile = parsed
+        .try_get_one::<ProfileV2Name>("config_profile_v2")
+        .ok()?
+        .cloned();
+    let loader = LoaderOverrides {
+        user_config_path: profile
+            .as_ref()
+            .map(|name| resolve_profile_v2_config_path(home, name)),
+        user_config_profile: profile,
+        ..Default::default()
+    };
+    let harness = ConfigOverrides {
+        cwd: parsed
+            .try_get_one::<std::path::PathBuf>("cwd")
+            .ok()?
+            .cloned(),
+        approval_policy: parsed
+            .try_get_one::<ApprovalModeCliArg>("approval_policy")
+            .ok()?
+            .copied()
+            .map(Into::into),
+        sandbox_mode: parsed
+            .try_get_one::<SandboxModeCliArg>("sandbox_mode")
+            .ok()?
+            .copied()
+            .map(Into::into),
+        ..Default::default()
+    };
+    let config = ConfigBuilder::default()
+        .codex_home(home.to_path_buf())
+        .strict_config(*parsed.try_get_one::<bool>("strict_config").ok()??)
+        .cli_overrides(overrides)
+        .harness_overrides(harness)
+        .loader_overrides(loader)
+        .build()
+        .await
+        .ok()?;
+    // Legacy profiles can be selected in the session. If any carries a
+    // policy we cannot enforce per call, leave the send verbs unavailable.
+    let effective = config.config_layer_stack.effective_config();
+    if let Some(profiles) = effective.get("profiles") {
+        for profile in profiles.as_table()?.values() {
+            if let Some(policy) = profile.as_table()?.get("approval_policy") {
+                if !matches!(policy.as_str(), Some("on-request" | "on-failure")) {
+                    return Some(false);
+                }
+            }
+        }
+    }
+    let permits_elicitation = match config.permissions.approval_policy.value() {
+        AskForApproval::UnlessTrusted | AskForApproval::OnRequest => true,
+        AskForApproval::Granular(policy) => policy.mcp_elicitations,
+        AskForApproval::Never => false,
+    };
+    Some(
+        permits_elicitation
+            && config.approvals_reviewer == ApprovalsReviewer::User
+            && matches!(
+                config.permissions.effective_permission_profile(),
+                PermissionProfile::Managed { .. }
+            ),
+    )
 }
 
 /// `approvals_off`: this launch raises no approval card (Full Access, or a `never` policy), so the
@@ -244,5 +369,125 @@ mod tests {
         assert!(text.contains("gmail_save_attachment") && text.contains("drive_save"));
         assert!(!text.contains("read-only tools"));
         assert!(FORWARDED_ENV.contains(&ragon_apps::mcp::FOLDER_ENV));
+    }
+}
+
+#[cfg(test)]
+mod desk_send_settings_tests {
+    use super::*;
+    use clap::{CommandFactory, Parser, Subcommand};
+    use codex_utils_cli::{ApprovalModeCliArg, CliConfigOverrides, SharedCliOptions};
+
+    #[derive(Parser)]
+    struct Interactive {
+        #[command(flatten)]
+        overrides: CliConfigOverrides,
+        #[command(flatten)]
+        shared: SharedCliOptions,
+        #[arg(short = 'a', long = "ask-for-approval", value_enum)]
+        approval_policy: Option<ApprovalModeCliArg>,
+        #[command(subcommand)]
+        mode: Option<ClientMode>,
+        #[arg(long)]
+        remote: Option<String>,
+        #[arg(long)]
+        remote_auth_token_env: Option<String>,
+        #[arg(long)]
+        strict_config: bool,
+        #[arg(long)]
+        enable: Vec<String>,
+        #[arg(long)]
+        disable: Vec<String>,
+    }
+
+    #[derive(Subcommand)]
+    enum ClientMode {
+        Exec,
+    }
+
+    async fn availability(home: &std::path::Path, args: &[&str]) -> usize {
+        let apps = [
+            (App::Gmail, vec!["a@x.co".into()]),
+            (App::Drive, vec!["a@x.co".into()]),
+        ];
+        let args = args.iter().map(OsString::from).collect();
+        with_servers(&Interactive::command(), args, &apps, home)
+            .await
+            .iter()
+            .filter(|s| s.to_string_lossy().contains(ragon_apps::mcp::SEND_CARD_ENV))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn desk_send_requires_parsed_attended_client_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for args in [
+            vec!["ragon", "--yolo"],
+            vec!["ragon", "-a", "never"],
+            vec!["ragon", "--ask-for-approval", "never"],
+            vec!["ragon", "--ask-for-approval=never"],
+            vec!["ragon", "-c", "approval_policy=\"never\""],
+            vec!["ragon", "-c", "approval_policy = \"never\""],
+            vec!["ragon", "-c", " approval_policy= never "],
+            vec!["ragon", "-c", "profiles.fast.approval_policy=\"never\""],
+            vec!["ragon", "-c", "profiles.fast.approval_policy = 'never'"],
+            vec!["ragon", "--config=approval_policy = \"never\""],
+            vec![
+                "ragon",
+                "--config",
+                "profiles.\"a b\".approval_policy=never",
+            ],
+            // The pinned client rejects an explicit untrusted config policy.
+            vec!["ragon", "-c", "approval_policy=\"untrusted\""],
+            vec!["ragon", "-anever"],
+            vec!["ragon", "-sdanger-full-access"],
+            vec!["ragon", "-cprofiles={fast={approval_policy='never'}}"],
+            vec![
+                "ragon",
+                "-capproval_policy={granular={sandbox_approval=true,rules=true,skill_approval=true,mcp_elicitations=false}}",
+            ],
+            vec!["ragon", "-capprovals_reviewer='auto_review'"],
+            vec!["ragon", "--approve-for-me"],
+            vec!["ragon", "-cbad-assignment"],
+            vec!["ragon", "--unknown-option"],
+            vec!["ragon", "exec"],
+            vec!["ragon", "--remote", "unix://"],
+            vec!["ragon", "--remote-auth-token-env", "DESK_TEST_AUTH"],
+            vec!["ragon", "--enable", "unknown-feature"],
+            vec!["ragon", "--strict-config", "-cunknown_desk_setting=true"],
+        ] {
+            assert_eq!(availability(home, &args).await, 0, "{args:?}");
+        }
+        for args in [
+            vec!["ragon"],
+            vec!["ragon", "-a", "on-request"],
+            vec!["ragon", "-c", "model=\"never\""],
+            vec!["ragon", "-c", "approval_policy = \"on-request\""],
+            vec!["ragon", "-aon-request"],
+            vec!["ragon", "--disable", "shell_tool"],
+        ] {
+            assert_eq!(availability(home, &args).await, 2, "{args:?}");
+        }
+        std::fs::write(
+            home.join("attended.config.toml"),
+            "approval_policy='on-request'\n",
+        )
+        .unwrap();
+        assert_eq!(availability(home, &["ragon", "-pattended"]).await, 2);
+        std::fs::write(
+            home.join("blocked.config.toml"),
+            "approval_policy='never'\n",
+        )
+        .unwrap();
+        assert_eq!(availability(home, &["ragon", "-pblocked"]).await, 0);
+        std::fs::write(
+            home.join("config.toml"),
+            "[profiles.fast]\napproval_policy='never'\n",
+        )
+        .unwrap();
+        assert_eq!(availability(home, &["ragon"]).await, 0);
+        std::fs::write(home.join("config.toml"), "approval_policy='never'\n").unwrap();
+        assert_eq!(availability(home, &["ragon"]).await, 0);
     }
 }
