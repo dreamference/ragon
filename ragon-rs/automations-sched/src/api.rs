@@ -1375,6 +1375,32 @@ impl Api {
         }
     }
 
+    /// What a bridge gets of a run (AU-2): the state and counts, never file contents, a message
+    /// or an error text ("Done, 3 files changed, findings").
+    fn bridge_summary(record: &RunRecord) -> String {
+        let state = match record.state {
+            RunState::Done => "Done",
+            RunState::Failed => "Failed",
+            RunState::TimedOut => "Timed out",
+            RunState::NeedsApproval => "Needs approval in Ragon",
+            _ => "Skipped",
+        };
+        let mut parts = vec![state.to_string()];
+        let files = record
+            .diff_stat
+            .as_deref()
+            .and_then(|stat| stat.lines().rev().find(|line| line.contains("changed")))
+            .and_then(|line| line.split_whitespace().next())
+            .and_then(|count| count.parse::<u32>().ok());
+        if let Some(files) = files {
+            parts.push(format!("{files} file{} changed", if files == 1 { "" } else { "s" }));
+        }
+        if record.findings {
+            parts.push("findings".to_string());
+        }
+        parts.join(", ")
+    }
+
     /// The report text: automation name, project, one line of result, the link, cut at [`REPORT_CHARS`] (§4.7).
     fn format_report_text(display_name: &str, project: &str, summary: &str, link: &str) -> String {
         let header = if project.is_empty() {
@@ -1398,6 +1424,8 @@ impl Api {
     /// each automation's `notify` says, and the inbox item of three skips. None at `/airgapped on`.
     fn reports(&self, query: &HashMap<String, String>) -> ApiResponse {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+        // The desktop app's own notifications ask with `desktop=1`; the bridges do not (AU-2).
+        let desktop = query.get("desktop").is_some_and(|value| value == "1");
         if (self.airgapped)() {
             return reply(200, json!({ "reports": [], "latest": after, "airgapped": true }));
         }
@@ -1423,7 +1451,8 @@ impl Api {
             {
                 continue;
             }
-            let wanted = match automation.sidecar.effective_notify() {
+            let wanted = (desktop || automation.sidecar.effective_bridge())
+                && match automation.sidecar.effective_notify() {
                 NotifyPolicy::Never => false,
                 NotifyPolicy::Always => record.state != RunState::Skipped || !record.archived,
                 NotifyPolicy::Findings => {
@@ -1435,25 +1464,28 @@ impl Api {
             if wanted {
                 let display_name = automation.file.as_ref().map(|file| file.name.clone()).filter(|name| !name.is_empty()).unwrap_or(record.automation_id.clone());
                 let project = Self::project_names(&automation.file.as_ref().map(|f| f.cwds.clone()).unwrap_or_default());
-                let summary = Self::report_summary(&record);
+                let summary = if desktop { Self::report_summary(&record) } else { Self::bridge_summary(&record) };
                 let link = format!("ragon://automations/{}", record.run_id);
                 let stamp = Self::stamp(&record);
-                reports.push(json!({
+                let mut item = json!({
                     "run_id": record.run_id,
                     "automation_id": record.automation_id,
                     "name": automation.file.as_ref().map(|file| file.name.clone()),
                     "state": record.state,
                     "findings": record.findings,
-                    "final_message": record.final_message,
-                    "error": record.error,
-                    "skip_reason": record.skip_reason,
                     "ended_at_ms": record.ended_at_ms,
                     "project": project,
                     "summary": summary,
                     "link": link,
                     "text": Self::format_report_text(&display_name, &project, &summary, &link),
                     "stamp_ms": stamp,
-                }));
+                });
+                if desktop {
+                    item["final_message"] = json!(record.final_message);
+                    item["error"] = json!(record.error);
+                    item["skip_reason"] = json!(record.skip_reason);
+                }
+                reports.push(item);
             }
         }
         reply(200, json!({ "reports": reports, "latest": latest }))

@@ -168,8 +168,13 @@ async function writePrivateFile(filePath: string, content: string): Promise<void
   const dir = path.dirname(filePath);
   await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
   const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
-  await fsp.writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+  const handle = await fsp.open(tmp, "wx", 0o600);
   try {
+    try {
+      await handle.writeFile(content, "utf8");
+    } finally {
+      await handle.close();
+    }
     await fsp.rename(tmp, filePath);
   } catch (err) {
     await fsp.rm(tmp, { force: true });
@@ -179,18 +184,38 @@ async function writePrivateFile(filePath: string, content: string): Promise<void
 
 function readCredentialFromDisk(codexHome: string, env: NodeJS.ProcessEnv): { cookie: string; sessionOnly: boolean } | null {
   const rawEnv = env.RAGON_AUTOMATIONS_COOKIE?.trim();
+  const limit = 4096;
+  if (rawEnv && rawEnv.length > limit) throw new Error("automations cookie exceeds limit");
   const raw = rawEnv || (() => {
+    let fd: number;
     try {
-      return fs.readFileSync(path.join(codexHome, "web", "device-cookie"), "utf8").trim();
-    } catch {
-      return "";
+      fd = fs.openSync(path.join(codexHome, "web", "device-cookie"),
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw err;
+    }
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error("automations cookie requires a regular file");
+      const bytes = Buffer.alloc(limit + 1);
+      let size = 0;
+      while (size < bytes.length) {
+        const count = fs.readSync(fd, bytes, size, bytes.length - size, null);
+        if (!count) break;
+        size += count;
+      }
+      if (size > limit) throw new Error("automations cookie exceeds limit");
+      return bytes.toString("utf8", 0, size).trim();
+    } finally {
+      fs.closeSync(fd);
     }
   })();
-  if (!raw || raw.includes(";") || /\s/.test(raw)) return null;
+  if (!raw) return null;
+  if (raw.includes(";") || /\s/.test(raw)) throw new Error("invalid automations cookie");
   if (raw.startsWith("ragon_device=")) return { cookie: raw, sessionOnly: false };
   if (raw.startsWith("ragon_session=")) return { cookie: raw, sessionOnly: true };
   if (!rawEnv && !raw.includes("=")) return { cookie: `ragon_device=${raw}`, sessionOnly: false };
-  return null;
+  throw new Error("invalid automations cookie");
 }
 
 async function issueLoopbackLoginCode(webStateDir: string): Promise<string> {
@@ -264,10 +289,17 @@ function rawHttpRequest(options: {
 
 let cachedSessionCookie: { home: string; authority: string; cookie: string } | null = null;
 
+export type AutomationsWebTransport = (
+  codexHome: string,
+  req: AutomationRequest,
+  env: NodeJS.ProcessEnv,
+) => Promise<{ handled: false } | { handled: true; status: number; body: unknown }>;
+
 async function tryWebRequest(
   codexHome: string,
   req: AutomationRequest,
   env: NodeJS.ProcessEnv,
+  desktopNotifier = false,
 ): Promise<{ handled: false } | { handled: true; status: number; body: unknown }> {
   const explicitUrl = env.RAGON_AUTOMATIONS_API_URL?.trim();
   const port = Number(env.RAGON_WEB_PORT || 3100) || 3100;
@@ -311,7 +343,10 @@ async function tryWebRequest(
     throw new Error(`refusing to connect to ${host}: automations talk only to loopback, LAN or overlay nodes`);
   }
 
-  const diskCred = readCredentialFromDisk(codexHome, env);
+  // Only the main-process notifier uses the local owner login. A device cookie on disk
+  // remains a device credential for normal requests and for every off-machine connection.
+  const ownerLogin = desktopNotifier && isLoopback && isLoopbackIp(resolvedIp);
+  const diskCred = ownerLogin ? null : readCredentialFromDisk(codexHome, env);
   if (diskCred?.sessionOnly && !isLoopbackIp(resolvedIp)) {
     throw new Error("session cookies require a verified loopback peer");
   }
@@ -407,6 +442,7 @@ interface SidecarModel {
   catch_up?: "once" | "skip";
   catch_up_hours?: number;
   notify?: "findings" | "always" | "never";
+  bridge?: boolean;
   max_minutes?: number;
   kind?: "night";
   role?: "window" | "template";
@@ -471,6 +507,9 @@ function validateSidecar(sidecar: SidecarModel): void {
   }
   if (sidecar.notify !== undefined && !["findings", "always", "never"].includes(sidecar.notify)) {
     throw new ApiError(400, "sidecar: notify must be findings, always or never");
+  }
+  if (sidecar.bridge !== undefined && typeof sidecar.bridge !== "boolean") {
+    throw new ApiError(400, "sidecar: bridge must be true or false");
   }
   if (sidecar.max_minutes !== undefined) {
     if (!Number.isInteger(sidecar.max_minutes) || sidecar.max_minutes < 1 || sidecar.max_minutes > 90) {
@@ -1349,6 +1388,22 @@ function reportSummary(record: LocalRunRecord): string {
   return firstLine(record.diff_stat) ?? "Completed with no findings";
 }
 
+// What a bridge gets of a run (AU-2): the state and counts, never file contents, a message or an error text.
+function bridgeSummary(record: LocalRunRecord): string {
+  const labels: Record<string, string> = {
+    done: "Done",
+    failed: "Failed",
+    timed_out: "Timed out",
+    needs_approval: "Needs approval in Ragon",
+  };
+  const parts = [labels[record.state] ?? "Skipped"];
+  const statLine = (record.diff_stat ?? "").split("\n").reverse().find((line) => line.includes("changed"));
+  const files = statLine ? Number.parseInt(statLine.trim().split(/\s+/)[0] ?? "", 10) : Number.NaN;
+  if (Number.isInteger(files)) parts.push(`${files} file${files === 1 ? "" : "s"} changed`);
+  if (record.findings) parts.push("findings");
+  return parts.join(", ");
+}
+
 function formatReportText(displayName: string, project: string, summary: string, link: string): string {
   const header = project ? `**${displayName}** (${project})` : `**${displayName}**`;
   const body = `${header}\n${summary}`;
@@ -1358,7 +1413,7 @@ function formatReportText(displayName: string, project: string, summary: string,
   return `${[...body].slice(0, keep).join("")}\u2026${footer}`;
 }
 
-function localReports(codexHome: string, machine: string, afterMs: number, airgapped: boolean) {
+function localReports(codexHome: string, machine: string, afterMs: number, airgapped: boolean, desktop: boolean) {
   if (airgapped) return { reports: [], latest: afterMs, airgapped: true };
   const runs = listPersistedLocalRuns(codexHome)
     .filter((rec) => stampOfRun(rec) > afterMs)
@@ -1373,8 +1428,11 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
     if (!auto) continue;
     if (auto.sidecar.kind === "night") continue;
     if ((auto.sidecar.node && auto.sidecar.node !== machine) || (record.machine && record.machine !== machine)) continue;
+    // A run the bridge switch filters out still advances the watermark (as in the Rust scheduler), so
+    // switching it on later does not release the results of the period it was off.
+    const bridgeOk = desktop || auto.sidecar.bridge === true;
     const notify = auto.sidecar.notify ?? "findings";
-    const wanted = notify === "never"
+    const wanted = !bridgeOk || notify === "never"
       ? false
       : notify === "always"
         ? record.state !== "skipped" || !record.archived
@@ -1384,7 +1442,7 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
     if (wanted) {
       const displayName = auto.file?.name?.trim() || record.automation_id;
       const project = (auto.file?.cwds ?? []).filter(Boolean).map((c) => path.basename(c)).join(", ");
-      const summary = reportSummary(record);
+      const summary = desktop ? reportSummary(record) : bridgeSummary(record);
       const link = `ragon://automations/${record.run_id}`;
       reports.push({
         run_id: record.run_id,
@@ -1392,9 +1450,9 @@ function localReports(codexHome: string, machine: string, afterMs: number, airga
         name: auto.file?.name ?? null,
         state: record.state,
         findings: record.findings,
-        final_message: record.final_message ?? null,
-        error: record.error ?? null,
-        skip_reason: record.skip_reason ?? null,
+        ...(desktop
+          ? { final_message: record.final_message ?? null, error: record.error ?? null, skip_reason: record.skip_reason ?? null }
+          : {}),
         ended_at_ms: record.ended_at_ms ?? null,
         project,
         summary,
@@ -1459,7 +1517,7 @@ async function handleLocalRequest(options: {
   if (req.method === "GET" && segments.length === 1 && segments[0] === "reports") {
     const afterRaw = parsedUrl.searchParams.get("after");
     const after = afterRaw !== null && /^-?\d+$/.test(afterRaw) ? Number(afterRaw) : 0;
-    return localReports(codexHome, machine, after, airgapped);
+    return localReports(codexHome, machine, after, airgapped, parsedUrl.searchParams.get("desktop") === "1");
   }
   if (req.method === "POST" && segments.length === 3 && segments[0] === "runs") {
     const [, runId, action] = segments;
@@ -1681,6 +1739,8 @@ export async function handleAutomationsRequest(options: {
   airgapped?: boolean;
   request: AutomationRequest;
   env?: NodeJS.ProcessEnv;
+  /** Replaces the HTTP call to `ragon web` (tests inject a stand-in so nothing is contacted). */
+  webTransport?: AutomationsWebTransport;
 }): Promise<unknown> {
   const { codexHome, home, request } = options;
   const env = options.env ?? process.env;
@@ -1702,7 +1762,7 @@ export async function handleAutomationsRequest(options: {
     throw new Error("invalid automations route");
   }
 
-  const web = await tryWebRequest(codexHome, request, env);
+  const web = await (options.webTransport ?? tryWebRequest)(codexHome, request, env);
   if (web.handled) {
     if (web.status >= 200 && web.status < 300) return web.body;
     const msg = web.body && typeof web.body === "object" && typeof (web.body as Record<string, unknown>).error === "string"
@@ -1732,7 +1792,7 @@ export async function handleAutomationsRequest(options: {
  */
 export class AutomationReportPoller {
   private afterMs: number | null = null;
-  private readonly seenRuns = new Set<string>();
+
 
   constructor(
     private readonly deps: {
@@ -1741,6 +1801,7 @@ export class AutomationReportPoller {
       airgappedOn: () => Promise<boolean>;
       onNotify: (notice: AutomationNotification) => void;
       env?: NodeJS.ProcessEnv;
+      webTransport?: AutomationsWebTransport;
       now?: () => number;
     },
   ) {}
@@ -1764,35 +1825,38 @@ export class AutomationReportPoller {
         codexHome,
         home: this.deps.home,
         airgapped: false,
-        request: { method: "GET", path: `${ROUTE}/reports?after=${queryAfter}` },
+        request: { method: "GET", path: `${ROUTE}/reports?after=${queryAfter}&desktop=1` },
         env: this.deps.env,
+        webTransport: this.deps.webTransport ?? ((root, req, env) => tryWebRequest(root, req, env, true)),
       })) as typeof response;
     } catch {
       if (initial) this.afterMs = now;
       return;
     }
 
-    if (response?.airgapped === true) {
-      this.afterMs = Math.max(queryAfter, typeof response.latest === "number" ? response.latest : now);
+    const latest = response?.latest;
+    if (typeof latest !== "number" || !Number.isSafeInteger(latest) || latest < queryAfter) return;
+    if (response.airgapped === true) {
+      this.afterMs = Math.max(this.afterMs ?? 0, latest, now);
       return;
     }
-
-    const reports = Array.isArray(response?.reports) ? response.reports : [];
-    const latest = typeof response?.latest === "number" ? response.latest : queryAfter;
+    const reports = response.reports;
+    if (!Array.isArray(reports) || reports.length > 1024) return;
     if (initial) {
-      // Seed watermark on app start without replaying historical runs from before the app opened.
-      this.afterMs = Math.max(latest, now);
-      for (const item of reports) {
-        if (typeof item.run_id === "string") this.seenRuns.add(item.run_id);
-      }
+      this.afterMs = Math.max(this.afterMs ?? 0, latest, now);
       return;
     }
 
-    this.afterMs = Math.max(queryAfter, latest);
+    // Only this bounded batch needs deduplication. Replayed records fall behind the cursor.
+    const seen = new Set<string>();
+    const floor = Math.max(queryAfter, this.afterMs ?? 0);
+    this.afterMs = Math.max(floor, latest);
     for (const item of reports) {
+      const stamp = item?.stamp_ms;
+      if (typeof stamp !== "number" || !Number.isSafeInteger(stamp) || stamp <= floor || stamp > latest) continue;
       const runId = typeof item.run_id === "string" ? item.run_id : "";
-      if (!runId || this.seenRuns.has(runId)) continue;
-      this.seenRuns.add(runId);
+      if (!runId || seen.has(runId)) continue;
+      seen.add(runId);
       const automationId = typeof item.automation_id === "string" ? item.automation_id : "automation";
       const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : automationId;
       const project = typeof item.project === "string" && item.project.trim() ? ` (${item.project.trim()})` : "";

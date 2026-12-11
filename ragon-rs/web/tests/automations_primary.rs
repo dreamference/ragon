@@ -1089,3 +1089,126 @@ async fn caller_permissions_tls_pin_and_indeterminate_responses_fail_closed_with
         StatusCode::SERVICE_UNAVAILABLE
     );
 }
+
+/// AU-2: the desktop report view (`?desktop=1`, final message and error) is derived from the
+/// authenticated caller, never from the query. Only the desktop's owner session gets it: a bridge
+/// binding, a watch device, a control-device cookie (the Signal bridge's credential without or
+/// beside an account binding) and a `bridge=1` session get the redacted line (or nothing, with the bridge switch off) whatever they ask for.
+#[tokio::test]
+async fn the_desktop_report_view_follows_the_caller_not_the_query() {
+    let scratch = scratch("desktop-view");
+    let acct_listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let acct_addr = acct_listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = acct_listener.accept().await else { return };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let (status, body) = if text.lines().any(|line| line.split_once(':').is_some_and(|(key, value)| key.eq_ignore_ascii_case("authorization") && value.trim() == "Bearer sk-ragon-bk1")) {
+                    (200, json!({ "username": "account-7", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                } else {
+                    (401, json!({ "error": "invalid_token" }))
+                };
+                let payload = body.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let dir = scratch.0.join("node");
+    let home = dir.join("home");
+    let codex = dir.join("codex");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut cfg = Config::for_test(&dir, codex.clone(), 3100);
+    cfg.accounts_addr = acct_addr;
+    let server = Server::new(cfg).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"account-7"}"#).unwrap();
+    let api = Arc::new(Api::open(&codex, "node-a", Arc::default(), Arc::new(|| {}), Arc::new(|| false)));
+    assert!(install_automations(&server, &home, api));
+    let (_, ctl_tok) = auth::add_device(&server.config.state_dir, "ctl").unwrap();
+    let ctl = format!("ragon_device={ctl_tok}");
+    let (watch_id, watch_tok) = auth::add_device(&server.config.state_dir, "watch").unwrap();
+    auth::set_scope(&server.config.state_dir, &watch_id, auth::Scope::Watch).unwrap();
+    let watch = format!("ragon_device={watch_tok}");
+
+    let create = json!({ "id": "daily", "kind": "cron", "name": "daily", "prompt": "Check.", "status": "ACTIVE",
+        "rrule": "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "cwds": [], "model": null, "reasoning_effort": null,
+        "target_thread_id": null, "destination": null });
+    let (status, _, body) = call_router(&server, authed_req("POST", "/api/automations", &ctl, Some(create))).await;
+    assert!(status.is_success(), "{body}");
+    let runs = codex.join("ragon-automations/daily/runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    std::fs::write(
+        runs.join("run-1.json"),
+        json!({ "run_id": "run-1", "automation_id": "daily", "scheduled_at_ms": 1_796_083_200_000_i64,
+            "ended_at_ms": 1_796_083_205_000_i64, "state": "done", "machine": "node-a", "findings": true,
+            "final_message": "SECRET-BODY", "error": "SECRET-ERR" })
+        .to_string(),
+    )
+    .unwrap();
+
+    let bridge_req = |uri: &str| {
+        Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header(header::HOST, PRIMARY_HOST)
+            .header(header::AUTHORIZATION, "Bearer sk-ragon-bk1")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let uri = "/api/automations/reports?after=0&desktop=1";
+    let reports = |body: &Value| body["reports"].as_array().cloned().unwrap_or_default();
+
+    // Sign in the desktop's owner session and a `bridge=1` session (`ragon chat`).
+    let sign_in = |bridge: &str| {
+        let code = auth::issue_login_code(&server.config.state_dir).unwrap();
+        let req = Request::builder()
+            .method("GET")
+            .uri(format!("/login?code={code}&bridge={bridge}"))
+            .header(header::HOST, PRIMARY_HOST)
+            .body(Body::empty())
+            .unwrap();
+        let server = &server;
+        async move {
+            let (_, headers, _) = call_router(server, req).await;
+            headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
+        }
+    };
+    let owner = sign_in("0").await;
+    let bridge_session = sign_in("1").await;
+
+    // Bridge switch off: nobody but the desktop session is told anything, a control-device cookie
+    // (the Signal bridge's fallback credential) included.
+    let (s, _, body) = call_router(&server, bridge_req(uri)).await;
+    assert_eq!((s, reports(&body).len()), (StatusCode::OK, 0), "{body}");
+    for (label, cookie) in [("watch", &watch), ("control device", &ctl), ("bridge session", &bridge_session)] {
+        let (_, _, body) = call_router(&server, authed_req("GET", uri, cookie, None)).await;
+        assert!(reports(&body).is_empty(), "{label}: {body}");
+    }
+    let (_, _, body) = call_router(&server, authed_req("GET", uri, &owner, None)).await;
+    assert_eq!(reports(&body)[0]["final_message"], "SECRET-BODY", "{body}");
+
+    // Bridge switch on: every other credential gets the redacted line even with desktop=1.
+    let patch = json!({ "sidecar": { "bridge": true } });
+    let (s, _, body) = call_router(&server, authed_req("PATCH", "/api/automations/daily", &ctl, Some(patch))).await;
+    assert!(s.is_success(), "{body}");
+    for (label, request) in [
+        ("bridge", bridge_req(uri)),
+        ("watch", authed_req("GET", uri, &watch, None)),
+        ("control device", authed_req("GET", uri, &ctl, None)),
+        ("bridge session", authed_req("GET", uri, &bridge_session, None)),
+    ] {
+        let (_, _, body) = call_router(&server, request).await;
+        let text = body.to_string();
+        assert_eq!(reports(&body).len(), 1, "{label}: {text}");
+        assert!(!text.contains("SECRET-BODY") && !text.contains("SECRET-ERR"), "{label}: {text}");
+        assert!(reports(&body)[0].get("final_message").is_none(), "{label}: {text}");
+    }
+    let (_, _, body) = call_router(&server, authed_req("GET", uri, &owner, None)).await;
+    assert_eq!(reports(&body)[0]["final_message"], "SECRET-BODY", "{body}");
+}
