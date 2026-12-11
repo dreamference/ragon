@@ -328,6 +328,7 @@ def test_the_backup_writes_a_set_with_a_consistent_snapshot_and_keeps_three(tmp_
     sets = []
     for stamp in ("20260101T000000Z", "20260102T000000Z", "20260103T000000Z", "20260104T000000Z"):
         (dest / f"forge-{stamp}").mkdir(parents=True, exist_ok=True)
+        (dest / f"forge-{stamp}" / "dump.zip").touch()
         sets.append(stamp)
     (dest / "unrelated").mkdir()
     run([str(FORGE / "backup.sh"), str(binary), str(data), str(dest)])
@@ -409,3 +410,104 @@ def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
             run(["bash", "-n", "-c", step["run"]])
     for path in set(re.findall(r"scripts/macos/[\w/.]+\.(?:sh|pin)", WORKFLOW.read_text())):
         assert (ROOT / path).exists(), path
+
+
+def test_published_digest_matches_signed_bytes(tmp_path: Path) -> None:
+    import shutil
+
+    scripts = tmp_path / "macos" / "forge"
+    scripts.mkdir(parents=True)
+    for name in ("sign.sh", "common.sh", "forge.pin"):
+        shutil.copy2(FORGE / name, scripts / name)
+    out = tmp_path / "output"
+    out.mkdir()
+    artifact = out / "forgejo"
+    artifact.write_bytes(b"unsigned")
+    digest = out / "forgejo.sha256"
+    digest.write_text(hashlib.sha256(artifact.read_bytes()).hexdigest() + "  forgejo\n")
+    for path, body in (
+        (
+            tmp_path / "codesign",
+            'if [ "$1" = --force ]; then for path do :; done; printf signed >> "$path"; fi',
+        ),
+        (tmp_path / "ditto", "exit 0"),
+        (scripts.parent / "notarize.sh", "exit 0"),
+    ):
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+    run(
+        [str(scripts / "sign.sh"), str(out)],
+        env={
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "MAC_SIGN_KEYCHAIN": "fixture",
+            "MAC_SIGN_IDENTITY": "fixture",
+            "APPLE_TEAM_ID": "fixture",
+        },
+    )
+    assert artifact.read_bytes() == b"unsignedsigned"
+    assert digest.read_text().split() == [
+        hashlib.sha256(artifact.read_bytes()).hexdigest(),
+        "forgejo",
+    ]
+
+
+def test_retention_ignores_unrelated_prefixed_entries(tmp_path: Path) -> None:
+    binary, data, dest = backup_stand_in(tmp_path)
+    dest.mkdir()
+    names = (
+        "forge-not-a-backup",
+        "forge-20260101T000000Z.old",
+        "forge-20260104T000000Z",
+        "forge-20260230T000000Z",
+    )
+    for name in names:
+        (dest / name).mkdir()
+    (dest / names[-1] / "dump.zip").touch()
+    (dest / "forge-20260103T000000Z").write_text("ordinary file")
+    (dest / "forge-20260102T000000Z").symlink_to(dest / names[0], target_is_directory=True)
+    run([str(FORGE / "backup.sh"), str(binary), str(data), str(dest)], env={"KEEP": "1"})
+    assert all((dest / name).is_dir() for name in names)
+    assert (dest / "forge-20260103T000000Z").read_text() == "ordinary file"
+    assert (dest / "forge-20260102T000000Z").is_symlink()
+    assert len(list(dest.glob("forge-*/dump.zip"))) == 2
+
+
+def test_repeated_timestamp_preserves_the_published_set(tmp_path: Path) -> None:
+    binary, data, dest = backup_stand_in(tmp_path)
+    clock = tmp_path / "date"
+    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n")
+    clock.chmod(0o755)
+    env = {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    args = [str(FORGE / "backup.sh"), str(binary), str(data), str(dest)]
+    run(args, env=env)
+    published = dest / "forge-20260203T040506Z"
+    expected = {p.name: p.read_bytes() for p in published.iterdir()}
+    assert run(args, env=env, check=False).returncode != 0
+    assert list(dest.iterdir()) == [published]
+    assert {p.name: p.read_bytes() for p in published.iterdir()} == expected
+
+
+def test_simultaneous_publication_never_nests_or_replaces(tmp_path: Path) -> None:
+    import shutil
+
+    binary, data, dest = backup_stand_in(tmp_path)
+    clock = tmp_path / "date"
+    clock.write_text("#!/bin/sh\necho 20260203T040506Z\n")
+    clock.chmod(0o755)
+    published = dest / "forge-20260203T040506Z"
+    move = tmp_path / "mv"
+    move.write_text(
+        '#!/bin/sh\nmkdir "$PUBLISHED" && echo first > "$PUBLISHED/first"\nexec "$REAL_MV" "$@"\n'
+    )
+    move.chmod(0o755)
+    env = {
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "PUBLISHED": str(published),
+        "REAL_MV": str(shutil.which("mv")),
+    }
+    result = run(
+        [str(FORGE / "backup.sh"), str(binary), str(data), str(dest)], env=env, check=False
+    )
+    assert result.returncode != 0
+    assert [p.name for p in published.iterdir()] == ["first"]
+    assert list(dest.iterdir()) == [published]

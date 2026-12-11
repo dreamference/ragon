@@ -5,7 +5,6 @@ Prepared so that the macOS builds can ship signed with a **Developer ID** and **
 ## What the workflows do
 
 `release.yml` passes `sign: true` to `build-clients.yml` and `mac-preview.yml`. Each then runs its build job in the `release` environment (the only place the secrets are; only `main` and `release/*` may use it), and `scripts/macos/signing_gate.sh` decides:
-`forge-mac.yml` (the forge for macOS, docs/dev/macos-forge.md) uses the same gate, import, notarisation and clean-up steps for the Forgejo binary, and is the third workflow that reads the secrets.
 
 - **No Apple secret set:** the unsigned preview, step for step as before, with a warning in the run. A push to `clients/**` or `desktop/mac**` never asks for signing, so it never asks for the environment either.
 - **Some set, not all:** the job fails, naming the missing ones (a half-configured identity must not ship an unsigned build unnoticed).
