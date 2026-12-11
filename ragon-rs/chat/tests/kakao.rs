@@ -28,20 +28,18 @@ use tokio_rustls::TlsConnector;
 const SECRET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
 const BOT: &str = "bot-1";
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
+/// A private scratch folder: created exclusively with a random name by `tempfile` (mode set to
+/// 0700 at once) and removed on drop; no predictable path is created or deleted.
+struct Scratch(PathBuf, #[allow(dead_code)] tempfile::TempDir);
 
 fn scratch() -> Scratch {
-    let dir = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir)
+    let held = tempfile::Builder::new().prefix("ragon-chat-kakao-").tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(held.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    Scratch(held.path().to_path_buf(), held)
 }
 
 // -- the stand-in callback receiver -----------------------------------------------------------
@@ -896,4 +894,23 @@ async fn undisplayed_approval_cannot_be_answered_by_nonce() {
     assert!(!w.say(&user, "/answer", None).await.quick().is_empty());
     w.say(&user, "/approve queued", None).await;
     assert!(matches!(w.forwarded(), Some(Inbound::Answer { .. })));
+}
+
+#[test]
+fn scratch_folders_are_exclusive_private_and_never_predictable() {
+    let planted = std::env::temp_dir().join(format!("ragon-chat-kakao-{}-0", std::process::id()));
+    let _ = std::fs::remove_dir_all(&planted);
+    std::fs::create_dir(&planted).unwrap();
+    std::fs::write(planted.join("keep"), "x").unwrap();
+    let (a, b) = (scratch(), scratch());
+    assert_ne!(a.0, b.0, "two scratch folders never share a path");
+    assert_ne!(a.0, planted, "the folder is not the old predictable name");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&a.0).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    drop((a, b));
+    assert!(planted.join("keep").exists(), "a planted folder is never deleted");
+    std::fs::remove_dir_all(&planted).unwrap();
 }
