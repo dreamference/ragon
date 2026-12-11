@@ -32,7 +32,16 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
-from dreamference.remote.cloud_task_rules import bounded_text
+
+def bounded_text(value: str, limit: int) -> bool:
+    """Whether text is valid UTF-8 within a byte budget (this module runs alone in the gate image)."""
+    if len(value) > limit:
+        return False
+    try:
+        return len(value.encode()) <= limit
+    except UnicodeEncodeError:
+        return False
+
 
 CLOUD_FILE: Final[str] = "cloud.json"
 STATE_FILE: Final[str] = "cloud-state.json"
