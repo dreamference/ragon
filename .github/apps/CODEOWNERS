@@ -123,6 +123,8 @@
 /scripts/release_notes.py                       @dreamference/release
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
+/scripts/plugin_mirror.py                       @dreamference/release
+/tests/test_plugin_mirror.py                    @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
 /scripts/release_matrix.py                    @dreamference/release
 /scripts/release_on_green.py                    @dreamference/release
@@ -168,6 +170,8 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
+/ragon-rs/web/tests/phone_page.mjs               @dreamference/web
+/ragon-rs/web/tests/phone_page.rs                @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
@@ -310,6 +314,8 @@
 /dreamference/remote/remote_certificate_inventory.py @dreamference/security @dreamference/nodes @dreamference/models
 /tests/test_remote_certificate_inventory.py     @dreamference/security @dreamference/nodes @dreamference/models
 /ragon-rs/src/remote_join.rs                     @dreamference/nodes
+/ragon-rs/src/remote_attach.rs                   @dreamference/nodes @dreamference/security
+/ragon-rs/tests/remote_attach.rs                 @dreamference/nodes @dreamference/security
 /scripts/remote_acceptance/                     @dreamference/nodes @dreamference/security
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.

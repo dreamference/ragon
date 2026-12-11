@@ -1,0 +1,638 @@
+"""Cloud tasks on the primary (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.5, RS-1).
+
+Executed inside the gate's container beside `model_gate_service.py`, so it uses the standard
+library only. A task is a node job: the primary keeps the environments and the tasks, places a task
+on a node (`place`), hands the node a job document (`launch`), and takes back the turns and the diff
+the node reports. Nothing here runs a prompt.
+
+Without `cloud.json` (`{"enabled": true}`) in the gate's state folder none of it applies: the
+routes keep answering with the 404 shape, exactly as before.
+
+Every refusal is closed:
+
+* a task belongs to the user who created it; any other user, and any unknown id, gets the same 404;
+* a repository URL is checked here and again on the node (no local path, no `ext::`, no option);
+* a report is accepted only from the node the task was placed on, with the task's own secret, once,
+  and only while the task runs; a second report, a late one, or a wrong one changes nothing;
+* a task that no node takes, or that runs past its limit, ends as an error, never as a success;
+* sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
+"""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any, BinaryIO, Final
+
+from dreamference.remote.cloud_task_rules import bounded_text
+
+CLOUD_FILE: Final[str] = "cloud.json"
+STATE_FILE: Final[str] = "cloud-state.json"
+PENDING: Final[str] = "pending"
+RUNNING: Final[str] = "in_progress"
+COMPLETED: Final[str] = "completed"
+FAILED: Final[str] = "failed"
+FINAL: Final[tuple[str, ...]] = (COMPLETED, FAILED)
+NODE_DEFAULT: Final[str] = "node default"
+PROMPT_LIMIT: Final[int] = 64 * 1024
+SETUP_LIMIT: Final[int] = 16 * 1024
+DIFF_LIMIT: Final[int] = 8 * 1024 * 1024
+TURN_LIMIT: Final[int] = 256 * 1024
+TURNS_MAX: Final[int] = 200
+TASKS_PER_USER: Final[int] = 200
+ACTIVE_PER_USER: Final[int] = 4
+STATE_LIMIT: Final[int] = 64 << 20
+CONFIG_LIMIT: Final[int] = 64 << 10
+CREATE_LIMIT: Final[int] = 1 << 20
+JOB_LIMIT_S: Final[float] = 3600.0
+LIST_MAX: Final[int] = 100
+LIST_DEFAULT: Final[int] = 20
+PARENT: Final[str] = ".."
+CONTROL: Final[int] = 32
+NO_USER: Final[str] = "-"
+GET: Final[str] = "GET"
+POST: Final[str] = "POST"
+MESSAGE: Final[str] = "message"
+USER: Final[str] = "user"
+ASSISTANT: Final[str] = "assistant"
+SIBLING_SHAPE: Final[list[str]] = ["tasks", "turns", "sibling_turns"]
+HTTP_OK: Final[int] = 200
+HTTP_BAD: Final[int] = 400
+HTTP_NOT_FOUND: Final[int] = 404
+HTTP_CONFLICT: Final[int] = 409
+HTTP_TOO_MANY: Final[int] = 429
+ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+$")
+URL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(https|ssh|git)://[A-Za-z0-9._@:\[\]-]+(/[A-Za-z0-9._~%/+-]*)?$"
+)
+TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
+
+Place = Callable[[str], Awaitable[str | None]]
+Launch = Callable[[str, dict[str, Any]], Awaitable[bool]]
+
+
+def repo_url_ok(url: Any) -> bool:  # noqa: ANN401
+    """True for a remote repository URL a node may clone: https, ssh or git, or `user@host:path`.
+
+    Refused: a local path, `file:`, `ext::` and every other helper scheme, anything starting with
+    `-`, whitespace or control characters, and `..` path steps.
+    """
+    if not isinstance(url, str) or not 1 <= len(url) <= 512:  # noqa: PLR2004
+        return False
+    if (
+        url.startswith("-")
+        or PARENT in url.split("/")
+        or any(c.isspace() or ord(c) < CONTROL for c in url)
+    ):
+        return False
+    return bool(URL_RE.match(url) or SCP_RE.match(url))
+
+
+def digest(secret: str) -> str:
+    """The stored form of a task's report secret."""
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+class CloudTasks:
+    """The environments and the tasks, kept in the gate's state folder."""
+
+    def __init__(self, state_dir: str, clock: Any = time.time) -> None:  # noqa: ANN401
+        """Set up.
+
+        Args:
+            state_dir: The gate's state folder (`cloud.json`, `cloud-state.json`).
+            clock: Wall-clock seconds.
+        """
+        self.state_dir = Path(state_dir)
+        self.clock = clock
+
+    # -- the file ---------------------------------------------------------------------------
+
+    @staticmethod
+    def read_document(path: Path, limit: int) -> Any:  # noqa: ANN401
+        """Read a bounded JSON document from the same regular file inspected before opening."""
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+            raise ValueError("unusable cloud file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not os.path.samestat(before, opened) or opened.st_size > limit:
+                raise ValueError("cloud file changed")
+            data = stream.read(opened.st_size + 1)
+        if len(data) != opened.st_size:
+            raise ValueError("cloud file changed during read")
+        try:
+            return json.loads(data)
+        except RecursionError as error:
+            raise ValueError("cloud file nesting exceeds limit") from error
+
+    def enabled(self) -> bool:
+        """True only when `cloud.json` says `{"enabled": true}`; anything else is off."""
+        try:
+            document = self.read_document(self.state_dir / CLOUD_FILE, CONFIG_LIMIT)
+        except (OSError, ValueError):
+            return False
+        return isinstance(document, dict) and document.get("enabled") is True
+
+    def load(self) -> dict[str, Any]:
+        """The saved state; an absent file is empty, an unreadable one raises (fail closed)."""
+        path = self.state_dir / STATE_FILE
+        try:
+            state = self.read_document(path, STATE_LIMIT)
+        except FileNotFoundError:
+            return {"environments": {}, "tasks": {}}
+        if not isinstance(state, dict) or not isinstance(state.get("tasks"), dict):
+            raise ValueError("cloud state is not usable")
+        state.setdefault("environments", {})
+        return state
+
+    def save(self, state: dict[str, Any]) -> None:
+        """Write the state atomically with owner-only permissions."""
+        path = self.state_dir / STATE_FILE
+        temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        descriptor = os.open(temp, flags, 0o600)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                self.write_document(handle, state)
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    @staticmethod
+    def write_document(handle: BinaryIO, state: dict[str, Any]) -> None:
+        """Stream a bounded state snapshot into the exclusive temporary file."""
+        remaining = STATE_LIMIT
+        for chunk in json.JSONEncoder().iterencode(state):
+            data = chunk.encode()
+            remaining -= len(data)
+            if remaining < 0:
+                raise ValueError("cloud state exceeds limit")
+            handle.write(data)
+
+    # -- environments -----------------------------------------------------------------------
+
+    def add_environment(self, label: str, repo_url: str, setup_script: str = "") -> str | None:
+        """Add a named repository URL with its setup script; the id, or None when refused."""
+        if not repo_url_ok(repo_url) or not label or len(label) > 100:  # noqa: PLR2004
+            return None
+        if not isinstance(setup_script, str) or not bounded_text(setup_script, SETUP_LIMIT):
+            return None
+        state = self.load()
+        identifier = "env_" + secrets.token_hex(6)
+        state["environments"][identifier] = {
+            "id": identifier,
+            "label": label,
+            "repo_url": repo_url,
+            "setup_script": setup_script,
+        }
+        self.save(state)
+        return identifier
+
+    @classmethod
+    def environment_row(cls, environment: dict[str, Any], count: int) -> dict[str, Any]:
+        """One environment as Codex lists it (the repository's URL and script stay on the primary)."""
+        return {
+            "id": environment["id"],
+            "label": environment["label"],
+            "is_pinned": False,
+            "task_count": count,
+            "internet_access": NODE_DEFAULT,
+            "container_image": NODE_DEFAULT,
+        }
+
+    # -- the routes -------------------------------------------------------------------------
+
+    def handles(self, tail: str) -> bool:
+        """True when this service answers the `/backend-api/` tail (and cloud is on)."""
+        return self.enabled() and any(
+            tail.startswith(prefix + kind) for prefix in TAILS for kind in ("tasks", "environments")
+        )
+
+    @classmethod
+    def not_found(cls, route: str) -> tuple[int, dict[str, Any]]:
+        """The one 404 for an unknown, foreign or malformed id."""
+        return HTTP_NOT_FOUND, {
+            "error": {
+                "message": f"Not found: {route}",
+                "type": "invalid_request_error",
+                "param": None,
+                "code": "not_found",
+            }
+        }
+
+    @classmethod
+    def bad(cls, message: str, code: str = "bad_request") -> tuple[int, dict[str, Any]]:
+        """A 400 body."""
+        return HTTP_BAD, {
+            "error": {
+                "message": message,
+                "type": "invalid_request_error",
+                "param": None,
+                "code": code,
+            }
+        }
+
+    def answer(  # noqa: PLR0911
+        self, user: str, method: str, tail: str, query: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, Any] | list[Any]]:
+        """Answer a read route (everything but create), for the user the gate authenticated."""
+        route = "/backend-api/" + tail
+        if not user or user == NO_USER:
+            return self.not_found(route)
+        parts = [p for p in tail.split("/") if p][1 if tail.startswith("wham/") else 2 :]
+        try:
+            state = self.load()
+        except (OSError, ValueError):
+            return 503, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
+        self.expire(state)
+        if parts[:1] == ["environments"]:
+            return (
+                self.environments(user, state, parts[1:], route)
+                if method == GET
+                else self.not_found(route)
+            )
+        if parts == ["tasks"] and method == POST:
+            return self.create(user, state, body)
+        if method != GET:
+            return self.not_found(route)
+        if parts == ["tasks", "list"]:
+            return self.listing(user, state, query)
+        if len(parts) == 2 and parts[0] == "tasks":  # noqa: PLR2004
+            task = self.owned(user, state, parts[1])
+            return (HTTP_OK, self.details(task)) if task else self.not_found(route)
+        if parts[0::2] == SIBLING_SHAPE and len(parts) == len(SIBLING_SHAPE) * 2 - 1:
+            task = self.owned(user, state, parts[1])
+            return (HTTP_OK, {"sibling_turns": []}) if task else self.not_found(route)
+        return self.not_found(route)
+
+    @classmethod
+    def owned(cls, user: str, state: dict[str, Any], identifier: str) -> dict[str, Any] | None:
+        """The task when it is this user's; None for unknown, malformed and foreign ids alike."""
+        if not ID_RE.fullmatch(identifier):
+            return None
+        task = state["tasks"].get(identifier)
+        return task if isinstance(task, dict) and task.get("user") == user else None
+
+    def environments(
+        self, user: str, state: dict[str, Any], rest: list[str], route: str
+    ) -> tuple[int, dict[str, Any] | list[Any]]:
+        """`/wham/environments` and `/wham/environments/by-repo/<provider>/<owner>/<repo>`."""
+        counts: dict[str, int] = {}
+        for task in state["tasks"].values():
+            if task.get("user") == user:
+                counts[task["environment_id"]] = counts.get(task["environment_id"], 0) + 1
+        chosen = list(state["environments"].values())
+        if rest[:1] == ["by-repo"] and len(rest) == 4:  # noqa: PLR2004
+            _, provider, owner, repo = rest
+            needle = f"/{owner}/{repo}".lower().removesuffix(".git")
+            chosen = [
+                e
+                for e in chosen
+                if provider.lower() in e["repo_url"].lower()
+                and e["repo_url"].lower().removesuffix(".git").endswith(needle)
+            ]
+        elif rest:
+            return self.not_found(route)
+        return HTTP_OK, [self.environment_row(e, counts.get(e["id"], 0)) for e in chosen]
+
+    def create(
+        self, user: str, state: dict[str, Any], body: bytes
+    ) -> tuple[int, dict[str, Any] | list[Any]]:
+        """`POST /wham/tasks`: validate and store a pending task; `dispatch` places it."""
+        try:
+            if len(body) > CREATE_LIMIT:
+                raise ValueError("body exceeds limit")
+            document = json.loads(body)
+        except (ValueError, RecursionError):
+            return self.bad("The body must be valid JSON within the size limit.")
+        new_task = document.get("new_task") if isinstance(document, dict) else None
+        items = document.get("input_items") if isinstance(document, dict) else None
+        if not isinstance(new_task, dict) or not isinstance(items, list):
+            return self.bad("Missing new_task or input_items.")
+        env_id = new_task.get("environment_id")
+        environment = state["environments"].get(env_id) if isinstance(env_id, str) else None
+        branch = new_task.get("branch") or "main"
+        if (
+            environment is None
+            or not isinstance(branch, str)
+            or not BRANCH_RE.fullmatch(branch)
+            or PARENT in branch
+        ):
+            return self.bad("Unknown environment or bad branch.")
+        prompt = self.prompt_of(items)
+        if not prompt or not bounded_text(prompt, PROMPT_LIMIT):
+            return self.bad("The prompt is missing or too long.")
+        mine = [t for t in state["tasks"].values() if t.get("user") == user]
+        if (
+            len(mine) >= TASKS_PER_USER
+            or sum(t["status"] in (PENDING, RUNNING) for t in mine) >= ACTIVE_PER_USER
+        ):
+            return HTTP_TOO_MANY, {
+                "error": {"message": "Too many tasks.", "code": "too_many_tasks"}
+            }
+        identifier = "task_" + secrets.token_hex(12)
+        secret = secrets.token_urlsafe(32)
+        now = self.clock()
+        state["tasks"][identifier] = {
+            "id": identifier,
+            "user": user,
+            "environment_id": environment["id"],
+            "environment_label": environment["label"],
+            "branch": branch,
+            "prompt": prompt,
+            "title": prompt.strip().splitlines()[0][:80],
+            "status": PENDING,
+            "node_id": None,
+            "report_digest": digest(secret),
+            "created_at": now,
+            "updated_at": now,
+            "turns": [],
+            "diff": "",
+            "error": None,
+            "secret": secret,  # handed to the node once, then dropped by `placed`
+        }
+        self.save(state)
+        return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
+
+    @classmethod
+    def prompt_of(cls, items: list[Any]) -> str:
+        """The text of the first user message in the input items; empty when there is none."""
+        for item in items:
+            if isinstance(item, dict) and item.get("type") == MESSAGE and item.get("role") == USER:
+                content = item.get("content")
+                texts = [
+                    c.get("text") if isinstance(c, dict) else c
+                    for c in (content if isinstance(content, list) else [])
+                ]
+                return "\n".join(t for t in texts if isinstance(t, str))
+        return ""
+
+    def listing(
+        self, user: str, state: dict[str, Any], query: dict[str, str]
+    ) -> tuple[int, dict[str, Any] | list[Any]]:
+        """`GET /wham/tasks/list`: this user's tasks, newest first, with an offset cursor."""
+        try:
+            limit = min(max(int(query.get("limit", LIST_DEFAULT)), 1), LIST_MAX)
+            start = int(query.get("cursor", "0") or 0)
+        except ValueError:
+            return self.bad("limit and cursor must be numbers.")
+        if start < 0:
+            return self.bad("cursor must not be negative.")
+        wanted = query.get("environment_id")
+        rows = sorted(
+            (
+                t
+                for t in state["tasks"].values()
+                if t.get("user") == user and wanted in (None, "", t["environment_id"])
+            ),
+            key=lambda t: -t["created_at"],
+        )
+        page = rows[start : start + limit]
+        more = start + limit < len(rows)
+        return HTTP_OK, {
+            "items": [self.list_item(t) for t in page],
+            "cursor": str(start + limit) if more else None,
+        }
+
+    @classmethod
+    def status_display(cls, task: dict[str, Any]) -> dict[str, Any]:
+        """The status block Codex's `cloud list` and `status` read."""
+        added = sum(
+            1
+            for line in task["diff"].splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        removed = sum(
+            1
+            for line in task["diff"].splitlines()
+            if line.startswith("-") and not line.startswith("---")
+        )
+        files = sum(1 for line in task["diff"].splitlines() if line.startswith("diff --git "))
+        return {
+            "environment_label": task["environment_label"],
+            "latest_turn_status_display": {
+                "turn_status": task["status"],
+                "updated_at": task["updated_at"],
+                "sibling_turn_ids": [],
+                "diff_stats": {
+                    "files_modified": files,
+                    "lines_added": added,
+                    "lines_removed": removed,
+                },
+            },
+        }
+
+    @classmethod
+    def list_item(cls, task: dict[str, Any]) -> dict[str, Any]:
+        """One task as `TaskListItem`."""
+        return {
+            "id": task["id"],
+            "title": task["title"],
+            "has_generated_title": False,
+            "created_at": task["created_at"],
+            "updated_at": task["updated_at"],
+            "task_status_display": cls.status_display(task),
+            "archived": False,
+            "has_unread_turn": task["status"] in FINAL,
+            "pull_requests": [],
+        }
+
+    @classmethod
+    def details(cls, task: dict[str, Any]) -> dict[str, Any]:
+        """One task as `CodeTaskDetailsResponse`: the user turn, the assistant turn, the diff turn."""
+        user_turn = {
+            "id": task["id"] + "_u",
+            "turn_status": COMPLETED,
+            "sibling_turn_ids": [],
+            "input_items": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"content_type": "text", "text": task["prompt"]}],
+                }
+            ],
+            "output_items": [],
+        }
+        texts = [t["text"] for t in task["turns"] if t.get("role") == ASSISTANT]
+        assistant: dict[str, Any] = {
+            "id": task["id"] + "_a",
+            "turn_status": task["status"],
+            "sibling_turn_ids": [],
+            "input_items": [],
+            "output_items": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"content_type": "text", "text": t}],
+                }
+                for t in texts
+            ],
+        }
+        if task["error"]:
+            assistant["error"] = {"code": "node_job_failed", "message": task["error"]}
+        diff_turn = dict(assistant, id=task["id"] + "_d")
+        if task["diff"]:
+            diff_turn["output_items"] = [
+                *assistant["output_items"],
+                {"type": "pr", "output_diff": {"diff": task["diff"]}},
+            ]
+        return {
+            "current_user_turn": user_turn,
+            "current_assistant_turn": assistant,
+            "current_diff_task_turn": diff_turn if task["diff"] else None,
+        }
+
+    # -- the node job -----------------------------------------------------------------------
+
+    def expire(self, state: dict[str, Any]) -> None:
+        """End every task that has run past its limit as an error (kept in memory; saved on change)."""
+        now = self.clock()
+        changed = False
+        for task in state["tasks"].values():
+            if task["status"] in (PENDING, RUNNING) and now - task["created_at"] >= JOB_LIMIT_S:
+                task.update(
+                    status=FAILED,
+                    error="The node job did not finish in time.",
+                    updated_at=now,
+                    secret=None,
+                )
+                changed = True
+        if changed:
+            self.save(state)
+
+    async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
+        """Place a pending task on a node and hand that node the job; False leaves it failed.
+
+        Args:
+            user: The task's owner.
+            identifier: The task id `create` returned.
+            place: Chooses a node id for the user (None when no node can take it).
+            launch: Hands the job document to a node over the node-to-node channel; True when the
+                node accepted it.
+        """
+        state = self.load()
+        self.expire(state)
+        task = self.owned(user, state, identifier)
+        if task is None or task["status"] != PENDING:
+            return False
+        environment = state["environments"].get(task["environment_id"])
+        node = await place(user) if environment else None
+        # No await between a load and its save below: a create or report saved while `place` or
+        # `launch` ran is never overwritten, because each step reloads and changes this task only.
+        state = self.load()
+        self.expire(state)
+        task = self.owned(user, state, identifier)
+        if task is None or task["status"] != PENDING or not environment:
+            return False
+        secret = task.get("secret")
+        if not (node and secret and isinstance(node, str) and ID_RE.fullmatch(node)):
+            self.settle(user, identifier, FAILED)
+            return False
+        job = {
+            "task_id": identifier,
+            "repo_url": environment["repo_url"],
+            "branch": task["branch"],
+            "setup_script": environment["setup_script"],
+            "prompt": task["prompt"],
+            "report_secret": secret,
+        }
+        # Running before the hand-over, so a fast node's report is not refused as "not running".
+        task.update(status=RUNNING, node_id=node, updated_at=self.clock())
+        self.save(state)
+        accepted = await launch(node, job)
+        self.settle(user, identifier, RUNNING if accepted else FAILED)
+        return accepted
+
+    def settle(self, user: str, identifier: str, status: str) -> None:
+        """After the hand-over: drop the secret, and fail the task when the node refused it."""
+        state = self.load()
+        task = self.owned(user, state, identifier)
+        if task is None:
+            return
+        task["secret"] = None
+        if status == FAILED and task["status"] in (PENDING, RUNNING):
+            task.update(status=FAILED, error="No node took the job.", updated_at=self.clock())
+        self.save(state)
+
+    def report(
+        self, node_id: str, identifier: str, secret: str, document: object
+    ) -> tuple[int, dict[str, Any]]:
+        """A node's result for a task: accepted once, from the placed node, with the task's secret."""
+        if not (
+            isinstance(node_id, str)
+            and isinstance(secret, str)
+            and ID_RE.fullmatch(identifier or "")
+        ):
+            return self.not_found("report")
+        try:
+            state = self.load()
+        except (OSError, ValueError):
+            return 503, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
+        self.expire(state)
+        task = state["tasks"].get(identifier)
+        if (
+            not isinstance(task, dict)
+            or task["node_id"] != node_id
+            or not hmac.compare_digest(task["report_digest"], digest(secret))
+        ):
+            return self.not_found("report")
+        if task["status"] != RUNNING:
+            return HTTP_CONFLICT, {
+                "error": {"message": "The task is not running.", "code": "not_running"}
+            }
+        checked = self.check_report(document)
+        if checked is None:
+            return self.bad("The report is malformed or too large.")
+        status, turns, diff, error = checked
+        task.update(status=status, turns=turns, diff=diff, error=error, updated_at=self.clock())
+        self.save(state)
+        return HTTP_OK, {"ok": True}
+
+    @classmethod
+    def check_report(
+        cls, document: object
+    ) -> tuple[str, list[dict[str, str]], str, str | None] | None:
+        """The parts of a report when it is well formed and within the caps; None otherwise."""
+        if not isinstance(document, dict) or document.get("status") not in FINAL:
+            return None
+        turns, diff, error = (
+            document.get("turns", []),
+            document.get("diff", ""),
+            document.get("error"),
+        )
+        if (
+            not isinstance(turns, list)
+            or len(turns) > TURNS_MAX
+            or not isinstance(diff, str)
+            or not bounded_text(diff, DIFF_LIMIT)
+        ):
+            return None
+        if error is not None and (not isinstance(error, str) or len(error) > 4096):  # noqa: PLR2004
+            return None
+        clean = []
+        for turn in turns:
+            ok = (
+                isinstance(turn, dict)
+                and turn.get("role") in ("user", "assistant")
+                and isinstance(turn.get("text"), str)
+            )
+            if not ok or not bounded_text(turn["text"], TURN_LIMIT):
+                return None
+            clean.append({"role": turn["role"], "text": turn["text"]})
+        if document["status"] == FAILED and not error:
+            error = "The node job failed."
+        return document["status"], clean, diff, error
