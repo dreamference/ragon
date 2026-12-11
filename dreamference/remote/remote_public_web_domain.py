@@ -24,13 +24,14 @@ At `/airgapped on`, or when the level cannot be read, nothing here resolves or a
 import ipaddress
 import socket
 from collections.abc import Callable, Iterable
+from itertools import islice
 from typing import Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
 from dreamference.remote.remote_public_web_domain_refused_error import DomainRefusedError
 from dreamference.remote.remote_public_web_served import Served
-from dreamference.remote.remote_public_web_store import PublicWebStore, valid_name
+from dreamference.remote.remote_public_web_store import MAX_NAME, PublicWebStore, valid_name
 
 AIRGAPPED_OFF: Final[str] = "off"
 # Names that never reach the public internet: an authority cannot validate them and a resolver on the
@@ -53,14 +54,19 @@ PRIVATE_SUFFIXES: Final[tuple[str, ...]] = (
 MIN_LABELS: Final[int] = 2
 KIND_OWN: Final[str] = "own"
 
+MAX_ADDRESSES: Final[int] = 64
+MAX_ADDRESS_TEXT: Final[int] = 64
+MAX_PROJECT_DOMAINS: Final[int] = 64
+
 Resolver = Callable[[str], Iterable[str]]
 
 
 def system_resolver(name: str) -> list[str]:
     """The addresses the system's resolver gives `name` (CNAMEs followed); raises OSError on none."""
-    return sorted(
-        {str(info[4][0]) for info in socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)}
-    )
+    entries = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
+    if len(entries) > MAX_ADDRESSES:
+        raise DomainRefusedError("too many DNS answers")
+    return sorted({str(info[4][0]) for info in entries})
 
 
 def _address(text: str) -> str | None:
@@ -82,10 +88,12 @@ def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
 def _box_addresses(addresses: Iterable[str]) -> frozenset[str]:
     """The box's addresses, normalised; refuses an empty list, a bad entry and a non-public address."""
     kept: set[str] = set()
-    for text in addresses:
-        normal = _address(text)
+    for index, text in enumerate(addresses):
+        if index >= MAX_ADDRESSES:
+            raise DomainRefusedError("too many box addresses")
+        normal = _address(text) if isinstance(text, str) and len(text) <= MAX_ADDRESS_TEXT else None
         if normal is None or not is_public_address(ipaddress.ip_address(normal)):
-            raise DomainRefusedError(f"the box's address {text!r} is not a public IP address")
+            raise DomainRefusedError("the box's address is not a public IP address")
         kept.add(normal)
     if not kept:
         raise DomainRefusedError("the box's public address is not known")
@@ -95,7 +103,7 @@ def _box_addresses(addresses: Iterable[str]) -> frozenset[str]:
 def refuse_name(name: str, project_domains: Iterable[str]) -> str:
     """The name in its checked form, or a `DomainRefusedError`; looks at the text only."""
     if not isinstance(name, str) or not valid_name(name):
-        raise DomainRefusedError(f"not a usable domain name: {name!r}")
+        raise DomainRefusedError("not a usable domain name")
     labels = name.split(".")
     if len(labels) < MIN_LABELS:
         raise DomainRefusedError(f"{name} is not a public domain name (it has no dot)")
@@ -103,7 +111,7 @@ def refuse_name(name: str, project_domains: Iterable[str]) -> str:
         if name == suffix or name.endswith("." + suffix):
             raise DomainRefusedError(f"{name} is not a public domain name (.{suffix})")
     if any(label.startswith("xn--") and len(label) == len("xn--") for label in labels):
-        raise DomainRefusedError(f"not a usable domain name: {name!r}")
+        raise DomainRefusedError("not a usable domain name")
     for domain in project_domains:
         root = domain.strip().lower().rstrip(".")
         if root and (name == root or name.endswith("." + root)):
@@ -117,12 +125,14 @@ def check_resolution(name: str, box: Iterable[str], resolver: Resolver) -> froze
     """The addresses `name` resolves to, all of them the box's; raises `DomainRefusedError` otherwise."""
     expected = _box_addresses(box)
     try:
-        answers = list(resolver(name))
+        answers = list(islice(resolver(name), MAX_ADDRESSES + 1))
     except (OSError, ValueError, RuntimeError) as error:
         raise DomainRefusedError(f"{name} does not resolve: no certificate is asked for") from error
+    if len(answers) > MAX_ADDRESSES:
+        raise DomainRefusedError("too many DNS answers")
     resolved: set[str] = set()
     for text in answers:
-        normal = _address(text) if isinstance(text, str) else None
+        normal = _address(text) if isinstance(text, str) and len(text) <= MAX_ADDRESS_TEXT else None
         if normal is None:
             raise DomainRefusedError(f"{name} resolved to something that is not an address")
         resolved.add(normal)
@@ -156,7 +166,11 @@ class PublicNames:
         self.box_addresses = box_addresses
         self.resolver = resolver
         self.airgapped: Callable[[], str] = certificate.airgapped
-        self.project_domains = tuple(project_domains)
+        self.project_domains = tuple(islice(project_domains, MAX_PROJECT_DOMAINS + 1))
+        if len(self.project_domains) > MAX_PROJECT_DOMAINS or any(
+            len(domain) > MAX_NAME + 1 for domain in self.project_domains
+        ):
+            raise DomainRefusedError("project domain list exceeds its limit")
         self.staging = staging
 
     def _refuse_when_airgapped(self) -> None:
@@ -206,11 +220,8 @@ class PublicNames:
             )
         # Port 80 serves only names it knows: until the certificate is installed this one is not
         # among them, so it is marked as a challenge-only host for the exchange and unmarked on every exit.
-        self.store.mark_pending(checked)
-        try:
+        with self.store.issuing(checked):
             self.certificate.obtain(checked, staging=self.staging)
-        finally:
-            self.store.unmark_pending(checked)
         with self.store.names_lock():
             # The names may have changed during the exchange (another process): decide again on the
             # record as it is now, never save the one read before.

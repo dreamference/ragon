@@ -15,7 +15,6 @@ is created with its final mode (never written wide and narrowed after) and an ex
 folder with a wider mode, another owner or a symlink in its place is refused.
 """
 
-import fcntl
 import json
 import os
 import re
@@ -26,6 +25,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.remote.remote_public_route_error import PublicRouteError
 
 ROOT: Final[str] = "~/.config/dreamference/web-public"
@@ -132,6 +132,13 @@ class PublicWebStore:
                 f"{path} is open to other users (mode {stat.S_IMODE(info.st_mode):o})"
             )
 
+    def _check_open_file(self, path: Path, opened: os.stat_result) -> None:
+        self._check_info(path, opened, directory=False)
+        named = path.lstat()
+        self._check_info(path, named, directory=False)
+        if not os.path.samestat(opened, named):
+            raise PublicRouteError("private file changed during open")
+
     def _write(self, path: Path, data: bytes, mode: int = FILE_MODE) -> None:
         """Writes `data` to a new file of the final mode beside `path`, then renames it over `path`."""
         if len(data) > MAX_FILE:
@@ -159,7 +166,7 @@ class PublicWebStore:
             self._check(path, directory=False)
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             with os.fdopen(os.open(path, flags), "rb") as stream:
-                self._check_info(path, os.fstat(stream.fileno()), directory=False)
+                self._check_open_file(path, os.fstat(stream.fileno()))
                 data = stream.read(MAX_FILE + 1)
         except FileNotFoundError:
             return None
@@ -257,14 +264,38 @@ class PublicWebStore:
     @contextmanager
     def names_lock(self) -> Iterator[None]:
         """Holds the names record's lock (across processes) for one read-modify-write of it."""
-        path = self.root / NAMES_LOCK
-        self._private_dir(path.parent)
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, FILE_MODE)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        with self._lock(self.root / NAMES_LOCK):
             yield
-        finally:
-            os.close(descriptor)  # closing releases the lock
+
+    @contextmanager
+    def _lock(self, path: Path, *, wait: bool = True, create: bool = True) -> Iterator[None]:
+        self._private_dir(path.parent)
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        if create:
+            flags |= os.O_CREAT
+        with os.fdopen(os.open(path, flags, FILE_MODE), "r+b") as handle:
+            self._check_open_file(path, os.fstat(handle.fileno()))
+            try:
+                FileLock.lock(handle, wait=wait)
+            except BlockingIOError as error:
+                raise PublicRouteError(
+                    "a public certificate operation is already in progress"
+                ) from error
+            try:
+                yield
+            finally:
+                FileLock.unlock(handle)
+
+    @contextmanager
+    def issuing(self, name: str) -> Iterator[None]:
+        """Keep the live marker locked until issuance finishes. A crashed holder loses the lock."""
+        with self._lock(self.root / "issuance.lock", wait=False):
+            self.mark_pending(name)
+            try:
+                with self._lock(self.pending_folder() / name, create=False):
+                    yield
+            finally:
+                self.unmark_pending(name)
 
     # -- hosts being issued their first certificate -----------------------------------------------
 
