@@ -20,9 +20,23 @@ class SiteRegistry:
         data = read_json_strict(self.path)
         if data is None:
             return {}
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or not all(self.valid(k, v) for k, v in data.items()):
             raise AccountsError("The stored state is damaged; nothing was changed.")
         return data
+
+    @staticmethod
+    def valid(account: object, entry: object) -> bool:
+        """Checks every persisted relationship before the registry is used or replaced."""
+        if not isinstance(account, str) or not account or not isinstance(entry, dict):
+            return False
+        primary, peers = entry.get("primary"), entry.get("secondaries")
+        return (
+            isinstance(primary, str)
+            and bool(primary)
+            and isinstance(peers, dict)
+            and primary not in peers
+            and all(isinstance(k, str) and k and isinstance(v, str) and v for k, v in peers.items())
+        )
 
     def primary_of(self, account: str) -> str | None:
         """The account's primary node id, or None."""
@@ -45,6 +59,8 @@ class SiteRegistry:
             if node_id in entry["secondaries"]:
                 raise AccountsError("That node is a secondary of this account.")
             entry["primary"] = node_id
+            if not self.valid(account, entry):
+                raise AccountsError("Invalid site registration.")
             write_json(self.path, document)
 
     def join(self, account: str, node_id: str, site: str, over_overlay: bool) -> None:
@@ -59,4 +75,6 @@ class SiteRegistry:
             if not over_overlay:
                 raise AccountsError("A node of another site joins over the overlay.")
             entry["secondaries"][node_id] = site
+            if not self.valid(account, entry):
+                raise AccountsError("Invalid site registration.")
             write_json(self.path, document)
