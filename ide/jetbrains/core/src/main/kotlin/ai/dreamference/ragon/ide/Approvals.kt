@@ -18,13 +18,18 @@ interface ApprovalHost {
 
 /** Applies a turn's undo as ONE editor command, so the editor's own undo reverts it. */
 interface UndoApplier {
-    fun apply(steps: List<UndoStep>): Boolean
+    /** One outcome per step, in order: a step that was not written carries the reason. */
+    fun apply(steps: List<UndoStep>): List<UndoOutcome>
 }
+
+data class UndoOutcome(val displayPath: String, val done: Boolean, val reason: String? = null)
 
 sealed interface ApprovalEvent {
     data class Pending(val approval: PendingApproval) : ApprovalEvent
     data class Updated(val approval: PendingApproval) : ApprovalEvent
     data class Resolved(val requestId: Any, val decision: Any?, val source: String) : ApprovalEvent
+    /** A file-change item was completed or its patch changed: the panel's list of reviewable edits is stale. */
+    data class ItemsChanged(val threadId: String) : ApprovalEvent
     data class DirtyWarning(val threadId: String, val itemId: String, val files: List<String>, val message: String) : ApprovalEvent
 }
 
@@ -78,6 +83,8 @@ data class FileChangeRecord(
     val cwd: String?,
     val status: String,
     val changes: List<FileUpdateChange>,
+    /** Bumped whenever the change list differs from the one before: a diff toolbar is bound to the revision it showed. */
+    val revision: Int = 1,
 )
 
 object ApprovalText {
@@ -86,6 +93,8 @@ object ApprovalText {
         "Not undone: " + skipped.joinToString("; ") { "${it.path} (${it.reason})" }
     const val NO_ACTIVE_THREAD = "No thread is open"
     const val NO_TURN_TO_UNDO = "No turn with file changes to undo"
+    const val WAITING_FOR_DETAILS = "Waiting for the change details: Accept stays off until the files can be checked"
+    const val STALE_DIFF = "This diff is out of date: open it again"
 }
 
 /**
@@ -135,7 +144,24 @@ class ApprovalCoordinator(
         return touched(record).filter { buffers.isDirty(it.fsPath) }
     }
 
+    /**
+     * True when the item the approval names has a complete, checkable file list: the record is for the
+     * same turn, has at least one change, and every path (and move target) resolves inside the project.
+     * A missing record is NOT a clean buffer: Accept stays off until the details arrive.
+     */
+    private fun detailsCheckable(p: PendingApproval): Boolean {
+        val record = items[itemKey(p.threadId, p.itemId)] ?: return false
+        if (record.turnId != p.turnId || record.changes.isEmpty()) return false
+        return record.changes.all { c ->
+            resolve(c.path, record.threadId) != null &&
+                (UnifiedDiff.moveTargetOf(c.kind)?.let { resolve(it, record.threadId) != null } ?: true)
+        }
+    }
+
     private fun withDirty(p: PendingApproval): PendingApproval {
+        if (p.kind == ApprovalKind.FILE_CHANGE && !detailsCheckable(p)) {
+            return p.copy(dirtyFiles = emptyList(), acceptDisabled = true, dirtyMessage = ApprovalText.WAITING_FOR_DETAILS)
+        }
         val dirty = dirtyFiles(p.threadId, p.itemId)
         return if (dirty.isEmpty()) p.copy(dirtyFiles = emptyList(), acceptDisabled = false, dirtyMessage = null)
         else p.copy(dirtyFiles = dirty.map { it.displayPath }, acceptDisabled = true, dirtyMessage = ApprovalText.saveOrRevertFirst(dirty[0].displayPath))
@@ -165,7 +191,14 @@ class ApprovalCoordinator(
         val thread = params["threadId"] as? String ?: return
         val turn = params["turnId"] as? String ?: return
         val status = item["status"] as? String ?: "inProgress"
-        items[itemKey(thread, id)] = FileChangeRecord(id, thread, turn, threadCwd[thread], status, parseChanges(item["changes"]))
+        store(thread, id, turn, status, parseChanges(item["changes"]))
+    }
+
+    /** Stores a record; the revision moves only when the turn or the change list differs from the one held. */
+    private fun store(thread: String, id: String, turn: String, status: String, changes: List<FileUpdateChange>) {
+        val prev = items[itemKey(thread, id)]
+        val revision = if (prev == null) 1 else if (prev.turnId != turn || prev.changes != changes) prev.revision + 1 else prev.revision
+        items[itemKey(thread, id)] = FileChangeRecord(id, thread, turn, prev?.cwd ?: threadCwd[thread], status, changes, revision)
     }
 
     /** One notification or request from the server (after the filter). */
@@ -218,7 +251,7 @@ class ApprovalCoordinator(
                         val item = params["itemId"] as? String
                         if (thread != null && turn != null && item != null) {
                             val prev = items[itemKey(thread, item)]
-                            items[itemKey(thread, item)] = FileChangeRecord(item, thread, turn, prev?.cwd ?: threadCwd[thread], prev?.status ?: "inProgress", parseChanges(params["changes"]))
+                            store(thread, item, turn, prev?.status ?: "inProgress", parseChanges(params["changes"]))
                         }
                     }
                     "serverRequest/resolved" -> {
@@ -232,6 +265,9 @@ class ApprovalCoordinator(
                 }
                 if (method == "item/completed" || method == "item/fileChange/patchUpdated") {
                     pendingFiles.values.forEach { events.add(ApprovalEvent.Updated(withDirty(it))) }
+                }
+                if (method == "item/completed" && Json.asObject(params["item"])?.get("type") == "fileChange") {
+                    (params["threadId"] as? String)?.let { events.add(ApprovalEvent.ItemsChanged(it)) }
                 }
                 if (method == "item/completed") warnDirtyUnapproved(params, events)
             }
@@ -268,6 +304,10 @@ class ApprovalCoordinator(
                 return AnswerResult.Lost("identityMismatch")
             }
             if (decision == "accept" || decision == "acceptForSession") {
+                if (!detailsCheckable(entry)) {
+                    host.notify(ApprovalEvent.Updated(withDirty(entry)))
+                    return AnswerResult.Lost("noChangeDetails", message = ApprovalText.WAITING_FOR_DETAILS)
+                }
                 val dirty = dirtyFiles(entry.threadId, entry.itemId)
                 if (dirty.isNotEmpty()) {
                     val message = ApprovalText.saveOrRevertFirst(dirty[0].displayPath)
@@ -293,8 +333,23 @@ class ApprovalCoordinator(
     fun pendingFor(threadId: String, itemId: String): PendingApproval? =
         synchronized(lock) { pendingFiles.values.firstOrNull { it.threadId == threadId && it.itemId == itemId } }
 
-    fun answerFromDiff(threadId: String, itemId: String, decision: String): AnswerResult {
-        val p = pendingFor(threadId, itemId) ?: return AnswerResult.Lost("alreadyResolved")
+    /** The revision of an item's change list now, or null when none is held; a diff view records it when it opens. */
+    fun revisionOf(threadId: String, itemId: String): Int? = synchronized(lock) { items[itemKey(threadId, itemId)]?.revision }
+
+    /**
+     * The diff toolbar's answer, bound to the request the diff was opened for and to the revision it
+     * showed. A request that was resolved or replaced, or a patch that changed since, loses: nothing is sent.
+     */
+    fun answerFromDiff(threadId: String, itemId: String, decision: String, requestId: Any, revision: Int): AnswerResult {
+        val stale = synchronized(lock) {
+            val p = pendingFiles[key(requestId)]
+            if (p == null) "alreadyResolved"
+            else if (p.threadId != threadId || p.itemId != itemId) "identityMismatch"
+            else if (items[itemKey(threadId, itemId)]?.revision != revision) "staleDiff"
+            else null
+        }
+        if (stale != null) return AnswerResult.Lost(stale, message = if (stale == "staleDiff") ApprovalText.STALE_DIFF else null)
+        val p = synchronized(lock) { pendingFiles[key(requestId)] } ?: return AnswerResult.Lost("alreadyResolved")
         return answerFileChange(ApprovalIdentity(p.requestId, p.threadId, p.turnId, p.itemId), decision, ApprovalSource.DIFF)
     }
 
@@ -338,6 +393,19 @@ class ApprovalCoordinator(
         data class Files(val files: List<FileView>, val fallback: List<Pair<String, String>>) : DiffView
         data class TextOnly(val files: List<Pair<String, String>>) : DiffView
     }
+
+    /** The raw patches a view could not turn into two texts (path to patch text): the whole of a TextOnly, the leftover of a mixed one. */
+    fun rawPatches(view: DiffView): List<Pair<String, String>> = when (view) {
+        is DiffView.Files -> view.fallback
+        is DiffView.TextOnly -> view.files
+    }
+
+    /** Items of a thread that carry changes, newest first and at most `limit`: what the panel lists for review once applied. */
+    fun reviewableItems(threadId: String, limit: Int = 20): List<FileChangeRecord> = synchronized(lock) {
+        items.values.filter { it.threadId == threadId && it.status == "completed" && it.changes.isNotEmpty() }.asReversed().take(limit)
+    }
+
+    fun reviewableThread(): String? = currentThread()
 
     /**
      * The proposed change of an item (disk on the left, disk plus diff on the right) while it is
@@ -400,6 +468,9 @@ class ApprovalCoordinator(
                 if (WorkspaceFiles.hasSymlinkSegment(current.rootPath, current.fsPath, fs) || WorkspaceFiles.hasSymlinkSegment(origin.rootPath, origin.fsPath, fs)) {
                     skipped.add(UndoSkipped(origin.displayPath, "path is a symbolic link")); continue
                 }
+                if (move != null && origin.fsPath != current.fsPath && read(origin.fsPath) != null) {
+                    skipped.add(UndoSkipped(origin.displayPath, "the original name is taken")); continue
+                }
                 val now = read(current.fsPath)
                 when (val out = UnifiedDiff.applyReverse(now, c)) {
                     is PatchOutcome.Failed -> skipped.add(UndoSkipped(origin.displayPath, out.reason))
@@ -420,9 +491,15 @@ class ApprovalCoordinator(
         val t = threadId ?: currentThread() ?: return null
         val turn = turnId ?: lastCompletedTurnWithChanges(t) ?: return null
         val plan = planUndo(t, turn)
-        val applied = plan.steps.map { it.displayPath }
-        val ok = plan.steps.isNotEmpty() && applier.apply(plan.steps)
-        val note = if (plan.skipped.isNotEmpty()) ApprovalText.undoSkippedNote(plan.skipped) else null
-        return UndoResult(if (ok) applied else emptyList(), plan.skipped, note, ok)
+        val outcomes = if (plan.steps.isEmpty()) emptyList() else applier.apply(plan.steps)
+        // A step the applier did not report counts as not done: nothing is claimed that was not confirmed.
+        val applied = ArrayList<String>()
+        val skipped = ArrayList(plan.skipped)
+        for ((i, s) in plan.steps.withIndex()) {
+            val o = outcomes.getOrNull(i)?.takeIf { it.displayPath == s.displayPath }
+            if (o != null && o.done) applied.add(s.displayPath) else skipped.add(UndoSkipped(s.displayPath, o?.reason ?: "not applied"))
+        }
+        val note = if (skipped.isNotEmpty()) ApprovalText.undoSkippedNote(skipped) else null
+        return UndoResult(applied, skipped, note, applied.isNotEmpty())
     }
 }

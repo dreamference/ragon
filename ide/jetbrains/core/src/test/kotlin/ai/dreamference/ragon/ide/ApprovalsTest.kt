@@ -38,7 +38,7 @@ class ApprovalsTest {
     @Test fun fileApprovalIsRoutedAndTheFirstAnswerWins() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
         assertEquals(listOf("f.txt"), r.c.pendingFileApprovals().single().files)
-        val first = r.c.answerFromDiff("th", "i1", "accept")
+        val first = r.c.answerFromDiff("th", "i1", "accept", 7, r.c.revisionOf("th", "i1")!!)
         assertTrue(first is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), r.host.sent)
         val second = r.c.answerFileChange(id(), "decline", ApprovalSource.PANEL)
@@ -135,7 +135,10 @@ class ApprovalsTest {
         assertEquals("review/start", m); assertEquals(mapOf("type" to "uncommittedChanges"), p["target"])
     }
 
-    private class Applier(val ok: Boolean = true) : UndoApplier { var got: List<UndoStep>? = null; override fun apply(steps: List<UndoStep>): Boolean { got = steps; return ok } }
+    private class Applier(val ok: Boolean = true, val refuse: Set<String> = emptySet()) : UndoApplier {
+        var got: List<UndoStep>? = null
+        override fun apply(steps: List<UndoStep>): List<UndoOutcome> { got = steps; return steps.map { UndoOutcome(it.displayPath, ok && it.displayPath !in refuse, if (ok && it.displayPath !in refuse) null else "refused") } }
+    }
 
     @Test fun undoReverseAppliesAsOneCommandAndSkipsWhatCannotBeUndone() {
         val r = Rig(); r.disk.files["/work/p/f.txt"] = "a\nB\n"; r.disk.files["/work/p/h.txt"] = "zzz\n"; r.disk.files["/work/p/d.txt"] = "a\nB\n"
@@ -170,5 +173,102 @@ class ApprovalsTest {
     @Test fun anAnswerToAnApprovalAfterAResetLoses() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request()); r.c.reset()
         assertEquals("alreadyResolved", (r.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+    }
+
+    // ── w2-fx140: the cross-family findings of PR #140 ───────────────────────────────────────
+
+    @Test fun anApprovalBeforeItsChangeDetailsCannotBeAccepted() {
+        val r = Rig(); r.c.handleServerMessage(request())
+        val view = r.c.pendingFileApprovals().single()
+        assertTrue(view.acceptDisabled); assertEquals(ApprovalText.WAITING_FOR_DETAILS, view.dirtyMessage)
+        for (d in listOf("accept", "acceptForSession")) assertEquals("noChangeDetails", (r.c.answerFileChange(id(), d, ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertTrue(r.host.sent.isEmpty())
+        assertTrue(r.c.answerFileChange(id(), "decline", ApprovalSource.PANEL) is AnswerResult.Won)   // refusing never needs details
+    }
+
+    @Test fun detailsThatArriveLaterEnableAcceptAndIncompleteOnesDoNot() {
+        val r = Rig(); r.c.handleServerMessage(request())
+        r.c.handleServerMessage(change())
+        assertTrue(!r.c.pendingFileApprovals().single().acceptDisabled)
+        // an empty list, another turn's record, and a path outside the project are not checkable
+        val e = Rig(); e.c.handleServerMessage(request())
+        e.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf("type" to "fileChange", "id" to "i1", "changes" to emptyList<Any>()))))
+        assertTrue(e.c.pendingFileApprovals().single().acceptDisabled)
+        val o = Rig(); o.c.handleServerMessage(request()); o.c.handleServerMessage(change(turn = "t2"))
+        assertTrue(o.c.pendingFileApprovals().single().acceptDisabled)
+        val x = Rig(); x.c.handleServerMessage(request()); x.c.handleServerMessage(change(path = "/etc/passwd"))
+        assertTrue(x.c.pendingFileApprovals().single().acceptDisabled)
+        assertEquals("noChangeDetails", (x.c.answerFileChange(id(), "accept", ApprovalSource.PANEL) as AnswerResult.Lost).reason)
+        assertTrue(x.host.sent.isEmpty())
+    }
+
+    @Test fun aDiffToolbarIsBoundToItsRequestAndRevision() {
+        val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
+        val rev = r.c.revisionOf("th", "i1")!!
+        // the patch changes after the view opened: the old toolbar loses and sends nothing
+        r.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1",
+            "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to "@@ -1,2 +1,2 @@\n a\n-b\n+C\n")))))
+        assertEquals("staleDiff", (r.c.answerFromDiff("th", "i1", "accept", 7, rev) as AnswerResult.Lost).reason)
+        assertTrue(r.host.sent.isEmpty())
+        // an identical re-send does not move the revision
+        val rev2 = r.c.revisionOf("th", "i1")!!
+        assertTrue(rev2 > rev)
+        // a request resolved and replaced by a later one with another id: the old toolbar cannot answer the new one
+        r.c.handleServerMessage(mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7)))
+        r.c.handleServerMessage(request(8))
+        assertEquals("alreadyResolved", (r.c.answerFromDiff("th", "i1", "accept", 7, rev2) as AnswerResult.Lost).reason)
+        assertTrue(r.host.sent.isEmpty())
+        assertTrue(r.c.answerFromDiff("th", "i1", "accept", 8, rev2) is AnswerResult.Won)
+        assertEquals(listOf<Pair<Any, Any>>(8 to "accept"), r.host.sent)
+    }
+
+    @Test fun anUnchangedPatchKeepsTheRevision() {
+        val r = Rig(); r.c.handleServerMessage(change()); val rev = r.c.revisionOf("th", "i1")
+        r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
+        assertEquals(rev, r.c.revisionOf("th", "i1"))
+    }
+
+    @Test fun aCompletedItemStaysReviewableAndRawPatchesSurface() {
+        val r = Rig(); r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
+        assertTrue(r.host.events.any { it is ApprovalEvent.ItemsChanged })
+        assertEquals(listOf("i1"), r.c.reviewableItems("th").map { it.id })
+        // the file changed since: only the raw patch can be shown, and it is offered
+        r.disk.files["/work/p/f.txt"] = "changed again\n"
+        val v = r.c.diffView("th", "i1")!!
+        assertEquals(listOf("f.txt" to diff), r.c.rawPatches(v))
+        // a mixed item: one file rebuilt, one not
+        val m = Rig(); m.disk.files["/work/p/g.txt"] = "zzz\n"
+        m.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf("type" to "fileChange", "id" to "i1", "changes" to listOf(
+            mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to diff), mapOf("path" to "g.txt", "kind" to mapOf("type" to "update"), "diff" to diff))))))
+        val mv = m.c.diffView("th", "i1") as ApprovalCoordinator.DiffView.Files
+        assertEquals(1, mv.files.size); assertEquals(listOf("g.txt" to diff), m.c.rawPatches(mv))
+    }
+
+    private fun moveItem(r: Rig) = r.c.handleServerMessage(mapOf("method" to "item/completed", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
+        "type" to "fileChange", "id" to "m1", "status" to "completed", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to diff))))))
+
+    @Test fun undoOfAMoveSkipsAnOccupiedOriginalBeforeWriting() {
+        val r = Rig(); r.disk.files.remove("/work/p/f.txt"); r.disk.files["/work/p/g.txt"] = "a\nB\n"
+        moveItem(r)
+        val free = r.c.planUndo("th", "t1")
+        assertEquals(1, free.steps.size); assertEquals("/work/p/f.txt", free.steps[0].beforePath)
+        r.disk.files["/work/p/f.txt"] = "someone else's file\n"   // the original name is occupied now
+        val plan = r.c.planUndo("th", "t1")
+        assertTrue(plan.steps.isEmpty())
+        assertEquals("the original name is taken", plan.skipped.single().reason)
+        val a = Applier()
+        val res = r.c.undoTurn(a, "th")!!
+        assertTrue(a.got == null); assertTrue(!res.editApplied); assertTrue(res.applied.isEmpty())
+    }
+
+    @Test fun undoReportsWhatTheApplierActuallyDid() {
+        val r = Rig(); r.disk.files["/work/p/f.txt"] = "a\nB\n"; r.disk.files["/work/p/d.txt"] = "a\nB\n"
+        r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
+        r.c.handleServerMessage(change("completed", "d.txt", "i3").let { it + ("method" to "item/completed") })
+        val res = r.c.undoTurn(Applier(refuse = setOf("d.txt")), "th")!!
+        assertEquals(listOf("f.txt"), res.applied); assertTrue(res.editApplied)
+        assertEquals("refused", res.skipped.single { it.path == "d.txt" }.reason)
+        val none = r.c.undoTurn(Applier(ok = false), "th")!!
+        assertTrue(none.applied.isEmpty()); assertTrue(!none.editApplied); assertEquals(2, none.skipped.size)
     }
 }

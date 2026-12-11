@@ -97,6 +97,15 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     private fun renderApprovals() {
         approvalsBox.removeAll()
         for (a in service.approvals.pendingFileApprovals() + service.approvals.pendingCommandApprovals()) approvalsBox.add(card(a))
+        // Applied edits stay reviewable: one row per completed item, newest first, each opening its diff or raw patch.
+        service.approvals.reviewableThread()?.let { t ->
+            for (r in service.approvals.reviewableItems(t)) {
+                val row = JPanel(FlowLayout(FlowLayout.LEFT))
+                row.add(JBLabel("Ragon changed " + r.changes.joinToString { it.path }))
+                JButton("Open diff").also { b -> b.addActionListener { service.openDiff(r.threadId, r.id) }; row.add(b) }
+                approvalsBox.add(row)
+            }
+        }
         approvalsBox.revalidate(); approvalsBox.repaint()
     }
 

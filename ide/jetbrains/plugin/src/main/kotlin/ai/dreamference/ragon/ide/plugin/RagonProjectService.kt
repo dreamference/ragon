@@ -80,9 +80,9 @@ class RagonProjectService(private val project: Project) : Disposable, SessionLis
         }
 
     fun openDiff(threadId: String, itemId: String): Boolean =
-        DiffOpener.open(project, approvals, threadId, itemId) { decision ->
-            approvals.answerFromDiff(threadId, itemId, decision).let { r ->
-                if (r is AnswerResult.Lost && r.message != null) log(r.message!!)
+        DiffOpener.open(project, approvals, threadId, itemId) { decision, requestId, revision ->
+            approvals.answerFromDiff(threadId, itemId, decision, requestId, revision).let { r ->
+                if (r is AnswerResult.Lost) log(r.message ?: r.reason)
             }
         }
 
