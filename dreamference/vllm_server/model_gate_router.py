@@ -42,6 +42,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import re
 import secrets
 import struct
 from collections.abc import Awaitable, Callable
@@ -72,7 +73,9 @@ DIAL_TIMEOUT_S: Final[float] = 10.0
 TICKET_HEADER: Final[bytes] = b"ragon-node-ticket"
 SIZE_HEADER: Final[bytes] = b"x-codex-websocket-max-unfragmented-message-bytes"
 MAX_TIED: Final[int] = 1000
-DONE: Final[str] = "done"
+MAX_CURSOR: Final[int] = 65536
+# Upstream cursors can be any string, including the empty string.
+DONE: Final = False
 LIST_METHODS: Final[frozenset[str]] = frozenset(
     {"thread/list", "thread/loaded/list", "thread/search"}
 )
@@ -181,16 +184,32 @@ class Cursor:
         """The signature of a body."""
         return hmac.new(self.secret, raw, hashlib.sha256).digest()[:16]
 
-    def encode(self, method: str, state: dict[str, Any], boundary: list[Any] | None) -> str:
+    @staticmethod
+    def query(method: str, params: dict[str, Any]) -> str:
+        """Bind a continuation to its method, filters and order, allowing a different page size."""
+        filters = {k: v for k, v in params.items() if k not in ("limit", "cursor")}
+        body = json.dumps([method, filters], separators=(",", ":"), sort_keys=True).encode()
+        return hashlib.sha256(body).hexdigest()
+
+    def encode(
+        self, query: str, state: dict[str, Any], boundary: list[Any] | None, width: int
+    ) -> str:
         """Signs and encodes a position."""
         raw = json.dumps(
-            {"m": method, "n": state, "b": boundary}, separators=(",", ":"), sort_keys=True
+            {"q": query, "n": state, "b": boundary, "w": width},
+            separators=(",", ":"),
+            sort_keys=True,
         ).encode()
+        if len(raw) + 16 > MAX_CURSOR * 3 // 4:
+            msg = "merged cursor exceeds the wire limit"
+            raise ValueError(msg)
         return base64.urlsafe_b64encode(self.tag(raw) + raw).decode().rstrip("=")
 
-    def decode(self, method: str, text: Any) -> tuple[dict[str, Any], list[Any] | None] | None:  # noqa: ANN401
+    def decode(
+        self, query: str, text: object
+    ) -> tuple[dict[str, Any], list[Any] | None, int] | None:
         """The position a cursor of this connection and method holds; None for anything else."""
-        if not isinstance(text, str) or len(text) > 65536:
+        if not isinstance(text, str) or len(text) > MAX_CURSOR:
             return None
         try:
             blob = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
@@ -202,14 +221,16 @@ class Cursor:
             return None
         if (
             not isinstance(body, dict)
-            or body.get("m") != method
+            or body.get("q") != query
+            or type(body.get("w")) is not int
+            or not 1 <= body["w"] <= MAX_PAGE
             or not isinstance(body.get("n"), dict)
         ):
             return None
         boundary = body.get("b")
         if boundary is not None and not Order.boundary_ok(boundary):
             return None
-        return body["n"], boundary
+        return body["n"], boundary, body["w"]
 
 
 class Order:
@@ -247,7 +268,7 @@ class Order:
 
     @classmethod
     def identity(cls, method: str, item: Any) -> str:  # noqa: ANN401
-        """The thread id of an item (callers have checked the shape with `items_of`)."""
+        """The thread id of an item (callers have checked the shape with `page_of`)."""
         if method == "thread/loaded/list":
             return str(item)
         thread = cls.thread_of(method, item)
@@ -281,22 +302,23 @@ class Order:
         return method == "thread/list" and params.get("sortKey") == "section_position"
 
     @staticmethod
-    def place_ok(ranked: bool, value: Any) -> bool:  # noqa: ANN401
-        """True for a node's place in a cursor: for a ranked list DONE or [cursor, skip, rank]."""
+    def place_ok(ranked: bool, value: Any, width: int) -> bool:  # noqa: ANN401
+        """A ranked position keeps the cursor, rows consumed on that page and total rows consumed."""
+        if value is DONE:
+            return True
         if not ranked:
             return value is None or isinstance(value, str)
-        if value == DONE:
-            return True
         return (
             isinstance(value, list)
             and len(value) == 3
             and (value[0] is None or isinstance(value[0], str))
-            and all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in value[1:])
+            and all(type(n) is int for n in value[1:])
+            and 0 <= value[1] < width
+            and value[1] <= value[2]
         )
 
     @staticmethod
     def rows(
-        method: str,
         fetched: dict[str, dict[str, Any]],
         ranked_state: dict[str, Any] | None,
         position: Callable[[Any], tuple[float, str]],
@@ -307,14 +329,26 @@ class Order:
         node and are not in a thread's fields. It is a round robin, the nth item of every node
         before the n+1th of any, nodes by id.
         """
-        del method
-        rows = []
+        rows: list[tuple[tuple[float, str], str, Any]] = []
+        through: tuple[float, str] | None = None
         for name, page in fetched.items():
-            held = ranked_state[name] if ranked_state is not None else None
-            base = held[2] if held is not None else 0
-            for index, item in enumerate(page["items"]):
-                place = (float(base + index), "") if ranked_state is not None else position(item)
-                rows.append((place, name, item))
+            base = ranked_state[name][2] if ranked_state is not None else 0
+            places = [
+                (base + index, "") if ranked_state is not None else position(item)
+                for index, item in enumerate(page["items"])
+            ]
+            rows.extend(
+                (place, name, item) for place, item in zip(places, page["items"], strict=True)
+            )
+            if page["next"] is not None:
+                # A short upstream page can hide an item that precedes other nodes' visible rows.
+                # An empty scan has a checkpoint but gives no evidence about the next sort key.
+                if not places:
+                    return []
+                last = max(places)
+                through = last if through is None else min(through, last)
+        if through is not None:
+            rows = [row for row in rows if row[0] <= through]
         return sorted(rows, key=lambda row: (row[0], row[1]))
 
     @staticmethod
@@ -333,12 +367,13 @@ class Order:
                 result[name] = (
                     (page["next"] if page["next"] is not None else DONE) if whole else page["used"]
                 )
-            elif whole:
-                base = (state[name][2] if state[name] is not None else 0) + count
-                result[name] = [page["next"], 0, base] if page["next"] else DONE
+            elif whole and page["next"] is None:
+                result[name] = DONE
             else:
-                base = (state[name][2] if state[name] is not None else 0) + count
-                result[name] = [page["used"], page["skip"] + count, base]
+                rank = state[name][2]
+                cursor = page["next"] if whole else page["used"]
+                skip = page.get("remaining", 0) if whole else page["skip"] + count
+                result[name] = [cursor, skip, rank + count]
         return result
 
     @classmethod
@@ -409,11 +444,20 @@ class Order:
         return position
 
     @classmethod
-    def items_of(cls, method: str, result: Any) -> list[Any] | None:  # noqa: ANN401
-        """The page's items when the result has the list shape, else None."""
+    def page_of(
+        cls,
+        method: str,
+        result: object,
+        limit: int,
+        visited: set[str | None],
+    ) -> tuple[list[Any], str | None] | None:
+        """Validate one upstream page and its opaque continuation before admitting any rows."""
         if not isinstance(result, dict) or not isinstance(result.get("data"), list):
             return None
         data = result["data"]
+        if len(data) > limit:
+            msg = "upstream page exceeds the requested limit"
+            raise ValueError(msg)
         if method == "thread/loaded/list":
             valid = all(isinstance(item, str) for item in data)
         elif method == "thread/search":
@@ -423,7 +467,13 @@ class Order:
             )
         else:
             valid = all(cls.thread_of(method, item) is not None for item in data)
-        return data if valid else None
+        following = result.get("nextCursor")
+        if not valid or not (following is None or isinstance(following, str)):
+            return None
+        if following is not None and (len(following) > MAX_CURSOR or following in visited):
+            msg = "invalid upstream continuation"
+            raise ValueError(msg)
+        return data, following
 
 
 @dataclass
@@ -956,25 +1006,26 @@ class Router:
             return {"error": {"code": INVALID_PARAMS, "message": "Invalid limit"}}
         limit = min(limit, MAX_PAGE)
         ranked = Order.ranked(method, params)
-        # A ranked list starts every node at [no cursor, nothing taken, rank 0], so that a node
-        # that does not answer a page keeps a place its own cursor validator accepts.
+        # A rank is relative to the upstream page. Replay that page at its original width,
+        # even if the client now wants only one row. An unavailable node retains this start.
+        query = self.cursor.query(method, params)
+        width = limit
         initial: Any = [None, 0, 0] if ranked else None
-        state: dict[str, Any] = {name: initial for name in sorted(self.settings.nodes)}
+        state: dict[str, Any] = dict.fromkeys(sorted(self.settings.nodes), initial)
         boundary: list[Any] | None = None
         if params.get("cursor") is not None:
-            decoded = self.cursor.decode(method, params["cursor"])
+            decoded = self.cursor.decode(query, params["cursor"])
             if decoded is None or not self.cursor_fits(decoded, ranked):
                 return {"error": {"code": INVALID_REQUEST, "message": "Invalid cursor"}}
             state = {name: decoded[0].get(name, DONE) for name in sorted(self.settings.nodes)}
-            boundary = decoded[1]
+            _, boundary, width = decoded
         position = Order.sorter(method, params)
-        live = [name for name, value in state.items() if value != DONE]
-        # A ranked list keeps, per node, [its cursor, items already taken at it, items taken so far].
+        live = [name for name, value in state.items() if value is not DONE]
         starts = {
             name: (
-                (state[name][0], limit, None, state[name][1])
+                (state[name][0], width, None, state[name][1])
                 if ranked
-                else (state[name], limit, boundary, 0)
+                else (state[name], width, boundary, 0)
             )
             for name in live
         }
@@ -988,7 +1039,7 @@ class Router:
         }
         if not fetched:
             return self.no_page(live, pages)
-        merged = Order.rows(method, fetched, state if ranked else None, position)
+        merged = Order.rows(fetched, state if ranked else None, position)
         taken: dict[str, int] = {}
         out: list[Any] = []
         seen: set[str] = set()
@@ -1004,16 +1055,18 @@ class Router:
                     last = Order.mark(method, last, pos)
             taken[name] = taken.get(name, 0) + 1
         following = Order.following(state, fetched, taken, ranked)
-        more = any(value != DONE for value in following.values())
-        cursor = self.cursor.encode(method, following, last) if more else None
+        more = any(value is not DONE for value in following.values())
+        cursor = self.cursor.encode(query, following, last, width) if more else None
         return {"result": self.page_result(method, out, cursor)}
 
-    def cursor_fits(self, decoded: tuple[dict[str, Any], list[Any] | None], ranked: bool) -> bool:
+    def cursor_fits(
+        self, decoded: tuple[dict[str, Any], list[Any] | None, int], ranked: bool
+    ) -> bool:
         """True when a decoded cursor names only this connection's nodes, in this list's shape."""
-        state, boundary = decoded
+        state, boundary, width = decoded
         return (
             set(state) <= self.settings.nodes
-            and all(Order.place_ok(ranked, value) for value in state.values())
+            and all(Order.place_ok(ranked, value, width) for value in state.values())
             and not (ranked and boundary is not None)
         )
 
@@ -1051,7 +1104,12 @@ class Router:
             held = await self.upstream(node_id)
         except NETWORK_ERRORS:
             return None
+        visited: set[str | None] = set()
+        selected: list[Any] = []
+        used = cursor
+        ranked = Order.ranked(method, params)
         for _ in range(MAX_HOPS):
+            visited.add(cursor)
             sent = {**params, "limit": limit}
             sent.pop("cursor", None)
             if cursor is not None:
@@ -1061,17 +1119,21 @@ class Router:
                 return None
             if "error" in answer:
                 return {"error": answer["error"]}
-            items = Order.items_of(method, answer.get("result"))
-            following = answer["result"].get("nextCursor") if items is not None else None
-            if items is None or not (following is None or isinstance(following, str)):
+            page = Order.page_of(method, answer.get("result"), limit, visited)
+            if page is None:
                 return None
+            items, following = page
             kept = [item for item in items if self.admit(node_id, method, item, boundary, position)]
-            passed = kept[skip:]
-            if passed or following is None:
-                return {"items": passed, "used": cursor, "next": following, "skip": skip}
+            selected.extend(kept[skip:])
+            if following is None or (selected and (ranked or len(selected) >= limit)):
+                return {"items": selected, "used": used, "next": following, "skip": skip}
             cursor = following
-            skip -= len(kept)  # the skip still owed carries on to the next upstream page
-        return None
+            if not selected:
+                used = cursor
+                skip -= len(kept)
+        # Re-reading a partial sorted page needs its first cursor. Empty scans can advance
+        # immediately, including when a ranked replay still owes a skip.
+        return {"items": selected, "used": used, "next": cursor, "remaining": skip}
 
     def admit(
         self,
@@ -1264,15 +1326,19 @@ class Handshake:
     @classmethod
     def verify(cls, head: bytes, key: bytes) -> bool:
         """True when a node's answer is a 101 whose accept value matches the key we sent."""
-        lines = head.split(b"\r\n")
-        status = lines[0].split(b" ", 2)
-        if len(status) < 2 or status[0] != b"HTTP/1.1" or status[1] != b"101":
+        if len(head) > HEAD_MAX or not head.endswith(HEAD_END):
+            return False
+        lines = head[: -len(HEAD_END)].split(b"\r\n")
+        if not re.fullmatch(rb"HTTP/1\.1 101 [\t\x20-\x7e\x80-\xff]*", lines[0]):
             return False
         found: dict[bytes, list[bytes]] = {}
         for line in lines[1:]:
-            name, colon, value = line.partition(b":")
-            if colon:
-                found.setdefault(name.strip().lower(), []).append(value.strip())
+            field = re.fullmatch(
+                rb"([!#$%&'*+.^_\x60|~0-9A-Za-z-]+):([\t\x20-\x7e\x80-\xff]*)", line
+            )
+            if field is None:
+                return False
+            found.setdefault(field[1].lower(), []).append(field[2].strip(b" \t"))
         if found.get(b"sec-websocket-extensions") or found.get(b"sec-websocket-protocol"):
             return False
         accepts = found.get(b"sec-websocket-accept", [])
