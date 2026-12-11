@@ -211,3 +211,61 @@ fn service_asks_the_pinned_gate_and_rejects_an_oversized_chunked_answer() {
         listener.accept().unwrap();
     }
 }
+
+/// What a stand-in gate saw: `true` when a request line arrived through a completed handshake.
+fn serve_once(cert: &rcgen::CertifiedKey<rcgen::KeyPair>, listener: std::net::TcpListener) -> std::thread::JoinHandle<bool> {
+    use std::io::{BufRead, BufReader};
+    use std::time::Duration;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into()).unwrap();
+    let config = Arc::new(config);
+    std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let conn = rustls::ServerConnection::new(config).unwrap();
+        let mut socket = BufReader::new(rustls::StreamOwned::new(conn, socket));
+        let mut line = String::new();
+        socket.read_line(&mut line).unwrap_or_default() > 0
+    })
+}
+
+/// The node CA is the only trust root: a listener whose certificate it did not issue, and a
+/// missing or symlinked `ca.pem`, are all unreachable and no request line reaches the listener.
+#[test]
+fn service_refuses_a_foreign_certificate_and_an_unsafe_ca_file() {
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    let serving = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let node_ca = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    #[derive(Clone, Copy, Debug)]
+    enum Ca { Foreign, Missing, Symlink }
+    for case in [Ca::Foreign, Ca::Missing, Ca::Symlink] {
+        let dir = TempDir::new().unwrap();
+        let tls = dir.path().join(".local/share/dreamference/tls");
+        std::fs::create_dir_all(&tls).unwrap();
+        match case {
+            // pinned to a CA that did not issue the listener's certificate
+            Ca::Foreign => std::fs::write(tls.join("ca.pem"), node_ca.cert.pem()).unwrap(),
+            Ca::Missing => {}
+            // would be trusted if followed: the listener's own certificate
+            Ca::Symlink => {
+                std::fs::write(dir.path().join("real-ca.pem"), serving.cert.pem()).unwrap();
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(dir.path().join("real-ca.pem"), tls.join("ca.pem")).unwrap();
+                #[cfg(not(unix))]
+                continue;
+            }
+        }
+        std::fs::create_dir(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/served-account.json"), br#"{"user_id":"account-1"}"#).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let machine = HostMachine::for_service(dir.path(), dir.path(), Some(format!("https://localhost:{}", addr.port())));
+        let saw_request = serve_once(&serving, listener);
+        let result = machine.place(&file(vec![]), &sidecar(), "run-1");
+        // Wake accept when the client refused before connecting.
+        drop(TcpStream::connect(addr));
+        assert!(!saw_request.join().unwrap(), "{case:?}: a request line reached the listener");
+        assert_eq!(result, PlaceOutcome::Unreachable, "{case:?}");
+    }
+}
