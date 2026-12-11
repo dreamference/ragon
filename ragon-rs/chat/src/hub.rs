@@ -305,6 +305,8 @@ impl Turn {
 
 /// How many messages may wait behind a group thread's running turn, and how many of them one sender's.
 pub const GROUP_QUEUE_PER_THREAD: usize = 8;
+/// Answers-only turns running at once on the node (GR-9); GR11 adds the per-user and per-group rates.
+pub const ANSWERS_RUNNING_MAX: usize = 4;
 pub const GROUP_QUEUE_PER_SENDER: usize = 2;
 
 /// When no repository can take a phone's Night Shift task.
@@ -591,6 +593,12 @@ enum Local {
 pub struct Hub {
     config: HubConfig,
     agent: AgentHandle,
+    /// The link that `ragon web` holds to the answers-only profile (`policy.json` `answersOnly`):
+    /// a stranger's tag in a group runs on it and nowhere else. `None` means no answers-only turn
+    /// runs at all (fail closed, GR-9).
+    answers: Option<AgentHandle>,
+    /// The threads of running answers-only turns: each runs on `answers`, alone in its own thread.
+    answers_threads: HashSet<String>,
     /// One link to `ragon web` per bound user (their binding key), started on first use.
     agents: std::sync::Mutex<HashMap<String, AgentHandle>>,
     /// Starts a link that signs in with a binding key; `None` keeps every chat on `agent`.
@@ -690,6 +698,8 @@ impl Hub {
         Hub {
             config,
             agent,
+            answers: None,
+            answers_threads: HashSet::new(),
             agents: std::sync::Mutex::new(HashMap::new()),
             factory: None,
             owner: None,
@@ -710,6 +720,12 @@ impl Hub {
             airgapped,
             airgap_read: Instant::now(),
         }
+    }
+
+    /// The answers-only link (GR-9): without it a stranger's tag starts nothing.
+    pub fn with_answers_link(mut self, answers: AgentHandle) -> Hub {
+        self.answers = Some(answers);
+        self
     }
 
     /// Makes every chat with a binding reach the model as its user: `factory` opens a link that
@@ -935,15 +951,18 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
-        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
-        // until the answers-only profile (GR1) can run one without tools.
         let role = self.group_role(chat, sender);
-        if role != Role::Member {
+        // The air gap holds in a group as in a chat (CHAT §3).
+        if role != Role::Member && !self.answers_ready() {
+            // Fail closed (GR-9): without the answers-only link a stranger gets no turn, no thread and no queue place.
             return;
         }
-        // The air gap holds in a group as in a chat (CHAT §3).
         if off_node(adapter_of(chat)) && self.airgapped {
             self.notice(chat, airgap_pause(adapter_of(chat)));
+            return;
+        }
+        if role != Role::Member {
+            self.answers_turn(chat, text).await;
             return;
         }
         if !self.current_open_here(chat).await {
@@ -968,6 +987,43 @@ impl Hub {
             return;
         }
         self.start_group_turn(chat, &thread, role, input).await;
+    }
+
+    fn answers_ready(&self) -> bool {
+        self.answers.is_some()
+    }
+
+    /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
+    /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
+    /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
+    async fn answers_turn(&mut self, chat: &str, text: &str) {
+        let Some(link) = self.answers.clone() else { return };
+        if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
+            self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
+            return;
+        }
+        let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
+            Ok(started) => started,
+            Err(err) => {
+                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                return;
+            }
+        };
+        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return };
+        self.subscribed.insert(thread.clone());
+        self.answers_threads.insert(thread.clone());
+        self.start_turn(chat, &thread, text_input(text)).await;
+        if !self.turns.contains_key(&thread) {
+            self.answers_threads.remove(&thread);
+        }
+    }
+
+    /// The link a turn on `thread` for `chat` runs on: the answers-only one for a stranger's.
+    fn link_for_turn(&self, chat: &str, thread: &str) -> AgentHandle {
+        match &self.answers {
+            Some(answers) if self.answers_threads.contains(thread) => answers.clone(),
+            _ => self.agent_for(chat),
+        }
     }
 
     /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
@@ -1412,7 +1468,11 @@ impl Hub {
             },
         );
         self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
-        match self.agent_for(chat).request("turn/start", json!({ "threadId": thread, "input": input })).await {
+        let strangers = self.answers_threads.contains(thread);
+        if let Some(turn) = self.turns.get_mut(thread).filter(|_| strangers) {
+            turn.role = Some(Role::AnswersOnly);
+        }
+        match self.link_for_turn(chat, thread).request("turn/start", json!({ "threadId": thread, "input": input })).await {
             Ok(result) => {
                 if let (Some(turn), Some(id)) = (self.turns.get_mut(thread), result.pointer("/turn/id").and_then(Value::as_str)) {
                     turn.id.get_or_insert_with(|| id.to_string());
@@ -1559,7 +1619,7 @@ impl Hub {
             }
             _ => {}
         }
-        if status == "completed" && wrote {
+        if status == "completed" && wrote && !self.answers_threads.contains(thread) {
             self.offer_files(&chat, thread, turn.started_ms, &answer).await;
         }
         self.after_turn(&chat, thread).await;
@@ -2250,6 +2310,7 @@ impl Hub {
     /// After a turn's answer: its approvals close, and messages that waited start the next turn.
     async fn after_turn(&mut self, chat: &str, thread: &str) {
         let chat = chat.to_string();
+        self.answers_threads.remove(thread);
         // Approvals of a finished turn can no longer be answered.
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
@@ -2310,6 +2371,13 @@ impl Hub {
     /// that ended while the bridge was away.
     async fn reconnected(&mut self) {
         self.subscribed.clear();
+        // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+        for thread in std::mem::take(&mut self.answers_threads) {
+            if let Some(turn) = self.turns.remove(&thread) {
+                self.send(Outbound::TurnEnded { chat: turn.chat.clone() });
+                self.notice(&turn.chat, "That answer was cut off; ask again.");
+            }
+        }
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
@@ -2332,6 +2400,16 @@ impl Hub {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        // A stranger's turn asks no one and answers nothing: its link refuses every answer, so the
+        // turn is interrupted instead of left waiting (approvalPolicy `never` should not ask).
+        if self.answers_threads.contains(&thread) {
+            if let (Some(link), Some(turn)) = (self.answers.clone(), self.turns.get(&thread).and_then(|t| t.id.clone())) {
+                tokio::spawn(async move {
+                    let _ = link.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await;
+                });
+            }
+            return;
+        }
         // A group's turn asks no one: approvals in groups are GR2's, and until then every request
         // is declined, so a button in a group never runs anything for a stranger.
         if self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat) {

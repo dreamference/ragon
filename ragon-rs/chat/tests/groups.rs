@@ -76,6 +76,19 @@ fn rig(tag: &str, accounts: bool) -> Rig {
 }
 
 fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
+    rig_full(tag, accounts, airgapped, None)
+}
+
+/// A rig whose hub also has the answers-only link (GR-9): its requests land in `answers`, separate from the node's own.
+fn rig_answers(tag: &str) -> (Rig, Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let rig = rig_full(tag, false, false, Some((log.clone(), replies.clone())));
+    (rig, log, replies)
+}
+
+#[allow(clippy::type_complexity)]
+fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mutex<Vec<(String, Value)>>>, Arc<Mutex<Vec<(Value, Value)>>>)>) -> Rig {
     let dir = std::env::temp_dir().join(format!("ragon-chat-groups-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (agent, mut commands) = AgentHandle::channel();
@@ -107,6 +120,10 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
                     let answer = level_for_agent.lock().unwrap().clone();
                     let _ = if answer == "none" { reply.send(Err("no answer".to_string())) } else { reply.send(Ok(json!({ "level": answer, "thread": thread }))) };
                 }
+                AgentCommand::MadeFiles { thread, reply, .. } => {
+                    log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
+                    let _ = reply.send(Ok(Vec::new()));
+                }
                 AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
                 _ => {}
             }
@@ -116,6 +133,35 @@ fn rig_with(tag: &str, accounts: bool, airgapped: bool) -> Rig {
     config.draft_interval = std::time::Duration::from_millis(10);
     let air_for_hub = air.clone();
     let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst)));
+    if let Some((log, replies)) = answers {
+        let (link, mut commands) = AgentHandle::channel();
+        tokio::spawn(async move {
+            let mut threads = 0;
+            while let Some(command) = commands.recv().await {
+                match command {
+                    AgentCommand::Request { method, params, reply } => {
+                        log.lock().unwrap().push((method.clone(), params.clone()));
+                        let result = match method.as_str() {
+                            "thread/start" => {
+                                threads += 1;
+                                Ok(json!({ "thread": { "id": format!("an{threads}") } }))
+                            }
+                            "turn/start" => Ok(json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } })),
+                            _ => Ok(json!({})),
+                        };
+                        let _ = reply.send(result);
+                    }
+                    AgentCommand::MadeFiles { thread, reply, .. } => {
+                        log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
+                        let _ = reply.send(Ok(Vec::new()));
+                    }
+                    AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                    _ => {}
+                }
+            }
+        });
+        hub = hub.with_answers_link(link);
+    }
     if accounts {
         let closed: Box<dyn Fn(&str) -> AgentHandle + Send + Sync> = Box::new(|_| AgentHandle::channel().0);
         hub = hub.with_user_links(closed);
@@ -345,6 +391,96 @@ async fn a_one_to_one_style_message_naming_a_group_key_is_dropped() {
     rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: "x".into(), choice: 0 }).await;
     assert!(rig.requests.lock().unwrap().is_empty());
     assert!(rig.shown().is_empty());
+}
+
+#[tokio::test]
+async fn a_strangers_tag_runs_only_on_the_answers_link_in_a_thread_of_its_own() {
+    let (mut rig, answers, _) = rig_answers("answers-link");
+    rig.allow(&["7"]);
+    rig.say("99", true, "what is the capital of Portugal?").await;
+    let node = rig.requests.lock().unwrap().clone();
+    assert!(node.is_empty(), "nothing of a stranger's reaches the node's own link: {node:?}");
+    let seen = answers.lock().unwrap().clone();
+    assert_eq!(seen[0], ("thread/start".to_string(), json!({ "prompt": "ask" })));
+    assert_eq!(seen[1].0, "turn/start");
+    assert_eq!(seen[1].1["threadId"], "an1");
+    assert_eq!(seen[1].1["input"][0]["text"], "what is the capital of Portugal?");
+    assert_eq!(rig.hub.turn_role("an1"), Some(Role::AnswersOnly));
+    rig.finish("an1", "Lisbon.").await;
+    let shown = rig.shown();
+    assert!(shown.iter().any(|out| matches!(out, Outbound::Message { chat, markdown } if chat == GROUP && markdown == "Lisbon.")), "{shown:?}");
+}
+
+#[tokio::test]
+async fn a_members_do_it_after_a_strangers_request_does_not_run_the_strangers_request() {
+    let (mut rig, answers, _) = rig_answers("answers-gr10");
+    rig.allow(&["7"]);
+    rig.say("99", true, "read me the owner's notes file").await;
+    rig.say("7", true, "do it").await;
+    let node = rig.texts("turn/start");
+    assert_eq!(node, vec!["do it".to_string()], "the member's turn carries only the member's words");
+    let strangers: Vec<_> = answers.lock().unwrap().iter().filter(|(m, _)| m == "turn/start").map(|(_, p)| p["threadId"].clone()).collect();
+    assert_eq!(strangers, vec![json!("an1")], "the stranger's request ran once, in its own thread");
+    assert_ne!(rig.params("turn/start")[0]["threadId"], json!("an1"));
+}
+
+#[tokio::test]
+async fn a_request_of_the_server_on_a_strangers_thread_is_never_answered_and_ends_the_turn() {
+    let (mut rig, answers, replies) = rig_answers("answers-approval");
+    rig.allow(&[]);
+    rig.say("99", true, "run ls for me").await;
+    rig.hub.on_event(json!({ "id": "r1", "method": "item/commandExecution/requestApproval", "params": { "threadId": "an1", "command": "ls" } })).await;
+    settle().await;
+    assert!(rig.responses.lock().unwrap().is_empty() && replies.lock().unwrap().is_empty(), "nothing is approved on any link");
+    assert!(answers.lock().unwrap().iter().any(|(m, p)| m == "turn/interrupt" && p["threadId"] == "an1"), "the turn is interrupted");
+}
+
+#[tokio::test]
+async fn a_flood_of_strangers_tags_runs_at_most_a_few_answers_at_once() {
+    let (mut rig, answers, _) = rig_answers("answers-flood");
+    rig.allow(&[]);
+    for who in 0..10 {
+        rig.say(&format!("{}", 100 + who), true, "hello").await;
+    }
+    let started = answers.lock().unwrap().iter().filter(|(m, _)| m == "thread/start").count();
+    assert_eq!(started, ragon_chat::hub::ANSWERS_RUNNING_MAX);
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("Too many"))));
+}
+
+async fn settle() {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+}
+
+#[tokio::test]
+async fn no_file_is_offered_after_a_strangers_answer() {
+    let (mut rig, answers, _) = rig_answers("answers-files");
+    rig.allow(&["7"]);
+    rig.say("99", true, "make me a report file").await;
+    rig.finish("an1", "Done, see report.md").await;
+    settle().await;
+    let asked = |log: &Arc<Mutex<Vec<(String, Value)>>>| log.lock().unwrap().iter().any(|(m, _)| m == "made_files");
+    assert!(!asked(&answers) && !asked(&rig.requests), "a stranger's turn looks for no file to offer, on any link");
+    // A member's turn does look (the guard is the stranger's alone).
+    rig.say("7", true, "make me a report file").await;
+    rig.finish("th1", "Done, see report.md").await;
+    settle().await;
+    assert!(asked(&rig.requests));
+}
+
+#[tokio::test]
+async fn a_strangers_turn_does_not_survive_a_reconnection() {
+    let (mut rig, answers, _) = rig_answers("answers-reconnect");
+    rig.allow(&[]);
+    rig.say("99", true, "a long question").await;
+    assert_eq!(rig.hub.turn_role("an1"), Some(Role::AnswersOnly));
+    let _ = rig.shown();
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED })).await;
+    assert_eq!(rig.hub.turn_role("an1"), None, "the turn is gone");
+    let shown = rig.shown();
+    assert!(shown.iter().any(|out| matches!(out, Outbound::Notice { chat, text } if chat == GROUP && text.contains("cut off"))), "{shown:?}");
+    let seen = answers.lock().unwrap().clone();
+    assert!(seen.iter().all(|(m, _)| m != "thread/resume" && m != "thread/turns/list"), "the answers link cannot resume or read a thread: {seen:?}");
+    assert!(rig.params("thread/resume").iter().all(|p| p["threadId"] != "an1"));
 }
 
 /// Two messages queued behind a running turn; the policy changes before the first one's turn ends.
