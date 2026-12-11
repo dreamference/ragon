@@ -84,7 +84,7 @@ pub fn lock_held(path: &Path) -> Option<bool> {
     let meta = std::fs::metadata(path).ok()?;
     let (dev, inode) = (meta.dev(), meta.ino());
     let key = format!("{:02x}:{:02x}:{inode}", libc::major(dev), libc::minor(dev));
-    let locks = std::fs::read_to_string("/proc/locks").ok()?;
+    let locks = read_bounded(std::fs::File::open("/proc/locks").ok()?, 1024 * 1024)?;
     Some(locks.lines().any(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         // `1: FLOCK  ADVISORY  WRITE 1234 00:2a:5678 0 EOF`; any lock on the file counts
@@ -98,8 +98,19 @@ pub fn lock_held(path: &Path) -> Option<bool> {
 #[cfg(target_os = "macos")]
 pub fn lock_held(path: &Path) -> Option<bool> {
     std::fs::metadata(path).ok()?;
-    let listed = Command::new("lsof").args(["-t", "--"]).arg(path).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    lsof_lock_state(listed.status.code(), &String::from_utf8_lossy(&listed.stdout))
+    probe_lock(Command::new("lsof").args(["-t", "--"]).arg(path))
+}
+
+/// Cap the probe pipe while it is being read, including when a child never closes it after overflow.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn probe_lock(command: &mut Command) -> Option<bool> {
+    let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+    let output = child.stdout.take().and_then(|pipe| read_bounded(pipe, 64 * 1024));
+    if output.is_none() {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    lsof_lock_state(status.code(), &output?)
 }
 
 /// Windows has no lock probe that does not take the lock (a share-mode open would, for an
@@ -131,6 +142,19 @@ pub fn gpu_lock_files(home: &Path, mac: bool) -> Vec<PathBuf> {
     files
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn gpu_lock_reason(path: &Path, probe: impl FnOnce(&Path) -> Option<bool>) -> Option<&'static str> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(_) => match probe(path) {
+            Some(true) => Some("the GPU lock is held"),
+            Some(false) => None,
+            None => Some("the GPU lock state is unknown"),
+        },
+        Err(_) => Some("the GPU lock state is unknown"),
+    }
+}
+
 /// Why a benchmark or GPU window holds this machine, or `None` (§4.5): the Night Shift runner lock
 /// held by a benchmark, `ragon-swe-*` units, or `~/.ragon-gpu.lock` held.
 pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
@@ -141,8 +165,11 @@ pub fn benchmark_reason(night_dir: &Path, home: &Path) -> Option<String> {
             return Some(holder.trim().to_string());
         }
     }
-    if gpu_lock_files(home, cfg!(target_os = "macos")).iter().any(|file| lock_held(file) == Some(true)) {
-        return Some("the GPU lock is held".to_string());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    for path in gpu_lock_files(home, cfg!(target_os = "macos")) {
+        if let Some(reason) = gpu_lock_reason(&path, lock_held) {
+            return Some(reason.to_owned());
+        }
     }
     let mut cmd = Command::new("systemctl");
     cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"])
@@ -228,7 +255,7 @@ pub const MAX_METRICS_BYTES: usize = 256 * 1024;
 /// bytes the reader yields). `None` when the body is longer than `limit`, not text, or unreadable.
 pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
     let mut bytes = Vec::new();
-    body.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    body.take((limit as u64).saturating_add(1)).read_to_end(&mut bytes).ok()?;
     if bytes.len() > limit {
         return None;
     }
@@ -665,4 +692,21 @@ pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
 #[cfg(not(any(unix, windows)))]
 pub fn acquire_instance_lock(path: &Path) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn excessive_probe_output_is_unknown_and_an_existing_unknown_lock_defers_runs() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf '123\n'; printf '%070000d' 0"]);
+        assert_eq!(probe_lock(&mut command), None);
+        let lock = tempfile::NamedTempFile::new().unwrap();
+        assert!(gpu_lock_reason(lock.path(), |_| None).is_some());
+        assert!(gpu_lock_reason(lock.path(), |_| Some(false)).is_none());
+        let missing = lock.path().with_extension("absent");
+        assert!(gpu_lock_reason(&missing, |_| panic!("missing locks need no probe")).is_none());
+    }
 }
