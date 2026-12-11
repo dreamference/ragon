@@ -20,12 +20,14 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::public::{self, PublicConfig, PublicListener};
 use crate::public_cert::{self, CertStore, PlainListener};
+use crate::public_restart::RestartPermit;
 
 /// The node's setting, under the home directory.
 pub const SETTINGS: &str = ".config/dreamference/web-public.toml";
@@ -104,7 +106,8 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
     let written = options
         .open(&temporary)
         .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&temporary, path));
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .and_then(|()| std::fs::File::open(folder)?.sync_all());
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
         return Err(format!("{}: {error}", path.display()));
@@ -117,15 +120,16 @@ pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> 
 /// writes it again, so a restart cannot reopen the page from the old `enabled = true`. Err only when
 /// neither worked.
 pub fn record_off(path: &Path, settings: &Settings) -> Result<(), String> {
-    let written = persist_disabled(path, settings);
-    if written.is_ok() {
-        return Ok(());
+    if let Err(write_error) = persist_disabled(path, settings) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{write_error}; and the setting could not be removed: {error}")),
+        }
+        let parent = path.parent().ok_or("no settings folder")?;
+        std::fs::File::open(parent).and_then(|dir| dir.sync_all()).map_err(|error| error.to_string())?;
     }
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("{}; and the setting could not be removed: {error}", written.unwrap_err())),
-    }
+    Ok(())
 }
 
 /// The folder of one name under one authority (`PublicWebStore.folder`).
@@ -138,6 +142,8 @@ pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
 pub struct Running {
     stop: tokio::sync::watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    permit: RestartPermit,
+    tripped: Arc<AtomicBool>,
     /// The bound TLS and port-80 addresses.
     pub tls_addr: SocketAddr,
     pub http_addr: SocketAddr,
@@ -164,15 +170,28 @@ impl Running {
     pub async fn stop_within(self, wait: Duration) -> Result<(), String> {
         let _ = self.stop.send(true);
         let deadline = tokio::time::Instant::now() + wait;
+        let mut joined = true;
         for mut task in self.tasks {
-            if tokio::time::timeout_at(deadline, &mut task).await.is_err() {
-                task.abort();
+            match tokio::time::timeout_at(deadline, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => joined = false,
+                Err(_) => {
+                    joined = false;
+                    task.abort();
+                    let _ = task.await;
+                }
             }
         }
-        match self.unrecorded.lock().ok().and_then(|slot| slot.clone()) {
-            Some(reason) => Err(reason),
-            None => Ok(()),
+        if let Some(reason) = self.unrecorded.lock().map_err(|e| e.to_string())?.clone() {
+            return Err(reason);
         }
+        if !joined {
+            return Err("public shutdown did not finish cleanly; explicit enable required".into());
+        }
+        if !self.tripped.load(Ordering::Acquire) {
+            self.permit.restore()?;
+        }
+        Ok(())
     }
 
     /// Resolves when a stop was asked for or the air-gap level closed the page.
@@ -204,19 +223,28 @@ pub async fn start_on(
     airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
     airgap_check: Duration,
 ) -> Result<Option<Running>, String> {
-    let Some(settings) = read_settings(&home.join(SETTINGS))? else { return Ok(None) };
+    let path = home.join(SETTINGS);
+    if read_settings(&path)?.is_none() {
+        return Ok(None);
+    }
+    let permit = RestartPermit::open(&path);
+    let Some(settings) = read_settings(&path)? else { return Ok(None) };
     if airgap_on() {
-        // PW-55: the air gap turns the page off until an explicit `enable`, not just for this run.
-        return Err(match record_off(&home.join(SETTINGS), &settings) {
-            Ok(()) => "/airgapped is on: the public page is not served and is recorded as off; `ragon-admin web public enable` turns it on again".to_string(),
-            Err(error) => format!("/airgapped is on: the public page is not served ({error})"),
+        // Attempt both records even if one inode cannot be updated.
+        let spent = permit.and_then(|grant| grant.spend());
+        return Err(match (spent, record_off(&path, &settings)) {
+            (_, Ok(())) => "/airgapped is on: the public page is recorded as off".to_owned(),
+            (Ok(()), Err(error)) => format!("/airgapped is on: the public restart permission is spent ({error})"),
+            (Err(grant), Err(setting)) => format!("/airgapped is on: cannot record shutdown ({grant}; {setting})"),
         });
     }
+    let permit = permit?;
     let folder = name_folder(home, &settings.name, settings.staging);
     let store = CertStore::open(folder.join(public_cert::SERVING))
         .map_err(|error| format!("no usable certificate for {} ({error}); the public page is not served", settings.name))?;
     let tls = public_cert::reloadable_tls_config(store.clone()).map_err(|error| error.to_string())?;
     let config = PublicConfig::new(&settings.name, !settings.staging).ok_or("not a usable public name")?;
+    permit.spend()?;
     let tls_listener = public::bind_loopback(tls_addr).map_err(|error| format!("cannot listen on {tls_addr}: {error}"))?;
     let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
     let (tls_addr, http_addr) = (
@@ -262,23 +290,29 @@ pub async fn start_on(
     }
     // PW-55: `/airgapped on` closes the page at once; the "off" record follows, and a record that cannot
     // be written is retried until it is, while the service reports it (`Running::unrecorded_off`).
+    let tripped = Arc::new(AtomicBool::new(false));
     let unrecorded = Arc::new(std::sync::Mutex::new(None));
     {
+        let tripped = tripped.clone();
         let (stop, mut stopped, unrecorded) = (stop.clone(), stopped.clone(), unrecorded.clone());
         let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
         tasks.push(tokio::spawn(async move {
             loop {
-                let closed = tokio::select! {
-                    _ = stopped.wait_for(|s| *s) => return,
-                    () = tokio::time::sleep(airgap_check) => airgap_on(),
+                let shutting_down = tokio::select! {
+                    _ = stopped.wait_for(|s| *s) => true,
+                    () = tokio::time::sleep(airgap_check) => false,
                 };
-                if !closed {
+                if !airgap_on() {
+                    if shutting_down {
+                        return;
+                    }
                     continue;
                 }
+                tripped.store(true, Ordering::Release);
                 eprintln!("/airgapped is on: the public page is closed");
                 let _ = stop.send(true);
                 if let Err(error) = record_off(&path, &recorded) {
-                    eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, and a restart must not be trusted until it is");
+                    eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, the restart permission is spent");
                     if let Ok(mut slot) = unrecorded.lock() {
                         *slot = Some(error);
                     }
@@ -299,7 +333,7 @@ pub async fn start_on(
             }
         }));
     }
-    Ok(Some(Running { stop, tasks, tls_addr, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
+    Ok(Some(Running { stop, tasks, permit, tripped, tls_addr, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
 }
 
 #[cfg(all(test, unix))]

@@ -36,6 +36,7 @@ pub mod ocr;
 pub mod policy;
 pub mod public;
 pub mod public_cert;
+mod public_restart;
 pub mod public_wiring;
 pub mod prompts;
 pub mod qr;

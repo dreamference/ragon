@@ -47,6 +47,9 @@ impl Home {
     fn settings(&self, text: &str) {
         let path = self.0.join(public_wiring::SETTINGS);
         std::fs::write(&path, text).unwrap();
+        let permit = path.with_extension("resume");
+        std::fs::write(&permit, b"1").unwrap();
+        std::fs::set_permissions(permit, std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     /// A self-signed pair for NAME under the given authority; returns its leaf.
@@ -160,7 +163,7 @@ async fn the_page_serves_the_certificate_the_challenge_and_nothing_else() {
     assert!(challenge.starts_with("HTTP/1.1 200") && challenge.ends_with("tok-1.thumb"), "{challenge}");
     let other = plain_get(running.http_addr, "/anything?x=1").await;
     assert!(other.starts_with("HTTP/1.1 301") && other.contains(&format!("https://{NAME}/")), "{other}");
-    running.stop().await;
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -175,7 +178,7 @@ async fn staging_serves_the_staging_pair_and_never_pins_hsts() {
     let (served, answer) = tls_get(running.tls_addr, "/").await;
     assert_eq!(served, staging);
     assert!(!answer.to_lowercase().contains("strict-transport-security"), "{answer}");
-    running.stop().await;
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -199,7 +202,7 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
         false
     };
     assert!(gone.await, "both listeners stopped accepting");
-    running.stop().await;
+    running.stop().await.unwrap();
 }
 
 
@@ -228,13 +231,13 @@ async fn an_air_gap_that_closes_a_running_page_records_it_as_off_across_a_restar
     let running = start(&home, level.clone()).await.unwrap().expect("started");
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
-    running.stop().await;
+    running.stop().await.unwrap();
     assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
     level.store(false, Ordering::SeqCst);
     assert!(start(&home, level.clone()).await.unwrap().is_none(), "the restart after the level returned to off stays closed");
     home.settings(&enabled(false)); // an explicit `enable` writes the setting again
     let again = start(&home, level).await.unwrap().expect("explicit enable reopens");
-    again.stop().await;
+    again.stop().await.unwrap();
 }
 
 #[test]
@@ -272,7 +275,7 @@ async fn a_config_file_that_becomes_unreadable_closes_a_running_page_and_blocks_
     std::fs::remove_file(&config).unwrap();
     std::fs::create_dir(&config).unwrap();
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("an unreadable level closes the running page");
-    running.stop().await;
+    running.stop().await.unwrap();
     home.settings(&enabled(false));
     assert!(public_wiring::start_on(&home.0, loopback(), loopback(), gate, Duration::from_millis(50)).await.is_err(), "and does not start");
 }
@@ -346,7 +349,39 @@ async fn a_shutdown_before_the_off_record_is_durable_fails_closed() {
     assert!(result.is_err(), "an unrecorded off record must make the shutdown report failure");
     assert!(settings_text(&home).contains("enabled = true"));
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    // The restart, with the air gap still on, records it off and serves nothing.
-    assert!(start(&home, airgap.clone()).await.is_err());
-    assert_eq!(public_wiring::read_settings(&home.0.join(public_wiring::SETTINGS)), Ok(None));
+    // Storage recovers only after shutdown, and the level is already off at restart.
+    airgap.store(false, Ordering::SeqCst);
+    assert!(matches!(start(&home, airgap.clone()).await, Err(_) | Ok(None)),
+            "stale enabled settings must not reopen either listener");
+    home.settings(&enabled(false)); // explicitly enable again
+    start(&home, airgap).await.unwrap().expect("fresh enable reopens").stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn only_a_clean_shutdown_returns_the_start_permission() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let permit = home.0.join(public_wiring::SETTINGS).with_extension("resume");
+    let running = start(&home, Arc::default()).await.unwrap().unwrap();
+    assert!(start(&home, Arc::default()).await.is_err(), "only one service can own the permission");
+    assert_eq!(std::fs::read(&permit).unwrap(), b"");
+    running.stop().await.unwrap();
+    assert_eq!(std::fs::read(&permit).unwrap(), b"1");
+    start(&home, Arc::default()).await.unwrap().unwrap().stop().await.unwrap();
+    std::fs::remove_file(permit).unwrap();
+    assert!(start(&home, Arc::default()).await.is_err(), "old settings alone cannot grant a start");
+}
+
+#[tokio::test]
+async fn an_air_gap_at_start_disables_the_setting_even_if_the_permission_is_inaccessible() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let permit = home.0.join(public_wiring::SETTINGS).with_extension("resume");
+    let held = std::fs::File::open(&permit).unwrap();
+    held.try_lock().unwrap();
+    assert!(start(&home, Arc::new(AtomicBool::new(true))).await.is_err());
+    drop(held);
+    assert!(start(&home, Arc::default()).await.unwrap().is_none());
 }

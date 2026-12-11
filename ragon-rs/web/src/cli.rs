@@ -753,7 +753,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
-            eprintln!("The public page was closed but is still recorded as on ({reason}); run `ragon-admin web public enable` only once that is fixed, and check {} before the next start", crate::public_wiring::SETTINGS);
+            eprintln!("The public page is closed ({reason}). Fix the error and run `ragon-admin web public enable` before restarting");
             unrecorded = true;
         }
     }
