@@ -190,6 +190,33 @@ def test_archive_rejects_repeated_members(tmp_path):
         mirror.read_archive(path)
 
 
+def test_archive_limit_counts_extended_headers(tmp_path):
+    raw = io.BytesIO()
+    name = "a" * 110
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        archive.addfile(tarfile.TarInfo(name))
+    path = tmp_path / "extended.zst"
+    path.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw.getvalue()))
+    assert mirror.read_archive(path, mirror.Limits(members=2)) == {name: b""}
+    with pytest.raises(mirror.MirrorError, match="too many members"):
+        mirror.read_archive(path, mirror.Limits(members=1))
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        {"schema": 1, "pinned_date": "date", "files": {}, "plugins": []},
+        [],
+        {"files": [], "plugins": []},
+        {"files": {}, "plugins": [None]},
+    ],
+)
+def test_verify_requires_a_manifest_and_checked_catalogue(tmp_path, manifest):
+    path = tmp_path / "incomplete.zst"
+    mirror.write_archive(manifest, {}, path)
+    assert mirror.verify(path)
+
+
 def workflows():
     directory = Path(__file__).resolve().parents[1] / ".github/workflows"
     return [
