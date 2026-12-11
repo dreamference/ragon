@@ -378,6 +378,7 @@ async fn serve(environment: &Environment) -> i32 {
         let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
         let defaults = telegram::Options::default();
         let options = telegram::Options {
+            group_inbox: Some(hub.telegram_group_sender()),
             topics: chat_flag(&text, "telegram_topics").unwrap_or(defaults.topics),
             rich: chat_flag(&text, "telegram_rich").unwrap_or(defaults.rich),
             mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
