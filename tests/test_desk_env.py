@@ -1270,3 +1270,15 @@ def test_desk_check_spreadsheet_rejects_adjacent_operands_and_accepts_references
     assert [line for line in result.stdout.splitlines() if "invalid formula syntax" in line] == [
         f"- Sheet!E{row} has invalid formula syntax." for row in (1, 2, 3)
     ]
+
+
+@pytest.mark.parametrize("where", ["office", "home-applications"])
+def test_soffice_renders_from_a_packed_or_per_user_mac_suite(desk, where):
+    root = desk.root / "office" if where == "office" else Path(desk.env["HOME"]) / "Applications"
+    _executable(
+        root / "LibreOffice.app/Contents/MacOS/soffice",
+        f"#!{sys.executable}\nprint('mac-office-ok')\n",
+    )
+    desk.env["DESK_TEST_PLATFORM"] = "darwin"
+    result = desk.run("soffice", "--convert-to", "pdf", "report.docx")
+    assert (result.returncode, result.stdout) == (0, b"mac-office-ok\n"), result.stderr

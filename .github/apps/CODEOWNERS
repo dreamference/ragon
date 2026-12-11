@@ -422,3 +422,4 @@
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
 /tests/test_support_bundle.py                     @dreamference/models @dreamference/security
 /tests/browser_sites/                          @dreamference/quality
+/tests/test_desk_office.py                       @dreamference/quality
