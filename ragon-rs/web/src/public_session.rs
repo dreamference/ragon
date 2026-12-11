@@ -85,7 +85,8 @@ struct Entry {
     tokens: Tokens,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub idle_secs: u64,
     pub absolute_secs: u64,
@@ -275,6 +276,15 @@ impl Store {
     /// Ends every session of the account (password change, reset, `deny`, removal); returns how many.
     pub fn end_account(&mut self, account: &str) -> usize {
         let keys: Vec<String> = self.sessions.iter().filter(|(_, e)| e.view.account == account).map(|(k, _)| k.clone()).collect();
+        for k in &keys {
+            self.drop_key(k);
+        }
+        keys.len()
+    }
+
+    /// Ends every session of every account (`ragon-admin web public disable`, `/airgapped on`); returns how many.
+    pub fn end_all(&mut self) -> usize {
+        let keys: Vec<String> = self.sessions.keys().cloned().collect();
         for k in &keys {
             self.drop_key(k);
         }

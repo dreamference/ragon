@@ -40,6 +40,14 @@ const RELOAD_EVERY: Duration = Duration::from_secs(60);
 const AIRGAP_CHECK: Duration = Duration::from_secs(5);
 /// How long a shutdown waits for an unwritten "off" record before it reports failure.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
+/// The record that the first-enable notice was confirmed by typing (`remote_public_web_first_notice`).
+pub const ACCEPTED: &str = ".config/dreamference/web-public-accepted";
+/// The tunnel's user unit, which closing the page disables and stops.
+pub const TUNNEL_UNIT: &str = "ragon-public-tunnel.service";
+/// The digest of the first-enable notice shown now; a record of another text is stale.
+pub const NOTICE_DIGEST: &str = "43a2918ecd4d8a85f463f0d45d691911101fe71a830e24e2550c3ec51dcf034c";
+/// How long closing the route may take before it is reported as not closed.
+pub const ROUTE_CLOSE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Deserialize)]
 struct Raw {
@@ -134,6 +142,104 @@ pub fn name_folder(home: &Path, name: &str, staging: bool) -> PathBuf {
     home.join(STORE).join(if staging { "staging" } else { "production" }).join(name)
 }
 
+/// True only when the node holds the record of the typed confirmation: a regular, small, owner-only
+/// file of ours, read without following a link (a link swapped in after a check is never read), holding
+/// `accepted ` and the digest of the notice shown now (`NOTICE_DIGEST`): a well-formed record of another
+/// text is stale and asks again. Anything else is "no".
+pub fn notice_accepted(home: &Path) -> bool {
+    let Ok((bytes, meta)) = public_cert::read_input(&home.join(ACCEPTED), true, 256) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no preconditions.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return false;
+        }
+    }
+    let _ = meta;
+    let Ok(text) = std::str::from_utf8(&bytes) else { return false };
+    text.trim_end_matches('\n')
+        .strip_prefix("accepted ")
+        .is_some_and(|digest| digest == NOTICE_DIGEST)
+}
+
+/// One `systemctl --user` call, bounded: `Ok(true)` when it exited 0; the child is killed at the deadline.
+#[cfg(target_os = "linux")]
+fn systemctl_user(args: &[&str], limit: Duration) -> Result<bool, String> {
+    let mut child = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("systemctl: {error}"))?;
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("systemctl --user {} did not finish in {limit:?}", args.join(" ")));
+            }
+            Err(error) => return Err(format!("systemctl: {error}")),
+        }
+    }
+}
+
+/// Closes the route through `run` (one service-manager call per slice of arguments): the unit's boot
+/// activation is disabled first, so a restart cannot bring the route back, then it is stopped. Every
+/// failure is returned, none is swallowed.
+pub fn close_unit_with(run: &dyn Fn(&[&str]) -> Result<bool, String>) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for args in [["disable", TUNNEL_UNIT], ["stop", TUNNEL_UNIT]] {
+        match run(&args) {
+            Ok(true) => {}
+            Ok(false) => failed.push(format!("`systemctl --user {} {}` failed", args[0], args[1])),
+            Err(error) => failed.push(error),
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// What closing the route means on this machine: the tunnel unit is disabled and stopped. Only the Linux
+/// user unit exists today (rows PW15 and PW16 add the other systems); elsewhere there is nothing to stop.
+pub fn stop_tunnel_unit() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        close_unit_with(&|args| systemctl_user(args, Duration::from_secs(15)))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or("no user home for the public tunnel")?;
+        let admin = std::path::Path::new(&home).join(".local/bin/ragon-admin");
+        let status = std::process::Command::new(admin)
+            .args(["web", "public", "close-tunnel"])
+            .status().map_err(|error| error.to_string())?;
+        if status.success() { Ok(()) } else { Err("the public launch agent could not be unloaded".into()) }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        Ok(())
+    }
+}
+
+/// The page's route closer: stops the tunnel and says why when it could not (a stand-in in the tests).
+pub type CloseRoute = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Runs the route closer off the async threads, bounded by `limit`; a failure or a timeout is said on stderr.
+async fn close_route_bounded(close_route: &CloseRoute, limit: Duration) {
+    let route = close_route.clone();
+    match tokio::time::timeout(limit, tokio::task::spawn_blocking(move || route())).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(error))) => eprintln!("The public route could not be closed: {error}; stop {TUNNEL_UNIT} by hand"),
+        Ok(Err(error)) => eprintln!("The public route's closer failed: {error}; stop {TUNNEL_UNIT} by hand"),
+        Err(_) => eprintln!("The public route was not closed within {limit:?}; stop {TUNNEL_UNIT} by hand"),
+    }
+}
+
 /// The authenticated HTTP responder and its certificate-dependent TLS listener.
 #[derive(Debug)]
 pub struct Running {
@@ -205,18 +311,19 @@ impl Running {
 /// (true when it is on or cannot be read). Ok(None) is "off, nothing started"; Err is the sentence for
 /// stderr, and nothing is left running.
 pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>) -> Result<Option<Running>, String> {
-    start_on(
+    start_closing(
         home,
         SocketAddr::from(([127, 0, 0, 1], TLS_PORT)),
         SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
         airgap_on,
         AIRGAP_CHECK,
         RELOAD_EVERY,
+        Arc::new(stop_tunnel_unit),
     )
     .await
 }
 
-/// `start` on given loopback addresses and air-gap polling interval (tests).
+/// `start` on given loopback addresses and air-gap polling interval (tests); the route is not touched.
 pub async fn start_on(
     home: &Path,
     tls_addr: SocketAddr,
@@ -225,15 +332,33 @@ pub async fn start_on(
     airgap_check: Duration,
     reload_every: Duration,
 ) -> Result<Option<Running>, String> {
+    start_closing(home, tls_addr, http_addr, airgap_on, airgap_check, reload_every, Arc::new(|| Ok(()))).await
+}
+
+/// `start_on` with the route closer that runs when the air gap closes the page (PW9: the tunnel is
+/// stopped and its boot activation disabled, so the page is closed and stays closed).
+pub async fn start_closing(
+    home: &Path,
+    tls_addr: SocketAddr,
+    http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
+    airgap_check: Duration,
+    reload_every: Duration,
+    close_route: CloseRoute,
+) -> Result<Option<Running>, String> {
     let path = home.join(SETTINGS);
     if read_settings(&path)?.is_none() {
         return Ok(None);
+    }
+    if !notice_accepted(home) {
+        return Err("the first-enable notice was not confirmed by typing (`ragon-admin web public enable`); the public page is not served".to_owned());
     }
     let permit = RestartPermit::open(&path);
     let Some(settings) = read_settings(&path)? else { return Ok(None) };
     if airgap_on() {
         // Attempt both records even if one inode cannot be updated.
         let spent = permit.and_then(|grant| grant.spend());
+        close_route_bounded(&close_route, ROUTE_CLOSE_TIMEOUT).await;
         return Err(match (spent, record_off(&path, &settings)) {
             (_, Ok(())) => "/airgapped is on: the public page is recorded as off".to_owned(),
             (Ok(()), Err(error)) => format!("/airgapped is on: the public restart permission is spent ({error})"),
@@ -319,6 +444,7 @@ pub async fn start_on(
     let unrecorded = Arc::new(std::sync::Mutex::new(None));
     {
         let tripped = tripped.clone();
+        let close_route = close_route.clone();
         let (stop, mut stopped, unrecorded) = (stop.clone(), stopped.clone(), unrecorded.clone());
         let (path, recorded) = (home.join(SETTINGS), Settings { name: settings.name.clone(), staging: settings.staging });
         tasks.push(tokio::spawn(async move {
@@ -336,6 +462,7 @@ pub async fn start_on(
                 tripped.store(true, Ordering::Release);
                 eprintln!("/airgapped is on: the public page is closed");
                 let _ = stop.send(true);
+                close_route_bounded(&close_route, ROUTE_CLOSE_TIMEOUT).await;
                 if let Err(error) = record_off(&path, &recorded) {
                     eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, the restart permission is spent");
                     if let Ok(mut slot) = unrecorded.lock() {
@@ -359,6 +486,61 @@ pub async fn start_on(
         }));
     }
     Ok(Some(Running { stop, tasks, permit, tripped, tls_addr: bound_tls, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
+}
+
+const ROLE_REFUSAL: &str = "only a primary node can serve the public page";
+
+/// Runs the public listeners alone for a signed-in primary (the macOS launch agent). The argument
+/// selects an already enabled name: only the persisted setting and the existing public-page gates can
+/// authorize a bind, and a node that is not the primary closes the configured page like the air gap.
+pub async fn start_agent(home: &Path, name: &str, port: u16) -> Result<Option<Running>, String> {
+    start_agent_with(
+        home,
+        name,
+        port,
+        ragon_node_locator::node_role,
+        || crate::server::user_airgap_level().level == ragon_airgapped::Level::On,
+        Arc::new(stop_tunnel_unit),
+    )
+    .await
+}
+
+async fn start_agent_with(
+    home: &Path,
+    name: &str,
+    port: u16,
+    role: fn(&Path) -> ragon_node_locator::NodeRole,
+    airgap_on: fn() -> bool,
+    close_route: CloseRoute,
+) -> Result<Option<Running>, String> {
+    if port != TLS_PORT {
+        return Err("unconfigured public port".into());
+    }
+    match read_settings(&home.join(SETTINGS))? {
+        Some(settings) if settings.name != name => {
+            return Err("the configured public name is not the one this agent was started for".into());
+        }
+        None => return Ok(None),
+        Some(_) => {}
+    }
+    let primary_home = home.to_path_buf();
+    let closed: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        let refused = role(&primary_home) != ragon_node_locator::NodeRole::Primary;
+        if refused {
+            eprintln!("{ROLE_REFUSAL}: the public page is closed");
+        }
+        refused || airgap_on()
+    });
+    start_closing(
+        home,
+        SocketAddr::from(([127, 0, 0, 1], port)),
+        SocketAddr::from(([127, 0, 0, 1], HTTP_PORT)),
+        closed,
+        AIRGAP_CHECK,
+        RELOAD_EVERY,
+        close_route,
+    )
+    .await
 }
 
 #[cfg(all(test, unix))]

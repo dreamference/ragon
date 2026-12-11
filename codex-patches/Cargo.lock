@@ -10475,6 +10475,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-automations-sched",
  "ragon-log",
+ "ragon-node-locator",
  "ragon-node-monitor",
  "ragon-safegit",
  "qrcodegen",

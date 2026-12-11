@@ -2,7 +2,7 @@
 
 Written by `ragon-admin web public enable`, read by `ragon web serve` (`ragon-rs/web/src/public_wiring.rs`,
 which refuses a file that is not ours, is writable by others, or does not parse). It is the node's, never
-the repository's: nothing here reads a checkout. A sibling .resume file holds one start permission.
+the repository's: nothing here reads a checkout. The file holds three keys, no secret. A sibling .resume file holds one start permission.
 The service consumes it before binding.
 """
 
@@ -100,6 +100,24 @@ class PublicWebSettings:
             raise PublicRouteError(f"{self.path}: not a usable name or staging flag")
         return (name, staging) if self._authorized() else None
 
+    def recorded_on(self) -> bool:
+        """True when the file says on, whatever the restart permission says; False when off or absent.
+
+        Raises:
+            PublicRouteError: The file is there but is not usable.
+        """
+        if self.path.is_symlink():
+            raise PublicRouteError("settings file is a link")
+        try:
+            raw = self.path.read_bytes()[: MAX_BYTES + 1]
+            if len(raw) > MAX_BYTES:
+                raise PublicRouteError("settings file exceeds its limit")
+            return tomllib.loads(raw.decode("utf-8")).get("enabled") is True
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError) as error:
+            raise PublicRouteError(f"{self.path}: cannot be read ({error})") from error
+
     def _publish(self, temporary: Path, *, enabled: bool, live_responder: bool) -> None:
         """Publish the setting and grant a start only when no service owns the spent permission."""
         with self._permit(create=True) as permit:
@@ -146,3 +164,30 @@ class PublicWebSettings:
             self._publish(Path(temporary), enabled=enabled, live_responder=live_responder)
         finally:
             Path(temporary).unlink(missing_ok=True)
+
+    def turn_off(self) -> None:
+        """Makes the page off whatever the file holds: keeps the name when it can be read, else removes the file.
+
+        A file that cannot be read is removed, never left: "off" must not depend on parsing it. The
+        file is turned off even when no start permission is granted, and a running service that holds
+        its spent permission does not block this.
+        """
+        try:
+            on = self.recorded_on()
+            current = self._raw_name() if on else None
+        except PublicRouteError:
+            self.path.unlink(missing_ok=True)
+            return
+        if current is not None:
+            self.write(current[0], staging=current[1], enabled=False, live_responder=True)
+
+    def _raw_name(self) -> tuple[str, bool] | None:
+        """`(name, staging)` as recorded, with no regard to the restart permission; None when unusable."""
+        try:
+            data = tomllib.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise PublicRouteError(f"{self.path}: cannot be read ({error})") from error
+        name, staging = data.get("name"), data.get("staging", False)
+        if not isinstance(name, str) or not valid_name(name) or not isinstance(staging, bool):
+            raise PublicRouteError(f"{self.path}: not a usable name or staging flag")
+        return name, staging

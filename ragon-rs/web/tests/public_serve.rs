@@ -1,0 +1,645 @@
+//! PW6/PW7 wiring (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §6, §8, §9) against stand-ins: the account
+//! store is a table in memory, the clock and the answer-time pause are counters, the relay box is a
+//! client that writes the PROXY v2 header and speaks TLS with a test certificate. Loopback only; no
+//! network, no real account, no waiting.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use axum::Router;
+use futures::future::BoxFuture;
+use ragon_web_server::public;
+use ragon_web_server::public_config;
+use ragon_web_server::public_control;
+use ragon_web_server::public_journal::FileJournal;
+use ragon_web_server::public_journal::Journal;
+use ragon_web_server::public_journal::MemJournal;
+use ragon_web_server::public_log::NoLog;
+use ragon_web_server::public_session::Tokens;
+use ragon_web_server::public_signin::Accounts;
+use ragon_web_server::public_signin::Grant;
+use ragon_web_server::public_signin::Granted;
+use ragon_web_server::public_signin::Service;
+use ragon_web_server::public_signin::Standing;
+use ragon_web_server::public_signin::Timing;
+use ragon_web_server::public_signin::Why;
+use ragon_web_server::public_serve;
+use ragon_web_server::public_serve::Runtime;
+use rustls::pki_types::pem::PemObject;
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+
+const NAME: &str = "chat.example.org";
+const GOOD: &str = "correct horse battery";
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ragon-public-wiring-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+// ---- stand-ins ----
+
+#[derive(Default)]
+struct Acc {
+    accounts: Mutex<BTreeMap<String, bool>>, // name -> barred by the store
+    revoked: Mutex<Vec<String>>,
+    fail_revoke: AtomicBool,
+    seq: AtomicU64,
+    dummy: AtomicUsize,
+    real: AtomicUsize,
+}
+
+impl Acc {
+    fn new(names: &[&str]) -> Arc<Acc> {
+        let a = Arc::new(Acc::default());
+        for n in names {
+            a.accounts.lock().unwrap().insert(n.to_string(), false);
+        }
+        a
+    }
+    fn revoked(&self) -> Vec<String> {
+        self.revoked.lock().unwrap().clone()
+    }
+}
+
+impl Accounts for Acc {
+    fn standing(&self, account: &str) -> Option<Standing> {
+        self.accounts.lock().unwrap().get(account).map(|b| Standing { barred: *b, epoch: 1 })
+    }
+    fn grant<'a>(&'a self, account: &'a str, password: &'a str) -> BoxFuture<'a, Grant> {
+        Box::pin(async move {
+            self.real.fetch_add(1, Ordering::SeqCst);
+            if self.accounts.lock().unwrap().contains_key(account) && password == GOOD {
+                let n = self.seq.fetch_add(1, Ordering::SeqCst);
+                Grant::Granted(Granted {
+                    tokens: Tokens { access: format!("access-{n}"), refresh: format!("refresh-{n}") },
+                    role: "user".into(),
+                    must_change: false,
+                })
+            } else {
+                Grant::Denied
+            }
+        })
+    }
+    fn dummy_grant<'a>(&'a self, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.dummy.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+    fn change_password<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn revoke<'a>(&'a self, tokens: Tokens) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if self.fail_revoke.load(Ordering::SeqCst) {
+                return false;
+            }
+            self.revoked.lock().unwrap().push(tokens.refresh);
+            true
+        })
+    }
+}
+
+struct FakeTiming {
+    ms: AtomicU64,
+    pauses: Mutex<Vec<u64>>,
+}
+
+impl FakeTiming {
+    fn new() -> Arc<FakeTiming> {
+        Arc::new(FakeTiming { ms: AtomicU64::new(0), pauses: Mutex::new(Vec::new()) })
+    }
+}
+
+impl Timing for FakeTiming {
+    fn now_ms(&self) -> u64 {
+        self.ms.load(Ordering::SeqCst)
+    }
+    fn sleep_ms(&self, ms: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.pauses.lock().unwrap().push(ms);
+            self.ms.fetch_add(ms, Ordering::SeqCst);
+        })
+    }
+}
+
+fn settings(extra: &str) -> public_config::Settings {
+    match public_config::parse(&format!("enabled = true\nname = \"{NAME}\"\n{extra}")).unwrap() {
+        public_config::Loaded::Enabled(s) => *s,
+        public_config::Loaded::Disabled => panic!("disabled"),
+    }
+}
+
+struct World {
+    dir: PathBuf,
+    acc: Arc<Acc>,
+    secs: Arc<AtomicU64>,
+    timing: Arc<FakeTiming>,
+    rt: Arc<Runtime>,
+}
+
+fn world_in(dir: &Path, acc: Arc<Acc>, secs: Arc<AtomicU64>, extra: &str) -> World {
+    let timing = FakeTiming::new();
+    let clock = {
+        let secs = secs.clone();
+        Arc::new(move || secs.load(Ordering::SeqCst)) as Arc<dyn Fn() -> u64 + Send + Sync>
+    };
+    let rt = public_serve::build(&settings(extra), &dir.join("web-public"), acc.clone(), Router::new(), clock, timing.clone()).unwrap();
+    World { dir: dir.to_path_buf(), acc, secs, timing, rt: Arc::new(rt) }
+}
+
+fn world(tag: &str, extra: &str) -> World {
+    world_in(&scratch(tag), Acc::new(&["ann", "bob"]), Arc::new(AtomicU64::new(1_800_000_000)), extra)
+}
+
+/// A configuration file as an admin would leave it: owner-writable only.
+fn write_config(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn ip(n: u8) -> IpAddr {
+    format!("198.51.100.{n}").parse().unwrap()
+}
+
+// ---- TLS through a stand-in route ----
+
+struct Fixture {
+    ca: rustls::pki_types::CertificateDer<'static>,
+    server: Arc<rustls::ServerConfig>,
+}
+
+fn fixture() -> Fixture {
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let certificate = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().signed_by(&key, &ca).unwrap();
+    let chain = rustls::pki_types::CertificateDer::pem_slice_iter(certificate.pem().as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(key.serialize_pem().as_bytes()).unwrap();
+    Fixture { ca: ca.der().clone(), server: public::tls_config(chain, key).unwrap() }
+}
+
+const TAG: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn proxy_v2(client: [u8; 4], port: u16) -> Vec<u8> {
+    let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
+    out.extend([0x21, 0x11, 0, (12 + 3 + TAG.len()) as u8]);
+    out.extend(client);
+    out.extend([10, 0, 0, 1]);
+    out.extend(port.to_be_bytes());
+    out.extend(443u16.to_be_bytes());
+    out.extend([public::ROUTE_TLV, 0, TAG.len() as u8]);
+    out.extend(TAG);
+    out
+}
+
+fn connector(f: &Fixture) -> tokio_rustls::TlsConnector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(f.ca.clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(Arc::new(client))
+}
+
+type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+async fn connect(f: &Fixture, port: u16, client: [u8; 4]) -> Tls {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tcp.write_all(&proxy_v2(client, 40_000)).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
+    connector(f).connect(name, tcp).await.unwrap()
+}
+
+/// One request through the stand-in route, the answer text (None: closed with no answer).
+async fn ask(f: &Fixture, port: u16, client: [u8; 4], request: &str) -> Option<String> {
+    let work = async {
+        let mut tls = connect(f, port, client).await;
+        tls.write_all(request.as_bytes()).await.ok()?;
+        let mut answer = Vec::new();
+        let _ = tls.read_to_end(&mut answer).await;
+        (!answer.is_empty()).then(|| String::from_utf8_lossy(&answer).to_string())
+    };
+    tokio::time::timeout(Duration::from_secs(15), work).await.ok().flatten()
+}
+
+fn get(path: &str, extra: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: {NAME}\r\n{extra}Connection: close\r\n\r\n")
+}
+
+fn post(path: &str, body: &str, extra: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn status(answer: &str) -> &str {
+    answer.lines().next().unwrap_or_default()
+}
+
+fn header<'a>(answer: &'a str, name: &str) -> Option<&'a str> {
+    answer.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+}
+
+async fn launch(w: &World, f: &Fixture) -> public_serve::Running {
+    public_serve::launch(w.rt.clone(), f.server.clone(), Arc::new(|_| true), TAG.to_vec(), 0).await.unwrap()
+}
+
+fn logged(w: &World) -> String {
+    let mut all = String::new();
+    if let Ok(entries) = std::fs::read_dir(w.dir.join("web-public")) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with("access-") {
+                all.push_str(&std::fs::read_to_string(e.path()).unwrap());
+            }
+        }
+    }
+    all
+}
+
+// ---- start: nothing changes unless the file enables it ----
+
+#[tokio::test]
+async fn without_the_file_or_with_it_off_nothing_starts_and_nothing_is_written() {
+    let home = scratch("start-off");
+    let state = home.join("state");
+    assert!(public_serve::start(&home, &state).await.unwrap().is_none());
+    let config = public_config::path_for(&home);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    write_config(&config, "enabled = false\nname = \"chat.example.org\"\n");
+    assert!(public_serve::start(&home, &state).await.unwrap().is_none());
+    assert!(!state.exists(), "no state directory was made");
+}
+
+#[tokio::test]
+async fn an_enabled_node_that_cannot_open_says_why_and_stays_closed() {
+    let home = scratch("start-closed");
+    let state = home.join("state");
+    let config = public_config::path_for(&home);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    write_config(&config, "enabled = true\nname = \"chat.example.org\"\n");
+    // The live account store is a later row: closed, with the reason.
+    assert!(public_serve::start(&home, &state).await.err().unwrap().contains("account bridge"));
+    // A typo in the file is an error too, never the defaults.
+    write_config(&config, "enabled = true\nname = \"chat.example.org\"\n[limits]\nacount_failures = 3\n");
+    assert!(public_serve::start(&home, &state).await.err().unwrap().contains("web-public.toml"));
+}
+
+#[test]
+fn the_certificate_is_read_only_from_private_regular_files() {
+    let f = fixture();
+    let _ = f;
+    let dir = scratch("tls");
+    assert!(public_serve::load_tls(&dir).unwrap().is_none(), "no certificate yet");
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
+    std::fs::write(dir.join(public_serve::CERT_FILE), cert.pem()).unwrap();
+    std::fs::write(dir.join(public_serve::KEY_FILE), key.serialize_pem()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join(public_serve::KEY_FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(public_serve::load_tls(&dir).unwrap_err().contains("owner only"));
+        std::fs::set_permissions(dir.join(public_serve::KEY_FILE), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(public_serve::load_tls(&dir).unwrap().is_some());
+    std::fs::write(dir.join(public_serve::CERT_FILE), "not a certificate").unwrap();
+    assert!(public_serve::load_tls(&dir).is_err(), "junk is an error, not no certificate");
+}
+
+// ---- the page, the sign-in and the list over the route ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_visitor_gets_the_sign_in_page_signs_in_and_sees_and_ends_their_sessions() {
+    let f = fixture();
+    let w = world("route", "");
+    let run = launch(&w, &f).await;
+    let port = run.addr.port();
+
+    // Nothing but the page before sign-in: "/" sends a browser to it, everything else is a bare 401.
+    let r = ask(&f, port, [203, 0, 113, 9], &get("/", "")).await.unwrap();
+    assert!(status(&r).contains("303") && header(&r, "location") == Some("/signin"), "{r}");
+    let r = ask(&f, port, [203, 0, 113, 9], &get("/settings/sessions", "")).await.unwrap();
+    assert!(status(&r).contains("401"), "{r}");
+    let page = ask(&f, port, [203, 0, 113, 9], &get("/signin", "")).await.unwrap();
+    assert!(status(&page).contains("200"), "{page}");
+    assert!(header(&page, "content-security-policy").unwrap().contains("script-src 'self'"));
+    assert!(!page.contains("<script>") && page.contains("src=\"/signin.js\""), "no inline script");
+    for leak in ["version", "model", "node id"] {
+        assert!(!page.to_lowercase().contains(leak), "the page leaks {leak}");
+    }
+    let js = ask(&f, port, [203, 0, 113, 9], &get("/signin.js", "")).await.unwrap();
+    assert!(js.contains("/auth/login") && !js.contains("localStorage"), "the page keeps nothing in the browser");
+
+    // A wrong password and an unknown name answer alike.
+    let wrong = ask(&f, port, [203, 0, 113, 9], &post("/auth/login", r#"{"username":"ann","password":"not the one at all"}"#, "")).await.unwrap();
+    let unknown = ask(&f, port, [203, 0, 113, 9], &post("/auth/login", r#"{"username":"nobody","password":"not the one at all"}"#, "")).await.unwrap();
+    assert!(status(&wrong).contains("401") && status(&unknown).contains("401"));
+    assert_eq!(wrong.split("\r\n\r\n").nth(1), unknown.split("\r\n\r\n").nth(1));
+
+    // Sign in: the cookie has every attribute of PW-29.
+    let ok = ask(&f, port, [203, 0, 113, 9], &post("/auth/login", &format!(r#"{{"username":"Ann","password":"{GOOD}"}}"#), "")).await.unwrap();
+    assert!(status(&ok).contains("200"), "{ok}");
+    let cookie_line = header(&ok, "set-cookie").unwrap().to_string();
+    for part in ["__Host-ragon_session=", "HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+        assert!(cookie_line.contains(part), "{cookie_line}");
+    }
+    assert!(!cookie_line.contains("Domain"));
+    let cookie = cookie_line.split(';').next().unwrap().to_string();
+    let csrf = ok.split("\"csrf\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+
+    // The Settings page and the list.
+    let sessions = ask(&f, port, [203, 0, 113, 9], &get("/settings/sessions", &format!("Cookie: {cookie}\r\n"))).await.unwrap();
+    assert!(status(&sessions).contains("200") && sessions.contains("/settings/sessions.js"), "{sessions}");
+    let list = ask(&f, port, [203, 0, 113, 9], &get("/auth/sessions", &format!("Cookie: {cookie}\r\n"))).await.unwrap();
+    assert!(list.contains("\"current\":true"), "{list}");
+    let handle = list.split("\"handle\":\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+    assert!(!list.contains("refresh") && !list.contains("access-"), "no token in the list");
+
+    // Ending it needs the CSRF token; with it the session is gone and its token is revoked.
+    let del = |c: &str| format!("DELETE /auth/sessions/{handle} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: {cookie}\r\n{c}Connection: close\r\n\r\n");
+    let refused = ask(&f, port, [203, 0, 113, 9], &del("")).await.unwrap();
+    assert!(status(&refused).contains("403"), "{refused}");
+    let ended = ask(&f, port, [203, 0, 113, 9], &del(&format!("x-ragon-csrf: {csrf}\r\n"))).await.unwrap();
+    assert!(status(&ended).contains("200"), "{ended}");
+    let after = ask(&f, port, [203, 0, 113, 9], &get("/auth/sessions", &format!("Cookie: {cookie}\r\n"))).await.unwrap();
+    assert!(status(&after).contains("401"), "a cookie after the end is refused: {after}");
+    assert_eq!(w.acc.revoked(), vec!["refresh-0".to_string()]);
+
+    // The log has the attempts by name and result, and never a password or a token.
+    let log = logged(&w);
+    assert!(log.contains("203.0.113.9 signin name=\"ann\" result=fail reason=wrong_password"), "{log}");
+    assert!(log.contains("signin name=\"nobody\" result=fail reason=unknown_account"), "{log}");
+    assert!(log.contains("signin name=\"Ann\" result=ok reason=signed_in"), "the name is logged as typed: {log}");
+    for secret in [GOOD, "not the one at all", "refresh-0", "access-0", csrf.as_str()] {
+        assert!(!log.contains(secret), "the log holds {secret}");
+    }
+    run.stop(&w.rt).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_body_is_refused_and_connections_are_counted_per_address() {
+    let f = fixture();
+    let w = world("counts", "[limits]\nconns_per_addr = 2\nbody_max = 1000\n");
+    let run = launch(&w, &f).await;
+    let port = run.addr.port();
+
+    let big = format!("POST /auth/login HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nContent-Length: 5000\r\nConnection: close\r\n\r\n");
+    let r = ask(&f, port, [203, 0, 113, 20], &big).await.unwrap();
+    assert!(status(&r).contains("413"), "{r}");
+    assert!(logged(&w).contains("status=413") && logged(&w).contains("reason=body_too_large"));
+
+    // Two idle connections from one address fill its place; the third is closed unanswered,
+    // another address is unaffected, and a freed place is usable again.
+    let a = connect(&f, port, [203, 0, 113, 21]).await;
+    let b = connect(&f, port, [203, 0, 113, 21]).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(ask(&f, port, [203, 0, 113, 21], &get("/signin", "")).await.is_none(), "the third connection of the address is closed");
+    assert!(ask(&f, port, [203, 0, 113, 22], &get("/signin", "")).await.unwrap().contains("200 OK"));
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(ask(&f, port, [203, 0, 113, 21], &get("/signin", "")).await.unwrap().contains("200 OK"));
+    drop(b);
+    assert!(logged(&w).contains("reason=connection_refused"));
+    run.stop(&w.rt).await;
+}
+
+// ---- timer: sweep, deny, unlock ----
+
+#[tokio::test]
+async fn the_timer_sweeps_idle_sessions_and_revokes_their_tokens() {
+    let w = world("sweep", "");
+    let (reply, why) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    assert_eq!((reply.status, why), (200, Why::Signed));
+    assert!(w.acc.revoked().is_empty());
+    w.secs.fetch_add(12 * 3600 + 1, Ordering::SeqCst);
+    w.rt.tick(true).await;
+    assert_eq!(w.acc.revoked(), vec!["refresh-0".to_string()], "a session nobody touched is revoked by the timer");
+    assert_eq!(w.rt.service.sessions().len(), 0);
+}
+
+#[tokio::test]
+async fn deny_ends_every_session_at_once_bars_the_next_sign_in_and_allow_restores_it() {
+    let w = world("deny", "");
+    let (_, why) = w.rt.service.signin(ip(1), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let (_, why) = w.rt.service.signin(ip(2), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let (_, why) = w.rt.service.signin(ip(3), "bob", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    let dir = w.dir.join("web-public");
+    assert!(public_control::set_denied(&dir, "ANN", true).unwrap());
+
+    // Before any timer tick the next sign-in is already refused as a wrong password would be.
+    let (reply, why) = w.rt.service.signin(ip(4), "ann", GOOD).await;
+    assert_eq!((reply.status, why), (401, Why::Barred));
+    assert!(reply.set_cookie.is_none());
+
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.newly_denied, vec!["ann".to_string()]);
+    assert_eq!(report.ended_sessions, 2);
+    let mut revoked = w.acc.revoked();
+    revoked.sort();
+    assert_eq!(revoked, vec!["refresh-0".to_string(), "refresh-1".to_string()], "only ann's tokens");
+    assert_eq!(w.rt.service.sessions().len(), 1, "bob keeps his");
+    let log = logged(&w);
+    assert!(log.contains("admin action=deny account=\"ann\""), "{log}");
+
+    assert!(public_control::set_denied(&dir, "ann", false).unwrap());
+    let (_, why) = w.rt.service.signin(ip(5), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+}
+
+#[tokio::test]
+async fn an_end_all_request_ends_every_session_of_every_account_and_is_consumed() {
+    let w = world("endall", "");
+    for (n, name) in ["ann", "ann", "bob"].iter().enumerate() {
+        let (_, why) = w.rt.service.signin(ip(60 + n as u8), name, GOOD).await;
+        assert_eq!(why, Why::Signed);
+    }
+    let file = public_control::control_dir(&w.dir.join("web-public")).join(public_control::END_ALL_FILE);
+    std::fs::write(&file, "end-all\n").unwrap();
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.ended_all, 3);
+    assert!(w.rt.service.sessions().is_empty(), "no session survives disable");
+    assert!(!file.exists(), "the request was consumed");
+    assert_eq!(w.acc.revoked().len(), 3, "every token was revoked");
+    assert!(logged(&w).contains("admin action=disable"));
+    assert_eq!(w.rt.tick(false).await.ended_all, 0, "once only");
+}
+
+#[tokio::test]
+async fn unlock_clears_a_lockout_from_the_next_tick_and_only_for_that_name() {
+    let w = world("unlock", "");
+    // Ten failures from ten addresses lock the name (the per-address rows do not fire first).
+    for n in 0..10u8 {
+        let (_, why) = w.rt.service.signin(ip(10 + n), "ann", "wrong wrong wrong").await;
+        assert_eq!(why, Why::WrongPassword);
+    }
+    let (reply, why) = w.rt.service.signin(ip(40), "ann", GOOD).await;
+    assert_eq!((reply.status, why), (401, Why::Refused(ragon_web_server::public_limits::Reason::Locked)), "locked, with the right password");
+    let dir = w.dir.join("web-public");
+    public_control::request_unlock(&dir, "Ann").unwrap();
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.unlocked, 1);
+    let (_, why) = w.rt.service.signin(ip(41), "ann", GOOD).await;
+    assert_eq!(why, Why::Signed);
+    assert_eq!(std::fs::read_dir(public_control::control_dir(&dir).join(public_control::UNLOCK_DIR)).unwrap().count(), 0, "the request was consumed");
+    assert!(logged(&w).contains("admin action=unlock account=\"ann\" result=cleared"));
+}
+
+#[tokio::test]
+async fn a_junk_or_linked_unlock_request_is_consumed_and_does_nothing() {
+    let w = world("junk", "");
+    let dir = public_control::control_dir(&w.dir.join("web-public")).join(public_control::UNLOCK_DIR);
+    std::fs::write(dir.join("a.req"), "bad name with spaces").unwrap();
+    std::fs::write(dir.join("b.req"), vec![b'x'; 5000]).unwrap();
+    std::fs::write(dir.join("c.txt"), "ann").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/hostname", dir.join("d.req")).unwrap();
+    let report = w.rt.tick(false).await;
+    assert_eq!(report.unlocked, 0);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "everything was consumed");
+}
+
+// ---- dummy record and padding (PW-44) ----
+
+#[tokio::test]
+async fn every_refusal_runs_the_dummy_check_and_every_answer_waits_for_the_floor() {
+    let w = world("pad", "[signin]\nfloor_ms = 600\n");
+    let svc = &w.rt.service;
+    // A wrong password (real grant), an unknown name, a barred name, a short password, an
+    // address refusal (31st request in a minute): one grant-shaped call each, one pause each.
+    w.acc.accounts.lock().unwrap().insert("barred".into(), true);
+    let cases: [(&str, &str); 4] = [("ann", "wrong wrong wrong"), ("nobody", GOOD), ("barred", GOOD), ("ann", "short")];
+    for (i, (name, pw)) in cases.iter().enumerate() {
+        let before = (w.acc.real.load(Ordering::SeqCst), w.acc.dummy.load(Ordering::SeqCst));
+        let (reply, _) = svc.signin(ip(100 + i as u8), name, pw).await;
+        assert_eq!(reply.status, 401);
+        let after = (w.acc.real.load(Ordering::SeqCst), w.acc.dummy.load(Ordering::SeqCst));
+        assert_eq!((after.0 + after.1) - (before.0 + before.1), 1, "{name}: exactly one grant-shaped call");
+        assert_eq!(i == 0, after.0 > before.0, "{name}: real only when every check passed");
+    }
+    for n in 0..30 {
+        let _ = svc.signin(ip(200), &format!("guess{n}"), GOOD).await;
+    }
+    let dummies_before = w.acc.dummy.load(Ordering::SeqCst);
+    let (reply, why) = svc.signin(ip(200), "ann", GOOD).await;
+    assert!(matches!(why, Why::Refused(_)), "{why:?}");
+    assert!(reply.status == 429 || reply.status == 401);
+    assert_eq!(w.acc.dummy.load(Ordering::SeqCst), dummies_before + 1, "a refusal also does the dummy check");
+    let pauses = w.timing.pauses.lock().unwrap().clone();
+    assert!(!pauses.is_empty() && pauses.iter().all(|p| *p == 600), "the fake grants cost nothing, so every answer paused the whole floor: {pauses:?}");
+}
+
+// ---- the revocation journal ----
+
+#[tokio::test]
+async fn a_restart_revokes_the_tokens_of_the_sessions_it_ended_and_a_failed_revoke_is_kept() {
+    let dir = scratch("journal");
+    let acc = Acc::new(&["ann"]);
+    let secs = Arc::new(AtomicU64::new(1_800_000_000));
+    {
+        let w = world_in(&dir, acc.clone(), secs.clone(), "");
+        for n in 1..=2 {
+            assert_eq!(w.rt.service.signin(ip(n), "ann", GOOD).await.1, Why::Signed);
+        }
+        // The node dies here: sessions were in memory, the tokens were not revoked.
+        assert!(acc.revoked().is_empty());
+    }
+    let journal = std::fs::read_to_string(dir.join("web-public").join("revocations.jsonl")).unwrap();
+    assert_eq!(journal.lines().count(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("web-public").join("revocations.jsonl")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    // The next start, with the primary down: the tokens stay owed.
+    acc.fail_revoke.store(true, Ordering::SeqCst);
+    let w = world_in(&dir, acc.clone(), secs.clone(), "");
+    w.rt.tick(true).await;
+    assert!(acc.revoked().is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("web-public").join("revocations.jsonl")).unwrap().lines().count(), 2, "still owed");
+
+    // The primary is back: after the retry delay both are revoked and the journal is empty.
+    acc.fail_revoke.store(false, Ordering::SeqCst);
+    w.secs.fetch_add(60, Ordering::SeqCst);
+    w.rt.tick(true).await;
+    let mut revoked = acc.revoked();
+    revoked.sort();
+    assert_eq!(revoked, vec!["refresh-0".to_string(), "refresh-1".to_string()]);
+    drop(w);
+    assert!(FileJournal::open(&dir.join("web-public")).unwrap().owed().is_empty());
+}
+
+#[tokio::test]
+async fn a_token_that_cannot_be_journaled_opens_no_session_and_is_revoked() {
+    let acc = Acc::new(&["ann"]);
+    let journal = Arc::new(MemJournal::default());
+    journal.fail.store(true, Ordering::SeqCst);
+    let secs = Arc::new(AtomicU64::new(1_800_000_000));
+    let clock = {
+        let secs = secs.clone();
+        Arc::new(move || secs.load(Ordering::SeqCst)) as Arc<dyn Fn() -> u64 + Send + Sync>
+    };
+    let s = settings("");
+    let svc = Service::with_parts(
+        acc.clone(),
+        s.limits,
+        s.sessions,
+        s.signin,
+        clock,
+        FakeTiming::new(),
+        Some(journal.clone() as Arc<dyn Journal>),
+        Arc::new(NoLog),
+    )
+    .unwrap();
+    let (reply, why) = svc.signin(ip(1), "ann", GOOD).await;
+    assert_eq!((reply.status, why), (401, Why::Journal));
+    assert!(reply.set_cookie.is_none());
+    assert_eq!(svc.sessions().len(), 0);
+    assert_eq!(acc.revoked(), vec!["refresh-0".to_string()], "the token the primary gave is revoked at once");
+    journal.fail.store(false, Ordering::SeqCst);
+    assert_eq!(svc.signin(ip(1), "ann", GOOD).await.1, Why::Signed);
+    assert_eq!(journal.owed().len(), 1);
+}
+
+#[test]
+fn a_same_length_rewrite_of_the_deny_list_is_seen_and_an_oversized_list_is_an_error() {
+    let dir = scratch("deny-stamp");
+    let deny = public_control::Deny::open(&dir).unwrap();
+    public_control::set_denied(&dir, "ann", true).unwrap();
+    assert!(deny.contains("ann"));
+    // Same length, same second: allow ann and deny bob in two rewrites.
+    public_control::set_denied(&dir, "ann", false).unwrap();
+    public_control::set_denied(&dir, "bob", true).unwrap();
+    assert!(deny.contains("bob") && !deny.contains("ann"));
+    // A list past its limit is refused whole, never cut.
+    let path = public_control::control_dir(&dir).join(public_control::DENIED_FILE);
+    let big: String = (0..100_001).map(|i| format!("n{i}\n")).collect();
+    std::fs::write(&path, big).unwrap();
+    assert!(deny.contains("bob"), "the previous list stays in force");
+    assert!(public_control::Deny::open(&dir).is_err());
+}

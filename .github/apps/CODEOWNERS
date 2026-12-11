@@ -335,6 +335,7 @@
 /ragon-rs/tests/auth_device.rs                    @dreamference/security
 /ragon-rs/web/policy.json                        @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/account.json               @dreamference/security @dreamference/web @dreamference/desktop
+/ragon-rs/web/vectors/launchd-public.json        @dreamference/web @dreamference/nodes
 /ragon-rs/web/vectors/admin.json                 @dreamference/security @dreamference/web @dreamference/desktop
 /ragon-rs/web/vectors/monitor-notices.json       @dreamference/security @dreamference/web
 /ragon-rs/web/vectors/admin-job-receipts.json    @dreamference/web @dreamference/nodes
@@ -431,3 +432,5 @@
 /ragon-rs/web/src/public_restart.rs @dreamference/web
 /ragon-rs/web/src/public_wiring.rs @dreamference/web
 /ragon-rs/web/tests/public_wiring.rs @dreamference/web
+/dreamference/remote/mac_public_web_timer.py @dreamference/nodes
+/dreamference/remote/mac_public_web_tunnel.py @dreamference/nodes @dreamference/security

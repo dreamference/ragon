@@ -21,8 +21,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # The `/forge/` proxy's client to the node's forge on loopback (forge.rs); axum's own hyper.
-hyper = { version = "1", default-features = false, features = ["client", "http1"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
+ragon-node-locator = { path = "../node-locator" }
 ragon-airgapped = { path = "../airgapped" }
 ragon-automations-sched = { path = "../automations-sched" }
 # The log writer's redaction (app_server.rs): the child's stderr is masked before it is kept or relayed.

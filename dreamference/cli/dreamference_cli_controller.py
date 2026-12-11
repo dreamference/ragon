@@ -1151,7 +1151,7 @@ class DreamferenceCLIController:
 
     @classmethod
     def _web_public(cls, args: argparse.Namespace) -> int:
-        """`ragon-admin web public status|renew|schedule-renewal|setup|remove` (PUBLIC_WEB PW-11, PW-53).
+        """`ragon-admin web public enable|disable|status|renew|schedule-renewal|setup|remove` (PUBLIC_WEB PW-11, PW-53).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
@@ -1161,14 +1161,27 @@ class DreamferenceCLIController:
             none is remembered (nothing is sent).
         """
         command = getattr(args, "public_command", None)
+        from dreamference.remote.remote_launchd import MACOS
+
+        if sys.platform == MACOS and command in (_ARG_SETUP, "close-tunnel", "activate-tunnel"):
+            from dreamference.remote.mac_public_web_tunnel import MacPublicWebTunnel
+
+            return MacPublicWebTunnel.command(args)
         if command in (_ARG_SETUP, _ARG_REMOVE):
             return cls._web_public_route(args, command)
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
 
-        admin = PublicWebAdmin()
+        admin = PublicWebAdmin.for_platform()
+        if command == _ARG_ENABLE:
+            return admin.enable(args.name, staging=args.staging)
+        if command == _ARG_DISABLE:
+            return admin.disable(forget=args.forget)
         actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
         if command not in actions:
-            print("usage: ragon-admin web public {status,renew,schedule-renewal,setup,remove}")
+            print(
+                "usage: ragon-admin web public {enable --name N [--staging],disable [--forget],"
+                "status,renew,schedule-renewal,setup,remove}"
+            )
             return 2
         return actions[command]()
 
@@ -3252,6 +3265,34 @@ class DreamferenceCLIController:
         web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"
+        )
+        from dreamference.remote.remote_launchd import MACOS
+
+        if sys.platform == MACOS:
+            web_public_subparsers.add_parser("close-tunnel", help="Unload the public tunnel")
+            activation = web_public_subparsers.add_parser(
+                "activate-tunnel", help="Check and start the configured tunnel"
+            )
+            activation.add_argument("box")
+            activation.add_argument("--challenge-only", action="store_true")
+
+        web_public_enable_parser = web_public_subparsers.add_parser(
+            _ARG_ENABLE, help="Get the certificate and record the page as on"
+        )
+        web_public_enable_parser.add_argument("--name", required=True, help="The public host name")
+        web_public_enable_parser.add_argument(
+            "--staging",
+            action="store_true",
+            help="Use the authority's staging service (PW-26); its certificate is not trusted",
+        )
+        web_public_disable_parser = web_public_subparsers.add_parser(
+            _ARG_DISABLE,
+            help="Close the page: the listener, the route and every internet session (PW-53)",
+        )
+        web_public_disable_parser.add_argument(
+            "--forget",
+            action="store_true",
+            help="Also delete the certificate and its key",
         )
         web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
         web_public_subparsers.add_parser(

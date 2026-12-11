@@ -49,7 +49,16 @@ impl Home {
         let key = dir.join("route-secret");
         std::fs::write(&key, TAG).unwrap();
         std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        Self(path)
+        let home = Self(path);
+        home.accepted(&format!("accepted {}\n", public_wiring::NOTICE_DIGEST));
+        home
+    }
+    /// The record of the typed confirmation (PW9), owner-only as the admin writes it.
+    fn accepted(&self, text: &str) {
+        let path = self.0.join(public_wiring::ACCEPTED);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     fn settings(&self, text: &str) {
         let path = self.0.join(public_wiring::SETTINGS);
@@ -500,4 +509,78 @@ async fn both_recorded_domains_are_served_with_distinct_certificates() {
         assert!(plain_for(running.http_addr, "/", name).await.contains(&format!("https://{name}/")));
     }
     running.stop().await.unwrap();
+}
+
+
+async fn start_closing(home: &Home, level: Arc<AtomicBool>, closer: public_wiring::CloseRoute) -> Result<Option<Running>, String> {
+    public_wiring::start_closing(&home.0, loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25), closer).await
+}
+
+fn counting_closer() -> (public_wiring::CloseRoute, Arc<std::sync::atomic::AtomicUsize>) {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    (Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); Ok(()) }), count)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_listener_does_not_open_without_the_typed_confirmations_record() {
+    for record in [None, Some("accepted 0000000000000000000000000000000000000000000000000000000000000000\n"), Some("accepted \n"), Some("")] {
+        let home = Home::new();
+        home.settings(&enabled(false));
+        home.certificate(false);
+        std::fs::remove_file(home.0.join(public_wiring::ACCEPTED)).unwrap();
+        if let Some(text) = record {
+            home.accepted(text);
+        }
+        let error = start(&home, Arc::default()).await.err().expect("refused");
+        assert!(error.contains("not confirmed"), "{error}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmation_record_that_is_a_link_or_readable_by_others_is_not_a_confirmation() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let record = home.0.join(public_wiring::ACCEPTED);
+    let real = home.0.join("real-record");
+    std::fs::rename(&record, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &record).unwrap();
+    assert!(start(&home, Arc::default()).await.is_err(), "a link is never read");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::rename(&real, &record).unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(start(&home, Arc::default()).await.is_err(), "a record others can write is refused");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_air_gap_stops_the_route_whether_it_was_on_at_start_or_turned_on_later() {
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let (closer, count) = counting_closer();
+    assert!(start_closing(&home, Arc::new(AtomicBool::new(true)), closer).await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 1, "on at start: the route is closed");
+    let home = Home::new();
+    home.settings(&enabled(false));
+    home.certificate(false);
+    let (closer, count) = counting_closer();
+    let level = Arc::new(AtomicBool::new(false));
+    let running = start_closing(&home, level.clone(), closer).await.unwrap().expect("started");
+    assert_eq!(count.load(Ordering::SeqCst), 0, "serving: the route is left alone");
+    level.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
+    running.stop().await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1, "turned on while serving: the route is closed");
+}
+
+#[test]
+fn closing_the_unit_disables_its_boot_activation_before_stopping_it_and_surfaces_failures() {
+    let calls = std::cell::RefCell::new(Vec::new());
+    let ok = public_wiring::close_unit_with(&|args| { calls.borrow_mut().push(args.join(" ")); Ok(true) });
+    assert!(ok.is_ok());
+    assert_eq!(*calls.borrow(), vec![format!("disable {}", public_wiring::TUNNEL_UNIT), format!("stop {}", public_wiring::TUNNEL_UNIT)]);
+    let failed = public_wiring::close_unit_with(&|args| if args[0] == "disable" { Ok(false) } else { Err("boom".to_string()) });
+    let message = failed.unwrap_err();
+    assert!(message.contains("disable") && message.contains("boom"), "{message}");
 }

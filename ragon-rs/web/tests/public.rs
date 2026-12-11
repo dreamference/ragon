@@ -320,6 +320,59 @@ async fn only_the_authenticated_tunnel_reaches_the_handler() {
     run.stop().await;
 }
 
+
+/// A PROXY v2 header with the route TLV (type 0xE0) appended after the address block.
+fn proxy_v2_tagged(client: [u8; 4], tag: &[u8]) -> Vec<u8> {
+    let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
+    out.extend([0x21, 0x11]);
+    out.extend(((12 + 3 + tag.len()) as u16).to_be_bytes());
+    out.extend(client);
+    out.extend([10, 0, 0, 1]);
+    out.extend(1u16.to_be_bytes());
+    out.extend(443u16.to_be_bytes());
+    out.push(public::ROUTE_TLV);
+    out.extend((tag.len() as u16).to_be_bytes());
+    out.extend(tag);
+    out
+}
+
+async fn start_custom(
+    f: &Fixture,
+    config: PublicConfig,
+    limits: public::Limits,
+) -> Running {
+    let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let listener = PublicListener::new(tcp, f.server.clone(), TAG.to_vec()).unwrap();
+    let app = public::public_router(config, inner());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let task = tokio::spawn(public::serve_public_with(listener, app, limits, async move {
+        let _ = stopped.await;
+    }));
+    Running { port, stop: Some(stop), task }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_process_cannot_forge_a_proxy_header_without_the_route_secret() {
+    let f = fixture();
+    let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), public::Limits::default()).await;
+    let req = get_request("/who", NAME, "");
+    // The route (secret present) is served and its client address is the header's.
+    let ok = ask(&f, run.port, Some(proxy_v2_tagged([203, 0, 113, 7], TAG)), &req).await.unwrap();
+    assert_eq!(status(&ok), "HTTP/1.1 200 OK");
+    assert!(ok.ends_with("203.0.113.7:1"), "{ok}");
+    // A forger on loopback: no tag, a wrong tag, a prefix of the tag, an empty tag, a plain header.
+    for header in [
+        proxy_v2([198, 51, 100, 1], 1)[..28].iter().enumerate().map(|(i, b)| if i == 15 { 12 } else { *b }).collect::<Vec<u8>>(),
+        proxy_v2_tagged([198, 51, 100, 1], &TAG.iter().map(|b| if *b == b'a' { b'b' } else { *b }).collect::<Vec<u8>>()),
+        proxy_v2_tagged([198, 51, 100, 1], &TAG[..32]),
+        proxy_v2_tagged([198, 51, 100, 1], b""),
+    ] {
+        assert!(ask(&f, run.port, Some(header), &req).await.is_none(), "a forged header was answered");
+    }
+    run.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_public_certificate_policy_supplies_hsts() {
     let f = fixture();
@@ -329,5 +382,192 @@ async fn only_the_public_certificate_policy_supplies_hsts() {
         let reply = ask(&f, run.port, Some(proxy_v2([192, 0, 2, 1], 1)), &get_request("/", NAME, "")).await.unwrap();
         assert_eq!(header_of(&reply, "strict-transport-security"), enabled.then_some("max-age=31536000"));
         run.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_truncated_tlv_is_refused_and_an_empty_secret_refuses_everything() {
+    assert_eq!(public::proxy_route_tag(0x11, &[0u8; 12]), None);
+    let mut body = vec![0u8; 12];
+    body.extend([public::ROUTE_TLV, 0, 9, 1, 2]); // declares 9 bytes, carries 2
+    assert_eq!(public::proxy_route_tag(0x11, &body), None);
+    // An empty or malformed secret never makes a listener: there is no "no secret" mode.
+    let f = fixture();
+    for secret in [&b""[..], &b"s3cret-tag"[..], &TAG[..63], &b"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"[..]] {
+        let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        assert!(PublicListener::new(tcp, f.server.clone(), secret.to_vec()).is_err());
+    }
+}
+
+fn quick_limits() -> public::Limits {
+    public::Limits { header_read: Duration::from_millis(600), idle: Duration::from_millis(1500), grace: Duration::from_millis(500) }
+}
+
+/// Opens a TLS connection through the stand-in route and returns it with nothing sent yet.
+async fn open_tls(f: &Fixture, port: u16) -> tokio_rustls::client::TlsStream<TcpStream> {
+    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tcp.write_all(&proxy_v2([203, 0, 113, 9], 1)).await.unwrap();
+    let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
+    connector(f, &[&rustls::version::TLS13]).connect(name, tcp).await.unwrap()
+}
+
+/// Whether the server closes `tls` within `within` (a read ends: EOF or an error).
+async fn closed_within(tls: &mut tokio_rustls::client::TlsStream<TcpStream>, within: Duration) -> bool {
+    let mut sink = Vec::new();
+    tokio::time::timeout(within, tls.read_to_end(&mut sink)).await.is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_request_head_and_a_silent_connection_are_closed() {
+    let f = fixture();
+    let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), quick_limits()).await;
+    // Slowloris: a head that never ends.
+    let mut slow = open_tls(&f, run.port).await;
+    slow.write_all(b"GET /who HTTP/1.1\r\nHost: chat.example.org\r\nX-A: ").await.unwrap();
+    assert!(closed_within(&mut slow, Duration::from_secs(6)).await, "a stalled head was kept open");
+    // The trickle: a byte every 300 ms never idles the connection, only the head limit ends it.
+    let mut trickle = open_tls(&f, run.port).await;
+    trickle.write_all(b"GET /who HTTP/1.1\r\nHost: chat.example.org\r\nX-A: ").await.unwrap();
+    let started = std::time::Instant::now();
+    let mut ended = false;
+    while started.elapsed() < Duration::from_secs(4) {
+        if trickle.write_all(b"a").await.is_err() || trickle.flush().await.is_err() {
+            ended = true;
+            break;
+        }
+        let mut probe = [0u8; 1];
+        if let Ok(Ok(0) | Err(_)) = tokio::time::timeout(Duration::from_millis(300), trickle.read(&mut probe)).await {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "a trickled head was kept open past the head limit");
+    // A connection that sends nothing at all.
+    let mut silent = open_tls(&f, run.port).await;
+    assert!(closed_within(&mut silent, Duration::from_secs(6)).await, "a silent connection was kept open");
+    // A well-behaved request still works.
+    let ok = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &get_request("/who", NAME, "")).await.unwrap();
+    assert_eq!(status(&ok), "HTTP/1.1 200 OK");
+    run.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_ends_open_connections_in_time() {
+    let f = fixture();
+    let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), public::Limits { idle: Duration::from_secs(60), header_read: Duration::from_secs(60), grace: Duration::from_millis(300) }).await;
+    let mut open = open_tls(&f, run.port).await;
+    open.write_all(b"GET /who HTTP/1.1\r\nHost: chat.example.org\r\n").await.unwrap();
+    let started = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(10), run.stop()).await.expect("shutdown hung on an open connection");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_403_is_logged_with_its_reason_and_the_client_address_only() {
+    let f = fixture();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let config = PublicConfig::new(NAME, false)
+        .unwrap()
+        .with_refusal_log(public::RefusalLog::new(move |reason, client| sink.lock().unwrap().push((reason, client))));
+    let run = start_custom(&f, config, public::Limits::default()).await;
+    let header = || Some(proxy_v2([203, 0, 113, 9], 4242));
+    let wrong_host = ask(&f, run.port, header(), &get_request("/who", "evil.example.net", "")).await.unwrap();
+    assert!(status(&wrong_host).contains("403"));
+    let wrong_origin = ask(&f, run.port, header(), &format!("POST /act HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://evil.example.net\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).await.unwrap();
+    assert!(status(&wrong_origin).contains("403"));
+    let fine = ask(&f, run.port, header(), &get_request("/who", NAME, "")).await.unwrap();
+    assert_eq!(status(&fine), "HTTP/1.1 200 OK");
+    run.stop().await;
+    let lines = lines.lock().unwrap();
+    let client = Some("203.0.113.9:4242".parse().unwrap());
+    assert_eq!(*lines, vec![(public::RefusalReason::Host, client), (public::RefusalReason::Origin, client)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hsts_follows_the_flag_and_never_includes_subdomains() {
+    let f = fixture();
+    for (on, header_expected) in [(true, Some("max-age=31536000")), (false, None)] {
+        let run = start_custom(&f, PublicConfig::new(NAME, on).unwrap(), public::Limits::default()).await;
+        // On the success path, a 403 and an unknown path alike.
+        for request in [get_request("/who", NAME, ""), get_request("/who", "evil.example.net", ""), get_request("/nowhere", NAME, "")] {
+            let answer = ask(&f, run.port, Some(proxy_v2([203, 0, 113, 9], 1)), &request).await.unwrap();
+            assert_eq!(header_of(&answer, "strict-transport-security"), header_expected, "{answer}");
+        }
+        run.stop().await;
+    }
+}
+
+#[test]
+fn the_public_certificate_loads_only_when_its_files_are_safe() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("ragon-public-cert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
+    let other = rcgen::KeyPair::generate().unwrap();
+    let write = |name: &str, text: &str, mode: u32| {
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    assert!(public::load_public_tls(&dir).is_err(), "no files");
+    write(public::CHAIN_FILE, &cert.pem(), 0o644);
+    write(public::KEY_FILE, &key.serialize_pem(), 0o600);
+    assert!(public::load_public_tls(&dir).is_err(), "no route secret: there is no unauthenticated mode");
+    write(public::SECRET_FILE, std::str::from_utf8(TAG).unwrap(), 0o600);
+    let loaded = public::load_public_tls(&dir).unwrap();
+    assert!(loaded.hsts && loaded.route_secret == TAG);
+    write(public::KEY_FILE, &key.serialize_pem(), 0o640);
+    assert!(public::load_public_tls(&dir).is_err(), "a group-readable key");
+    write(public::KEY_FILE, &other.serialize_pem(), 0o600);
+    assert!(public::load_public_tls(&dir).is_err(), "a key that does not match");
+    write(public::KEY_FILE, "not a key", 0o600);
+    assert!(public::load_public_tls(&dir).is_err(), "garbage key");
+    write(public::KEY_FILE, &key.serialize_pem(), 0o600);
+    write(public::SECRET_FILE, &format!(" {} \n", std::str::from_utf8(TAG).unwrap()), 0o600);
+    assert_eq!(public::load_public_tls(&dir).unwrap().route_secret, TAG);
+    write(public::SECRET_FILE, std::str::from_utf8(TAG).unwrap(), 0o644);
+    assert!(public::load_public_tls(&dir).is_err(), "a world-readable secret");
+    for bad in ["  \n", "tag-value", &"0123456789ABCDEF".repeat(4), &"0123456789abcdef".repeat(5000)] {
+        write(public::SECRET_FILE, bad, 0o600);
+        assert!(public::load_public_tls(&dir).is_err(), "an empty, malformed or oversized secret: {}", bad.len());
+    }
+    std::fs::remove_file(dir.join(public::SECRET_FILE)).unwrap();
+    std::fs::write(dir.join("real.secret"), TAG).unwrap();
+    std::fs::set_permissions(dir.join("real.secret"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(dir.join("real.secret"), dir.join(public::SECRET_FILE)).unwrap();
+    assert!(public::load_public_tls(&dir).is_err(), "a symlinked secret");
+    std::fs::remove_file(dir.join(public::SECRET_FILE)).unwrap();
+    write(public::SECRET_FILE, std::str::from_utf8(TAG).unwrap(), 0o600);
+    // A symlinked key is refused.
+    std::fs::rename(dir.join(public::KEY_FILE), dir.join("real.key")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real.key"), dir.join(public::KEY_FILE)).unwrap();
+    assert!(public::load_public_tls(&dir).is_err(), "a symlinked key");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_start_options_are_validated() {
+    let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(public::parse_public_options(&args(&["--lan"]), 3100), Ok(None));
+    let ok = public::parse_public_options(&args(&["--public", "Chat.Example.org"]), 3100).unwrap().unwrap();
+    assert_eq!((ok.name.as_str(), ok.port), ("chat.example.org", public::DEFAULT_PUBLIC_PORT));
+    assert_eq!(ok.words(), args(&["--public", "chat.example.org"]));
+    let moved = public::parse_public_options(&args(&["--public", "chat.example.org", "--public-port", "4000"]), 3100).unwrap().unwrap();
+    assert_eq!(moved.words(), args(&["--public", "chat.example.org", "--public-port", "4000"]));
+    for bad in [
+        &["--public"][..],
+        &["--public", "127.0.0.1"],
+        &["--public", "a b"],
+        &["--public-port", "4000"],
+        &["--public", "x.example.org", "--public-port", "0"],
+        &["--public", "x.example.org", "--public-port", "nine"],
+        &["--public", "x.example.org", "--public-port", "3100"],
+        &["--public", "x.example.org", "--public-port"],
+    ] {
+        assert!(public::parse_public_options(&args(bad), 3100).is_err(), "{bad:?}");
     }
 }
