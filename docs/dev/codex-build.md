@@ -189,9 +189,9 @@ Run it with `TMPDIR` unset (or `/tmp`). The tests' private temporary directory g
 variables `PLUGIN_CATALOGUE_URL`, `PLUGIN_CATALOGUE_SHA256` (the digest of
 the catalogue snapshot), `PLUGIN_CATALOGUE_DATE` (the snapshot's own date) and `PLUGIN_ALLOWED_HOSTS`
 (comma-separated host names; only https addresses on them are fetched, redirects included), or the
-step fails. A changed catalogue or pinned source stops the build. A plugin with no source digest,
-a forbidden licence or an oversized source is
-dropped and logged. Every body, the member count and the totals are bounded while streaming. The
+step fails. A changed catalogue stops the build. A plugin with a forbidden licence, missing digest or
+unapproved source address is dropped and logged. For every eligible plugin, a failed fetch,
+size overflow or checksum mismatch stops the build before the mirror is written. Every body, the member count and the totals are bounded while streaming. The
 archive `plugins-mirror.tar.zst` holds `manifest.json` (pinned date, catalogue digest, a SHA-256 per
 file), a `catalogue.json` listing only the kept plugins by mirror-local path, and the sources. The
 destination and the drop log go to `plugins-mirror-egress.txt`, written outside `dist/` and

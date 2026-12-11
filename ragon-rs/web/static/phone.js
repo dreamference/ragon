@@ -6,7 +6,7 @@
   const $ = (id) => document.getElementById(id);
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10;
-  let connection = null, overflow = false;
+  let connection = null, stopped = "";
   let ws = null, calls = 1, rpc = 1, thread = null;
   const waiting = new Map(), pending = new Map();
   // Everything the node sends is filed by thread id: a log and the approvals still waiting. Only the
@@ -17,7 +17,7 @@
   function say(node, text) { node.textContent = text; }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
-    if (!ws || overflow) return Promise.reject(new Error("disconnected"));
+    if (!ws || stopped) return Promise.reject(new Error("disconnected"));
     if (waiting.size >= MAX_PENDING || !Number.isSafeInteger(calls)) return Promise.reject(new Error("too many relay calls"));
     const call = calls++;
     return new Promise((resolve, reject) => {
@@ -73,9 +73,9 @@
     }
   }
   function stopOnOverflow() {
-    overflow = true;
+    stopped = "Session limit reached. Reload to reconnect.";
     if (ws) ws.close();
-    say($("route"), "Session limit reached. Reload to reconnect.");
+    say($("route"), stopped);
   }
   function connect() {
     return new Promise((resolve, reject) => {
@@ -84,15 +84,16 @@
       ws.onerror = () => reject(new Error("no connection"));
       ws.onclose = () => {
         ws = connection = null;
+        stopped ||= "Disconnected: pending approvals are still waiting; reload to answer them.";
         reject(new Error("disconnected"));
         for (const [, w] of waiting) w.reject(new Error("disconnected"));
         waiting.clear();
         for (const w of pending.values()) w.reject(new Error("disconnected"));
         pending.clear();
-        say($("route"), "Disconnected: pending approvals are still waiting; reload to answer them.");
+        say($("route"), stopped);
       };
       ws.onmessage = (event) => {
-        if (overflow) return;
+        if (stopped) return;
         if (typeof event.data !== "string" || event.data.length > MAX_FRAME) return stopOnOverflow();
         let f; try { f = JSON.parse(event.data); } catch (_) { return; }
         if (f.answer !== undefined && waiting.has(f.answer)) {
@@ -113,7 +114,7 @@
     });
   }
   async function ready() {
-    if (overflow) throw new Error("Session limit reached. Reload to reconnect.");
+    if (stopped) throw new Error(stopped);
     if (!connection) connection = connect();
     await connection;
   }

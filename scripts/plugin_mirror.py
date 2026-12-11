@@ -13,7 +13,7 @@ it lists is present, and every checksum matches.
 
 The release is bound to an immutable catalogue snapshot: ``--catalogue-sha256`` is the digest of
 the catalogue bytes, and the build fails when the fetched bytes differ. Every plugin needs a
-``sha256`` in the catalogue that its source matches, or it is dropped. Fetching is restricted to
+source digest to be eligible. A pinned source must be fetched and match that digest. Fetching is restricted to
 HTTPS addresses on the ``--allowed-host`` list (the catalogue's own host is not implied), every
 redirect is checked against it, and every body, member count and total is bounded while streaming.
 The archive carries a kept-only catalogue with mirror-local paths; the egress notes go to
@@ -68,6 +68,10 @@ REDISTRIBUTABLE = frozenset(
 
 class MirrorError(Exception):
     """A fetch or archive read that must stop the build (fail closed)."""
+
+
+class UnapprovedSource(MirrorError):
+    """The address in the pinned catalogue is ineligible for mirroring."""
 
 
 @dataclass(frozen=True)
@@ -133,15 +137,17 @@ def checked_fetch(
     url: str, transport: Transport, allowed_hosts: frozenset[str], limit: int
 ) -> bytes:
     """Fetch ``url`` through ``transport``: every address (and redirect target) is checked first."""
-    current = url
+    try:
+        current = check_url(url, allowed_hosts)
+    except MirrorError as error:
+        raise UnapprovedSource(str(error)) from error
     for _ in range(MAX_REDIRECTS + 1):
-        check_url(current, allowed_hosts)
         response = transport(current)
         try:
             if 300 <= response.status < 400:
                 if not response.location:
                     raise MirrorError(f"redirect from {current!r} without a location")
-                current = urllib.parse.urljoin(current, response.location)
+                current = check_url(urllib.parse.urljoin(current, response.location), allowed_hosts)
                 continue
             if response.status != 200:
                 raise MirrorError(f"{current!r} answered {response.status}")
@@ -221,7 +227,7 @@ def collect(
             continue
         try:
             body = fetch(source, min(limits.source_bytes, limits.total_bytes - total))
-        except MirrorError as error:
+        except UnapprovedSource as error:
             log(f"dropped {name}: {error}")
             continue
         if sha256(body) != want:
