@@ -229,6 +229,8 @@
 /ragon-rs/src/threads.rs                         @dreamference/messengers
 /dreamference/chat/matrix_homeserver.py         @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
+/scripts/messenger_acceptance.py                @dreamference/messengers
+/tests/test_messenger_acceptance.py             @dreamference/messengers
 
 # Night Shift
 /dreamference/night_shift/                      @dreamference/night-shift
