@@ -24,6 +24,8 @@ const GROUP: &str = "telegram:-100";
 const FOLDER: &str = "/srv/project";
 
 struct Rig {
+    air: Arc<std::sync::atomic::AtomicBool>,
+    level: Arc<Mutex<String>>,
     hub: Hub,
     out: mpsc::UnboundedReceiver<Outbound>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
@@ -125,6 +127,9 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
     let requests = Arc::new(Mutex::new(Vec::new()));
     let responses = Arc::new(Mutex::new(Vec::new()));
     let (log, replies) = (requests.clone(), responses.clone());
+    let air = Arc::new(std::sync::atomic::AtomicBool::new(airgapped));
+    let level = Arc::new(Mutex::new("off".to_string()));
+    let level_for_agent = level.clone();
     tokio::spawn(async move {
         let mut threads = 0;
         while let Some(command) = commands.recv().await {
@@ -150,7 +155,14 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
                             { "id": "mine", "file": { "cwds": ["/srv/project"] } },
                             { "id": "other", "file": { "cwds": ["/srv/elsewhere"] } },
                             { "id": "foreign", "foreign": true, "file": { "cwds": ["/srv/project"] } } ] }),
-                        _ => json!({ "level": "off", "thread": thread }),
+                        _ => {
+                            let level = level_for_agent.lock().unwrap().clone();
+                            if level == "none" {
+                                let _ = reply.send(Err("no answer".to_string()));
+                                continue;
+                            }
+                            json!({ "level": level, "thread": thread })
+                        }
                     };
                     let _ = reply.send(Ok(answer));
                 }
@@ -169,7 +181,8 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
     });
     let mut config = HubConfig::new(dir.clone());
     config.draft_interval = std::time::Duration::from_millis(10);
-    let mut hub = Hub::new(config, agent, Box::new(move || airgapped));
+    let air_for_hub = air.clone();
+    let mut hub = Hub::new(config, agent, Box::new(move || air_for_hub.load(std::sync::atomic::Ordering::SeqCst)));
     if let Some((log, replies)) = answers {
         let (link, mut commands) = AgentHandle::channel();
         tokio::spawn(async move {
@@ -205,7 +218,7 @@ fn rig_full(tag: &str, accounts: bool, airgapped: bool, answers: Option<(Arc<Mut
     }
     let (tx, out) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tx);
-    Rig { hub, out, requests, responses, dir }
+    Rig { air, level, hub, out, requests, responses, dir }
 }
 
 #[tokio::test]
@@ -741,4 +754,64 @@ async fn a_strangers_turn_does_not_survive_a_reconnection() {
     let seen = answers.lock().unwrap().clone();
     assert!(seen.iter().all(|(m, _)| m != "thread/resume" && m != "thread/turns/list"), "the answers link cannot resume or read a thread: {seen:?}");
     assert!(rig.params("thread/resume").iter().all(|p| p["threadId"] != "an1"));
+}
+
+/// Two messages queued behind a running turn; the policy changes before the first one's turn ends.
+async fn waiting_rig(tag: &str) -> Rig {
+    let mut rig = rig(tag, false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "first").await;
+    rig.say("42", true, "second").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"]);
+    let _ = rig.shown();
+    rig
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_not_started_when_the_air_gap_came_on_meanwhile() {
+    let mut rig = waiting_rig("wait-airgap").await;
+    rig.air.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started under /airgapped on");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_not_started_when_its_thread_was_sealed_meanwhile() {
+    let mut rig = waiting_rig("wait-sealed").await;
+    *rig.level.lock().unwrap() = "on".to_string();
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started on a sealed thread");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
+    // The sealed thread is left: the next tagged message starts a new one.
+    *rig.level.lock().unwrap() = "off".to_string();
+    rig.say("42", true, "third").await;
+    assert_eq!(rig.params("thread/start").len(), 2);
+}
+
+#[tokio::test]
+async fn a_waiting_message_is_not_started_when_the_web_server_gives_no_level() {
+    let mut rig = waiting_rig("wait-nolevel").await;
+    *rig.level.lock().unwrap() = "none".to_string();
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first"], "a queued turn started without a level");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { chat, .. } if chat == GROUP)));
+}
+
+#[tokio::test]
+async fn a_waiting_message_still_starts_when_nothing_changed() {
+    let mut rig = waiting_rig("wait-same").await;
+    rig.finish("th1", "one").await;
+    assert_eq!(rig.texts("turn/start"), vec!["first", "second"]);
+}
+
+#[tokio::test]
+async fn the_unknown_group_line_does_not_rewrite_a_revocation_back() {
+    let mut rig = rig("told", false);
+    rig.allow(&["42"]);
+    assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat: GROUP, user: "42" }).unwrap());
+    rig.hub.on_inbound(Inbound::Group { chat: "telegram:-200".into(), sender: "9".into(), tagged: true, text: "hi".into() }).await;
+    let groups = Groups::load(&rig.dir);
+    assert_eq!(groups.role(GROUP, "42", false), Role::AnswersOnly);
+    assert!(groups.is_allowed(GROUP));
 }

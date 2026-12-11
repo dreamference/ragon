@@ -114,7 +114,7 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     bridge_sessions: Mutex<HashSet<String>>,
     /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
-    answers_sessions: Mutex<HashSet<String>>,
+    answers_sessions: Mutex<std::collections::VecDeque<String>>,
     pairing_failures: AtomicU32,
     busy: Mutex<HashMap<u64, BusyTracker>>,
     next_tab: AtomicU64,
@@ -179,7 +179,7 @@ impl Server {
             owner_token,
             sessions: Mutex::new(HashSet::new()),
             bridge_sessions: Mutex::new(HashSet::new()),
-            answers_sessions: Mutex::new(HashSet::new()),
+            answers_sessions: Mutex::default(),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
             next_tab: AtomicU64::new(1),
@@ -412,11 +412,18 @@ impl Server {
     /// A session; an answers-only one is never a bridge session, so the routes a bridge may reach are shut to it.
     fn new_session_as(&self, bridge: bool, answers: bool) -> String {
         let token = auth::random_hex(32);
+        let token = if answers { format!("answers-{token}") } else { token };
         let hash = auth::sha256_hex(&token);
-        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash.clone());
         if answers {
-            self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash);
-        } else if bridge {
+            let mut grants = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if grants.len() >= 128 {
+                grants.pop_front();
+            }
+            grants.push_back(hash);
+            return token;
+        }
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash.clone());
+        if bridge {
             self.bridge_sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash);
         }
         token
@@ -1199,10 +1206,15 @@ async fn websocket(State(server): State<Arc<Server>>, headers: HeaderMap, upgrad
         _ => false,
     };
     let answers = server.answers_session(&headers);
+    if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
+        .any(|token| token.starts_with("answers-"))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     let bridge = server.is_bridge_caller(&headers) || binding || answers;
     let watch = server.watch_device(&headers);
     upgrade
-        .max_message_size(64 << 20)
+        .max_message_size(if answers { 64 << 10 } else { 64 << 20 })
         .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, bridge, answers, watch))
 }
 
@@ -2036,6 +2048,13 @@ mod tests {
         let both = with(format!("{session}={answers_token}; {session}={}", server.new_session_with(false)));
         assert!(server.answers_session(&both) && !server.authenticated("/", &both), "an owner cookie beside it does not widen it");
         assert!(!server.answers_session(&owner) && !server.answers_session(&bridge));
+        for _ in 0..128 {
+            server.new_session_as(false, true);
+        }
+        assert!(!server.authenticated("/ws", &answers));
+        assert!(!server.owner_session(&answers));
+        assert!(server.owner_session(&owner));
+
 
         let (_, token) = auth::add_device(&state_dir, "phone").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));

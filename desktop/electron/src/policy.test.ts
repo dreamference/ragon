@@ -80,6 +80,7 @@ describe("the policy", () => {
       repoThreadFullAccess: (threadId) => repoFullAccess.has(threadId),
       isBridge: () => bridge,
       isAnswersOnly: () => answersOnly,
+      ownsAnswersThread: thread => thread === "answers-1",
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
     };
