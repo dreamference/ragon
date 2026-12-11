@@ -161,17 +161,19 @@ pub fn proxy_client(family: u8, body: &[u8]) -> Result<SocketAddr, ProxyError> {
 /// The value of the route TLV ([`ROUTE_TLV`]) in a header body (after the address block), None
 /// when it is absent or the TLV area is malformed (a truncated entry is never skipped over).
 pub fn proxy_route_tag(family: u8, body: &[u8]) -> Option<&[u8]> {
-    let mut rest = body.get(if family == 0x11 { 12 } else { 36 }..)?;
+    let address_len = match family { 0x11 => 12, 0x21 => 36, _ => return None };
+    let mut rest = body.get(address_len..)?;
+    let mut tag = None;
     while !rest.is_empty() {
         let (head, tail) = rest.split_at_checked(3)?;
         let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
         let (value, tail) = tail.split_at_checked(len)?;
-        if head[0] == ROUTE_TLV {
-            return Some(value);
+        if head[0] == ROUTE_TLV && tag.replace(value).is_some() {
+            return None;
         }
         rest = tail;
     }
-    None
+    tag
 }
 
 /// Equality of two byte strings without an early exit on the first difference.
@@ -179,30 +181,20 @@ fn same_secret(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Reads exactly one PROXY v2 header from `stream`, never a byte beyond it. With `secret` set the
-/// header must also carry it in the route TLV: any other process on the node can connect from
-/// loopback and write a PROXY header of its own, and only the tunnel's route knows the secret
-/// (the box's haproxy adds it). Returns the client address.
-pub async fn read_proxy_header_checked<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, secret: Option<&[u8]>) -> Option<SocketAddr> {
+/// Read one bounded PROXY v2 header. Only an authenticated route may supply an address.
+async fn read_proxy_header<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, secret: &[u8]) -> Option<SocketAddr> {
     let work = async {
         let mut prefix = [0u8; 16];
         stream.read_exact(&mut prefix).await.ok()?;
         let len = proxy_prefix(&prefix).ok()?;
         let mut body = vec![0u8; len];
         stream.read_exact(&mut body).await.ok()?;
-        if let Some(secret) = secret {
-            if secret.is_empty() || !proxy_route_tag(prefix[13], &body).is_some_and(|tag| same_secret(tag, secret)) {
-                return None;
-            }
+        if secret.is_empty() || !same_secret(proxy_route_tag(prefix[13], &body)?, secret) {
+            return None;
         }
         proxy_client(prefix[13], &body).ok()
     };
     tokio::time::timeout(PROXY_TIMEOUT, work).await.ok().flatten()
-}
-
-/// `read_proxy_header_checked` without a route secret.
-pub async fn read_proxy_header<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> Option<SocketAddr> {
-    read_proxy_header_checked(stream, None).await
 }
 
 /// Binds `addr` only if it is a loopback address (PW-9); a wildcard or LAN address is an error.
@@ -246,32 +238,19 @@ pub struct PublicListener {
 }
 
 impl PublicListener {
-    /// `listener` must be a loopback one (`bind_loopback`); refused otherwise.
-    pub fn new(listener: TcpListener, config: Arc<rustls::ServerConfig>) -> io::Result<Self> {
-        Self::with_sources(listener, config, Arc::new(is_route_source))
-    }
-
-    /// As `new`, and every PROXY header must carry `route_secret` (see `read_proxy_header_checked`);
-    /// an empty secret refuses every connection.
     pub fn with_route_secret(listener: TcpListener, config: Arc<rustls::ServerConfig>, route_secret: Vec<u8>) -> io::Result<Self> {
-        Self::build(listener, config, Arc::new(is_route_source), Some(Arc::from(route_secret)))
+        Self::with_sources(listener, config, Arc::new(is_route_source), route_secret)
     }
 
-    /// As `new`, with the set of source addresses the route may connect from.
+    /// The source policy can narrow the loopback route. Every accepted peer must also
+    /// present the configured route tag before reaching TLS.
     pub fn with_sources(
         listener: TcpListener,
         config: Arc<rustls::ServerConfig>,
         source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
+        route_secret: Vec<u8>,
     ) -> io::Result<Self> {
-        Self::build(listener, config, source_ok, None)
-    }
-
-    fn build(
-        listener: TcpListener,
-        config: Arc<rustls::ServerConfig>,
-        source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
-        route_secret: Option<Arc<[u8]>>,
-    ) -> io::Result<Self> {
+        let route_secret: Arc<[u8]> = route_secret.into();
         let local = listener.local_addr()?;
         if !local.ip().is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the public listener binds loopback only"));
@@ -291,7 +270,7 @@ impl PublicListener {
                 if sorted.is_closed() {
                     return;
                 }
-                if !source_ok(peer.ip()) {
+                if !is_route_source(peer.ip()) || !source_ok(peer.ip()) {
                     continue;
                 }
                 let Ok(permit) = setup.clone().try_acquire_owned() else {
@@ -299,15 +278,18 @@ impl PublicListener {
                 };
                 let (sorted, acceptor, route_secret) = (sorted.clone(), acceptor.clone(), route_secret.clone());
                 tokio::spawn(async move {
-                    let Some(client) = read_proxy_header_checked(&mut stream, route_secret.as_deref()).await else {
-                        return;
+                    let setup = async {
+                        let Some(client) = read_proxy_header(&mut stream, &route_secret).await else {
+                            return;
+                        };
+                        let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
+                            return;
+                        };
+                        // A queue the server does not drain does not hold the connection open for ever.
+                        let _ = tokio::time::timeout(HAND_OVER_TIMEOUT, sorted.send((tls, client))).await;
                     };
-                    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
-                        return;
-                    };
+                    tokio::select! { _ = sorted.closed() => {}, _ = setup => {} }
                     drop(permit);
-                    // A queue the server does not drain does not hold the connection open for ever.
-                    let _ = tokio::time::timeout(HAND_OVER_TIMEOUT, sorted.send((tls, client))).await;
                 });
             }
         });
@@ -330,7 +312,7 @@ impl Drop for PublicListener {
 
 /// Where the public certificate and key live, under the home directory (PW-23).
 pub const PUBLIC_DIR: &str = ".config/dreamference/web-public";
-/// The certificate chain, the private key (mode 0600) and the optional route secret in `PUBLIC_DIR`.
+/// The certificate chain, the private key (mode 0600) and the required route secret in `PUBLIC_DIR`.
 pub const CHAIN_FILE: &str = "fullchain.pem";
 pub const KEY_FILE: &str = "privkey.pem";
 pub const SECRET_FILE: &str = "route-secret";
@@ -382,22 +364,76 @@ pub fn parse_public_options(args: &[String], ui_port: u16) -> Result<Option<Publ
     Ok(Some(PublicOptions { name, port }))
 }
 
-/// A regular file that is not a symlink; with `private`, one only its owner can access (unix).
-fn plain_file(path: &std::path::Path, private: bool) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    if !meta.is_file() {
-        return Err(format!("{} is not a regular file", path.display()));
-    }
-    #[cfg(unix)]
-    if private {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(format!("{} must be readable by its owner only (mode 0600)", path.display()));
+/// Open the directory once. Every leaf is opened without following links and checked
+/// on the same handle used to read it. Callers supply fixed, single-component names.
+pub(crate) struct InputDirectory {
+    dir: std::fs::File,
+    #[cfg(windows)]
+    path: std::path::PathBuf,
+}
+
+impl InputDirectory {
+    pub(crate) fn open(path: &std::path::Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{open, Mode, OFlags};
+            let dir = open(path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?;
+            Ok(Self { dir: dir.into() })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            // OPEN_REPARSE_POINT | BACKUP_SEMANTICS; omit FILE_SHARE_DELETE so the
+            // directory cannot be replaced while its children are being opened.
+            let dir = std::fs::OpenOptions::new().read(true).share_mode(1 | 2)
+                .custom_flags(0x0020_0000 | 0x0200_0000).open(path)?;
+            let meta = dir.metadata()?;
+            if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("expected a plain directory"));
+            }
+            Ok(Self { dir, path: path.into() })
         }
     }
-    #[cfg(not(unix))]
-    let _ = private;
-    Ok(())
+
+    pub(crate) fn regular(&self, name: &str, private: bool) -> io::Result<std::fs::File> {
+        #[cfg(unix)]
+        let file: std::fs::File = {
+            use rustix::fs::{openat, Mode, OFlags};
+            openat(&self.dir, name, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW, Mode::empty())?.into()
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let _ = (&self.dir, private);
+            let file = std::fs::OpenOptions::new().read(true).custom_flags(0x0020_0000).open(self.path.join(name))?;
+            if file.metadata()?.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("reparse point refused"));
+            }
+            file
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("expected a regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if private && meta.permissions().mode() & 0o077 != 0 {
+                return Err(io::Error::other("expected an owner-only file"));
+            }
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn read(&self, name: &str, private: bool, limit: usize) -> io::Result<Vec<u8>> {
+        let file = self.regular(name, private)?;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, limit as u64 + 1), &mut bytes)?;
+        if bytes.len() > limit {
+            return Err(io::Error::other("file exceeds its size limit"));
+        }
+        Ok(bytes)
+    }
 }
 
 /// What `ragon web serve --public` serves with, from `dir`.
@@ -410,37 +446,25 @@ pub struct PublicTls {
     pub route_secret: Vec<u8>,
 }
 
-/// Loads the public certificate, key and optional route secret. Refuses (fails closed) a symlink,
+/// Loads the public certificate, key and required route secret. Refuses (fails closed) a symlink,
 /// a key readable by others, a missing or malformed file, and a key that does not match. An
 /// expired certificate loads and serves (PW-24).
 pub fn load_public_tls(dir: &std::path::Path) -> Result<PublicTls, String> {
-    let (chain_path, key_path, secret_path) = (dir.join(CHAIN_FILE), dir.join(KEY_FILE), dir.join(SECRET_FILE));
-    plain_file(&chain_path, false)?;
-    plain_file(&key_path, true)?;
-    let chain = CertificateDer::pem_file_iter(&chain_path)
-        .map_err(|err| err.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|err| err.to_string())?;
-    if chain.is_empty() {
-        return Err(format!("{} holds no certificate", chain_path.display()));
+    let files = InputDirectory::open(dir).map_err(|err| err.to_string())?;
+    let chain = files.read(CHAIN_FILE, false, 256 * 1024).map_err(|err| format!("certificate chain: {err}"))?;
+    let key = files.read(KEY_FILE, true, 64 * 1024).map_err(|err| format!("private key: {err}"))?;
+    let secret = files.read(SECRET_FILE, true, MAX_PROXY_BODY).map_err(|err| format!("route secret: {err}"))?;
+    let route_secret = secret.trim_ascii().to_vec();
+    // Even the larger IPv6 address block and the TLV header must fit in a PROXY frame.
+    if route_secret.is_empty() || route_secret.len() > MAX_PROXY_BODY - 36 - 3 {
+        return Err("unusable route secret length".into());
     }
-    let key = PrivateKeyDer::from_pem_file(&key_path).map_err(|err| err.to_string())?;
+    let chain = CertificateDer::pem_slice_iter(&chain).collect::<Result<Vec<_>, _>>().map_err(|err| err.to_string())?;
+    if chain.is_empty() {
+        return Err("empty certificate chain".into());
+    }
+    let key = PrivateKeyDer::from_pem_slice(&key).map_err(|err| err.to_string())?;
     let config = tls_config(chain, key).map_err(|err| format!("the public certificate and key do not match: {err}"))?;
-    let route_secret = match std::fs::symlink_metadata(&secret_path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(format!("{} is missing: public mode needs the route secret", secret_path.display()));
-        }
-        Err(err) => return Err(format!("{}: {err}", secret_path.display())),
-        Ok(_) => {
-            plain_file(&secret_path, true)?;
-            let secret = std::fs::read(&secret_path).map_err(|err| err.to_string())?;
-            let secret = secret.trim_ascii().to_vec();
-            if secret.is_empty() {
-                return Err(format!("{} is empty", secret_path.display()));
-            }
-            secret
-        }
-    };
     Ok(PublicTls { config, hsts: true, route_secret })
 }
 
@@ -549,6 +573,8 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
 /// The time limits of a public connection (slowloris: PW-46 keeps the counts, these keep the time).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// Maximum number of HTTP connection tasks for the public listener.
+    pub max_connections: usize,
     /// From the start of a request's head to its end; also bounds a connection idle between requests.
     pub header_read: Duration,
     /// A connection that neither delivers a byte nor takes one for this long is closed.
@@ -559,7 +585,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { header_read: Duration::from_secs(10), idle: Duration::from_secs(120), grace: Duration::from_secs(5) }
+        Self { max_connections: 200, header_read: Duration::from_secs(10), idle: Duration::from_secs(120), grace: Duration::from_secs(5) }
     }
 }
 
@@ -661,6 +687,10 @@ pub async fn serve_public_with(
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
         };
+        while connections.try_join_next().is_some() {}
+        if connections.len() >= limits.max_connections {
+            continue;
+        }
         let app = router.clone().layer(axum::middleware::map_request(move |mut request: Request| async move {
             request.extensions_mut().insert(ConnectInfo(ClientAddr(client)));
             request

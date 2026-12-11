@@ -57,8 +57,8 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
     let tcp = public::bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
     let port = tcp.local_addr().unwrap().port();
     let listener = match sources {
-        Some(s) => PublicListener::with_sources(tcp, f.server.clone(), s).unwrap(),
-        None => PublicListener::new(tcp, f.server.clone()).unwrap(),
+        Some(s) => PublicListener::with_sources(tcp, f.server.clone(), s, ROUTE_TAG.to_vec()).unwrap(),
+        None => PublicListener::with_route_secret(tcp, f.server.clone(), ROUTE_TAG.to_vec()).unwrap(),
     };
     let app = public::public_router(PublicConfig::new(NAME, hsts).unwrap(), router);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -68,13 +68,11 @@ async fn start(f: &Fixture, router: Router, hsts: bool, sources: Option<Arc<dyn 
     Running { port, stop: Some(stop), task }
 }
 
+const ROUTE_TAG: &[u8] = b"fixture-route";
+
 fn proxy_v2(client: [u8; 4], port: u16) -> Vec<u8> {
-    let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
-    out.extend([0x21, 0x11, 0, 12]);
-    out.extend(client);
-    out.extend([10, 0, 0, 1]);
-    out.extend(port.to_be_bytes());
-    out.extend(443u16.to_be_bytes());
+    let mut out = proxy_v2_tagged(client, ROUTE_TAG);
+    out[24..26].copy_from_slice(&port.to_be_bytes());
     out
 }
 
@@ -261,7 +259,7 @@ async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     run.stop().await;
     assert!(public::bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());
     let wildcard = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
-    assert!(PublicListener::new(wildcard, fixture().server).is_err());
+    assert!(PublicListener::with_route_secret(wildcard, fixture().server, ROUTE_TAG.to_vec()).is_err());
 }
 
 /// Socket inodes this process holds open, from /proc/self/fd: other processes on a busy host open
@@ -339,7 +337,7 @@ async fn start_custom(
     let port = tcp.local_addr().unwrap().port();
     let listener = match secret {
         Some(s) => PublicListener::with_route_secret(tcp, f.server.clone(), s.to_vec()).unwrap(),
-        None => PublicListener::new(tcp, f.server.clone()).unwrap(),
+        None => PublicListener::with_route_secret(tcp, f.server.clone(), ROUTE_TAG.to_vec()).unwrap(),
     };
     let app = public::public_router(config, inner());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -359,8 +357,11 @@ async fn a_local_process_cannot_forge_a_proxy_header_without_the_route_secret() 
     assert_eq!(status(&ok), "HTTP/1.1 200 OK");
     assert!(ok.ends_with("203.0.113.7:1"), "{ok}");
     // A forger on loopback: no tag, a wrong tag, a prefix of the tag, an empty tag, a plain header.
+    let mut missing = proxy_v2([198, 51, 100, 1], 1);
+    missing.truncate(28);
+    missing[14..16].copy_from_slice(&12u16.to_be_bytes());
     for header in [
-        proxy_v2([198, 51, 100, 1], 1),
+        missing,
         proxy_v2_tagged([198, 51, 100, 1], b"wrong-tag!"),
         proxy_v2_tagged([198, 51, 100, 1], b"s3cret"),
         proxy_v2_tagged([198, 51, 100, 1], b""),
@@ -376,6 +377,13 @@ async fn a_truncated_tlv_is_refused_and_an_empty_secret_refuses_everything() {
     let mut body = vec![0u8; 12];
     body.extend([public::ROUTE_TLV, 0, 9, 1, 2]); // declares 9 bytes, carries 2
     assert_eq!(public::proxy_route_tag(0x11, &body), None);
+    let mut tagged = vec![0; 12];
+    tagged.extend([public::ROUTE_TLV, 0, 1, 42]);
+    let mut duplicate = tagged.clone();
+    duplicate.extend([public::ROUTE_TLV, 0, 1, 42]);
+    assert!(public::proxy_route_tag(0x11, &duplicate).is_none(), "ambiguous route tag");
+    tagged.push(1);
+    assert!(public::proxy_route_tag(0x11, &tagged).is_none(), "truncated extension after a valid route tag");
     let f = fixture();
     let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), Some(b""), public::Limits::default()).await;
     assert!(ask(&f, run.port, Some(proxy_v2_tagged([203, 0, 113, 7], b"")), &get_request("/who", NAME, "")).await.is_none());
@@ -383,7 +391,7 @@ async fn a_truncated_tlv_is_refused_and_an_empty_secret_refuses_everything() {
 }
 
 fn quick_limits() -> public::Limits {
-    public::Limits { header_read: Duration::from_millis(600), idle: Duration::from_millis(1500), grace: Duration::from_millis(500) }
+    public::Limits { header_read: Duration::from_millis(600), idle: Duration::from_millis(1500), grace: Duration::from_millis(500), ..public::Limits::default() }
 }
 
 /// Opens a TLS connection through the stand-in route and returns it with nothing sent yet.
@@ -392,6 +400,26 @@ async fn open_tls(f: &Fixture, port: u16) -> tokio_rustls::client::TlsStream<Tcp
     tcp.write_all(&proxy_v2([203, 0, 113, 9], 1)).await.unwrap();
     let name = rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap();
     connector(f, &[&rustls::version::TLS13]).connect(name, tcp).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_full_public_listener_refuses_the_next_connection_and_preserves_the_first() {
+    let f = fixture();
+    let limits = public::Limits { max_connections: 1, ..public::Limits::default() };
+    let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), None, limits).await;
+    let mut first = open_tls(&f, run.port).await;
+    first.write_all(format!("GET /who HTTP/1.1\r\nHost: {NAME}\r\n\r\n").as_bytes()).await.unwrap();
+    let mut prefix = [0; 12];
+    tokio::time::timeout(Duration::from_secs(3), first.read_exact(&mut prefix)).await.unwrap().unwrap();
+    assert_eq!(&prefix, b"HTTP/1.1 200");
+    let request = get_request("/who", NAME, "");
+    let overflow = ask(&f, run.port, Some(proxy_v2([1, 2, 3, 4], 1)), &request);
+    assert!(tokio::time::timeout(Duration::from_secs(3), overflow).await.expect("overflow must close promptly").is_none());
+    first.write_all(request.as_bytes()).await.unwrap();
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), first.take(8192).read_to_end(&mut rest)).await.unwrap();
+    assert!(rest.windows(prefix.len()).any(|bytes| bytes == prefix));
+    run.stop().await;
 }
 
 /// Whether the server closes `tls` within `within` (a read ends: EOF or an error).
@@ -437,7 +465,7 @@ async fn a_slow_request_head_and_a_silent_connection_are_closed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_ends_open_connections_in_time() {
     let f = fixture();
-    let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), None, public::Limits { idle: Duration::from_secs(60), header_read: Duration::from_secs(60), grace: Duration::from_millis(300) }).await;
+    let run = start_custom(&f, PublicConfig::new(NAME, false).unwrap(), None, public::Limits { idle: Duration::from_secs(60), header_read: Duration::from_secs(60), grace: Duration::from_millis(300), ..public::Limits::default() }).await;
     let mut open = open_tls(&f, run.port).await;
     open.write_all(b"GET /who HTTP/1.1\r\nHost: chat.example.org\r\n").await.unwrap();
     let started = std::time::Instant::now();
@@ -481,24 +509,10 @@ async fn hsts_follows_the_flag_and_never_includes_subdomains() {
     }
 }
 
-/// A directory this test creates itself: `create_dir` fails when the name exists, so nothing
-/// that was already there is ever adopted or deleted.
-fn exclusive_dir(tag: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    for attempt in 0..100 {
-        let dir = std::env::temp_dir().join(format!("ragon-{tag}-{}-{nanos}-{attempt}", std::process::id()));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return dir,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(err) => panic!("could not create {}: {err}", dir.display()),
-        }
-    }
-    panic!("no free scratch name");
-}
-
 #[test]
 fn the_public_certificate_loads_only_when_its_files_are_safe() {
-    let dir = exclusive_dir("public-cert");
+    let fixture = tempfile::tempdir().unwrap();
+    let dir = fixture.path();
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = rcgen::CertificateParams::new(vec![NAME.to_string()]).unwrap().self_signed(&key).unwrap();
     let other = rcgen::KeyPair::generate().unwrap();
@@ -543,6 +557,25 @@ fn the_public_certificate_loads_only_when_its_files_are_safe() {
     write(public::SECRET_FILE, "  \n", 0o600);
     assert!(public::load_public_tls(&dir).is_err(), "an empty secret");
     write(public::SECRET_FILE, "tag-value", 0o600);
+    for (name, value, cap) in [
+        (public::CHAIN_FILE, cert.pem(), 256 * 1024),
+        (public::KEY_FILE, key.serialize_pem(), 64 * 1024),
+        (public::SECRET_FILE, "tag-value".into(), 512),
+    ] {
+        write(name, &format!("{value}{}", " ".repeat(cap)), 0o600);
+        assert!(public::load_public_tls(dir).is_err(), "oversized {name} with a valid prefix");
+        write(name, &value, 0o600);
+    }
+    write(public::SECRET_FILE, &"s".repeat(474), 0o600);
+    assert!(public::load_public_tls(dir).is_err(), "secret cannot fit the IPv6 route header");
+    write(public::SECRET_FILE, "tag-value", 0o600);
+    #[cfg(unix)]
+    {
+        let parent = tempfile::tempdir().unwrap();
+        let link = parent.path().join("certificates");
+        std::os::unix::fs::symlink(dir, &link).unwrap();
+        assert!(public::load_public_tls(&link).is_err(), "symlinked certificate directory");
+    }
     // A symlinked key is refused (symlinks are a Unix-only part of this check).
     #[cfg(unix)]
     {
@@ -550,7 +583,6 @@ fn the_public_certificate_loads_only_when_its_files_are_safe() {
         std::os::unix::fs::symlink(dir.join("real.key"), dir.join(public::KEY_FILE)).unwrap();
         assert!(public::load_public_tls(&dir).is_err(), "a symlinked key");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -600,7 +632,8 @@ fn the_start_options_are_validated() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_serve_path_drains_the_public_listener_before_it_returns() {
     use std::os::unix::fs::PermissionsExt;
-    let home = exclusive_dir("serve-drain");
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().to_owned();
     let public_dir = home.join(ragon_web_server::public::PUBLIC_DIR);
     std::fs::create_dir_all(&public_dir).unwrap();
     let ca_key = rcgen::KeyPair::generate().unwrap();
@@ -618,8 +651,11 @@ async fn the_serve_path_drains_the_public_listener_before_it_returns() {
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
-    let free = || std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let (web_port, public_port) = (free(), free());
+    let reserve = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (web, public_socket) = (reserve(), reserve());
+    let web_port = web.local_addr().unwrap().port();
+    let public_port = public_socket.local_addr().unwrap().port();
+    drop((web, public_socket));
     let environment = ragon_web_server::Environment {
         codex_home: home.join(".ragon"),
         home: home.clone(),
@@ -651,7 +687,7 @@ async fn the_serve_path_drains_the_public_listener_before_it_returns() {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let mut tcp = TcpStream::connect(("127.0.0.1", public_port)).await.unwrap();
+    let mut tcp = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, public_port)).await.unwrap();
     tcp.write_all(&proxy_v2_tagged([203, 0, 113, 9], b"tag-value")).await.unwrap();
     let mut open = tokio_rustls::TlsConnector::from(Arc::new(client))
         .connect(rustls::pki_types::ServerName::try_from(NAME.to_string()).unwrap(), tcp)
@@ -669,6 +705,5 @@ async fn the_serve_path_drains_the_public_listener_before_it_returns() {
     let _ = release.send(());
     let code = tokio::time::timeout(Duration::from_secs(20), serve).await.expect("serve hung after the drain").unwrap();
     assert_eq!(code, 0);
-    assert!(TcpStream::connect(("127.0.0.1", public_port)).await.is_err(), "the public port is released");
-    std::fs::remove_dir_all(&home).unwrap();
+    assert!(TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, public_port)).await.is_err(), "the public port is released");
 }

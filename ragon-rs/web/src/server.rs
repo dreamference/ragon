@@ -105,6 +105,7 @@ pub struct Config {
 }
 
 pub struct Server {
+    launch_id: Option<String>,
     pub config: Config,
     pub policy: Policy,
     pub addresses: Addresses,
@@ -165,11 +166,16 @@ impl Config {
 
 impl Server {
     pub fn new(config: Config) -> std::io::Result<Arc<Server>> {
+        Self::for_launch(config, None)
+    }
+
+    pub(crate) fn for_launch(config: Config, launch_id: Option<String>) -> std::io::Result<Arc<Server>> {
         auth::private_dir(&config.state_dir)?;
         let owner_token = auth::owner_token(&config.state_dir)?;
         let addresses = Addresses::new(config.port, &config.lan_names).with_public(&config.public_names);
         let app_server = AppServer::new(config.socket.clone(), config.launch.clone());
         Ok(Arc::new(Server {
+            launch_id,
             policy: Policy::embedded(),
             addresses,
             app_server,
@@ -1152,10 +1158,11 @@ async fn telegram_pending_pairs_decline(
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
-    json_response(
-        StatusCode::OK,
-        json!({ "ok": true, "pid": std::process::id(), "lan": !server.config.lan_names.is_empty() }),
-    )
+    let mut health = json!({ "ok": true, "pid": std::process::id(), "lan": !server.config.lan_names.is_empty() });
+    if let Some(id) = &server.launch_id {
+        health["launch_id"] = json!(id);
+    }
+    json_response(StatusCode::OK, health)
 }
 
 /// A 403 for a `watch` device on a route that changes something (SYNC §5.1, O4).

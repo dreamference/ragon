@@ -38,6 +38,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["handshake"] }
@@ -46,6 +47,7 @@ toml = "0.9.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The fleet notices route reads the monitor's outbox through its read-only store API.
